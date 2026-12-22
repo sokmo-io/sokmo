@@ -9,6 +9,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 
+use super::backup_nights::{self, TeamNights};
 use crate::actions::{backup_plans::MISSING_AFTER_DAYS, backups};
 use crate::http::resources::BackupRow;
 use crate::models::{
@@ -60,6 +61,7 @@ pub async fn index(
     // Each view loads only its own list: a team can have 400 sites.
     let (mut rows, mut newer_page, mut older_page) = (Vec::new(), None, None);
     let (mut sites, mut summary, mut without_database) = (Vec::new(), None, 0);
+    let mut nights = TeamNights::default();
     match query.view {
         View::History => {
             let page = Backup::query()
@@ -70,10 +72,11 @@ pub async fn index(
                 .await?
                 .with_query_string();
             (newer_page, older_page) = (page.previous_page_url(), page.next_page_url());
-            rows = page.into_items().iter().map(BackupRow::from).collect();
+            rows = BackupRow::list(&page.into_items()).await?;
         }
         View::Sites => {
             sites = SiteCoverage::load(Of::Team(team_id)).await?;
+            nights = backup_nights::of_team(team_id, &mut sites).await?;
             summary = Some(Summary::of(&sites, stored(team_id).await?));
             let all = Site::query()
                 .filter(Site::team_id.eq(team_id) & Site::removing_at.is_null())
@@ -96,6 +99,7 @@ pub async fn index(
         props! {
             view => query.view,
             sites,
+            nights,
             summary,
             new_sites,
             without_database,
@@ -258,6 +262,16 @@ pub struct SiteCoverage {
     pub needs_agent: Option<OldServer>,
     /// Why the last one failed, while there is a problem.
     pub reason: Option<String>,
+    /// One letter for each of the last nights, only on the Backups page.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub nights: String,
+    /// The place of a night and of its reason in the page's list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub night_reasons: Vec<(usize, usize)>,
+    #[serde(skip)]
+    pub time_zone: Option<String>,
+    #[serde(skip)]
+    pub turned_on_at: Option<Timestamp>,
 }
 
 #[derive(db::FromRow)]
@@ -273,6 +287,7 @@ struct CoverageRow {
     keep_days: Option<i16>,
     storage: Option<Uuid>,
     next_run_at: Option<Timestamp>,
+    time_zone: Option<String>,
     turned_on_at: Option<Timestamp>,
     failing_since: Option<Timestamp>,
     last_good_at: Option<Timestamp>,
@@ -297,7 +312,7 @@ impl SiteCoverage {
             "SELECT sites.public_id AS id, sites.name, sites.domain, servers.public_id AS server_id,
                 servers.name AS server,
                 projects.public_id AS project_id, projects.name AS project, plans.every, plans.keep_days, storage.public_id AS storage, plans.next_run_at,
-                plans.turned_on_at, plans.failing_since, good.finished_at AS last_good_at, good.bytes,
+                plans.time_zone, plans.turned_on_at, plans.failing_since, good.finished_at AS last_good_at, good.bytes,
                 active.status AS active, old.public_id AS old_server_id, old.name AS old_server,
                 COALESCE(old.switching_agent, false) AS old_server_switching,
                 CASE WHEN plans.failing_since IS NOT NULL THEN (
@@ -349,6 +364,10 @@ impl From<CoverageRow> for SiteCoverage {
             }),
             active: row.active,
             reason: row.reason,
+            nights: String::new(),
+            night_reasons: Vec::new(),
+            time_zone: row.time_zone,
+            turned_on_at: row.turned_on_at,
         }
     }
 }

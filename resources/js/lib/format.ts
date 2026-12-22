@@ -405,6 +405,38 @@ export function formatDay(value: string, now: Date = new Date()): string {
     return date.getFullYear() === now.getFullYear() ? formatDateTime(value, now) : formatDate(value, now);
 }
 
+/** "this morning 01:13", "yesterday 01:13", "tonight 01:13", "16 Dec 01:13": a night as people say it. */
+export function formatNear(value: string, now: Date = new Date()): string {
+    const date = toDate(value);
+    if (!date) {
+        return value;
+    }
+    const days = daysBetween(date, now);
+    const time = formatTime(value);
+    const past = date.getTime() <= now.getTime();
+    if (days === 0) {
+        return `${past ? (date.getHours() < 12 ? 'this morning' : 'today') : date.getHours() < 6 ? 'tonight' : 'today'} ${time}`;
+    }
+    if (days === 1) {
+        return `yesterday ${time}`;
+    }
+    if (days === -1) {
+        return `${date.getHours() < 6 ? 'tonight' : 'tomorrow'} ${time}`;
+    }
+    return formatDateTime(value, now);
+}
+
+/** "1 day 4 h", "3 h 20 min": how much time lies between two moments, in words. */
+export function formatSpan(ms: number): string {
+    const minutes = Math.max(1, Math.round(ms / 60_000));
+    const days = Math.floor(minutes / 1440);
+    const hours = Math.floor((minutes % 1440) / 60);
+    if (days > 0) {
+        return [plural(days, 'day'), hours > 0 && days < 14 && `${hours}${NBSP}h`].filter(Boolean).join(' ');
+    }
+    return [hours > 0 && `${hours}${NBSP}h`, minutes % 60 > 0 && `${minutes % 60}${NBSP}min`].filter(Boolean).join(' ');
+}
+
 /** A day heading for grouped lists: "Today", "Yesterday", "Tue 16 Dec". */
 export function dayHeading(value: string, now: Date = new Date()): string {
     const date = toDate(value);
@@ -425,6 +457,12 @@ export function dayHeading(value: string, now: Date = new Date()): string {
 export function calendarDay(date: string, now: Date = new Date()): string {
     const noon = toDate(`${date}T12:00:00Z`);
     return noon ? day(noon, { timeZone: 'UTC', ...yearUnless(now, noon) }) : date;
+}
+
+/** "Wed 17 Dec", of a date without a time. */
+export function calendarNight(date: string): string {
+    const weekday = new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
+    return `${weekday} ${calendarDay(date)}`;
 }
 
 /** The local calendar day of a timestamp, as a stable key ("2026-12-19"). */

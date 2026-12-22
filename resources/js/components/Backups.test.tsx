@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vite-p
 
 import BackupsIndex from '@/pages/Backups/Index';
 import { BackupsPanel } from '@/pages/Sites/Backups';
-import type { Backup, BackupPlan, BackupSite } from '@/types/models';
+import type { Backup, BackupNight, BackupPlan, BackupSite } from '@/types/models';
 import type { BackupsIndexPageProps, SiteBackups } from '@/types/pages';
 import { choices, pick, picker } from './pickerTesting';
 
@@ -44,6 +44,10 @@ const saved: Backup = {
     started_at: '2026-12-22T01:00:00Z',
     finished_at: '2026-12-22T01:02:00Z',
     tested_at: null,
+    tested_tables: null,
+    tested_rows: null,
+    stopped_at: null,
+    room_needed: null,
 };
 const key = { public_key: 'age1example', downloaded_at: '2026-12-01T00:00:00Z' };
 const buckets = [
@@ -53,6 +57,7 @@ const buckets = [
 const props: BackupsIndexPageProps = {
     view: 'history',
     sites: [],
+    nights: { dates: [], reasons: [] },
     summary: null,
     new_sites: null,
     without_database: 0,
@@ -71,6 +76,9 @@ const tab: SiteBackups = {
     needs_agent: null,
     rows: [],
     total: 0,
+    nights: [],
+    last_tested_at: null,
+    disk: null,
     restore: null,
     last_good: null,
     backup_key: key,
@@ -97,12 +105,14 @@ afterEach(() => {
 const text = () => document.body.textContent ?? '';
 const button = (label: string) =>
     Array.from(document.querySelectorAll('button')).find((item) => item.textContent?.trim().startsWith(label));
-const menuItems = () => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
-const openMenu = () => act(() => document.querySelector<HTMLElement>('[aria-label^="More actions"]')!.click());
-const choose = (label: string) =>
+const dialog = () => document.querySelector('dialog[open]');
+const actions = () =>
+    Array.from(dialog()!.querySelectorAll('button:not([aria-label])')).map((item) => item.textContent);
+const openCopy = () => act(() => document.querySelector<HTMLElement>('ol button[aria-haspopup="dialog"]')!.click());
+const inDialog = (label: string) =>
     act(() =>
-        menuItems()
-            .find((item) => item.textContent?.startsWith(label))!
+        Array.from(dialog()!.querySelectorAll('button'))
+            .find((item) => item.textContent?.trim().startsWith(label))!
             .click(),
     );
 
@@ -124,27 +134,51 @@ it('asks for the key first, and saves it as a file without showing it', async ()
     expect(button('Download the key')).toBeUndefined();
 });
 
-it('says that a backup is not tested, and gives the commands to restore it', () => {
+it('keeps the list calm, and opens the way, the facts and the actions of a copy', () => {
     act(() => root.render(<BackupsIndex {...props} />));
-    expect(text()).toContain('not tested');
-    openMenu();
-    expect(menuItems().map((item) => item.textContent)).toEqual([
-        'RestoreInto a new database first',
-        'DownloadThe encrypted file',
-        'Restore by handThe commands to run',
-        'Delete',
+    const row = document.querySelector('[aria-label="Backup of shop.example.com"]')!;
+    expect(row.textContent).toContain('Saved');
+    expect(row.textContent).not.toContain('acme-files');
+    openCopy();
+    expect(dialog()!.textContent).toContain('Not tested yet');
+    expect(dialog()!.textContent).toContain('sokmo/backups/shop.example.com/2026.dump.age');
+    const stops = Array.from(dialog()!.querySelectorAll('ol[aria-label="The way of this copy"] li'));
+    expect(stops.map((stop) => stop.textContent)).toEqual([
+        'Databaseshop_example_comPostgreSQL 18',
+        expect.stringMatching(/Read and sent in 2\smin$/),
+        expect.stringContaining('Offsite (acme-files)'),
     ]);
-    choose('Restore by hand');
+    expect(actions()).toEqual(['Delete', 'By hand', 'DownloadPreparing…', 'Restore']);
+    inDialog('By hand');
     expect(text()).toContain('age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-2026.dump.age');
     expect(text()).toContain('createdb -T template0 shop_example_com_restored');
     expect(text()).toContain('pg_restore --no-owner --no-privileges --exit-on-error -d shop_example_com_restored');
 });
 
+it('shows where a copy stopped, and how a tested one did', () => {
+    const failed: Backup = {
+        ...saved,
+        status: 'failed',
+        bytes: null,
+        error: 'The bucket refused the key.',
+        stopped_at: 'bucket',
+    };
+    act(() => root.render(<BackupsIndex {...props} backups={[failed]} />));
+    openCopy();
+    expect(dialog()!.textContent).toContain('Bucket: it stopped here');
+    expect(dialog()!.textContent).toContain('The bucket refused the key.');
+    expect(actions()).toEqual(['Delete']);
+
+    const tested: Backup = { ...saved, tested_at: '2026-12-22T09:00:00Z', tested_tables: 64, tested_rows: 1_284_310 };
+    act(() => root.render(<BackupsIndex {...props} backups={[tested]} />));
+    expect(dialog()!.textContent).toContain('a restore gave 64 tables and 1,284,310 rows.');
+});
+
 it('deletes the file, or only the entry', () => {
     const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
     act(() => root.render(<BackupsIndex {...props} />));
-    openMenu();
-    choose('Delete');
+    openCopy();
+    inDialog('Delete');
     act(() => button('Delete backup')!.click());
     expect(remove.mock.calls[0]).toMatchObject(['/backups/backup-1', { data: { keep_file: false } }]);
     act(() => document.querySelector<HTMLElement>('input[type="checkbox"], [role="checkbox"]')!.click());
@@ -154,10 +188,10 @@ it('deletes the file, or only the entry', () => {
 
 it('offers people who only read nothing that changes a backup', () => {
     const running: Backup = { ...saved, id: 'backup-2', status: 'running', finished_at: null };
-    act(() => root.render(<BackupsIndex {...props} backups={[running, saved]} can_stop={false} can_manage={false} />));
+    act(() => root.render(<BackupsIndex {...props} backups={[saved, running]} can_stop={false} can_manage={false} />));
     expect(button('Stop')).toBeUndefined();
-    openMenu();
-    expect(menuItems()).toHaveLength(1);
+    openCopy();
+    expect(actions()).toEqual(['By hand']);
 });
 
 it('starts one backup at a time, in the bucket that was chosen', () => {
@@ -221,7 +255,7 @@ it('turns backups on for every site without a schedule, with a suggestion filled
     const sites = [site(1, daily), site(2), site(3)];
     act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} without_database={2} />));
     expect(names()).toEqual(['Site 2', 'Site 3', 'Site 1']);
-    expect(text()).toContain('2 sites have no backup schedule.');
+    expect(text()).toContain('2 sites have no schedule');
     expect(text()).toContain('2 more sites without a database are not in this list.');
     expect(document.querySelector('input[type="search"]')).toBeNull();
     act(() => button('Turn on for all 2')!.click());
@@ -305,25 +339,127 @@ it('says why a scheduled backup waits', () => {
     expect(text()).toContain('It waits until the site had no deploy for 30 minutes.');
     show({ attempt: 2, start_after: '2026-12-22T01:10:00Z' });
     expect(text()).toContain('The first try failed.');
-    expect(text()).toContain('by the schedule');
+    openCopy();
+    expect(text()).toContain('The schedule, second try');
 });
 
-it('answers whether everything is backed up, with the oldest first', () => {
-    const summary = { sites: 3, fresh: 1, unplanned: 0, next_run_at: null, stored_bytes: 5_000_000 };
+const dates = Array.from({ length: 14 }, (_, day) => `2026-12-${10 + day}`);
+
+it('answers whether every site is safe, and puts the ones with the same cause together', () => {
+    const nights = { dates, reasons: ['The disk is full.'] };
+    const failed = {
+        nights: 'ssssssssssssff',
+        night_reasons: [
+            [12, 0],
+            [13, 0],
+        ] as Array<[number, number]>,
+    };
     const sites = [
-        site(1, { ...daily, last_good_at: new Date().toISOString() }),
-        site(2, { ...daily, last_good_at: new Date(Date.now() - 30 * 3_600_000).toISOString() }),
-        site(3, { ...daily, state: 'problem' }),
+        site(1, { ...daily, nights: 'uuussssssssstd' }),
+        site(2, { ...daily, state: 'problem', ...failed }),
+        site(3, { ...daily, state: 'problem', ...failed }),
+        site(4, { ...daily, nights: 'sssssssssssssm' }),
     ];
-    const show = (more: Partial<typeof summary>) =>
+    const show = (sites: BackupSite[]) =>
+        act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} nights={nights} />));
+    show(sites);
+    // The newest night of site 1 is still to come, so the one before counts.
+    expect(text()).toContain('1 of 4 sites have a copy from last night.');
+    const causes = Array.from(document.querySelectorAll('[aria-label="What needs a look"] > li'));
+    expect(causes.map((cause) => cause.textContent)).toEqual([
+        '2 sites failed last nightThe disk is full.Show the sites',
+        'Site 4 missed last nightOpen the site',
+    ]);
+    act(() => button('Show the sites')!.click());
+    expect(dialog()!.textContent).toContain('Site 2');
+    expect(dialog()!.textContent).not.toContain('Site 4');
+    // One server is no table of servers.
+    expect(document.querySelector('#server-nights-title')).toBeNull();
+    show([sites[0], { ...sites[0], id: 'other' }]);
+    expect(text()).toContain('All 2 sites have a copy from last night.');
+});
+
+it('shows every server by its nights, the ones with trouble first, and leads to the sites', () => {
+    const nights = { dates, reasons: ['The disk is full.'] };
+    const good = 'ssssssssssssss';
+    const sites = [
+        site(1, { ...daily, nights: good }),
+        site(2, { ...daily, server_id: 'server-2', server: 'web-2', nights: good }),
+        site(3, {
+            ...daily,
+            server_id: 'server-2',
+            server: 'web-2',
+            nights: 'sssssssssssssf',
+            night_reasons: [[13, 0]],
+        }),
+    ];
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} nights={nights} />));
+    const rows = Array.from(document.querySelectorAll('[role="slider"]'));
+    expect(rows.map((row) => [row.getAttribute('aria-label'), row.getAttribute('aria-valuetext')])).toEqual([
+        ['Backups of web-2', 'Wed 23 Dec, 1 failed of 2 sites'],
+        ['Backups of web-1', 'Wed 23 Dec, its site saved'],
+    ]);
+    act(() => {
+        rows[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(dialog()!.textContent).toContain('web-2, Wed 23 Dec');
+    expect(Array.from(dialog()!.querySelectorAll('li')).map((item) => item.textContent)).toEqual([
+        'Site 3The disk is full.failed',
+        'Site 2saved',
+    ]);
+    inDialog('Night before');
+    expect(dialog()!.textContent).toContain('all 2 sites saved');
+});
+
+const night = (day: number, state: BackupNight['state'], more: Partial<BackupNight> = {}): BackupNight => ({
+    date: `2026-12-${day}`,
+    state,
+    at: `2026-12-${day}T01:00:00Z`,
+    bytes: state === 'saved' ? 5_000_000 : null,
+    seconds: state === 'saved' ? 120 : null,
+    copies: state === 'saved' ? 1 : 0,
+    failed: state === 'failed' ? 1 : 0,
+    reason: null,
+    backup_id: null,
+    ...more,
+});
+
+it('says in one sentence whether a site is safe, and reads its nights with the keyboard', () => {
+    const show = (more: Partial<SiteBackups>) =>
         act(() =>
-            root.render(<BackupsIndex {...props} view="sites" sites={sites} summary={{ ...summary, ...more }} />),
+            root.render(
+                <BackupsPanel
+                    siteId="site-1"
+                    siteName="Shop"
+                    ready
+                    backups={{ ...tab, rows: [saved], last_good: saved, ...more }}
+                />,
+            ),
         );
-    show({});
-    expect(text()).toContain('1 of 3 sites have a good backup from the last 24 hours.');
-    expect(names()).toEqual(['Site 3', 'Site 2', 'Site 1']);
-    show({ fresh: 3 });
-    expect(text()).toContain('All 3 sites have a good backup from the last 24 hours.');
+    const good = [19, 20, 21].map((day) => night(day, 'saved'));
+    show({ nights: [...good, night(22, 'saved', { backup_id: 'backup-1' })] });
+    expect(document.querySelector('#safety-title')!.textContent).toMatch(/^Last copy: .*, 5\sMB\.$/);
+    expect(text()).toContain('No copy was tested yet.');
+    const strip = document.querySelector('[role="slider"]')!;
+    const key = (key: string) =>
+        act(() => {
+            strip.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        });
+    key('ArrowLeft');
+    expect(strip.getAttribute('aria-valuetext')).toContain('Mon 21 Dec, saved');
+    key('End');
+    key('Enter');
+    expect(dialog()!.textContent).toContain('Started by');
+
+    show({ nights: [...good, night(22, 'failed', { reason: 'The disk is full.' }), night(23, 'missed')] });
+    expect(document.querySelector('#safety-title')!.textContent).toContain('No copy for 2 nights.');
+    act(() => button('Table')!.click());
+    expect(document.querySelector('table')!.textContent).toContain('The disk is full.');
+
+    // Under three nights there is no picture of nights, but the way of the copy.
+    show({ nights: [night(22, 'unknown'), night(23, 'saved')] });
+    expect(document.querySelector('[role="slider"]')).toBeNull();
+    expect(document.querySelector('[aria-label="The way of this copy"]')).not.toBeNull();
 });
 
 it('says which server needs the agent, and offers no backup there', () => {
@@ -332,7 +468,7 @@ it('says which server needs the agent, and offers no backup there', () => {
     const sites = [site(1, { needs_agent }), site(2)];
     act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} />));
     expect(text()).toContain('Backups need the Sokmo agent on web-1.');
-    expect(text()).toContain('Site 2 has no backup schedule.');
+    expect(text()).toContain('Site 2 has no schedule');
     expect(document.querySelector('[aria-label="Turn on the backups of Site 1"]')).toBeNull();
     act(() => button('Switch to the agent')!.click());
     expect(post.mock.calls[0][0]).toBe('/servers/server-1/agent');
@@ -348,7 +484,7 @@ it('changes the schedule of new sites on its own, and says what it needs and lea
     const new_sites = { every: 'six_hours', keep_days: 7, storage: 'two' } as const;
     act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} new_sites={new_sites} />));
     expect(text()).toContain('New sites join by themselves: every 6 hours, kept for 7 days.');
-    act(() => document.querySelector<HTMLElement>('[aria-label="Change the backups of Site 1"]')!.click());
+    act(() => document.querySelector<HTMLElement>('[aria-label^="Change the backups of Site 1:"]')!.click());
     expect(text()).toMatch(/It needs about 30\sMB of storage/);
     expect(text()).toContain('Uploaded files and the .env file are not.');
     submit();

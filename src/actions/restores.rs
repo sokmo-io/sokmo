@@ -21,7 +21,7 @@ use super::{agent_updates, backup_plans, backups, deployments, site_data, storag
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStatus, LineTone,
-    RestoreLine, RestoreStatus, Server, ServerStatus, SetupStatus, Site, StorageConnection, User,
+    RestoreLine, RestoreStatus, RestoreStep, Server, ServerStatus, SetupStatus, Site, StorageConnection, User,
 };
 use crate::services::backup_files::{self, Unopened};
 use crate::services::jobs;
@@ -122,13 +122,23 @@ pub async fn shown(site: &Site) -> laravel::Result<Option<BackupRestore>> {
     }))
 }
 
-/// How many times the site was deployed after the backup: its code may expect newer tables.
-pub async fn deploys_since(restore: &BackupRestore) -> laravel::Result<u64> {
-    Deployment::query()
+/// About how much free disk the server asks for before it restores: its own rule, with the usual
+/// room for PostgreSQL's log.
+pub fn room_needed(backup_bytes: i64, live_bytes: Option<i64>) -> i64 {
+    const GIB: i64 = 1024 * 1024 * 1024;
+    let data = backup_bytes.saturating_mul(4).max(live_bytes.unwrap_or_default());
+    data.saturating_add(data.min(GIB)).saturating_add(GIB / 2)
+}
+
+/// When the site was deployed after the backup: its code may expect newer tables.
+pub async fn deploys_since(restore: &BackupRestore) -> laravel::Result<Vec<Timestamp>> {
+    let deploys = Deployment::query()
         .filter(Deployment::site_id.eq(restore.site_id.unwrap_or_default()))
         .filter(Deployment::status.eq(DeploymentStatus::Succeeded) & Deployment::finished_at.gt(restore.backup_at))
-        .count()
-        .await
+        .order_by(Deployment::finished_at)
+        .get()
+        .await?;
+    Ok(deploys.iter().filter_map(|deploy| deploy.finished_at).collect())
 }
 
 /// Whether a server works for a restore, so nothing else may start there. A server runs one job.
@@ -162,10 +172,10 @@ pub async fn switch(user: &User, restore: &BackupRestore, confirmation: &str) ->
         }
         refuse_when_busy(&server, &site, &restore).await?;
         let kept = copy_name(&restore.database_name, Copy::Before, &stamp(laravel::now().timestamp()));
-        let line = step(format!(
-            "{} asked to switch the site to the restored database.",
-            user.name
-        ));
+        let line = step(
+            format!("{} asked to switch the site to the restored database.", user.name),
+            None,
+        );
         update!(restore {
             kept_name: Some(kept),
             log: Json(with(&restore, line)),
@@ -188,7 +198,10 @@ pub async fn go_back(user: &User, restore: &BackupRestore) -> laravel::Result<()
             invalid!(restore => "The site does not use the restored database now. Look at the page again.");
         }
         refuse_when_busy(&server, &site, &restore).await?;
-        let line = step(format!("{} asked to go back to the database from before.", user.name));
+        let line = step(
+            format!("{} asked to go back to the database from before.", user.name),
+            None,
+        );
         update!(restore {
             log: Json(with(&restore, line))
         })
@@ -314,11 +327,15 @@ fn line(tone: LineTone, text: impl Into<String>) -> RestoreLine {
         at: laravel::now().timestamp(),
         tone,
         text: text.into(),
+        step: None,
     }
 }
 
-fn step(text: impl Into<String>) -> RestoreLine {
-    line(LineTone::Step, text)
+fn step(text: impl Into<String>, step: Option<RestoreStep>) -> RestoreLine {
+    RestoreLine {
+        step,
+        ..line(LineTone::Step, text)
+    }
 }
 
 fn with(restore: &BackupRestore, line: RestoreLine) -> Vec<RestoreLine> {
@@ -610,14 +627,17 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
 }
 
 /// What a step looks like in the output.
-fn words(job: &JobStatus) -> Option<&'static str> {
+fn words(job: &JobStatus) -> Option<(&'static str, RestoreStep)> {
     Some(match job.step {
-        JobStep::ReadingBackup => "Opening the backup and looking for free disk space",
-        JobStep::RestoringData => "Reading the data into a new database",
-        JobStep::BuildingIndexes => "All data is in. Building indexes and checking keys",
-        JobStep::CountingRows => "Counting the rows of every table",
-        JobStep::SwitchingDatabase => "Closing the site's connections and changing the names",
-        JobStep::RemovingDatabase => "Removing the copy",
+        JobStep::ReadingBackup => ("Opening the backup and looking for free disk space", RestoreStep::Check),
+        JobStep::RestoringData => ("Reading the data into a new database", RestoreStep::Read),
+        JobStep::BuildingIndexes => ("All data is in. Building indexes and checking keys", RestoreStep::Index),
+        JobStep::CountingRows => ("Counting the rows of every table", RestoreStep::Count),
+        JobStep::SwitchingDatabase => (
+            "Closing the site's connections and changing the names",
+            RestoreStep::Switch,
+        ),
+        JobStep::RemovingDatabase => ("Removing the copy", RestoreStep::Remove),
         _ => return None,
     })
 }
@@ -674,7 +694,7 @@ async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> laravel::Res
         return Ok(false);
     }
     let log = match words(&status) {
-        Some(words) => with(&restore, step(words)),
+        Some((words, part)) => with(&restore, step(words, Some(part))),
         None => restore.log.0.clone(),
     };
     let bytes = if restore.status == RestoreStatus::Restoring {
@@ -783,14 +803,16 @@ async fn done(mut restore: BackupRestore, job: &JobStatus) -> laravel::Result<()
         RestoreStatus::Queued | RestoreStatus::Restoring => {
             let made = job.restored.unwrap_or_default();
             let text = format!(
-                "All data is in {name}: {} and {}. The site still uses its own database.",
+                "All data is in {name}: {} and {}.",
                 counted(made.tables.into(), "table"),
                 grouped(&counted(made.rows, "row")),
             );
             let mut log = with(&restore, line(LineTone::Good, text));
             // A small database is done before the panel asks for the first time.
             if log.len() == 1 {
-                log.insert(0, step("Reading the data into a new database"));
+                let mut whole = step("Reading the data into a new database", Some(RestoreStep::Read));
+                whole.at = restore.sent_at.unwrap_or(whole.at);
+                log.insert(0, whole);
             }
             update!(restore {
                 bytes: i64::try_from(job.bytes).ok(),

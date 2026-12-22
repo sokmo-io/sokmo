@@ -4,12 +4,13 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use super::backup_nights::{self, Night};
 use super::backups::{Coverage, KeyState, OldServer};
 use crate::actions::{backup_retention, backups, restores};
-use crate::http::resources::{BackupRow, RestoreState};
+use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
-    Backup, BackupEvery, BackupKeyPolicy, BackupPlan, BackupRestore, BackupStatus, Site, SitePolicy, StorageConnection,
-    StorageOption, TeamRole, User, team_access,
+    Backup, BackupEvery, BackupKeyPolicy, BackupPlan, BackupRestore, BackupStatus, Server, Site, SitePolicy,
+    StorageConnection, StorageOption, TeamRole, User, team_access,
 };
 
 const SHOWN: u64 = 100;
@@ -30,12 +31,47 @@ pub struct PlanState {
     keeps_old: bool,
 }
 
+/// The disk that the database is on, from the last reading of its server.
+#[derive(Serialize)]
+pub struct Disk {
+    server: String,
+    total: i64,
+    free: i64,
+    read_at: Timestamp,
+    /// The reading is too old to say how full the disk is now.
+    old: bool,
+}
+
+impl Disk {
+    async fn of(site: &Site) -> laravel::Result<Option<Self>> {
+        let mut server = Server::find_or_fail(backups::database_server(site)).await?;
+        server.load(Server::latest_metric).await?;
+        let unreachable = server.unreachable_since().is_some();
+        Ok(server.latest_metric.as_ref().and_then(|metric| {
+            let age = metric.captured_at.diff_in_seconds(&laravel::now().timestamp());
+            Some(Self {
+                server: server.name.clone(),
+                total: metric.root_total_bytes?,
+                free: metric.root_free_bytes?,
+                read_at: metric.captured_at,
+                old: unreachable || age > METRICS_FRESH_SECONDS,
+            })
+        }))
+    }
+}
+
 /// The Backups tab of a site.
 #[derive(Serialize)]
 pub struct SiteBackups {
     rows: Vec<BackupRow>,
     /// How many there are in all.
     total: u64,
+    /// The last 14 nights, oldest first.
+    nights: Vec<Night>,
+    /// When one of the copies that are left was last restored with every table.
+    last_tested_at: Option<Timestamp>,
+    /// `None` when its server never sent a reading.
+    disk: Option<Disk>,
     /// The restored database beside the site's, or why there is none.
     restore: Option<RestoreState>,
     /// `None` when it never had a schedule.
@@ -81,6 +117,7 @@ impl SiteBackups {
             .find_map(|backup| backup.storage_connection.as_ref())
             .map(|connection| connection.public_id);
         storage.sort_by_key(|option| Some(option.id) != used);
+        let nights = backup_nights::of_site(site, plan.as_ref()).await?;
         let plan = plan.map(|plan| {
             let connection = plan.storage_connection.as_ref();
             PlanState {
@@ -103,12 +140,34 @@ impl SiteBackups {
             }
             None => None,
         };
+        let last_tested_at = of_site()
+            .filter(Backup::restore_tested_at.is_not_null())
+            .unordered()
+            .order_by(Backup::restore_tested_at.desc())
+            .first()
+            .await?
+            .and_then(|backup| backup.restore_tested_at);
+        // The database may have grown since an old backup, and only a restore has measured it.
+        let live_bytes = BackupRestore::query()
+            .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::live_bytes.is_not_null())
+            .order_by(BackupRestore::id.desc())
+            .first()
+            .await?
+            .and_then(|restore| restore.live_bytes);
+        let mut rows = BackupRow::list(&recent).await?;
+        let mut last_good = BackupRow::list(good.as_slice()).await?.pop();
+        for row in rows.iter_mut().chain(&mut last_good) {
+            row.room_needed = row.bytes.map(|bytes| restores::room_needed(bytes, live_bytes));
+        }
         Ok(Some(Self {
             plan,
+            nights,
+            last_tested_at,
+            disk: Disk::of(site).await?,
             restore,
             total: Backup::query().filter(Backup::site_id.eq(site.id)).count().await?,
-            rows: recent.iter().map(BackupRow::from).collect(),
-            last_good: good.as_ref().map(BackupRow::from),
+            rows,
+            last_good,
             backup_key: KeyState::of(site.team_id).await?,
             can_download_key: user.can(BackupKeyPolicy::download, ()).await?,
             storage,

@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { BackupsPanel } from '@/pages/Sites/Backups';
-import type { Backup, Restore } from '@/types/models';
+import type { Backup, BackupDisk, Restore } from '@/types/models';
 import type { SiteBackups } from '@/types/pages';
 
 vi.mock('@inertiajs/react', async (original) => ({
@@ -46,6 +46,10 @@ const saved: Backup = {
     started_at: at,
     finished_at: at,
     tested_at: null,
+    tested_tables: null,
+    tested_rows: null,
+    stopped_at: null,
+    room_needed: 2_000_000_000,
 };
 const ready: Restore = {
     id: 'restore-1',
@@ -66,7 +70,7 @@ const ready: Restore = {
     live_bytes: 9_500_000,
     error: null,
     waiting: false,
-    deploys_since: 2,
+    deploys: ['2026-12-22T09:00:00Z', '2026-12-22T15:00:00Z'],
     created_at: at,
     switched_at: null,
     finished_at: null,
@@ -93,6 +97,9 @@ function show(restore: Restore | null, more: Partial<SiteBackups> = {}) {
         needs_agent: null,
         rows,
         total: rows.length,
+        nights: [],
+        last_tested_at: null,
+        disk: null,
         restore,
         last_good: saved,
         backup_key: { public_key: 'age1example', downloaded_at: at },
@@ -123,33 +130,85 @@ it('restores the newest backup from its row, after saying that the site keeps it
     expect(post.mock.calls[0][0]).toBe('/backups/backup-1/restore');
 });
 
+const disk: BackupDisk = { server: 'web-1', total: 80e9, free: 30e9, read_at: at, old: false };
+
+it('draws the room on the disk before the press, and nothing from an old reading', () => {
+    const open = (disk: BackupDisk | null) => {
+        show(null, { disk });
+        act(() => buttons('Restore')[0].click());
+        return document.querySelector('dialog[open]')!;
+    };
+    expect(open(disk).querySelector('figure')!.textContent).toMatch(/Used50\sGB.*about 2\sGBFree after that28\sGB/);
+    expect(inDialog('Restore')).toBeDefined();
+
+    const tight = open({ ...disk, free: 1e9 });
+    expect(tight.querySelector('figure')!.textContent).toMatch(/Missing1\sGB/);
+    expect(tight.querySelector('[role="alert"]')!.textContent).toContain('There is not enough room');
+    expect(inDialog('Try anyway')).toBeDefined();
+
+    const old = open({ ...disk, old: true });
+    expect(old.querySelector('figure')).toBeNull();
+    expect(old.textContent).toContain('The last disk reading of web-1 is too old');
+});
+
+const boxes = (root: ParentNode = document) =>
+    Array.from(root.querySelectorAll('[role="group"] li')).map((box) => box.textContent);
+
 it('compares both databases, and switches only with the name of the site', () => {
     show(ready);
-    const tiles = Array.from(document.querySelectorAll('[aria-label="Databases"] li')).map((tile) => tile.textContent);
-    expect(tiles[0]).toContain('the site uses this');
-    expect(tiles[1]).toContain('shop_restored_20261223_040506');
-    expect(tiles[1]).toContain('3,400 rows');
+    const [own, restored] = boxes();
+    expect(own).toContain('the site uses this');
+    expect(restored).toContain('shop_restored_20261223_040506');
+    expect(restored).toContain('3,400 rows');
     expect(buttons('Restore')[0].disabled).toBe(true);
 
     act(() => buttons('Switch the site')[0].click());
-    expect(text()).toContain('will be missing from the site');
-    expect(text()).toContain('deployed 2 times since then');
+    const dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toMatch(/of data will be missing from the site/);
+    expect(dialog.textContent).toContain('2 deploys since then');
+    expect(boxes(dialog)[0]).toContain('the site uses this');
+    expect(boxes(dialog)[1]).toContain('after the switch');
     expect(inDialog('Switch the site').disabled).toBe(true);
 });
 
-it('goes back with one press, and warns before the old database goes', () => {
+it('shows what is lost before it goes back, and how much space a removal gives', () => {
     const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
-    show(live);
-    const tiles = Array.from(document.querySelectorAll('[aria-label="Databases"] li')).map((tile) => tile.textContent);
-    expect(tiles[0]).toContain('shop_before_20261223_050607');
-    expect(tiles[1]).toContain('the site uses this');
+    show(live, { disk });
+    const [old, restored] = boxes();
+    expect(old).toContain('shop_before_20261223_050607');
+    expect(restored).toContain('the site uses this');
     act(() => buttons('Go back')[0].click());
+    expect(document.querySelector('dialog[open]')!.textContent).toContain('It stays in the restored database.');
+    expect(remove).not.toHaveBeenCalled();
+    act(() => inDialog('Go back').click());
     expect(remove.mock.calls[0][0]).toBe('/restores/restore-1/switch');
+    act(() => inDialog('Cancel').click());
 
     act(() => buttons('Remove the old one')[0].click());
     expect(text()).toContain('After this you can’t go back');
+    expect(document.querySelector('dialog[open] figure')!.textContent).toMatch(/Comes back9\.5\sMB/);
     act(() => inDialog('Remove database').click());
     expect(remove.mock.calls[1][0]).toBe('/restores/restore-1');
+});
+
+it('shows the steps of a restore with the time each took', () => {
+    const second = (seconds: number) => new Date(Date.parse(at) + seconds * 1000).toISOString();
+    const log: Restore['log'] = [
+        { at, tone: 'step', text: 'Opening the backup', step: 'check' },
+        { at: second(9), tone: 'step', text: 'Reading the data', step: 'read' },
+    ];
+    show({ ...ready, status: 'restoring', tables: null, rows: null, bytes: 2_500_000, log });
+    expect(document.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('50');
+    expect(text()).toMatch(
+        /Open the backup, look for room \(done\)9\.0\ss.*Read the data \(running\)2\.5\sMB of 5\sMB/,
+    );
+    expect(boxes()[0]).toContain('the site uses this');
+
+    log.push({ at: second(20), tone: 'bad', text: 'The file is damaged.' });
+    show({ ...ready, status: 'failed', tables: null, error: 'The file is damaged.', log });
+    expect(document.querySelector('[role="progressbar"]')).toBeNull();
+    expect(boxes()).toEqual([]);
+    expect(text()).toContain('Read the data');
 });
 
 it('says why a restore ended, and shows the others only what they may do', () => {

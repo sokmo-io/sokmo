@@ -1225,6 +1225,13 @@
         animation: stripes-move 1s linear infinite;
     }
 
+    /* Time whose data the site will not have: amber stripes that stand still. */
+    .ui-missing {
+        background-color: var(--color-attention-muted);
+        background-image: repeating-linear-gradient(-45deg, var(--color-cell-warn) 0 2px, transparent 2px 6px);
+        box-shadow: inset 0 0 0 1px var(--color-attention-line);
+    }
+
     /* The step that is running now: a still info wash (its bar already moves). */
     .ui-shimmer {
         background-image: linear-gradient(90deg, var(--color-info-muted), transparent 75%);

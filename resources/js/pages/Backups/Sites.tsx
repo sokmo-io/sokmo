@@ -2,7 +2,9 @@ import { Link } from '@inertiajs/react';
 import { memo, useDeferredValue, useMemo, useState } from 'react';
 
 import { PlanDialog, planWords, suggestedWhy } from '@/components/BackupPlan';
-import { AgentNotice, backedUpWords } from '@/components/Backups';
+import { AgentNotice } from '@/components/Backups';
+import { NightRow } from '@/components/backups/NightMark';
+import { ServerNights, TeamSafety } from '@/components/backups/TeamNights';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
@@ -17,6 +19,7 @@ import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useSelection } from '@/hooks/useSelection';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
+import { covered, nightsOf } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { compareText, formatBytes, formatNumber, plural } from '@/lib/format';
 import { searchSites } from '@/lib/siteSearch';
@@ -27,9 +30,11 @@ import type {
     BackupSite,
     BackupSummary,
     NewSitesPlan,
+    NightState,
     OldServer,
     PublicId,
     StorageOption,
+    TeamNights,
 } from '@/types/models';
 import { Picker } from '@/components/Picker';
 
@@ -47,12 +52,11 @@ const filterLabels: Record<BackupCoverage, string> = {
 const SEARCH_FROM = 6;
 
 const columns: Array<Column<BackupSite>> = [
-    { key: 'name', label: 'Site', width: 'minmax(10rem, 1fr)', value: (site) => site.name },
-    { key: 'state', label: 'State', width: '9rem' },
-    { key: 'good', label: 'Last good backup', width: '9rem', value: (site) => timeValue(site.last_good_at) },
-    { key: 'plan', label: 'Schedule', width: '13.5rem' },
-    { key: 'server', label: 'Server', width: '9rem', value: (site) => site.server },
-    { key: 'actions', label: 'Actions', width: '5.5rem', quiet: true },
+    { key: 'name', label: 'Site', width: 'minmax(8.5rem, 1fr)', value: (site) => site.name },
+    { key: 'nights', label: 'Last 14 nights', width: '11.25rem' },
+    { key: 'good', label: 'Last copy', width: '8.5rem', value: (site) => timeValue(site.last_good_at) },
+    { key: 'server', label: 'Server', width: 'minmax(6.5rem, 0.6fr)', value: (site) => site.server },
+    { key: 'plan', label: 'Schedule', width: '8.5rem' },
 ];
 
 const dots: Record<Tone, string> = {
@@ -63,17 +67,9 @@ const dots: Record<Tone, string> = {
     done: 'bg-done-fg',
     neutral: 'bg-fg-subtle',
 };
-const inks: Record<Tone, string> = {
-    ok: 'text-success-fg',
-    warn: 'text-attention-fg',
-    bad: 'text-danger-fg',
-    info: 'text-info-fg',
-    done: 'text-done-fg',
-    neutral: 'text-fg-muted',
-};
-
 interface SitesViewProps {
     sites: BackupSite[];
+    nights: TeamNights;
     summary: BackupSummary | null;
     newSites: NewSitesPlan | null;
     withoutDatabase: number;
@@ -87,6 +83,7 @@ interface SitesViewProps {
 /** Every site with a database: which ones have no schedule, and which ones have no recent backup. */
 export function SitesView({
     sites,
+    nights,
     summary,
     newSites,
     withoutDatabase,
@@ -137,7 +134,6 @@ export function SitesView({
     }, [inPlace, chosenState, deferredQuery, sorting]);
 
     const unplanned = useMemo(() => sites.filter((site) => site.state === 'unplanned' && !site.needs_agent), [sites]);
-    const waiting = sites.some((site) => site.state === 'unplanned' && site.needs_agent);
     const oldServers = useMemo(() => {
         const found = new Map<PublicId, OldServer>();
         sites.forEach(({ needs_agent: old }) => old && found.set(old.id, old));
@@ -169,21 +165,13 @@ export function SitesView({
     }
 
     const many = sites.length >= SEARCH_FROM;
+    const manyServers = servers.length > 1;
+    const shownColumns = manyServers ? columns : columns.filter(({ key }) => key !== 'server');
     const toolbar = many || (canSet && sites.length > 1);
     return (
         <>
-            {summary && (
-                <p className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[15px] leading-snug font-medium text-fg">
-                    {backedUpWords(summary)}
-                    <span className="num text-[12.5px] font-normal text-fg-muted">
-                        {summary.next_run_at && <Time at={summary.next_run_at} mode="datetime" prefix="Next " />}
-                        {summary.next_run_at && Boolean(summary.stored_bytes) && ' · '}
-                        {Boolean(summary.stored_bytes) && `${formatBytes(summary.stored_bytes!)} in storage`}
-                    </span>
-                </p>
-            )}
             <AgentNotice servers={oldServers} />
-            {storage.length === 0 ? (
+            {storage.length === 0 && (
                 <Banner
                     tone="warn"
                     icon="backup"
@@ -200,39 +188,34 @@ export function SitesView({
                         ? 'Backups go to an S3-compatible bucket of yours.'
                         : 'Backups go there. Ask an owner or admin of this team.'}
                 </Banner>
-            ) : (
-                ready &&
-                unplanned.length > 0 &&
-                !selection.on && (
-                    <Banner
-                        tone="warn"
-                        icon="backup"
-                        title={
-                            unplanned.length === 1
-                                ? `${unplanned[0].name} has no backup schedule.`
-                                : `${plural(unplanned.length, 'site')} ${waiting ? 'are ready for a' : 'have no'} backup schedule.`
-                        }
-                        actions={
-                            canPlan && (
-                                <Button
-                                    size="sm"
-                                    variant="primary"
-                                    aria-haspopup="dialog"
-                                    onClick={() => setPlanning(unplanned.map((site) => site.id))}
-                                >
-                                    {unplanned.length === 1
-                                        ? 'Turn on backups'
-                                        : `Turn on for all ${formatNumber(unplanned.length)}`}
-                                </Button>
-                            )
-                        }
-                    >
-                        {canPlan
-                            ? `We suggest every day, kept for 14 days. ${suggestedWhy}`
-                            : 'Ask a deployer or admin of this team to turn it on.'}
-                    </Banner>
-                )
             )}
+            <TeamSafety
+                sites={sites}
+                nights={nights}
+                summary={summary}
+                planAction={
+                    canSet &&
+                    unplanned.length > 0 && (
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            aria-haspopup="dialog"
+                            disabled={selection.on}
+                            onClick={() => setPlanning(unplanned.map((site) => site.id))}
+                        >
+                            {unplanned.length === 1
+                                ? 'Turn on backups'
+                                : `Turn on for all ${formatNumber(unplanned.length)}`}
+                        </Button>
+                    )
+                }
+                planWhy={
+                    canPlan
+                        ? `We suggest every day, kept for 14 days. ${suggestedWhy}`
+                        : 'Ask a deployer or admin of this team to turn it on.'
+                }
+            />
+            <ServerNights sites={sites} nights={nights} />
             <Card as="section" aria-label="Sites">
                 {toolbar && (
                     <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
@@ -364,7 +347,7 @@ export function SitesView({
                 ) : (
                     <DataTable
                         label="Backups by site"
-                        columns={columns}
+                        columns={shownColumns}
                         stack="50rem"
                         sorting={sorting}
                         onSort={many ? setSorting : undefined}
@@ -376,6 +359,7 @@ export function SitesView({
                                 key={site.id}
                                 site={site}
                                 canSet={canSet}
+                                server={manyServers}
                                 picked={selection.on ? selection.chosen.has(site.id) : undefined}
                                 onPick={selection.toggle}
                                 onPlan={setPlanning}
@@ -438,6 +422,8 @@ const isFresh = (site: BackupSite) => site.last_good_at !== null && Date.now() -
 interface SiteLineProps {
     site: BackupSite;
     canSet: boolean;
+    /** Name its server: there is more than one. */
+    server: boolean;
     /** Whether it is chosen, while the list is choosing. */
     picked?: boolean;
     onPick: (id: PublicId) => void;
@@ -446,20 +432,20 @@ interface SiteLineProps {
 
 const nameLine = 'stretch-link text-[13px] font-medium text-fg [overflow-wrap:anywhere] @min-[50rem]:truncate';
 
-const SiteLine = memo(function SiteLine({ site, canSet, picked, onPick, onPlan }: SiteLineProps) {
-    const look = site.active === 'running' ? null : backupCoverage[site.state];
-    const tone = look?.tone ?? 'info';
+const SiteLine = memo(function SiteLine({ site, canSet, server, picked, onPick, onPlan }: SiteLineProps) {
+    const states = nightsOf(site);
+    const plan = planWords(site.every, site.keep_days);
     return (
         <Row
             className={cn(
                 'min-h-14 items-center py-2.5 transition-colors duration-100 hover:bg-hover',
-                '@max-[50rem]:flex @max-[50rem]:flex-wrap @max-[50rem]:gap-x-3 @max-[50rem]:gap-y-1.5 @max-[50rem]:pb-3.5',
+                '@max-[50rem]:flex @max-[50rem]:flex-wrap @max-[50rem]:gap-x-3 @max-[50rem]:gap-y-2 @max-[50rem]:pb-3.5',
                 columnsFrom['50rem'],
                 picked !== undefined &&
                     'has-checked:bg-accent-muted [&_a]:pointer-events-none [&_button]:pointer-events-none',
             )}
         >
-            <Cell head className="flex items-center gap-3 @max-[50rem]:flex-[1_1_calc(100%-6.5rem)]">
+            <Cell head className="flex items-center gap-3 @max-[50rem]:flex-[1_1_calc(100%-10rem)]">
                 {picked !== undefined && (
                     <span className="grid size-6 shrink-0 place-items-center">
                         <Checkbox id={`pick-${site.id}`} checked={picked} onCheckedChange={() => onPick(site.id)} />
@@ -491,64 +477,78 @@ const SiteLine = memo(function SiteLine({ site, canSet, picked, onPick, onPlan }
                     )}
                 </span>
             </Cell>
-            <Cell
-                className={cn(
-                    'flex items-center gap-1.5 text-[12px] font-medium @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]',
-                    inks[tone],
-                )}
-            >
-                <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', dots[tone])} />
-                {look ? coverageLabel(site.state, site.reason !== null) : 'Backing up'}
+            <Cell className="@max-[50rem]:order-3 @max-[50rem]:w-full">
+                <NightRow states={states} label={rowWords(states)} />
             </Cell>
-            <Cell className="text-[12px] text-fg-2 @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]">
+            <Cell className="flex flex-col gap-0.5 text-[12px] @max-[50rem]:order-4 @max-[50rem]:flex-row @max-[50rem]:gap-2">
                 {site.last_good_at ? (
-                    <>
-                        <span className="text-fg-muted @min-[50rem]:hidden">Last good </span>
-                        <Time at={site.last_good_at} />
-                    </>
+                    <Time at={site.last_good_at} mode="near" className="text-fg-2" />
                 ) : (
                     <span className="text-fg-subtle">None yet</span>
                 )}
+                <LastWords site={site} />
             </Cell>
-            <Cell className="flex flex-col gap-0.5 text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]">
-                {site.every === 'off' ? (
-                    <span className="text-fg-subtle @max-[50rem]:hidden">Off</span>
-                ) : (
-                    <>
-                        <span className="text-fg-2">{planWords(site.every, site.keep_days)}</span>
-                        <span className="text-[11.5px] text-fg-muted @max-[50rem]:hidden">
-                            {site.active === 'queued' ? (
-                                'Waiting to start'
-                            ) : (
-                                <Time at={site.next_run_at} mode="datetime" prefix="Next " />
-                            )}
-                        </span>
-                    </>
-                )}
-            </Cell>
-            <Cell className="font-mono text-[11.5px] text-fg-muted @max-[50rem]:order-3">
-                <Link
-                    href={`/servers/${site.server_id}`}
-                    title={site.server}
-                    className="tap-compact relative z-[1] block rounded-sm [overflow-wrap:anywhere] hover:text-fg hover:underline @min-[50rem]:truncate"
-                >
-                    {site.server}
-                </Link>
-            </Cell>
-            <Cell className="flex justify-end @max-[50rem]:order-1">
-                {canSet && !site.needs_agent && (
+            {server && (
+                <Cell className="font-mono text-[11.5px] text-fg-muted @max-[50rem]:order-5">
+                    <Link
+                        href={`/servers/${site.server_id}`}
+                        title={site.server}
+                        className="tap-compact relative z-[1] block rounded-sm [overflow-wrap:anywhere] hover:text-fg hover:underline @min-[50rem]:truncate"
+                    >
+                        {site.server}
+                    </Link>
+                </Cell>
+            )}
+            <Cell className="flex @max-[50rem]:order-1 @max-[50rem]:ml-auto">
+                {canSet && !site.needs_agent ? (
                     <Button
                         size="sm"
                         variant="default"
                         aria-haspopup="dialog"
-                        aria-label={`${site.every === 'off' ? 'Turn on' : 'Change'} the backups of ${site.name}`}
+                        aria-label={
+                            site.every === 'off'
+                                ? `Turn on the backups of ${site.name}`
+                                : `Change the backups of ${site.name}: ${plan}`
+                        }
+                        title={plan}
                         className="relative z-[1]"
                         onClick={() => onPlan([site.id])}
                     >
-                        {site.every === 'off' ? 'Turn on' : 'Change'}
+                        {site.every === 'off' ? 'Turn on' : shortPlan(site)}
                     </Button>
+                ) : (
+                    <span className="text-[12px] text-fg-muted">{site.every === 'off' ? 'Off' : shortPlan(site)}</span>
                 )}
             </Cell>
         </Row>
     );
 });
+
+/** "Daily, 14 days". */
+const shortPlan = ({ every, keep_days }: BackupSite) =>
+    `${every === 'daily' ? 'Daily' : 'Every 6 h'}, ${keep_days} days`;
+
+/** The marks of a row in words. */
+function rowWords(states: NightState[]): string {
+    const count = (some: (state: NightState) => boolean) => states.filter(some).length;
+    const parts = [
+        `${plural(count(covered), 'night')} with a copy`,
+        count((state) => state === 'failed') && `${count((state) => state === 'failed')} failed`,
+        count((state) => state === 'missed') && `${count((state) => state === 'missed')} missed`,
+    ];
+    return `Last ${states.length} nights: ${parts.filter(Boolean).join(', ')}`;
+}
+
+/** Under the time of the last copy: its size, or what is wrong or still to come. */
+function LastWords({ site }: { site: BackupSite }) {
+    if (site.active === 'running') return <span className="text-info-fg">Backing up</span>;
+    if (site.state === 'problem') {
+        return <span className="text-danger-fg">{coverageLabel(site.state, site.reason !== null)}</span>;
+    }
+    if (site.active === 'queued') return <span className="text-fg-muted">Waiting to start</span>;
+    if (site.state === 'pending') {
+        return <Time at={site.next_run_at} mode="near" prefix="First " className="text-fg-muted" />;
+    }
+    if (site.bytes === null) return null;
+    return <span className="num text-fg-muted">{formatBytes(site.bytes)}</span>;
+}

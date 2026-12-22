@@ -73,6 +73,20 @@ pub struct RestoreLine {
     pub at: Timestamp,
     pub tone: LineTone,
     pub text: String,
+    /// Which part of the work begins here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<RestoreStep>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreStep {
+    Check,
+    Read,
+    Index,
+    Count,
+    Switch,
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

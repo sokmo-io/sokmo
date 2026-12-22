@@ -13,8 +13,9 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
+use serde::Serialize;
 use serde_json::{Value, json};
-use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobState, MAX_PARTS, Upload};
+use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload};
 
 use super::{agent_updates, backup_plans, deployments, restores, site_data, storage};
 use crate::jobs::{FollowBackup, StartBackup};
@@ -74,8 +75,47 @@ impl Parts {
     }
 }
 
+/// The places a backup passes on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupPart {
+    /// It never began to read the database.
+    Server,
+    Database,
+    Bucket,
+}
+
+impl BackupPart {
+    /// Where a failed backup stopped. The row keeps only the reason, and some reasons can come up
+    /// anywhere: then nobody knows.
+    pub fn reached(backup: &Backup) -> Option<Self> {
+        let reason = backup
+            .error
+            .as_deref()
+            .filter(|_| backup.status == BackupStatus::Failed)?;
+        let is = |problems: &[JobProblem]| problems.iter().any(|problem| problem.message() == reason);
+        if is(&[JobProblem::DumpFailed, JobProblem::TableLocked]) {
+            Some(Self::Database)
+        } else if is(&[
+            JobProblem::UploadRefused,
+            JobProblem::UploadFailed,
+            JobProblem::TooLarge,
+        ]) || ["torage", "bucket"].iter().any(|word| reason.contains(word))
+        {
+            Some(Self::Bucket)
+        } else if backup.started_at.is_none()
+            || is(&[JobProblem::NotStarted])
+            || reason.ends_with("It never started there.")
+        {
+            Some(Self::Server)
+        } else {
+            None
+        }
+    }
+}
+
 /// The server a site's database is on.
-pub(super) fn database_server(site: &Site) -> u64 {
+pub(crate) fn database_server(site: &Site) -> u64 {
     site.database_server_id.unwrap_or(site.server_id)
 }
 
@@ -908,7 +948,7 @@ pub async fn remove(
         "backup.delete",
         &backup.domain,
         "succeeded",
-        Some(json!({ "file_kept": keep_file })),
+        Some(json!({ "file_kept": keep_file, "backup_at": backup.created_at })),
     )
     .await?;
     Ok(Ok(()))

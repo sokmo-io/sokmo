@@ -41,7 +41,25 @@ Sites have no schedule until you turn it on.
 - **It failed?** Sokmo tries once more after 10 minutes. Then you get an alert, and the next one runs at its usual time.
 - **Off** stops new backups and automatic deletion. The backups you have stay.
 
-The top of the **Backups** page answers "is everything backed up?": how many sites have a good backup from the last 24 hours. A project's page shows the same for its sites. Below it stands every site with a database, problems first:
+## Is everything safe?
+
+**One site.** The top of its **Backups** tab says it in one sentence: when the last copy was made, how large it is and when one was last tested. Below it are the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
+
+| Mark | Meaning |
+|---|---|
+| Green square | Saved |
+| Green square with a check | Saved, and a restore of it had every table |
+| Red diamond | Failed |
+| Amber bar | Missed: the schedule was on, but no copy was made |
+| Blue half disc | Running now |
+| Square with a dot | Still to come |
+| Dashed square | Not known: the schedule was off, or that copy is no longer kept |
+
+Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, its size beside the ones before it, and what you can do with it. **Table** shows the same nights as text. A site with fewer than three nights shows the way of its copy instead.
+
+**All sites.** The **Backups** page says how many sites have a copy from last night: the newest night whose time has passed. Under it stands every cause with one action, such as "35 sites have no schedule". With two or more servers, a table shows each server by night. A mark is the worst of its sites, with their number, and opens the list of them. A project's page counts good backups from the last 24 hours.
+
+Below that stands every site with a database, problems first:
 
 | State | Meaning |
 |---|---|
@@ -112,12 +130,12 @@ A shorter time deletes older backups, so it needs the same role as deleting one.
 
 ## Restore a backup
 
-Open the site, choose **Backups**, then **Restore** on a backup. Older ones have it in their menu.
+Open the site and choose **Backups**. **Restore** at the top takes the newest copy. For an older one, open it from the list or from its night.
 
-1. **Restore.** The server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see what the server does and may stop it.
+1. **Restore.** First you see what happens, and how much room there is on the server's disk. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
 2. **Look.** Both databases stand side by side, with their tables and sizes. Nothing has changed for the site yet.
-3. **Switch.** Type the site's name. The two databases change names, so the app needs no new setting. It has no database for a few seconds.
-4. **Look at the site.** If something is wrong, **Go back** is one press. If all is well, **Remove the old one** to get its disk space back.
+3. **Switch.** A line of time shows how much data will be missing, with the deploys since the backup. Type the site's name. The two databases change names, so the app needs no new setting. It has no database for a few seconds.
+4. **Look at the site.** If something is wrong, choose **Go back**. It shows what will be missing then, and asks once. If all is well, **Remove the old one** to get its disk space back. It says how much that is.
 
 What a switch means:
 
@@ -149,7 +167,7 @@ Good to know:
 
 ## Restore by hand
 
-For a removed site, another server, or when the panel is gone. You need the backup, your key, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names, under **Restore by hand** in a backup's menu. You do not need the panel for them: the file in the bucket is the same one.
+For a removed site, another server, or when the panel is gone. You need the backup, your key, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names: open the backup and choose **By hand**. You do not need the panel for them: the file in the bucket is the same one.
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-20261222-020000.dump.age

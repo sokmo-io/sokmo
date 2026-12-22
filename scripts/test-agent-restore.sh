@@ -3,9 +3,11 @@
 # the way back work under load, and that whatever goes wrong leaves nothing behind. It kills
 # processes, restarts PostgreSQL and fills the disk for a moment, so run it only on a server you
 # can throw away. Needs root, PostgreSQL 17 or later on port 5432, the sokmo-agent to test at
-# /usr/sbin/sokmo-agent, and: apt-get install age python3-cryptography
+# /usr/sbin/sokmo-agent, and: apt-get install age python3-cryptography. The last part needs a
+# server for databases only, with its firewall on.
 #
 #   test-agent-restore.sh all              every check except a reboot, about 10 minutes
+#   test-agent-restore.sh site             only what happens when a site with a copy is deleted
 #   test-agent-restore.sh before-reboot    start a restore that is still running when you reboot
 #   test-agent-restore.sh after-reboot     check what became of it
 #   test-agent-restore.sh clean            drop the test databases, the role and the files
@@ -247,8 +249,32 @@ app() { # asks the site's database again and again, as an app that connects anew
     done >"$store/app.log"
 }
 
+site_goes_away() { # needs the storage that works
+    echo "== The site goes away"
+    # Only a server for databases alone takes these commands without a whole site.
+    if ! grep -qsx '"database"' /var/lib/sokmo/role.json; then
+        echo "[skip] Not a database-only server: delete a site that has a copy from the panel, and look at \\l."
+        return
+    fi
+    local name address site
+    address=$(sql 'show listen_addresses' postgres | tr -d ' ' | tr , '\n' | grep -E '^(10|192\.168|172)\.' | head -1)
+    [[ -n $address ]] || { echo "[skip] PostgreSQL listens on no private address."; return; }
+    site=$(printf '{"name":"%s","owner":"%s"}' "$db" "$owner")
+    # The agent only takes a role that it made itself, so it makes this one.
+    sql "drop database $db with (force)" postgres
+    sql "drop role $db" postgres
+    check "the site is let in" "$agent" db remote <<<"$(printf '{"operation":"grant","site":%s,"password":"%s","source":"%s","address":"%s","public":false}' \
+        "$site" "$(printf 'a%.0s' {1..32})" "${address%.*}.$((${address##*.} % 250 + 1))" "$address")"
+    name=$(copy restored)
+    restore good "$name"
+    ended "$id" 300 >/dev/null
+    check "it has a copy" exists "$name"
+    check "its removal works" "$agent" db remote <<<"$(printf '{"operation":"revoke","site":%s,"drop_database":true}' "$site")"
+    check "the copy went with it" is "$(databases)" ""
+}
+
 all() {
-    local id before answer live name old end
+    local id before answer live name old
     trap 'clean' EXIT
     setup
     live=$(fingerprint "$db")
@@ -417,18 +443,7 @@ all() {
     check "it happened or it did not, and it said which" is "$bad" 0
     check "only the site's database is left" is "$(databases)" "$before"
 
-    echo "== The site goes away"
-    name=$(copy restored)
-    restore good "$name"
-    ended "$id" 300 >/dev/null
-    # Only a server for databases alone takes this command without a whole site.
-    if grep -qsx '"database"' /var/lib/sokmo/role.json; then
-        end=$(printf '{"operation":"revoke","site":{"name":"%s","owner":"%s"},"drop_database":true}' "$db" "$owner")
-        check "its removal works" "$agent" db remote <<<"$end"
-        check "the copy went with it" is "$(databases)" ""
-    else
-        echo "[skip] Not a database-only server: delete a site that has a copy from the panel, and look at \\l."
-    fi
+    site_goes_away
 
     echo "== Afterwards"
     check "no state file holds the request or data" fails grep -rqE "planted|http|$db" "$jobs"
@@ -447,6 +462,13 @@ finish() {
 
 case "${1:-}" in
 all) all ;;
+site)
+    trap 'clean' EXIT
+    setup
+    serve works
+    site_goes_away
+    finish
+    ;;
 before-reboot)
     setup
     serve slow

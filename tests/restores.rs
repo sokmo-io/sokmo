@@ -398,7 +398,7 @@ async fn a_server_does_one_thing_at_a_time(app: Application) -> laravel::Result<
         finished_at: Some(laravel::now().timestamp()),
     })
     .await?;
-    assert_eq!(restores::deploys_since(&ready).await?, 1);
+    assert_eq!(restores::deploys_since(&ready).await?.len(), 1);
     it.switch(&ready, &it.world.site.name).await.assert_redirect();
 
     // A switch that finds something in the way does not come later as a surprise.

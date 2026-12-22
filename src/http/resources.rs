@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sokmo_mcp::ToolName;
 
+use crate::actions::backups::BackupPart;
 use crate::actions::updates::{self, UpdatesNote};
 use crate::http::handlers::{
     agents, deployments, github_settings, notification_settings, servers, site_environments, sites, status_pages,
@@ -54,11 +55,47 @@ pub struct BackupRow {
     pub finished_at: Option<Timestamp>,
     /// When it was last restored, into a database that then had every table.
     pub tested_at: Option<Timestamp>,
+    pub tested_tables: Option<i32>,
+    pub tested_rows: Option<i64>,
+    /// Where a failed one stopped, when its reason tells.
+    pub stopped_at: Option<BackupPart>,
+    /// About how much disk a restore needs. Only on the site's own page.
+    pub room_needed: Option<i64>,
 }
 
-impl From<&Backup> for BackupRow {
-    /// Needs the site and the storage connection.
-    fn from(backup: &Backup) -> Self {
+impl BackupRow {
+    /// Needs the site and the storage connection of each.
+    pub async fn list(backups: &[Backup]) -> laravel::Result<Vec<Self>> {
+        let tested: Vec<u64> = backups
+            .iter()
+            .filter(|backup| backup.restore_tested_at.is_some())
+            .map(|backup| backup.id)
+            .collect();
+        let mut counts = HashMap::new();
+        if !tested.is_empty() {
+            let restores = BackupRestore::query()
+                .filter(BackupRestore::backup_id.is_in(tested) & BackupRestore::tables.is_not_null())
+                .order_by(BackupRestore::id)
+                .get()
+                .await?;
+            for restore in restores {
+                counts.insert(restore.backup_id, (restore.tables, restore.rows));
+            }
+        }
+        Ok(backups
+            .iter()
+            .map(|backup| {
+                let (tables, rows) = counts.get(&Some(backup.id)).copied().unwrap_or_default();
+                Self {
+                    tested_tables: tables,
+                    tested_rows: rows,
+                    ..Self::of(backup)
+                }
+            })
+            .collect())
+    }
+
+    fn of(backup: &Backup) -> Self {
         let storage = backup.storage_connection.as_ref();
         Self {
             id: backup.public_id,
@@ -83,6 +120,10 @@ impl From<&Backup> for BackupRow {
             started_at: backup.started_at,
             finished_at: backup.finished_at,
             tested_at: backup.restore_tested_at,
+            tested_tables: None,
+            tested_rows: None,
+            stopped_at: BackupPart::reached(backup),
+            room_needed: None,
         }
     }
 }
@@ -110,7 +151,8 @@ pub struct RestoreState {
     pub error: Option<String>,
     /// The server has not got the current job yet.
     pub waiting: bool,
-    pub deploys_since: u64,
+    /// When the site was deployed after the backup.
+    pub deploys: Vec<Timestamp>,
     pub created_at: Timestamp,
     pub switched_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
@@ -118,7 +160,7 @@ pub struct RestoreState {
 
 impl RestoreState {
     /// Needs the backup.
-    pub fn of(restore: &BackupRestore, deploys_since: u64) -> Self {
+    pub fn of(restore: &BackupRestore, deploys: Vec<Timestamp>) -> Self {
         Self {
             id: restore.public_id,
             status: restore.status,
@@ -138,7 +180,7 @@ impl RestoreState {
             live_bytes: restore.live_bytes,
             error: restore.error.clone(),
             waiting: restore.job_id.is_none(),
-            deploys_since,
+            deploys,
             created_at: restore.created_at,
             switched_at: restore.switched_at,
             finished_at: restore.finished_at,

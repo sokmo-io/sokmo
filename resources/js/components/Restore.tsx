@@ -2,22 +2,27 @@ import { router, useForm } from '@inertiajs/react';
 import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
+import { DatabasePicture, type DatabaseBox } from '@/components/backups/DatabasePicture';
+import { MissingTime } from '@/components/backups/MissingTime';
+import { hasRoom, RoomBar } from '@/components/backups/RoomBar';
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
-import { Icon } from '@/components/Icon';
+import { ChevronRight } from '@/components/icons';
 import { StatusChip } from '@/components/SettingsNav';
+import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
 import { exactBytes, formatBytes, formatClock, formatNumber, plural } from '@/lib/format';
 import { lookFor, restoreStatus } from '@/lib/status';
-import type { Backup, Restore, RestoreLine, RestoreStatus } from '@/types/models';
+import type { Backup, BackupDisk, Restore, RestoreLine, RestoreStatus, RestoreStep } from '@/types/models';
 
 const moving: RestoreStatus[] = ['queued', 'restoring', 'switching', 'returning', 'removing'];
 const over: RestoreStatus[] = ['failed', 'stopped', 'removed'];
+const wide = 'w-[min(560px,calc(100vw-2rem))]';
 
 /** A server works for it, so the page keeps asking. */
 export const restoreMoving = (restore: Restore | null) => restore !== null && moving.includes(restore.status);
@@ -54,9 +59,19 @@ function useAsk() {
     };
 }
 
-export function RestoreStartDialog({ backup, onClose }: { backup: Backup | null; onClose: () => void }) {
+/** Nothing starts before the person has seen where the copy goes, and whether there is room for it. */
+export function RestoreStartDialog({
+    backup,
+    disk,
+    onClose,
+}: {
+    backup: Backup | null;
+    disk: BackupDisk | null;
+    onClose: () => void;
+}) {
     const shown = useShown(backup);
     const { busy, error, clear, visit } = useAsk();
+    const tight = hasRoom(disk, shown?.room_needed ?? null) === false;
 
     function close() {
         clear();
@@ -68,32 +83,50 @@ export function RestoreStartDialog({ backup, onClose }: { backup: Backup | null;
             open={backup !== null}
             onClose={close}
             locked={busy}
-            title="Restore this backup?"
+            className={wide}
+            title={
+                shown && (
+                    <>
+                        Restore the backup of <Time at={shown.started_at ?? shown.created_at} mode="near" />?
+                    </>
+                )
+            }
             description="It goes into a new database first. The site keeps its own until you switch."
         >
             {shown && (
-                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[12.5px]">
-                    <dt className="text-fg-muted">Site</dt>
-                    <dd className="[overflow-wrap:anywhere] text-fg">{shown.site_name}</dd>
-                    <dt className="text-fg-muted">Backup of</dt>
-                    <dd className="text-fg">
-                        <Time at={shown.started_at ?? shown.created_at} mode="datetime" />
-                        {shown.bytes !== null && <span className="text-fg-muted">, {formatBytes(shown.bytes)}</span>}
-                    </dd>
-                </dl>
+                <>
+                    <DatabasePicture
+                        label={`${shown.site_name} keeps its database. A new one appears beside it.`}
+                        site={shown.site_name}
+                        used={0}
+                        boxes={[
+                            { title: 'Its data of today', name: shown.database },
+                            {
+                                title: 'New, from the backup',
+                                look: 'new',
+                                facts: shown.bytes !== null && (
+                                    <span title={exactBytes(shown.bytes)}>{formatBytes(shown.bytes)} to read</span>
+                                ),
+                            },
+                        ]}
+                    />
+                    <RoomBar disk={disk} needed={shown.room_needed} />
+                    {tight && (
+                        <p role="alert" className="text-[12.5px] leading-relaxed text-danger-fg">
+                            There is not enough room, so the server will most likely refuse. Free some space first.
+                        </p>
+                    )}
+                </>
             )}
-            <p className="text-[12.5px] leading-relaxed text-fg-muted">
-                The server needs free disk space for a second copy. Sokmo looks at that first.
-            </p>
             <FormAlert messages={[error]} />
             <ActionBar cancel={close} busy={busy}>
                 <Button
-                    variant="primary"
+                    variant={tight ? 'default' : 'primary'}
                     loading={busy}
                     loadingText="Starting…"
                     onClick={() => backup && router.post(`/backups/${backup.id}/restore`, {}, visit(close))}
                 >
-                    Restore
+                    {tight ? 'Try anyway' : 'Restore'}
                 </Button>
             </ActionBar>
         </Dialog>
@@ -103,18 +136,19 @@ export function RestoreStartDialog({ backup, onClose }: { backup: Backup | null;
 export function RestoreCard({
     restore,
     siteName,
+    disk,
     canManage,
 }: {
     restore: Restore;
     siteName: string;
+    disk: BackupDisk | null;
     canManage: boolean;
 }) {
-    const [asking, setAsking] = useState<'switch' | 'remove' | null>(null);
+    const [asking, setAsking] = useState<'switch' | 'back' | 'remove' | null>(null);
     const { busy, error, visit } = useAsk();
     const look = lookFor(restoreStatus, restore.status);
     const { status } = restore;
     const path = `/restores/${restore.id}`;
-    const made = restore.tables !== null;
     // The reason stands above the output, so it is not in there again.
     const lines = restore.log.filter(({ text }, index) => index < restore.log.length - 1 || text !== restore.error);
 
@@ -131,8 +165,8 @@ export function RestoreCard({
                 <p className="text-[13px] leading-relaxed text-fg" role="status">
                     {sentence(restore)}
                 </p>
-                {status === 'restoring' && <Progress restore={restore} />}
-                {made && !over.includes(status) && <Databases restore={restore} />}
+                {!over.includes(status) && <Databases restore={restore} siteName={siteName} />}
+                <Steps restore={restore} />
                 {restore.error && (
                     <p
                         className={cn(
@@ -143,7 +177,9 @@ export function RestoreCard({
                         {restore.error}
                     </p>
                 )}
-                {lines.length > 0 && <Output lines={lines} live={moving.includes(status)} />}
+                {lines.length > 0 && (
+                    <Output lines={lines} live={moving.includes(status)} open={moving.includes(status)} />
+                )}
                 <FormAlert messages={[error]} />
                 {canManage ? (
                     <ActionBar className="flex-wrap">
@@ -169,20 +205,14 @@ export function RestoreCard({
                         )}
                         {status === 'live' && (
                             <>
-                                <Button
-                                    variant="default"
-                                    aria-haspopup="dialog"
-                                    disabled={busy}
-                                    onClick={() => setAsking('remove')}
-                                >
+                                <Button variant="default" aria-haspopup="dialog" onClick={() => setAsking('remove')}>
                                     Remove the old one
                                 </Button>
                                 <Button
                                     variant="default"
                                     icon="rollback"
-                                    loading={busy}
-                                    loadingText="Going back…"
-                                    onClick={() => router.delete(`${path}/switch`, visit())}
+                                    aria-haspopup="dialog"
+                                    onClick={() => setAsking('back')}
                                 >
                                     Go back
                                 </Button>
@@ -211,7 +241,19 @@ export function RestoreCard({
                 restore={restore}
                 siteName={siteName}
             />
-            <RemoveDialog open={asking === 'remove'} onClose={() => setAsking(null)} restore={restore} />
+            <GoBackDialog
+                open={asking === 'back'}
+                onClose={() => setAsking(null)}
+                restore={restore}
+                siteName={siteName}
+            />
+            <RemoveDialog
+                open={asking === 'remove'}
+                onClose={() => setAsking(null)}
+                restore={restore}
+                siteName={siteName}
+                disk={disk}
+            />
         </Card>
     );
 }
@@ -237,94 +279,127 @@ function sentence(restore: Restore): ReactNode {
     }
 }
 
-/** How much of the backup was read. Indexes and counting come after that, so a full bar is not the end. */
-function Progress({ restore }: { restore: Restore }) {
-    const read = Math.min(restore.bytes ?? 0, restore.backup_bytes);
-    const part = restore.backup_bytes > 0 ? read / restore.backup_bytes : 0;
+const isLive = (restore: Restore) =>
+    restore.status === 'live' || (restore.kept_name !== null && restore.switched_at !== null);
+
+function Counts({ tables, rows, bytes }: { tables: number | null; rows?: number | null; bytes: number | null }) {
     return (
-        <div className="flex flex-col gap-1.5">
-            <div
-                role="progressbar"
-                aria-label="Backup read"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(part * 100)}
-                className="h-1.5 overflow-hidden rounded-full bg-line-strong/50"
-            >
+        <>
+            {tables !== null && <span>{plural(tables, 'table')}</span>}
+            {rows !== null && rows !== undefined && <span>{plural(rows, 'row')}</span>}
+            {bytes !== null && <span title={exactBytes(bytes)}>{formatBytes(bytes)}</span>}
+        </>
+    );
+}
+
+/** The two databases of the site: its own first, then the one from the backup. */
+function boxesOf(restore: Restore): [DatabaseBox, DatabaseBox] {
+    const live = isLive(restore);
+    const made = restore.tables !== null;
+    return [
+        {
+            title: live ? (
+                <>
+                    Its data until <Time at={restore.switched_at} mode="near" />
+                </>
+            ) : (
+                'Its data of today'
+            ),
+            name: live ? restore.kept_name : restore.database,
+            facts: <Counts tables={restore.live_tables} bytes={restore.live_bytes} />,
+        },
+        {
+            title: (
+                <>
+                    From the backup of <Time at={restore.backup_at} mode="datetime" />
+                </>
+            ),
+            name: live ? restore.database : restore.restored_name,
+            look: made ? undefined : 'new',
+            facts: made && <Counts tables={restore.tables} rows={restore.rows} bytes={restore.restored_bytes} />,
+        },
+    ];
+}
+
+/** Which database the site uses now. The mark moves when a switch has happened. */
+function Databases({ restore, siteName }: { restore: Restore; siteName: string }) {
+    const live = isLive(restore);
+    return (
+        <DatabasePicture
+            label={live ? `${siteName} uses the restored database.` : `${siteName} uses its own database.`}
+            site={siteName}
+            boxes={boxesOf(restore)}
+            used={live ? 1 : 0}
+            broken={restore.status === 'switching' || restore.status === 'returning'}
+        />
+    );
+}
+
+const work: Array<{ step: RestoreStep; label: string }> = [
+    { step: 'check', label: 'Open the backup, look for room' },
+    { step: 'read', label: 'Read the data' },
+    { step: 'index', label: 'Build the indexes' },
+    { step: 'count', label: 'Count every table' },
+];
+
+/** The parts of a restore with the time each took. The panel looks every few seconds, so a short one has none. */
+function stepsOf(restore: Restore): ChecklistItem[] {
+    const { log, status } = restore;
+    const places = work.map(({ step }) => log.findIndex((line) => line.step === step));
+    const newest = Math.max(...places);
+    const made = restore.tables !== null;
+    return work.map(({ step, label }, index) => {
+        const place = places[index];
+        const line = log[place];
+        const passed = made || places.slice(index + 1).some((later) => later >= 0);
+        const current = !passed && (place >= 0 ? place === newest : newest < 0 && index === 0);
+        const after = log[place + 1];
+        const now = { restoring: 'running', failed: 'failed', stopped: 'skipped' } as const;
+        const state = passed ? 'ok' : current && status in now ? now[status as keyof typeof now] : 'pending';
+        return {
+            key: step,
+            label,
+            state,
+            started_at: line?.at,
+            duration_ms:
+                line && after && state !== 'running' && state !== 'pending'
+                    ? Date.parse(after.at) - Date.parse(line.at)
+                    : null,
+            detail:
+                step === 'read' && state === 'running' && restore.bytes !== null
+                    ? `${formatBytes(Math.min(restore.bytes, restore.backup_bytes))} of ${formatBytes(restore.backup_bytes)}`
+                    : undefined,
+        };
+    });
+}
+
+function Steps({ restore }: { restore: Restore }) {
+    const { status, bytes, backup_bytes } = restore;
+    if (!['queued', 'restoring', 'failed', 'stopped'].includes(status)) return null;
+    // A job that never began has no steps to look back at.
+    if (over.includes(status) && !restore.log.some((line) => line.step)) return null;
+    const steps = stepsOf(restore);
+    const reading = steps.some((step) => step.key === 'read' && step.state === 'running');
+    const part = reading && backup_bytes > 0 ? Math.min(1, (bytes ?? 0) / backup_bytes) : 0;
+    return (
+        <div className="overflow-hidden rounded-md border border-line">
+            {reading && (
                 <div
-                    className="ui-stripes h-full w-full origin-left rounded-full transition-transform duration-300 ease-out motion-reduce:transition-none"
-                    style={{ transform: `scaleX(${part})` }}
-                />
-            </div>
-            <p className="num font-mono text-[11px] text-fg-muted">
-                {formatBytes(read)} of {formatBytes(restore.backup_bytes)} read
-            </p>
-        </div>
-    );
-}
-
-/** The two databases side by side. The one the site uses is marked, and the mark moves with a switch. */
-function Databases({ restore }: { restore: Restore }) {
-    const live = restore.status === 'live' || (restore.kept_name !== null && restore.switched_at !== null);
-    return (
-        <ul className="grid gap-2 sm:grid-cols-2" aria-label="Databases">
-            <DatabaseTile
-                title={live ? 'From before' : 'Now'}
-                name={live ? restore.kept_name! : restore.database}
-                used={!live}
-                tables={restore.live_tables}
-                bytes={restore.live_bytes}
-            />
-            <DatabaseTile
-                title="From the backup"
-                name={live ? restore.database : restore.restored_name}
-                used={live}
-                tables={restore.tables}
-                rows={restore.rows}
-                bytes={restore.restored_bytes}
-            />
-        </ul>
-    );
-}
-
-function DatabaseTile({
-    title,
-    name,
-    used,
-    tables,
-    rows,
-    bytes,
-}: {
-    title: string;
-    name: string;
-    used: boolean;
-    tables: number | null;
-    rows?: number | null;
-    bytes: number | null;
-}) {
-    return (
-        <li
-            className={cn(
-                'flex min-w-0 flex-col gap-1.5 rounded-md border px-3 py-2.5 transition-colors duration-200',
-                used ? 'border-success-line bg-success-muted' : 'border-line bg-subtle',
+                    role="progressbar"
+                    aria-label="Backup read"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(part * 100)}
+                    className="h-1 bg-line-strong/50"
+                >
+                    <div
+                        className="ui-stripes h-full w-full origin-left transition-transform duration-300 ease-out motion-reduce:transition-none"
+                        style={{ transform: `scaleX(${part})` }}
+                    />
+                </div>
             )}
-        >
-            <span className="flex min-h-[22px] flex-wrap items-center gap-x-2 gap-y-1">
-                <Icon name="database" size={14} className="shrink-0 text-fg-2" />
-                <span className="text-[12.5px] font-medium text-fg">{title}</span>
-                {used && (
-                    <StatusChip tone="ok" className="ml-auto">
-                        the site uses this
-                    </StatusChip>
-                )}
-            </span>
-            <span className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-2">{name}</span>
-            <span className="num flex flex-wrap gap-x-3 font-mono text-[11px] text-fg-muted">
-                {tables !== null && <span>{plural(tables, 'table')}</span>}
-                {rows !== null && rows !== undefined && <span>{plural(rows, 'row')}</span>}
-                {bytes !== null && <span title={exactBytes(bytes)}>{formatBytes(bytes)}</span>}
-            </span>
-        </li>
+            <StepChecklist items={steps} className="py-1" />
+        </div>
     );
 }
 
@@ -334,33 +409,49 @@ const lineTone: Record<RestoreLine['tone'], string> = {
     bad: 'text-danger-fg',
 };
 
-function Output({ lines, live }: { lines: RestoreLine[]; live: boolean }) {
+/** What happened, line by line. It is open while the server works, and folds away after that. */
+function Output({ lines, live, open: begin }: { lines: RestoreLine[]; live: boolean; open: boolean }) {
     const box = useRef<HTMLOListElement>(null);
+    const [open, setOpen] = useState(begin);
+    const [before, setBefore] = useState(begin);
+    if (begin !== before) {
+        setBefore(begin);
+        setOpen(begin);
+    }
     useLayoutEffect(() => {
         if (box.current) box.current.scrollTop = box.current.scrollHeight;
-    }, [lines.length]);
+    }, [lines.length, open]);
     return (
-        <ol
-            ref={box}
-            tabIndex={0}
-            aria-label="Output"
-            className="max-h-48 overflow-auto overscroll-contain rounded-md bg-code px-3 py-2.5 font-mono text-xs leading-relaxed"
-        >
-            {lines.map((line, index) => {
-                const now = live && index === lines.length - 1 && line.tone === 'step';
-                return (
-                    <li key={index} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
-                        <time dateTime={line.at} className="num text-code-muted">
-                            {formatClock(line.at)}
-                        </time>
-                        <span className={cn('[overflow-wrap:anywhere]', now ? 'text-info-fg' : lineTone[line.tone])}>
-                            {line.text}
-                            {now && '…'}
-                        </span>
-                    </li>
-                );
-            })}
-        </ol>
+        <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="group">
+            <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-fg-muted hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
+                <ChevronRight size={12} aria-hidden="true" className="ui-chevron shrink-0 group-open:rotate-90" />
+                Output
+                <span className="nums font-normal text-fg-subtle">({plural(lines.length, 'line')})</span>
+            </summary>
+            <ol
+                ref={box}
+                tabIndex={0}
+                aria-label="Output"
+                className="mt-1.5 max-h-48 overflow-auto overscroll-contain rounded-md bg-code px-3 py-2.5 font-mono text-xs leading-relaxed"
+            >
+                {lines.map((line, index) => {
+                    const now = live && index === lines.length - 1 && line.tone === 'step';
+                    return (
+                        <li key={index} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
+                            <time dateTime={line.at} className="num text-code-muted">
+                                {formatClock(line.at)}
+                            </time>
+                            <span
+                                className={cn('[overflow-wrap:anywhere]', now ? 'text-info-fg' : lineTone[line.tone])}
+                            >
+                                {line.text}
+                                {now && '…'}
+                            </span>
+                        </li>
+                    );
+                })}
+            </ol>
+        </details>
     );
 }
 
@@ -396,28 +487,29 @@ function SwitchDialog({
             open={open}
             onClose={close}
             locked={form.processing}
+            className={wide}
             title="Switch the site to this backup?"
-            description={
-                <>
-                    Everything the app saved after <Time at={restore.backup_at} mode="datetime" /> (
-                    <Time at={restore.backup_at} />) will be missing from the site.
-                </>
-            }
         >
             <form onSubmit={submit} noValidate className="flex flex-col gap-4">
-                <ul className="flex list-disc flex-col gap-1.5 pl-4 text-[12.5px] leading-relaxed text-fg-2 marker:text-fg-subtle">
-                    <li>The database of today stays under another name, and one press goes back.</li>
-                    <li>The site loses its database for a few seconds.</li>
-                    <li>
-                        Jobs that waited in the database at the time of the backup run again, such as emails. People may
-                        have to sign in again.
-                    </li>
-                    {restore.deploys_since > 0 && (
-                        <li className="text-attention-fg">
-                            The site was deployed{' '}
-                            {restore.deploys_since === 1 ? 'once' : plural(restore.deploys_since, 'time')} since then.
-                            Deploy it again after the switch, so its migrations run.
-                        </li>
+                <MissingTime
+                    from={restore.backup_at}
+                    fromLabel="Backup"
+                    deploys={restore.deploys}
+                    what="will be missing from the site."
+                />
+                <DatabasePicture
+                    label={`${siteName} uses its own database now, and the restored one after the switch.`}
+                    site={siteName}
+                    boxes={asked(restore, 1, <StatusChip tone="info">after the switch</StatusChip>)}
+                    used={0}
+                    next={1}
+                />
+                <ul className="flex list-disc flex-col gap-1 pl-4 text-[12.5px] leading-relaxed text-fg-2 marker:text-fg-subtle">
+                    <li>The data of today stays, so you can go back.</li>
+                    <li>The site has no database for a few seconds.</li>
+                    <li>Jobs that waited at the time of the backup run again, such as emails.</li>
+                    {restore.deploys.length > 0 && (
+                        <li className="text-attention-fg">Deploy the site again after that, so its migrations run.</li>
                     )}
                 </ul>
                 <Field label={`Type ${siteName} to confirm`} error={errors.confirmation}>
@@ -453,10 +545,82 @@ function SwitchDialog({
     );
 }
 
-function RemoveDialog({ open, onClose, restore }: { open: boolean; onClose: () => void; restore: Restore }) {
+/** The boxes of a dialog. The times and numbers stay on the card, so that the tags have room. */
+function asked(restore: Restore, place: 0 | 1, tag: ReactNode, look?: 'going'): [DatabaseBox, DatabaseBox] {
+    const titles = [isLive(restore) ? 'Its data from before' : 'Its data of today', 'From the backup'];
+    return boxesOf(restore).map(({ name }, index) => ({
+        title: titles[index],
+        name,
+        ...(index === place && { tag, look }),
+    })) as [DatabaseBox, DatabaseBox];
+}
+
+function GoBackDialog({
+    open,
+    onClose,
+    restore,
+    siteName,
+}: {
+    open: boolean;
+    onClose: () => void;
+    restore: Restore;
+    siteName: string;
+}) {
     const { busy, error, clear, visit } = useAsk();
-    const live = restore.status === 'live';
-    const size = live ? restore.live_bytes : restore.restored_bytes;
+
+    function close() {
+        clear();
+        onClose();
+    }
+
+    return (
+        <Dialog open={open} onClose={close} locked={busy} className={wide} title="Go back to the data from before?">
+            {restore.switched_at && (
+                <MissingTime
+                    from={restore.switched_at}
+                    fromLabel="Switch"
+                    what="will be missing from the site. It stays in the restored database."
+                />
+            )}
+            <DatabasePicture
+                label={`${siteName} uses the restored database now, and its own one after this.`}
+                site={siteName}
+                boxes={asked(restore, 0, <StatusChip tone="info">after going back</StatusChip>)}
+                used={1}
+                next={0}
+            />
+            <p className="text-[12.5px] leading-relaxed text-fg-2">The site has no database for a few seconds.</p>
+            <FormAlert messages={[error]} />
+            <ActionBar cancel={close} busy={busy}>
+                <Button
+                    variant="primary"
+                    loading={busy}
+                    loadingText="Going back…"
+                    onClick={() => router.delete(`/restores/${restore.id}/switch`, visit(close))}
+                >
+                    Go back
+                </Button>
+            </ActionBar>
+        </Dialog>
+    );
+}
+
+function RemoveDialog({
+    open,
+    onClose,
+    restore,
+    siteName,
+    disk,
+}: {
+    open: boolean;
+    onClose: () => void;
+    restore: Restore;
+    siteName: string;
+    disk: BackupDisk | null;
+}) {
+    const { busy, error, clear, visit } = useAsk();
+    const live = isLive(restore);
+    const boxes = asked(restore, live ? 0 : 1, <StatusChip tone="bad">goes away</StatusChip>, 'going');
 
     function close() {
         clear();
@@ -468,20 +632,21 @@ function RemoveDialog({ open, onClose, restore }: { open: boolean; onClose: () =
             open={open}
             onClose={close}
             locked={busy}
+            className={wide}
             title={live ? 'Remove the old database?' : 'Remove the restored database?'}
             description={
                 live
                     ? 'After this you can’t go back. What the app saved between the backup and the switch is only in there.'
-                    : 'The site does not use it, and the backup stays where it is. Changes made in it are lost.'
+                    : 'The backup stays where it is. Changes made in this database are lost.'
             }
         >
-            <p className="text-[12.5px] leading-relaxed text-fg-muted">
-                Removing{' '}
-                <code className="font-mono text-[11.5px] [overflow-wrap:anywhere] text-fg">
-                    {live ? restore.kept_name : restore.restored_name}
-                </code>
-                {size === null ? ' frees its disk space.' : ` frees about ${formatBytes(size)} on the server.`}
-            </p>
+            <DatabasePicture
+                label={`${siteName} keeps the database it uses. The other one goes away.`}
+                site={siteName}
+                boxes={boxes}
+                used={live ? 1 : 0}
+            />
+            <RoomBar disk={disk} needed={live ? restore.live_bytes : restore.restored_bytes} back />
             <FormAlert messages={[error]} />
             <ActionBar cancel={close} busy={busy} focusCancel>
                 <Button
