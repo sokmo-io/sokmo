@@ -8,6 +8,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { NextStep } from '@/components/FirstRun';
 import { Icon } from '@/components/Icon';
 import { PageHeader } from '@/components/PageHeader';
 import { StatusChip } from '@/components/SettingsNav';
@@ -136,6 +137,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                     )
                 }
             >
+                <NextStep after="github" />
                 <FormAlert title="GitHub didn’t finish connecting" messages={flowErrors} />
 
                 {!canManage && (

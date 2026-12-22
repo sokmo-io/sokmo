@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en" data-look="{{ frame.version }}"{% if frame.theme != "system" %} data-theme="{{ frame.theme }}"{% endif %}>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="{% if frame.theme == "system" %}light dark{% else %}{{ frame.theme }}{% endif %}">
+    {% if not frame.indexable %}<meta name="robots" content="noindex">{% endif %}
+    {% block head %}{% endblock %}
+    {% if frame.icon %}<link rel="icon" type="image/png" href="{{ frame.icon }}">{% endif %}
+    {% if frame.slug %}{{ vite(["resources/css/status-page.css", "resources/js/status-page.ts"]) }}{% else %}{{ vite("resources/css/status-page.css") }}{% endif %}
+    {% if frame.style %}<style>{{ frame.style }}</style>{% endif %}
+</head>
+<body class="layout-{{ frame.layout }}{% if not frame.bars %} no-bars{% endif %}{% if not frame.uptime %} no-uptime{% endif %}">
+{% block body %}{% endblock %}
+</body>
+</html>

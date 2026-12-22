@@ -190,8 +190,6 @@ export interface OverviewSummary {
     deploys_today: number;
     rollbacks_today: number;
     last_check_seconds?: number;
-    /** Only sent for the setup checklist before the first site. */
-    github_connected?: boolean | null;
 }
 
 export type DiaryMeta = string | Record<string, string | number | boolean | null>;
@@ -456,6 +454,40 @@ export interface StorageConnection {
     tested_at: Timestamp | null;
     /** Why the last test failed. */
     test_error: string | null;
+    /** The backups kept there. While there are any, the endpoint and the bucket stay as they are. */
+    backups: number;
+}
+
+export type BackupStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped';
+
+export interface Backup {
+    id: string;
+    /** Null once the site is removed; the names below stay. */
+    site_id: string | null;
+    site_name: string;
+    domain: string;
+    database: string;
+    status: BackupStatus;
+    /** Why it failed or stopped, or what is in its way right now. */
+    error: string | null;
+    actor: string;
+    /** The size of the encrypted file; while it runs, what was sent so far. */
+    bytes: number | null;
+    postgres_version: number | null;
+    /** The connection's name; null once the connection is removed. */
+    storage: string | null;
+    bucket: string | null;
+    object_key: string | null;
+    file_name: string;
+    created_at: Timestamp;
+    started_at: Timestamp | null;
+    finished_at: Timestamp | null;
+}
+
+/** The team's backup key. The private half is only in the file the owner downloads. */
+export interface BackupKey {
+    public_key: string;
+    downloaded_at: Timestamp | null;
 }
 
 /** A connection as a site's Environment tab offers it. */
@@ -481,6 +513,11 @@ export interface StatusSiteOption {
     id: string;
     name: string;
     domain: string;
+    project_id: string;
+    project: string;
+    /** For the picker only; visitors never see it. */
+    server_id: string;
+    server: string;
 }
 
 /** A site on a page as the form holds it, in the order visitors see. */
@@ -488,11 +525,39 @@ export interface StatusSiteChoice {
     id: string;
     name: string;
     show_domain: boolean;
+    /** Sites with the same heading stand together. */
+    group: string | null;
+}
+
+export type StatusPageLayout = 'classic' | 'compact' | 'cards';
+export type StatusPageTheme = 'system' | 'light' | 'dark';
+export type StatusPageImageKind = 'logo' | 'logo_dark' | 'icon';
+
+export interface StatusPageLook {
+    layout: StatusPageLayout;
+    theme: StatusPageTheme;
+    /** The main colour as "#0b5394". */
+    accent: string | null;
+    intro: string | null;
+    links: { label: string; url: string }[];
+    show_bars: boolean;
+    show_uptime: boolean;
+    show_past_incidents: boolean;
+}
+
+export interface StatusPageImage {
+    kind: StatusPageImageKind;
+    src: string;
+    width: number;
+    height: number;
+    /** Whether the picture can be seen on a light and on a dark page. */
+    clear_on_light: boolean;
+    clear_on_dark: boolean;
 }
 
 export interface StatusPageDetail extends Omit<StatusPageRow, 'sites'> {
     indexable: boolean;
-    sites: (StatusSiteChoice & { domain: string; state: PublicState; uptime_percent: number | null })[];
+    sites: (Omit<StatusSiteChoice, 'group'> & { domain: string; state: PublicState; uptime_percent: number | null })[];
 }
 
 export interface IncidentNote {

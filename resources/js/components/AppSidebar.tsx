@@ -72,6 +72,13 @@ const groups: NavGroup[] = [
                 keys: 'g p',
                 keywords: 'deployments releases running failed rolled back',
             },
+            {
+                label: 'Backups',
+                href: '/backups',
+                icon: 'history',
+                match: ['/backups'],
+                keywords: 'database dump restore encryption key',
+            },
             { label: 'Projects', href: '/projects', icon: 'folder', match: ['/projects'] },
         ],
     },
@@ -84,7 +91,7 @@ const groups: NavGroup[] = [
                 icon: 'backup',
                 match: ['/storage'],
                 keys: 'g b',
-                keywords: 's3 bucket object storage backups files endpoint access key',
+                keywords: 's3 bucket object storage files endpoint access key',
             },
             {
                 label: 'GitHub',
@@ -168,7 +175,7 @@ export function useMainMenu(): NavGroup[] {
 export const mainTabs = groups
     .slice(0, 2)
     .flatMap((group) => group.links)
-    .filter((link) => link.href !== '/projects');
+    .filter((link) => !['/backups', '/projects'].includes(link.href));
 
 interface StatusHint {
     tone: 'bad' | 'info' | 'neutral';

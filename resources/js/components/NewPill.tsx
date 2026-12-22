@@ -33,7 +33,7 @@ export function NewPill({
             )}
         >
             <Arrow size={13} aria-hidden="true" />
-            <span className="nums">
+            <span className="trim-text nums">
                 <Roll value={count} text={formatNumber(count)} />
                 {more && '+'} new {noun}
             </span>

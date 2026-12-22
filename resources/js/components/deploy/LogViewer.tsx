@@ -1076,10 +1076,10 @@ export function LogViewer({
                             disabled={item.key !== 'all' && item.key !== level && item.count === 0}
                             className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-medium transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:h-9"
                         >
-                            {item.label}
+                            <span className="trim-text">{item.label}</span>
                             <span
                                 className={cn(
-                                    'nums font-normal',
+                                    'trim-text nums font-normal',
                                     item.key === 'err' && item.count > 0 && 'text-danger-fg',
                                     item.key === 'warn' && item.count > 0 && 'text-attention-fg',
                                 )}

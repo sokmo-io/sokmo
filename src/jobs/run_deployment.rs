@@ -18,6 +18,7 @@ use crate::models::{
 };
 use crate::notifications;
 use crate::services::github::GitHub;
+use crate::services::public_http::Resolver;
 use crate::services::remote::{Connection, Remote};
 use crate::services::step_log::{self, StepSink};
 use crate::support::redact::Redactor;
@@ -41,6 +42,7 @@ impl RunDeployment {
         self,
         remote: Inject<dyn Remote>,
         github: Inject<GitHub>,
+        resolver: Inject<Resolver>,
         config: Section<Sokmo>,
     ) -> laravel::Result<()> {
         // Claim the deployment so a duplicate dispatch does nothing...
@@ -83,6 +85,9 @@ impl RunDeployment {
                 Box::pin(rollback(connection, &*remote, &config, &site, &release, &mut sink)).await
             }
             Ok(connection) => {
+                if let Err(error) = Box::pin(actions::backups::give_way(&*remote, &resolver, &site)).await {
+                    tracing::warn!(site_id = site.id, %error, "could not stop the backup before the deploy");
+                }
                 Box::pin(deploy(
                     connection,
                     &*remote,

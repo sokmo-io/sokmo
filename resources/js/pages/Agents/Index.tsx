@@ -776,7 +776,7 @@ function ConnectClient({ url }: { url: string }) {
                                 tabIndex={selected ? 0 : -1}
                                 onClick={() => setActive(item.key)}
                                 className={cn(
-                                    '-mb-px h-9 border-b-2 text-[12.5px] font-medium transition-colors duration-[120ms] focus-inset max-lg:h-11 max-lg:min-w-11! pointer-coarse:h-11 pointer-coarse:min-w-11!',
+                                    'trim-text -mb-px h-9 border-b-2 text-[12.5px] font-medium transition-colors duration-[120ms] focus-inset max-lg:h-11 max-lg:min-w-11! pointer-coarse:h-11 pointer-coarse:min-w-11!',
                                     selected
                                         ? 'border-accent-fg text-fg'
                                         : 'border-transparent text-fg-muted hover:border-line-strong hover:text-fg',

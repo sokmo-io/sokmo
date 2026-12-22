@@ -17,6 +17,7 @@ import { Dialog } from '@/components/Dialog';
 import { SshKeyFields } from '@/components/SshKeyFields';
 import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { NextStep } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { ChevronRight, Plus } from '@/components/icons';
@@ -498,6 +499,8 @@ export default function ServersShow({
                 </div>
             )}
 
+            {pinned && server.status === 'provisioning' && <NextStep after="server" id={server.id} />}
+
             {!pinned && <HostKeyCard server={server} mismatch={false} />}
 
             {ready && server.role === 'database' && (
@@ -866,14 +869,23 @@ export default function ServersShow({
                             available &&
                             canManage &&
                             sites.length > 0 && (
-                                <Button
-                                    href={`/sites/create?server=${server.id}`}
-                                    size="sm"
-                                    variant="invisible"
-                                    icon={Plus}
-                                >
-                                    Add a site
-                                </Button>
+                                <span className="flex flex-wrap items-center gap-1">
+                                    <Button
+                                        href={`/status-pages/create?server=${server.id}`}
+                                        size="sm"
+                                        variant="invisible"
+                                    >
+                                        Create a status page
+                                    </Button>
+                                    <Button
+                                        href={`/sites/create?server=${server.id}`}
+                                        size="sm"
+                                        variant="invisible"
+                                        icon={Plus}
+                                    >
+                                        Add a site
+                                    </Button>
+                                </span>
                             )
                         }
                     />

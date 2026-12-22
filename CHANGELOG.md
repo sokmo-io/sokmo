@@ -13,6 +13,13 @@ health now keep themselves up to date. Charts change shape instead of jumping wh
 reading comes in, and their scales are round numbers that hold while the data fits. A log with thousands of lines stays
 smooth while it grows. With reduced motion, or after a key press, everything changes in place.
 
+Back up a site's database to your own bucket, from the new Backups tab of a site. The server encrypts the backup before it
+leaves and sends it straight to the bucket; storage keys never reach the server. The owner downloads the backup key first,
+because only that key opens the backups. A deploy goes before a backup, and a failed backup leaves nothing behind. The new
+Backups page lists the backups of all sites, also of removed ones, with the commands to restore one by hand. There is no
+schedule and no restore button yet, and the page says "not tested". A storage connection that holds backups cannot be
+removed. Servers need sokmo-agent 0.12.0. See [backups](docs/backups.md).
+
 Pages no longer jump while they load. The panel's fonts are there before the first text, passkey buttons and counting
 numbers keep their place, and waiting lists, tables and the deploy dialog already have the shape of what comes. Quick
 work shows no loading sign at all: a spinner, a placeholder or the bar at the top appears after 300 ms and does not
@@ -25,6 +32,12 @@ a second channel can step in after a time you pick. The panel can also call an a
 warns you when the panel's own server is down. Channels you already have work as before. See
 [Notifications](docs/notifications.md).
 
+See what comes next until your first deploy is live. The Overview lists five steps: secure your account, add a server,
+connect GitHub, create a site, deploy. Each step reads its state from your team, says when Sokmo is still working or when
+something failed, and links to the right page. Only the next step has the main button. Empty pages name the same step, and
+a member whose role does not cover it sees who to ask. Alerts and storage are listed as optional. Hide the list if you do
+not need it; Help (`?`), or More on a phone, brings it back. It goes away by itself when a deploy is live.
+
 Create a server without leaving the panel. Connect your DigitalOcean account once with a token that has only the scopes
 the panel lists, then pick a region, a size and an Ubuntu version under Servers > Add a server > Create a droplet. The
 panel shows the monthly price before anything is created. The new droplet connects itself. Setup then starts right away
@@ -36,16 +49,20 @@ Menus, lists and tooltips grow out of the button that opened them, open upwards 
 smoothly as they came. A dialog keeps its text until it is gone, and you can already click the page or open the next one
 while it closes. Search and anything opened with a key still appear at once.
 
-Tell your visitors whether your sites work with a public status page, under Activity > Status pages. Choose the sites,
-their public names and order, look at the live preview and publish. The page shows the state now, 90 days of uptime and
-the incidents, in light or dark, and there is a JSON address and a badge. Sokmo opens and closes incidents from its own
+Tell your visitors whether your sites work with a public status page, under Activity > Status pages. Start from a
+project, a server or a single site, set the public names, order and groups beside a live preview, and publish. A site that
+joins the project later never shows by itself; the panel offers to add it. The page shows the state now, uptime for the
+last 90 days, 30 at a time, what happened on each day and the incidents, with a history page by month. There is a JSON
+address and a badge. Make it yours: three layouts, your logo, tab icon and main colour, light or dark, a short text, links, and sites
+in groups. "Back to the default look" undoes all of it and keeps the sites. Sokmo opens and closes incidents from its own
 checks; members who can deploy add notes or open one by hand. Domains stay hidden unless you show them, and server names,
 addresses, commits and errors are never public. See [status pages](docs/status-pages.md). When the panel itself has no
 internet connection, site checks are now skipped instead of counted as failed.
 
 Every page fits a 320 px phone and a page zoomed to 400% without scrolling sideways. Buttons and links are easy to hit
 with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
-a phone on its side keeps more room for the page.
+a phone on its side keeps more room for the page. The words
+and icons of every button, tab and filter sit in its middle.
 
 Sort sites, access tokens, agent tools, environment keys and queues by their column names: once for ascending, again for
 descending, a third time for the page's own order. `site 9` comes before `site 10`, empty values stay last, and the
@@ -82,6 +99,8 @@ restarts in the middle. Every upgrade, also over SSH, first saves the database i
 over SSH once to turn this on.
 
 Whole numbers stay whole while the figures on the overview count up.
+
+The text of a button that shows its progress sits in the middle of the button again.
 
 Server cards keep one size however many sites a server has. Up to three sites show by name; with more, the card counts
 them by state, names the one that needs a look first and links to the full list. The bars show amounts as well as
@@ -323,6 +342,13 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.12.0 — 2026-12-22
+
+- New kind of job: `back_up` dumps a site's database, encrypts it for the team's public key and sends it to storage in
+  parts, with URLs the panel signed for this one upload. Nothing is written to the disk, and the server gets no storage key.
+- A part that fails is sent again up to four times. When storage refuses a part, the job ends at once.
+- `job start` accepts a request of up to 1 MiB. A job's status also says the PostgreSQL version.
 
 ### 0.11.0 — 2026-12-22
 

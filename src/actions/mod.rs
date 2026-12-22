@@ -1,4 +1,6 @@
 pub mod agent_updates;
+pub mod backup_keys;
+pub mod backups;
 pub mod builds;
 pub mod connect;
 pub mod databases;
@@ -23,6 +25,8 @@ pub mod site_data;
 pub mod site_keys;
 pub mod site_logs;
 pub mod sites;
+pub mod status_colour;
+pub mod status_images;
 pub mod status_pages;
 pub mod status_report;
 pub mod storage;

@@ -3,204 +3,19 @@
 
 mod support;
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::net::IpAddr;
 
 use app::jobs::PushEnvironment;
-use app::models::{AuditLog, SetupStatus, Site, StorageConnection, StorageKeys, Team, TeamRole, User};
+use app::models::{AuditLog, SetupStatus, Site, StorageConnection, Team, TeamRole, User};
 use app::services::public_http::Resolver;
 use laravel::http::client;
-use laravel::model::{create, update};
+use laravel::model::update;
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use sha2::{Digest, Sha256};
+use support::s3::{ACCESS_KEY, BUCKET, FakeS3, Mode, REGION, SECRET_KEY, connection, local_storage};
 
 const PAGE: &str = "/storage";
-const ACCESS_KEY: &str = "TESTACCESSKEY0000WXYZ";
-const SECRET_KEY: &str = "test+secret/key=0123456789";
-const REGION: &str = "eu-west-1";
-const BUCKET: &str = "acme-files";
-
-/// How the fake server misbehaves.
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Works,
-    /// Answers `method` with this status and S3 error code, and repeats the access key in the message.
-    Refuses(&'static str, u16, &'static str),
-    /// Sends `method` to another address.
-    Redirects(&'static str),
-    /// Never stops answering a read.
-    Floods,
-    Hangs,
-}
-
-/// A small S3 server on this machine. It checks every signature with its own code, not the signer's.
-struct FakeS3 {
-    endpoint: String,
-    objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    seen: Arc<Mutex<Vec<String>>>,
-    mode: Arc<Mutex<Mode>>,
-}
-
-impl FakeS3 {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = Self {
-            endpoint,
-            objects: Arc::default(),
-            seen: Arc::default(),
-            mode: Arc::new(Mutex::new(Mode::Works)),
-        };
-        let (objects, seen, mode) = (server.objects.clone(), server.seen.clone(), server.mode.clone());
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let mode = *mode.lock().unwrap();
-                answer(stream, mode, &objects, &seen);
-            }
-        });
-        server
-    }
-
-    fn set(&self, mode: Mode) {
-        *self.mode.lock().unwrap() = mode;
-        self.seen.lock().unwrap().clear();
-        self.objects.lock().unwrap().clear();
-    }
-
-    fn seen(&self) -> Vec<String> {
-        self.seen.lock().unwrap().clone()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.objects.lock().unwrap().is_empty()
-    }
-}
-
-fn answer(mut stream: TcpStream, mode: Mode, objects: &Mutex<HashMap<String, Vec<u8>>>, seen: &Mutex<Vec<String>>) {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    let mut parts = line.split_whitespace();
-    let (method, path) = (parts.next().unwrap().to_owned(), parts.next().unwrap().to_owned());
-    let mut headers = HashMap::new();
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let Some((name, value)) = line.trim_end().split_once(':') else {
-            break;
-        };
-        headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
-    }
-    let length = headers
-        .get("content-length")
-        .map_or(0, |length| length.parse().unwrap());
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).unwrap();
-    seen.lock().unwrap().push(format!("{method} {path}"));
-
-    let error =
-        |code: &str| format!("<Error><Code>{code}</Code><Message>{ACCESS_KEY} is wrong</Message></Error>").into_bytes();
-    let (status, location, body) = match mode {
-        Mode::Refuses(refused, status, code) if refused == method => (status, None, error(code)),
-        Mode::Redirects(target) => (307, Some(target), error("TemporaryRedirect")),
-        Mode::Hangs => {
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(20));
-                drop(stream);
-            });
-            return;
-        }
-        Mode::Floods if method == "GET" => {
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
-            while stream.write_all(&[b'a'; 4096]).is_ok() {}
-            return;
-        }
-        _ if !signed(&method, &path, &headers, &body) => (403, None, error("SignatureDoesNotMatch")),
-        _ => {
-            let mut objects = objects.lock().unwrap();
-            match method.as_str() {
-                "PUT" => {
-                    objects.insert(path, body);
-                    (200, None, Vec::new())
-                }
-                "GET" => objects
-                    .get(&path)
-                    .map_or((404, None, error("NoSuchKey")), |body| (200, None, body.clone())),
-                _ => {
-                    objects.remove(&path);
-                    (204, None, Vec::new())
-                }
-            }
-        }
-    };
-    let location = location.map_or(String::new(), |url| format!("location: {url}\r\n"));
-    let head = format!(
-        "HTTP/1.1 {status} Answer\r\nconnection: close\r\n{location}content-length: {}\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
-}
-
-/// Signature version 4, worked out from the specification.
-fn signed(method: &str, path: &str, headers: &HashMap<String, String>, body: &[u8]) -> bool {
-    let (Some(authorization), Some(at)) = (headers.get("authorization"), headers.get("x-amz-date")) else {
-        return false;
-    };
-    let part = |name: &str| {
-        authorization
-            .split([' ', ','])
-            .find_map(|part| part.strip_prefix(name))
-            .unwrap_or_default()
-    };
-    let day = &at[..8];
-    let scope = format!("{day}/{REGION}/s3/aws4_request");
-    let names = part("SignedHeaders=");
-    let hash = hex::encode(Sha256::digest(body));
-    if part("Credential=") != format!("{ACCESS_KEY}/{scope}")
-        || !names.split(';').any(|name| name == "host")
-        || headers.get("x-amz-content-sha256") != Some(&hash)
-    {
-        return false;
-    }
-    let canonical_headers: String = names
-        .split(';')
-        .map(|name| format!("{name}:{}\n", headers[name]))
-        .collect();
-    let canonical = format!("{method}\n{path}\n\n{canonical_headers}\n{names}\n{hash}");
-    let text = format!(
-        "AWS4-HMAC-SHA256\n{at}\n{scope}\n{}",
-        hex::encode(Sha256::digest(canonical.as_bytes()))
-    );
-    let key = [day, REGION, "s3", "aws4_request"]
-        .iter()
-        .fold(format!("AWS4{SECRET_KEY}").into_bytes(), |key, part| {
-            hmac(&key, part.as_bytes())
-        });
-    part("Signature=") == hex::encode(hmac(&key, text.as_bytes()))
-}
-
-fn hmac(key: &[u8], message: &[u8]) -> Vec<u8> {
-    let mut block = [0; 64];
-    block[..key.len()].copy_from_slice(key);
-    let pad = |with: u8| block.map(|byte| byte ^ with);
-    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(message).finalize();
-    Sha256::new()
-        .chain_update(pad(0x5c))
-        .chain_update(inner)
-        .finalize()
-        .to_vec()
-}
-
-fn local_storage() -> Application {
-    app::testing::configure()
-        .with_env("SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS", "true")
-        .create()
-}
 
 fn form(endpoint: &str) -> serde_json::Value {
     json!({
@@ -212,22 +27,6 @@ fn form(endpoint: &str) -> serde_json::Value {
         "access_key": ACCESS_KEY,
         "secret_key": SECRET_KEY,
     })
-}
-
-async fn connection(team: &Team, endpoint: &str) -> laravel::Result<StorageConnection> {
-    create!(StorageConnection {
-        team_id: team.id,
-        name: "Backups",
-        endpoint,
-        region: REGION,
-        bucket: BUCKET,
-        prefix: Some("shop"),
-        keys: (StorageKeys {
-            access_key: ACCESS_KEY.to_owned(),
-            secret_key: SECRET_KEY.to_owned(),
-        }),
-    })
-    .await
 }
 
 async fn saved(team: &Team) -> laravel::Result<StorageConnection> {

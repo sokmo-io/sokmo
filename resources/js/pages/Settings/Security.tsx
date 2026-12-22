@@ -1,4 +1,5 @@
 import { FormLayout } from '@/layouts/FormLayout';
+import { NextStep } from '@/components/FirstRun';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -46,6 +47,7 @@ export default function SettingsSecurity({ two_factor, passkeys, devices }: Sett
                     </Banner>
                 )}
 
+                {!recovery_codes && <NextStep after="security" />}
                 {recovery_codes && <RecoveryCodes codes={recovery_codes} />}
 
                 <Passkeys keys={passkeys} keepLast={Boolean(two_factor.must_keep_factor && !totp)} />

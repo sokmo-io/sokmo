@@ -8,6 +8,7 @@ import { Bars, type BarDatum } from '@/components/charts';
 import { DiaryChip, noBreakIdents } from '@/components/DiaryList';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
+import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { Ident } from '@/components/Ident';
 import { NewPill } from '@/components/NewPill';
 import { PageHeader } from '@/components/PageHeader';
@@ -164,6 +165,11 @@ const verbs: Record<string, Verb> = {
     'storage.delete': verb('removed the storage connection', 'remove the storage connection'),
     'storage.test': verb('tested the storage connection', 'use the storage connection'),
     'storage.attach': verb('attached the storage connection', 'attach the storage connection'),
+    'backup.start': verb('asked for a backup of', 'ask for a backup of'),
+    'backup.finish': verb('backed up', 'back up'),
+    'backup.download': verb('downloaded a backup of', 'download a backup of'),
+    'backup.delete': verb('deleted a backup of', 'delete a backup of'),
+    'backup_key.download': { done: () => 'downloaded the backup key', tried: () => 'download the backup key' },
     'project.created': verb('created the project', 'create the project'),
     'project.renamed': verb('renamed the project', 'rename the project'),
     'project.deleted': verb('deleted the project', 'delete the project'),
@@ -335,6 +341,9 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'storage.attach' && entry.meta?.site) {
         return `attached the storage connection ${target} to ${entry.meta.site}.`;
     }
+    if (entry.action === 'backup.finish' && entry.result === 'stopped') {
+        return `stopped the backup of ${target}.`;
+    }
     if (!known) {
         const what = `ran ${entry.action}${target ? ` on ${target}` : ''}`;
         return kind === 'denied'
@@ -451,6 +460,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
     } = usePage();
     const { entries: known, next } = useDiary(url, { entries: page, next: next_page });
     useSpokenArrivals(url, known);
+    const run = useFirstRun();
     const [actor, setActor] = useState(useQueryParam('actor') ?? 'all');
     const [result, setResult] = useState(useQueryParam('result') ?? 'all');
     const [query, setQuery] = useState(useQueryParam('q') ?? '');
@@ -621,7 +631,11 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                 description="Everything that happened here: people, agents over MCP, GitHub pushes and Sokmo itself. Newest first."
             />
 
-            {entries.length === 0 && !filtering && !loading ? (
+            {entries.length === 0 && !filtering && !loading && run ? (
+                <FirstRunEmpty run={run} art="diary" title="A quiet diary">
+                    Everything you and Sokmo do will show here.
+                </FirstRunEmpty>
+            ) : entries.length === 0 && !filtering && !loading ? (
                 <EmptyState
                     art="diary"
                     title="A quiet diary"

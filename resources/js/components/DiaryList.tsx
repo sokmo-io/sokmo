@@ -69,7 +69,7 @@ export function diaryLook(entry: { actor_type: string; text: string }): { icon: 
     if (/storage connection/.test(text)) return { icon: 'backup', tone: 'neutral' };
     if (/status page|an incident on/.test(text)) return { icon: 'health', tone: 'neutral' };
     if (/rolled .*back|roll(ed)? back|rollback/.test(text)) return { icon: 'rollback', tone: 'warn' };
-    if (/fail|down|denied|error|refused/.test(text))
+    if (/fail|\bdown\b|denied|error|refused/.test(text))
         return { icon: /server/.test(text) ? 'server' : 'alert', tone: 'bad' };
     if (entry.actor_type === 'agent') return { icon: 'agent', tone: 'brand' };
     if (/token/.test(text)) return { icon: 'token', tone: 'neutral' };

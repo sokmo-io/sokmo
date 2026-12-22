@@ -1,7 +1,7 @@
 //! Jobs that a server finishes without the panel. See [`sokmo_engine::job`].
 
 use sokmo_engine::RemoteCommand;
-use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobRequest, JobWork};
+use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobRequest, JobWork, Upload};
 
 use super::{commands, remote::Connection};
 use crate::models::Site;
@@ -13,6 +13,18 @@ pub fn measure_dump(site: &Site) -> JobRequest {
         id: laravel::str::uuid7().to_string(),
         work: JobWork::MeasureDump {
             database: site.database_identity(),
+        },
+        limits: JobLimits::STREAMED_DUMP,
+    }
+}
+
+/// A new job that sends an encrypted dump of the site's database to storage.
+pub fn back_up(site: &Site, upload: Upload) -> JobRequest {
+    JobRequest {
+        id: laravel::str::uuid7().to_string(),
+        work: JobWork::BackUp {
+            database: site.database_identity(),
+            upload,
         },
         limits: JobLimits::STREAMED_DUMP,
     }

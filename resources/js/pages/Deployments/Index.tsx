@@ -10,6 +10,7 @@ import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Elapsed } from '@/components/deploy/Elapsed';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
+import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
 import { releaseLook } from '@/components/Release';
 import { Segmented } from '@/components/Segmented';
@@ -24,6 +25,7 @@ import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
+import { buildStep } from '@/lib/firstRun';
 import { formatDuration, formatNumber, plural } from '@/lib/format';
 import { byWhom, deploymentLook } from '@/lib/status';
 import type { ListedDeployment } from '@/types/models';
@@ -59,6 +61,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
     const { manage, deploy } = usePermissions();
     const [wanted, setWanted] = useState<Filters | null>(null);
     const leaving = useLeaving();
+    const run = useFirstRun();
     const shown = wanted ?? filters;
 
     useLivePoll(active.length > 0 && !leaving, 3000, [...listProps, 'fleet'], 'pause');
@@ -96,7 +99,11 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
         return (
             <>
                 <PageHeader title="Deploys" />
-                {sites.length === 0 ? (
+                {run && buildStep(run)?.key !== 'deploy' ? (
+                    <FirstRunEmpty run={run} art="deploys" title="No deploys yet">
+                        Every deploy will show here.
+                    </FirstRunEmpty>
+                ) : sites.length === 0 ? (
                     <EmptyState
                         art="deploys"
                         title="No deploys yet"

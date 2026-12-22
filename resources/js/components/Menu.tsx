@@ -117,7 +117,7 @@ export function Menu({ label, items, trigger, align = 'end', className }: MenuPr
                             item.onSelect();
                         }}
                         className={cn(
-                            'flex flex-col items-start gap-0.5 rounded-md px-2.5 py-1.5 text-left outline-none focus-visible:bg-selected focus-visible:shadow-[inset_2px_0_0_var(--color-accent-fg)] disabled:opacity-45',
+                            'flex flex-col items-start justify-center gap-0.5 rounded-md px-2.5 py-1.5 text-left outline-none focus-visible:bg-selected focus-visible:shadow-[inset_2px_0_0_var(--color-accent-fg)] disabled:opacity-45',
                             index === active && (item.danger ? 'bg-danger-muted' : 'bg-selected'),
                         )}
                     >

@@ -10,7 +10,7 @@ use url::{Host, Url};
 use super::environments::{self, UpdateEnvironment};
 use crate::config::sokmo::Sokmo;
 use crate::models::{AuditLog, Site, StorageConnection, StorageKeys, User, environment_key};
-use crate::services::object_storage::{self, StorageError};
+use crate::services::object_storage::{self, Bucket, StorageError};
 use crate::services::public_http::{Resolver, is_local_name, is_public_ip};
 
 fn allows_private() -> bool {
@@ -175,6 +175,11 @@ fn is_folder(prefix: &str) -> bool {
     prefix
         .split('/')
         .all(|part| is_plain(part, b"._-") && !matches!(part, "." | ".."))
+}
+
+/// The connection's bucket, once its address is checked.
+pub async fn open<'a>(connection: &'a StorageConnection, resolver: &Resolver) -> Result<Bucket<'a>, StorageError> {
+    Bucket::open(connection, resolver, allows_private()).await
 }
 
 /// Tests the connection and keeps the result. `None` when someone changed it in the meantime, so

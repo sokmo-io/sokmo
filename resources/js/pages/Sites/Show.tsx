@@ -49,6 +49,7 @@ import {
 } from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { isHostKeyMismatch } from '@/lib/hostKey';
+import { BackupsPanel } from '@/pages/Sites/Backups';
 import { DatabasePanel } from '@/pages/Sites/Database';
 import { LogsPanel } from '@/pages/Sites/Logs';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
@@ -125,6 +126,7 @@ export default function SitesShow({
     can_manage,
     can_deploy,
     uptime_days,
+    status_page,
     latest_steps,
     setup_stage,
     ssh_access,
@@ -135,6 +137,7 @@ export default function SitesShow({
     worker_states,
     env_keys = [],
     storage_connections = [],
+    backups,
     outage,
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
@@ -618,6 +621,13 @@ export default function SitesShow({
                     ) : (
                         <DatabasePanel siteId={site.id} database={database} access={ssh_access} host={database_host} />
                     )
+                ) : tab === 'backups' ? (
+                    <BackupsPanel
+                        key={site.id}
+                        siteId={site.id}
+                        ready={setupStatus === 'ok' || Boolean(site.release_id)}
+                        backups={backups}
+                    />
                 ) : tab === 'queue' ? (
                     <QueuePanel
                         site={site}
@@ -675,6 +685,18 @@ export default function SitesShow({
                                         <span className="text-[12px] text-fg-muted">
                                             {plural(uptime_days.length, 'day')} (UTC)
                                         </span>
+                                        {(status_page || canManage) && (
+                                            <Link
+                                                href={
+                                                    status_page
+                                                        ? `/status-pages/${status_page}`
+                                                        : `/status-pages/create?site=${site.id}`
+                                                }
+                                                className="ml-auto text-[12px] text-accent-fg hover:underline"
+                                            >
+                                                {status_page ? 'Status page' : 'Create a status page'}
+                                            </Link>
+                                        )}
                                     </div>
                                     <Heatmap
                                         days={uptime_days}
@@ -947,7 +969,16 @@ export default function SitesShow({
     );
 }
 
-const siteTabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'queue', 'settings'] as const;
+const siteTabs = [
+    'overview',
+    'deployments',
+    'logs',
+    'environment',
+    'database',
+    'backups',
+    'queue',
+    'settings',
+] as const;
 type SiteTab = (typeof siteTabs)[number];
 
 /** The active tab is kept in the URL (?tab=). */
@@ -958,6 +989,7 @@ function SiteTabs({ tab, onTab, releases }: { tab: SiteTab; onTab: (tab: SiteTab
         { value: 'logs', label: 'Logs' },
         { value: 'environment', label: 'Environment', keys: 'e' },
         { value: 'database', label: 'Database' },
+        { value: 'backups', label: 'Backups' },
         { value: 'queue', label: 'Queue' },
         { value: 'settings', label: 'Settings' },
     ];
@@ -1004,9 +1036,9 @@ function SiteTabs({ tab, onTab, releases }: { tab: SiteTab; onTab: (tab: SiteTab
                             : 'border-transparent text-fg-muted hover:text-fg',
                     )}
                 >
-                    {t.label}
+                    <span className="trim-text">{t.label}</span>
                     {t.count !== undefined && t.count > 0 && (
-                        <span className="num text-[11px] text-fg-subtle">{t.count}</span>
+                        <span className="trim-text num text-[11px] text-fg-subtle">{t.count}</span>
                     )}
                 </button>
             ))}

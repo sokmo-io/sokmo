@@ -1,5 +1,5 @@
-//! A small client for S3-compatible storage: enough to prove that a connection can write, read
-//! and delete one object.
+//! A small client for S3-compatible storage: it tests a connection, and opens, finishes and removes
+//! the uploads that servers fill with parts.
 //!
 //! The endpoint is something a person typed, so requests only go to a public address that was
 //! checked and pinned first, never follow a redirect, and read a limited answer. The framework's
@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{
-    PayloadChecksumKind, PercentEncodingMode, SignableBody, SignableRequest, SigningSettings, UriPathNormalizationMode,
-    sign,
+    PayloadChecksumKind, PercentEncodingMode, SignableBody, SignableRequest, SignatureLocation, SigningSettings,
+    UriPathNormalizationMode, sign,
 };
 use aws_sigv4::sign::v4;
 use laravel::http::client::{self, reqwest};
@@ -23,40 +23,81 @@ use crate::models::StorageConnection;
 use crate::services::public_http::{PublicHost, ResolveError, Resolver};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
+/// Storage can need minutes to put a large object together.
+const COMPLETE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const ANSWER_LIMIT: usize = 16 * 1024;
+/// A list holds at most 1,000 entries.
+const LIST_LIMIT: usize = 4 * 1024 * 1024;
 
 /// Why storage could not be used, in words safe to show and keep: no keys and none of the
 /// service's own text, which can repeat the access key.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct StorageError(String);
+#[error("{message}")]
+pub struct StorageError {
+    message: String,
+    /// The object or upload is not there, so removing it is done.
+    pub missing: bool,
+}
+
+impl StorageError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            missing: false,
+        }
+    }
+}
+
+/// A part that storage has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub number: usize,
+    pub bytes: u64,
+    /// As storage wrote it, for sending back.
+    etag: String,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
     Write,
     Read,
     Delete,
+    Size,
+    Begin,
+    ListParts,
+    ListUploads,
+    Complete,
+    Abort,
 }
 
 impl Operation {
     fn method(self) -> &'static str {
         match self {
             Self::Write => "PUT",
-            Self::Read => "GET",
-            Self::Delete => "DELETE",
+            Self::Read | Self::ListParts | Self::ListUploads => "GET",
+            Self::Delete | Self::Abort => "DELETE",
+            Self::Size => "HEAD",
+            Self::Begin | Self::Complete => "POST",
         }
     }
 
     fn verb(self) -> &'static str {
         match self {
-            Self::Write => "write to",
-            Self::Read => "read from",
-            Self::Delete => "delete from",
+            Self::Write | Self::Begin | Self::Complete => "write to",
+            Self::Read | Self::Size => "read from",
+            Self::ListParts | Self::ListUploads => "list the uploads in",
+            Self::Delete | Self::Abort => "delete from",
         }
     }
 }
 
-struct Bucket<'a> {
+/// Settings for a signed query are the same as for a signed request, apart from the place.
+enum Signed<'a> {
+    Headers { body: &'a [u8] },
+    Url { valid: Duration },
+}
+
+pub struct Bucket<'a> {
     connection: &'a StorageConnection,
     /// The address that was checked, or `None` when private endpoints are allowed.
     host: Option<PublicHost>,
@@ -72,23 +113,25 @@ pub async fn test(
     let key = connection.object_key(&format!("connection-test-{}.txt", laravel::str::uuid()));
     let body = format!("Sokmo wrote this to test {key}. It is safe to delete.\n");
 
-    bucket.send(Operation::Write, &key, body.as_bytes()).await?;
-    let read = bucket.send(Operation::Read, &key, &[]).await;
-    let deleted = bucket.send(Operation::Delete, &key, &[]).await;
+    bucket.send(Operation::Write, &key, "", body.as_bytes()).await?;
+    let read = bucket.send(Operation::Read, &key, "", &[]).await;
+    let deleted = bucket.send(Operation::Delete, &key, "", &[]).await;
 
-    if read? != body.as_bytes() {
-        return Err(StorageError(
+    if read? != body {
+        return Err(StorageError::new(
             "The file Sokmo read back was not the one it wrote. Check that the endpoint is an S3 API.".to_owned(),
         ));
     }
     match deleted {
         Ok(_) => Ok(()),
-        Err(error) => Err(StorageError(format!("{error} The test file {key} is still there."))),
+        Err(error) => Err(StorageError::new(format!(
+            "{error} The test file {key} is still there."
+        ))),
     }
 }
 
 impl<'a> Bucket<'a> {
-    async fn open(
+    pub async fn open(
         connection: &'a StorageConnection,
         resolver: &Resolver,
         allow_private: bool,
@@ -97,19 +140,19 @@ impl<'a> Bucket<'a> {
             return Ok(Self { connection, host: None });
         }
         let url =
-            Url::parse(&connection.endpoint).map_err(|_| StorageError("The endpoint is not valid.".to_owned()))?;
+            Url::parse(&connection.endpoint).map_err(|_| StorageError::new("The endpoint is not valid.".to_owned()))?;
         if url.scheme() != "https" {
-            return Err(StorageError("The endpoint must start with https://.".to_owned()));
+            return Err(StorageError::new("The endpoint must start with https://.".to_owned()));
         }
         let host = match timeout(TIMEOUT, resolver.resolve(&url)).await {
             Ok(Ok(host)) => host,
             Ok(Err(ResolveError::Blocked)) => {
-                return Err(StorageError(
+                return Err(StorageError::new(
                     "The endpoint leads to a private or local address, which this panel doesn't allow.".to_owned(),
                 ));
             }
             Ok(Err(ResolveError::Lookup | ResolveError::Unresolved(_))) | Err(_) => {
-                return Err(StorageError(format!(
+                return Err(StorageError::new(format!(
                     "Could not find {}. Check the endpoint for a typing mistake.",
                     url.host_str().unwrap_or_default()
                 )));
@@ -121,35 +164,183 @@ impl<'a> Bucket<'a> {
         })
     }
 
-    async fn send(&self, operation: Operation, key: &str, body: &[u8]) -> Result<Vec<u8>, StorageError> {
-        let url = format!("{}/{}/{key}", self.connection.endpoint, self.connection.bucket);
+    /// Opens an upload in parts and returns its ID.
+    pub async fn begin(&self, key: &str) -> Result<String, StorageError> {
+        let answer = self.send(Operation::Begin, key, "uploads=", &[]).await?;
+        tag(&answer, "UploadId")
+            .filter(|id| !id.is_empty() && id.len() <= 1024 && !id.contains('&'))
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                StorageError::new("The storage service did not open an upload. Check that the endpoint is an S3 API.")
+            })
+    }
+
+    /// Every part storage has for this upload, in order.
+    pub async fn parts(&self, key: &str, upload: &str) -> Result<Vec<Part>, StorageError> {
+        let mut parts: Vec<Part> = Vec::new();
+        loop {
+            let after = parts.last().map_or(0, |part| part.number);
+            let query = format!("part-number-marker={after}&uploadId={}", encode(upload));
+            let answer = self.send(Operation::ListParts, key, &query, &[]).await?;
+            let before = parts.len();
+            for part in blocks(&answer, "Part") {
+                let read = || {
+                    Some(Part {
+                        number: tag(part, "PartNumber")?.parse().ok()?,
+                        bytes: tag(part, "Size")?.parse().ok()?,
+                        etag: tag(part, "ETag")?.to_owned(),
+                    })
+                };
+                let part = read().filter(|part| part.number > after).ok_or_else(|| {
+                    StorageError::new("The storage service listed the parts of the upload in a way Sokmo cannot read.")
+                })?;
+                parts.push(part);
+            }
+            if tag(&answer, "IsTruncated") != Some("true") || parts.len() == before {
+                return Ok(parts);
+            }
+        }
+    }
+
+    /// Makes the object out of its parts. Until then it does not exist.
+    pub async fn complete(&self, key: &str, upload: &str, parts: &[Part]) -> Result<(), StorageError> {
+        let list: String = parts
+            .iter()
+            .map(|part| {
+                format!(
+                    "<Part><PartNumber>{}</PartNumber><ETag>{}</ETag></Part>",
+                    part.number, part.etag
+                )
+            })
+            .collect();
+        let body = format!(
+            "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{list}</CompleteMultipartUpload>"
+        );
+        let query = format!("uploadId={}", encode(upload));
+        let answer = self.send(Operation::Complete, key, &query, body.as_bytes()).await?;
+        // S3 can start its answer with 200 and fail after that.
+        match error_code(answer.as_bytes()) {
+            Some(code) => Err(self.explain(Operation::Complete, 500, Some(&code))),
+            None => Ok(()),
+        }
+    }
+
+    /// Throws an unfinished upload and its parts away.
+    pub async fn abort(&self, key: &str, upload: &str) -> Result<(), StorageError> {
+        let query = format!("uploadId={}", encode(upload));
+        done(self.send(Operation::Abort, key, &query, &[]).await)
+    }
+
+    /// The IDs of unfinished uploads of exactly this object.
+    pub async fn uploads_of(&self, key: &str) -> Result<Vec<String>, StorageError> {
+        let query = format!("prefix={}&uploads=", encode(key));
+        let answer = self.send(Operation::ListUploads, "", &query, &[]).await?;
+        Ok(blocks(&answer, "Upload")
+            .filter(|upload| tag(upload, "Key") == Some(key))
+            .filter_map(|upload| tag(upload, "UploadId").map(str::to_owned))
+            .collect())
+    }
+
+    /// The object's size, or `None` when it is not there.
+    pub async fn size(&self, key: &str) -> Result<Option<u64>, StorageError> {
+        match self.send(Operation::Size, key, "", &[]).await {
+            Ok(length) => length.parse().map(Some).map_err(|_| {
+                StorageError::new(
+                    "The storage service did not say how large the backup is. Check that the endpoint is an S3 API.",
+                )
+            }),
+            Err(error) if error.missing => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
+        done(self.send(Operation::Delete, key, "", &[]).await)
+    }
+
+    /// What a server needs to send its parts: the URL they share, and one signature each. They
+    /// allow writing parts of this upload, and nothing else.
+    pub fn sign_parts(
+        &self,
+        key: &str,
+        upload: &str,
+        count: usize,
+        valid: Duration,
+    ) -> Result<(String, Vec<String>), StorageError> {
+        let now = SystemTime::now();
+        let mut shared = String::new();
+        let mut signatures = Vec::with_capacity(count);
+        for number in 1..=count {
+            let url = self.url(key, &format!("partNumber={number}&uploadId={}", encode(upload)));
+            let mut params = self.sign("PUT", &url, Signed::Url { valid }, now)?;
+            let signature = params.pop().filter(|(name, _)| name == "X-Amz-Signature");
+            signatures.push(signature.ok_or_else(unsigned)?.1);
+            if shared.is_empty() {
+                shared = self.url(key, &format!("uploadId={}&{}", encode(upload), pairs(&params)));
+            }
+        }
+        Ok((shared, signatures))
+    }
+
+    /// A URL that downloads the object under this name, for a short time.
+    pub fn download_url(&self, key: &str, name: &str, valid: Duration) -> Result<String, StorageError> {
+        let disposition = encode(&format!("attachment; filename=\"{name}\""));
+        let url = self.url(key, &format!("response-content-disposition={disposition}"));
+        let params = self.sign("GET", &url, Signed::Url { valid }, SystemTime::now())?;
+        Ok(format!("{url}&{}", pairs(&params)))
+    }
+
+    fn url(&self, key: &str, query: &str) -> String {
+        let StorageConnection { endpoint, bucket, .. } = self.connection;
+        let slash = if key.is_empty() { "" } else { "/" };
+        let mark = if query.is_empty() { "" } else { "?" };
+        format!("{endpoint}/{bucket}{slash}{key}{mark}{query}")
+    }
+
+    /// The answer's body, or the object's length for [`Operation::Size`].
+    async fn send(&self, operation: Operation, key: &str, query: &str, body: &[u8]) -> Result<String, StorageError> {
+        let url = self.url(key, query);
         let mut request = match operation {
             Operation::Write => client::put(&url).body(body.to_vec(), "text/plain"),
-            Operation::Read => client::get(&url),
-            Operation::Delete => client::delete(&url),
+            Operation::Begin => client::post(&url).body(Vec::new(), "application/octet-stream"),
+            Operation::Complete => client::post(&url).body(body.to_vec(), "application/xml"),
+            Operation::Read | Operation::ListParts | Operation::ListUploads => client::get(&url),
+            Operation::Size => client::head(&url),
+            Operation::Delete | Operation::Abort => client::delete(&url),
         };
-        for (name, value) in self.signature(operation, &url, body)? {
+        let method = operation.method();
+        for (name, value) in self.sign(method, &url, Signed::Headers { body }, SystemTime::now())? {
             request = request.header(&name, value);
         }
         if let Some(host) = &self.host {
             request = host.pin(request);
         }
+        let (time, limit) = match operation {
+            Operation::Complete => (COMPLETE_TIMEOUT, ANSWER_LIMIT),
+            Operation::ListParts | Operation::ListUploads => (TIMEOUT, LIST_LIMIT),
+            _ => (TIMEOUT, ANSWER_LIMIT),
+        };
 
         // The streaming client's own timeout resets for each chunk.
-        let answer = timeout(TIMEOUT, async {
+        let answer = timeout(time, async {
             let response = request
                 .redact_url()
+                .timeout(time)
                 .header("accept-encoding", "identity")
                 .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))
                 .stream()
                 .await?;
             let status = response.status().as_u16();
+            if operation == Operation::Size && status == 200 {
+                let length = response.header("content-length").unwrap_or_default();
+                return Ok((status, length.as_bytes().to_vec()));
+            }
             let mut chunks = response.chunks();
             let mut bytes = Vec::new();
             while let Some(chunk) = chunks.try_next().await? {
-                let room = ANSWER_LIMIT - bytes.len();
+                let room = limit - bytes.len();
                 bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
-                if bytes.len() == ANSWER_LIMIT {
+                if bytes.len() == limit {
                     break;
                 }
             }
@@ -158,51 +349,72 @@ impl<'a> Bucket<'a> {
         .await;
 
         match answer {
-            Ok(Ok((200..=299, bytes))) => Ok(bytes),
+            Ok(Ok((200..=299, bytes))) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
             Ok(Ok((status, bytes))) => Err(self.explain(operation, status, error_code(&bytes).as_deref())),
-            Ok(Err(error)) if !error.is_timeout() => Err(StorageError(format!(
+            Ok(Err(error)) if !error.is_timeout() => Err(StorageError::new(format!(
                 "Could not connect to {}. Check the endpoint and its HTTPS certificate.",
                 self.host_name()
             ))),
-            _ => Err(StorageError(format!(
+            _ => Err(StorageError::new(format!(
                 "{} took too long to answer. Try again.",
                 self.host_name()
             ))),
         }
     }
 
-    fn signature(&self, operation: Operation, url: &str, body: &[u8]) -> Result<Vec<(String, String)>, StorageError> {
-        let failed = || StorageError("Could not sign the request. Check the region and keys.".to_owned());
+    /// The headers or query parameters that sign a request, the signature last.
+    fn sign(
+        &self,
+        method: &str,
+        url: &str,
+        signed: Signed<'_>,
+        now: SystemTime,
+    ) -> Result<Vec<(String, String)>, StorageError> {
         let keys = &*self.connection.keys;
         let identity = Credentials::new(&*keys.access_key, &*keys.secret_key, None, None, "storage-connection").into();
         // S3 signs the path exactly as sent, and needs the body's hash in a header.
         let mut settings = SigningSettings::default();
         settings.percent_encoding_mode = PercentEncodingMode::Single;
         settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
-        settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
+        let body = match signed {
+            Signed::Headers { body } => {
+                settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
+                SignableBody::Bytes(body)
+            }
+            Signed::Url { valid } => {
+                settings.signature_location = SignatureLocation::QueryParams;
+                settings.expires_in = Some(valid);
+                SignableBody::UnsignedPayload
+            }
+        };
         let params = v4::SigningParams::builder()
             .identity(&identity)
             .region(&self.connection.region)
             .name("s3")
-            .time(SystemTime::now())
+            .time(now)
             .settings(settings)
             .build()
-            .map_err(|_| failed())?
+            .map_err(|_| unsigned())?
             .into();
-        let request = SignableRequest::new(operation.method(), url, std::iter::empty(), SignableBody::Bytes(body))
-            .map_err(|_| failed())?;
-        let (instructions, _) = sign(request, &params).map_err(|_| failed())?.into_parts();
+        let request = SignableRequest::new(method, url, std::iter::empty(), body).map_err(|_| unsigned())?;
+        let (instructions, _) = sign(request, &params).map_err(|_| unsigned())?.into_parts();
 
-        Ok(instructions
+        let headers = instructions
             .headers()
-            .map(|(name, value)| (name.to_owned(), value.to_owned()))
-            .collect())
+            .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let params = instructions
+            .params()
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.to_string()));
+        Ok(headers.chain(params).collect())
     }
 
     fn explain(&self, operation: Operation, status: u16, code: Option<&str>) -> StorageError {
         let StorageConnection { bucket, region, .. } = self.connection;
         let verb = operation.verb();
-        StorageError(match (status, code) {
+        let missing = matches!(code, Some("NoSuchUpload" | "NoSuchKey"))
+            || (status == 404 && code.is_none() && operation == Operation::Size);
+        let message = match (status, code) {
             (_, Some("InvalidAccessKeyId")) => {
                 "The storage service doesn't know this access key. Check it, or make a new key.".to_owned()
             }
@@ -222,7 +434,10 @@ impl<'a> Bucket<'a> {
             ),
             (401, _) => "The storage service did not accept the keys. Check the access key and secret key.".to_owned(),
             (403, _) => format!("The key may not {verb} {bucket}. Give it permission to read, write and delete there."),
-            (404, _) if operation == Operation::Write => {
+            (_, Some("NoSuchUpload")) => {
+                format!("The unfinished upload is no longer in {bucket}. A clean-up rule of the bucket can remove it.")
+            }
+            (404, _) if operation != Operation::Read => {
                 format!("Could not find the bucket {bucket}. Check the bucket name and the endpoint.")
             }
             (404, _) => "The test file was gone before Sokmo could read it. Try again.".to_owned(),
@@ -231,7 +446,8 @@ impl<'a> Bucket<'a> {
             }
             (_, Some(code)) => format!("Could not {verb} {bucket}: the storage service answered HTTP {status} ({code})."),
             (_, None) => format!("Could not {verb} {bucket}: the storage service answered HTTP {status}."),
-        })
+        };
+        StorageError { message, missing }
     }
 
     fn host_name(&self) -> String {
@@ -240,6 +456,51 @@ impl<'a> Bucket<'a> {
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or_default()
     }
+}
+
+fn unsigned() -> StorageError {
+    StorageError::new("Could not sign the request. Check the region and keys.")
+}
+
+/// Something that is already gone needs no removal.
+fn done(result: Result<String, StorageError>) -> Result<(), StorageError> {
+    match result {
+        Err(error) if !error.missing => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Percent-encodes everything but the characters the signature leaves alone.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+fn pairs(params: &[(String, String)]) -> String {
+    let pairs: Vec<_> = params
+        .iter()
+        .map(|(name, value)| format!("{name}={}", encode(value)))
+        .collect();
+    pairs.join("&")
+}
+
+/// The contents of the first `<name>`. S3's answers are flat lists without attributes there.
+fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    blocks(xml, name).next()
+}
+
+fn blocks<'a>(xml: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
+    let (start, end) = (format!("<{name}>"), format!("</{name}>"));
+    let mut rest = xml;
+    std::iter::from_fn(move || {
+        let (block, after) = rest.split_once(&start)?.1.split_once(&end)?;
+        rest = after;
+        Some(block)
+    })
 }
 
 /// The `<Code>` of an S3 error. The message beside it is left alone: it can repeat the access key.
@@ -253,6 +514,15 @@ fn error_code(body: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_are_read_in_order_and_values_cannot_leave_the_query() {
+        let xml = "<R><IsTruncated>false</IsTruncated><Part><PartNumber>1</PartNumber></Part><Part><PartNumber>2</PartNumber></Part></R>";
+        let numbers: Vec<_> = blocks(xml, "Part").filter_map(|part| tag(part, "PartNumber")).collect();
+        assert_eq!(numbers, ["1", "2"]);
+        assert_eq!((tag(xml, "IsTruncated"), tag(xml, "Upload")), (Some("false"), None));
+        assert_eq!(encode("a/b+c=&\"é~"), "a%2Fb%2Bc%3D%26%22%C3%A9~");
+    }
 
     #[test]
     fn only_a_plain_error_code_is_taken_from_an_answer() {

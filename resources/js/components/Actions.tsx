@@ -216,9 +216,9 @@ export function CopyButton({ value, label = 'Copy', variant = 'default', size, c
             }}
         >
             {/* Both labels share one cell so the button never changes width. */}
-            <span className="grid">
-                <span className={cn('[grid-area:1/1]', copied && 'invisible')}>{label}</span>
-                <span aria-hidden="true" className={cn('[grid-area:1/1]', !copied && 'invisible')}>
+            <span className="grid items-center">
+                <span className={cn('trim-text [grid-area:1/1]', copied && 'invisible')}>{label}</span>
+                <span aria-hidden="true" className={cn('trim-text [grid-area:1/1]', !copied && 'invisible')}>
                     Copied
                 </span>
             </span>
