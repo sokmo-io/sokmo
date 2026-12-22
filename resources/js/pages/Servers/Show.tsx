@@ -430,11 +430,7 @@ export default function ServersShow({
                 }
             />
 
-            {Boolean(server.open_alerts?.length) && (
-                <Banner tone="warning" title="Open alerts">
-                    {server.open_alerts?.join(' · ')}
-                </Banner>
-            )}
+            {Boolean(server.open_alerts?.length) && <OpenAlerts alerts={server.open_alerts!} />}
 
             {server.unreachable_since && (
                 <div className="flex flex-wrap items-center gap-3 rounded-lg border border-danger-line bg-danger-muted px-4 py-3 text-ui text-danger-fg">
@@ -1247,6 +1243,20 @@ const measures = [
     ['memory', 'Memory'],
     ['disk', 'Disk'],
 ] as const;
+
+function OpenAlerts({ alerts }: { alerts: string[] }) {
+    const names = alerts.map((name, i) => (i ? name.replace(/^(Memory|Disk)/, (word) => word.toLowerCase()) : name));
+    const several = names.length > 1;
+    return (
+        <Banner
+            tone="warning"
+            title={`${new Intl.ListFormat('en').format(names)} ${several ? 'need' : 'needs'} a look`}
+        >
+            {several ? 'They went past the limits' : 'It went past the limit'} set for this server. Health below shows
+            the latest readings.
+        </Banner>
+    );
+}
 
 function AlertLimits({ id, limits }: { id: string; limits: NonNullable<ServerShowPageProps['metric_limits']> }) {
     const form = useForm({

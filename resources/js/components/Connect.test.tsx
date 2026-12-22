@@ -609,7 +609,7 @@ it.each([390, 1440])('shows open alerts without fresh readings and lets only man
     };
     try {
         act(() => root.render(<Show {...props} can_manage={false} />));
-        expect(document.body.textContent).toContain('CPU load · Disk');
+        expect(document.body.textContent).toContain('CPU load and disk need a look');
         expect(document.body.textContent).not.toContain('Alert limits');
         act(() => root.render(<Show {...props} can_manage />));
         const disk = document.querySelector<HTMLInputElement>('input[name="disk"]')!;

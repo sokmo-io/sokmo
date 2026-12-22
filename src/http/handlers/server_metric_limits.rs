@@ -25,11 +25,17 @@ pub async fn update(
     config: Section<Sokmo>,
     Valid(input): Valid<Limits>,
 ) -> laravel::Result<Redirect> {
-    for (field, limit) in [("cpu", input.cpu), ("memory", input.memory), ("disk", input.disk)] {
-        // An alert clears 5 points below its limit, so a tiny limit could never clear.
-        if (1..10).contains(&limit) {
-            return Err(invalid(field, "Use 10 to 100, or 0 to turn the alert off."));
-        }
+    // An alert clears 5 points below its limit, so a tiny limit could never clear.
+    let tiny = |limit: u8| (1..10).contains(&limit);
+    let range = "Use 10 to 100, or 0 to turn the alert off.";
+    if tiny(input.cpu) {
+        invalid!(cpu => range);
+    }
+    if tiny(input.memory) {
+        invalid!(memory => range);
+    }
+    if tiny(input.disk) {
+        invalid!(disk => range);
     }
 
     let limits = MetricLimits {
