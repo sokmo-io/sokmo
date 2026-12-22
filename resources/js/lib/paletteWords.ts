@@ -1,0 +1,191 @@
+import type { IconName } from './status';
+
+/*
+ * What people call things, for ⌘K. A word finds a page or an action only as the start of one of its
+ * words. Names of sites and servers match anywhere, and letter by letter when nothing else does.
+ */
+
+/** A part of a site's or a server's page. The label ends where the name begins. */
+export interface Part {
+    key: string;
+    label: string;
+    icon: IconName;
+    keywords: string;
+    /** After `/sites/{id}` or `/servers/{id}`. */
+    at: string;
+    manage?: boolean;
+}
+
+export const siteParts: Part[] = [
+    { key: 'logs', label: 'Logs of', icon: 'logs', keywords: 'error exception output', at: '?tab=logs' },
+    {
+        key: 'domains',
+        label: 'Domains and HTTPS of',
+        icon: 'domain',
+        keywords: 'ssl tls certificate dns alias www redirect',
+        at: '?tab=settings',
+    },
+    {
+        key: 'database',
+        label: 'Database of',
+        icon: 'database',
+        keywords: 'postgres postgresql sql mysql table',
+        at: '?tab=database',
+    },
+    { key: 'queue', label: 'Queue of', icon: 'worker', keywords: 'worker job failed', at: '?tab=queue' },
+    { key: 'backups', label: 'Backups of', icon: 'history', keywords: 'restore dump', at: '?tab=backups' },
+    {
+        key: 'processes',
+        label: 'Processes of',
+        icon: 'scheduler',
+        keywords: 'cron schedule scheduler task daemon',
+        at: '#daemons-title',
+    },
+    {
+        key: 'settings',
+        label: 'Settings of',
+        icon: 'settings',
+        keywords: 'delete remove rename port',
+        at: '?tab=settings',
+    },
+];
+
+export const serverParts: Part[] = [
+    {
+        key: 'health',
+        label: 'Health of',
+        icon: 'health',
+        keywords: 'disk memory ram cpu load space monitoring',
+        at: '#health-title',
+    },
+    {
+        key: 'system',
+        label: 'System of',
+        icon: 'system',
+        keywords: 'update upgrade reboot kernel package',
+        at: '#system-title',
+    },
+    {
+        key: 'remove',
+        label: 'Remove the server',
+        icon: 'alert',
+        keywords: 'delete',
+        at: '#remove-server',
+        manage: true,
+    },
+];
+
+/** One line where Sokmo has no such thing, or does it by itself. */
+const help: Array<{ words: string; text: string }> = [
+    { words: 'billing invoice payment', text: 'Sokmo has no billing. Your server company sends the bill.' },
+    { words: 'ftp sftp', text: 'Sokmo has no FTP. With an SSH key you can sign in to a site instead.' },
+    { words: 'mysql mariadb', text: 'Sokmo sets up PostgreSQL for your sites, not MySQL.' },
+    {
+        words: 'redis valkey memcached',
+        text: 'Sokmo does not set up Redis. Put the address of your own in the environment of the site.',
+    },
+    { words: 'node nodejs npm', text: 'Sokmo does not run Node apps. It runs Rust, Go and PHP sites.' },
+    { words: 'ssl tls https certificate', text: 'Sokmo gets and renews certificates by itself.' },
+    { words: 'dns', text: 'A domain needs an A record with the IP address of its server.' },
+    {
+        words: 'firewall ufw',
+        text: 'Sokmo sets up the firewall of each server. It lets in SSH, and HTTP and HTTPS where sites run.',
+    },
+];
+
+/** Words that say nothing about what is wanted. */
+const FILLER = new Set(['a', 'for', 'go', 'my', 'of', 'open', 'the', 'to']);
+
+export function normalise(text: string): string {
+    return text.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '');
+}
+
+function split(text: string): string[] {
+    return normalise(text)
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter(Boolean);
+}
+
+/** What was typed, as words to look for. */
+export function typedWords(query: string): string[] {
+    const words = normalise(query).split(/\s+/).filter(Boolean);
+    const telling = words.filter((word) => !FILLER.has(word));
+    return telling.length > 0 ? telling : words;
+}
+
+export interface Vocabulary {
+    label: string[];
+    extra: string[];
+}
+
+export function vocabulary(label: string, extra = ''): Vocabulary {
+    return { label: split(label), extra: split(extra) };
+}
+
+function scoreOne({ label, extra }: Vocabulary, word: string): number {
+    if (label[0] === word) return 5;
+    if (label[0]?.startsWith(word)) return 4;
+    if (label.includes(word) || extra.includes(word)) return 3;
+    return [...label, ...extra].some((known) => known.startsWith(word)) ? 2 : 0;
+}
+
+/** How well a typed word names this, 0 for not at all: "sched" finds "schedule", "user" never finds "use". */
+export function wordScore(words: Vocabulary, typed: string): number {
+    const parts = split(typed);
+    if (parts.length === 0) return 0;
+    return Math.min(
+        ...parts.map((part) => scoreOne(words, part) || (/...s$/.test(part) ? scoreOne(words, part.slice(0, -1)) : 0)),
+    );
+}
+
+/** How well a typed word fits a name or its address, 0 for not at all. */
+export function nameScore(name: string, address: string, typed: string): number {
+    const at = name.indexOf(typed);
+    if (at === 0) return name === typed ? 5 : 4;
+    if (at > 0) return /[\s.\-_/]/.test(name[at - 1]) ? 3 : 2;
+    return address.includes(typed) ? 1.5 : 0;
+}
+
+/** The characters of `word` in order inside `name`, from the start of a word; null if they aren't all there. */
+export function looseHits(name: string, word: string): number[] | null {
+    if (word.length < 2) return null;
+    const first = name.split('').findIndex((char, i) => char === word[0] && !/[a-z0-9]/.test(name[i - 1] ?? ' '));
+    if (first === -1) return null;
+    const at = [first];
+    for (const char of word.slice(1)) {
+        const index = name.indexOf(char, at[at.length - 1] + 1);
+        if (index === -1) return null;
+        at.push(index);
+    }
+    // Too scattered to be what was meant.
+    return at[at.length - 1] - at[0] > word.length * 3 ? null : at;
+}
+
+/** Where the typed words are in a label, for highlighting: at the start of a word before inside one. */
+export function hitsIn(label: string, words: string[], loose = false): Set<number> {
+    const text = normalise(label);
+    const hits = new Set<number>();
+    for (const word of words) {
+        let at = text.startsWith(word) ? 0 : -1;
+        for (let from = text.indexOf(word); at === -1 && from !== -1; from = text.indexOf(word, from + 1)) {
+            if (/[^\p{L}\p{N}]/u.test(text[from - 1] ?? ' ')) at = from;
+        }
+        if (at === -1) at = text.indexOf(word);
+        if (at !== -1) for (let i = at; i < at + word.length; i++) hits.add(i);
+        else if (loose) looseHits(text, word)?.forEach((i) => hits.add(i));
+    }
+    return hits;
+}
+
+/** The help that fits every typed word, from three letters on. */
+export function helpFor(words: string[]): string[] {
+    if (words.length === 0) return [];
+    return help
+        .filter(({ words: known }) => {
+            const list = known.split(' ');
+            return words.every((word) =>
+                list.some((one) => word === one || word === `${one}s` || (word.length >= 3 && one.startsWith(word))),
+            );
+        })
+        .map(({ text }) => text);
+}

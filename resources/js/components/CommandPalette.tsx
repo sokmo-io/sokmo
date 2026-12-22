@@ -25,6 +25,7 @@ import {
     Sun,
     Users,
     X,
+    ArrowLeft,
 } from '@/components/icons';
 
 import { previewDeploy } from './deploy/DeployDialog';
@@ -34,6 +35,19 @@ import { useTheme } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
 import { returnFocus, trapTab } from '@/lib/focus';
 import { plural, shortSha } from '@/lib/format';
+import {
+    helpFor,
+    hitsIn,
+    looseHits,
+    nameScore,
+    normalise,
+    serverParts,
+    siteParts,
+    typedWords,
+    vocabulary,
+    wordScore,
+    type Vocabulary,
+} from '@/lib/paletteWords';
 import { loadSearchIndex, startSearchIndex, useSearchIndex } from '@/lib/searchIndex';
 import { lookFor, serverStatus, siteStatus, type StatusLook, type Tone } from '@/lib/status';
 import type { PublicId, SiteStatus } from '@/types/models';
@@ -56,10 +70,20 @@ import { notify } from './Toast';
  * its G-then-X key. A site row takes modifiers: ⌘↵ deploys, ⌥↵ rolls back
  * (through the site's own confirm), ⇧↵ copies the domain. With no match it
  * offers to create a site by that name or search the diary for it.
+ * With more than a few sites, "logs" or "restart" first asks which site.
  * Sites and servers come from the search index, which loads when this opens.
  */
 
-type Group = 'Recent' | 'Needs a look' | 'Go to' | 'Sites' | 'Servers' | 'Actions' | 'Nothing found';
+type Group =
+    | 'Recent'
+    | 'Needs a look'
+    | 'Go to'
+    | 'Sites'
+    | 'Servers'
+    | 'Actions'
+    | 'Which site?'
+    | 'Which server?'
+    | 'Nothing found';
 
 interface Command {
     id: string;
@@ -76,9 +100,23 @@ interface Command {
     shortcut?: string;
     /** A site row: ⌘↵, ⌥↵ and ⇧↵ act on it. */
     site?: PaletteSite;
-    /** Only listed once something is typed (per-site verbs). */
+    /** Only listed once something is typed. */
     typedOnly?: boolean;
+    /** It stays open and asks which site or server this is for. */
+    asks?: string;
     run: () => void;
+}
+
+/** One thing to do or see, on each site or on each server. */
+interface PerItem {
+    key: string;
+    kind: 'site' | 'server';
+    group: 'Go to' | 'Actions';
+    /** "Restart the worker of": the name follows. */
+    label: string;
+    icon?: IconSource;
+    words: Vocabulary;
+    rows: Map<PublicId, Command>;
 }
 
 // ---------------------------------------------------------------- open state
@@ -193,67 +231,40 @@ function workspaceHistory() {
 
 // ------------------------------------------------------------- matching
 
-function normalise(text: string): string {
-    return text.toLowerCase().normalize('NFKD');
+/** A page, an action, a site or a server, ready to compare with what is typed. */
+interface Searchable {
+    command: Command;
+    words: Vocabulary;
+    /** Of a site or a server. */
+    named?: { id: PublicId; name: string; address: string };
 }
 
-interface Match {
-    score: number;
-    /** Indexes of the label's characters that matched, for highlighting. */
-    hits: Set<number>;
-}
-
-/** The characters of `word` in order inside `label`, as indexes; null if they aren't all there. */
-function subsequence(label: string, word: string): number[] | null {
-    const at: number[] = [];
-    let from = 0;
-    for (const char of word) {
-        const index = label.indexOf(char, from);
-        if (index === -1) {
-            return null;
-        }
-        at.push(index);
-        from = index + 1;
-    }
-    // Too scattered to be what was meant.
-    return at.length > 1 && at[at.length - 1] - at[0] > word.length * 3 ? null : at;
-}
-
-/**
- * Every word of the query must match: as a substring of the label (best at
- * its start or at a word start), of the hint or keywords, or as a loose
- * in-order run of the label's letters ("shpex" finds "shop.example.com").
- */
-function match(command: Command, words: string[]): Match | null {
-    const hits = new Set<number>();
-    if (words.length === 0) {
-        return { score: 1, hits };
-    }
-    const label = normalise(command.label);
-    const extra = `${normalise(command.hint ?? '')} ${normalise(command.keywords ?? '')}`;
+/** How well a command fits every typed word; null when one of them finds nothing. */
+function score({ words, named }: Searchable, typed: string[]): number | null {
     let total = 0;
-    for (const word of words) {
-        const at = label.indexOf(word);
-        if (at !== -1) {
-            for (let i = at; i < at + word.length; i++) {
-                hits.add(i);
-            }
-            total += at === 0 ? 4 : /[\s.\-/]/.test(label[at - 1]) ? 3 : 2;
-            continue;
-        }
-        if (extra.includes(word)) {
-            total += 1;
-            continue;
-        }
-        const loose = word.length > 1 ? subsequence(label, word) : null;
-        if (loose) {
-            loose.forEach((i) => hits.add(i));
-            total += 0.5;
-            continue;
-        }
-        return null;
+    for (const word of typed) {
+        const found = Math.max(wordScore(words, word), named ? nameScore(named.name, named.address, word) : 0);
+        if (found === 0) return null;
+        total += found;
     }
-    return { score: total, hits };
+    return total;
+}
+
+/** The sites or servers with these words in their name, best first. */
+function called(items: Searchable[], typed: string[], loose: boolean): Array<{ id: PublicId; best: number }> {
+    return items
+        .flatMap(({ named }) => {
+            if (!named) return [];
+            let total = 0;
+            for (const word of typed) {
+                const found =
+                    nameScore(named.name, named.address, word) || (loose && looseHits(named.name, word) ? 0.5 : 0);
+                if (found === 0) return [];
+                total += found;
+            }
+            return { id: named.id, best: total };
+        })
+        .sort((a, b) => b.best - a.best);
 }
 
 function Highlighted({ text, hits }: { text: string; hits: Set<number> }) {
@@ -300,9 +311,13 @@ interface Modifiers {
 
 const unreachable: StatusLook = { label: 'Unreachable', tone: 'bad', icon: 'badge-failed' };
 
-const groupOrder: Group[] = ['Recent', 'Needs a look', 'Go to', 'Sites', 'Servers', 'Actions', 'Nothing found'];
+const groupOrder: Group[] = ['Recent', 'Needs a look', 'Go to', 'Sites', 'Servers', 'Actions'];
 /** With nothing typed, a long list of sites would bury the rest. */
 const IDLE_LIMIT = 5;
+/** Up to here each site gets its own row. With more, a row asks which one. */
+const FEW = 5;
+/** The visited sites under a row that asks. */
+const VISITED = 3;
 
 // ------------------------------------------------------------ site verbs
 
@@ -331,6 +346,8 @@ export function CommandPalette() {
     const [query, setQuery] = useState('');
     /** The row chosen with the arrows or the pointer. Without one it is the best match, the first. */
     const [picked, setPicked] = useState<string | null>(null);
+    /** What is asked for a site or server, and what was typed to get there. */
+    const [asking, setAsking] = useState<{ key: string; query: string } | null>(null);
     /** Enter came before the sites did. */
     const [waiting, setWaiting] = useState<Modifiers | null>(null);
     const [recents, setRecents] = useState<Recent[]>([]);
@@ -376,6 +393,7 @@ export function CommandPalette() {
             void loadSearchIndex();
             setQuery(initialQuery);
             setPicked(null);
+            setAsking(null);
             setWaiting(null);
             // The current page is not a "recent" place to go.
             setRecents(readRecents().filter((item) => item.href !== page.url.split('?')[0]));
@@ -390,15 +408,35 @@ export function CommandPalette() {
     // Close when a visit starts somewhere else (a link outside, the back button), not when the page polls.
     useEffect(() => router.on('start', ({ detail: { visit } }) => void (isOpen && !visit.async && setOpen(false))), []);
 
-    const commands = useMemo<Command[]>(() => {
+    const { commands, perItem } = useMemo<{ commands: Searchable[]; perItem: PerItem[] }>(() => {
         if (!open) {
-            return [];
+            return { commands: [], perItem: [] };
         }
         const sites = new Map(index?.sites.map((site) => [site.id, site]));
         const servers = new Map(index?.servers.map((server) => [server.id, server]));
 
         const visit = (href: string) => () => router.visit(href);
         const list: Command[] = [];
+        const each = new Map<string, PerItem>();
+        /** `command.id` is `{key}-{id}` and its label ends with the name. */
+        const addFor = (kind: PerItem['kind'], { id, name }: PaletteSite | PaletteServer, command: Command) => {
+            const key = command.id.slice(0, -id.length - 1);
+            let entry = each.get(`${kind}-${key}`);
+            if (!entry) {
+                const label = command.label.replace(name, '').trim();
+                entry = {
+                    key: `${kind}-${key}`,
+                    kind,
+                    group: command.group === 'Go to' ? 'Go to' : 'Actions',
+                    label,
+                    icon: command.icon,
+                    words: vocabulary(label, `${key} ${command.keywords ?? ''}`),
+                    rows: new Map(),
+                };
+                each.set(entry.key, entry);
+            }
+            entry.rows.set(id, command);
+        };
 
         for (const recent of recents) {
             const site = recent.kind === 'site' ? sites.get(recent.key.slice(5)) : undefined;
@@ -494,7 +532,7 @@ export function CommandPalette() {
                 group: 'Actions',
                 label: 'Make an agent token',
                 icon: 'ssh-key',
-                keywords: 'mcp new create',
+                keywords: 'mcp api key new create',
                 typedOnly: true,
                 run: visit('/agents#make-title'),
             },
@@ -516,6 +554,23 @@ export function CommandPalette() {
                 typedOnly: true,
                 run: visit('/settings/security'),
             },
+            {
+                id: 'change-password',
+                group: 'Actions',
+                label: 'Change your password',
+                icon: 'https',
+                typedOnly: true,
+                run: visit('/settings/profile#password'),
+            },
+            {
+                id: 'invite',
+                group: 'Actions',
+                label: 'Invite someone',
+                icon: Users,
+                keywords: 'member user people team add new',
+                typedOnly: true,
+                run: visit('/settings/team'),
+            },
         );
 
         // With one project its name says nothing.
@@ -531,7 +586,7 @@ export function CommandPalette() {
                 label: site.name,
                 hint: [projectNames.get(site.project_id), serverName].filter(Boolean).join(' · ') || site.domain,
                 tone: look?.tone ?? 'neutral',
-                keywords: `open site ${projectNames.get(site.project_id) ?? ''} ${serverName} ${look?.label ?? ''}`,
+                keywords: `${projectNames.get(site.project_id) ?? ''} ${serverName} ${look?.label ?? ''} ${site.runtime ?? ''}`,
                 site,
                 run: visit(`/sites/${site.id}`),
             });
@@ -604,7 +659,18 @@ export function CommandPalette() {
                     run: () => copyText(sha, shortSha(sha)),
                 });
             }
-            verbs.forEach((verb) => list.push({ hint: site.domain, ...verb, group: 'Actions', typedOnly: true }));
+            verbs.forEach((verb) => addFor('site', site, { hint: site.domain, ...verb, group: 'Actions' }));
+            for (const part of siteParts) {
+                addFor('site', site, {
+                    id: `${part.key}-${site.id}`,
+                    group: 'Go to',
+                    label: `${part.label} ${site.name}`,
+                    hint: site.domain,
+                    icon: part.icon,
+                    keywords: part.keywords,
+                    run: visit(`/sites/${site.id}${part.at}`),
+                });
+            }
         }
 
         for (const server of servers.values()) {
@@ -617,33 +683,40 @@ export function CommandPalette() {
                     .filter(Boolean)
                     .join(' · '),
                 tone: look?.tone ?? 'neutral',
-                keywords: 'open server',
                 run: visit(`/servers/${server.id}`),
             });
+            for (const part of serverParts) {
+                if (part.manage && !manage) continue;
+                addFor('server', server, {
+                    id: `${part.key}-${server.id}`,
+                    group: 'Go to',
+                    label: `${part.label} ${server.name}`,
+                    hint: server.ip_address,
+                    icon: part.icon,
+                    keywords: part.keywords,
+                    run: visit(`/servers/${server.id}${part.at}`),
+                });
+            }
             if (server.ip_address) {
                 const ip = server.ip_address;
-                list.push(
-                    {
-                        id: `copy-ip-${server.id}`,
-                        group: 'Actions',
-                        label: `Copy the IP of ${server.name}`,
-                        hint: ip,
-                        icon: Clipboard,
-                        keywords: 'copy clipboard address ip',
-                        typedOnly: true,
-                        run: () => copyText(ip, ip),
-                    },
-                    {
-                        id: `copy-ssh-${server.id}`,
-                        group: 'Actions',
-                        label: `Copy the SSH command for ${server.name}`,
-                        hint: sshCommand(ip, server.ssh_port),
-                        icon: Clipboard,
-                        keywords: 'copy clipboard ssh terminal shell',
-                        typedOnly: true,
-                        run: () => copyText(sshCommand(ip, server.ssh_port), 'the SSH command'),
-                    },
-                );
+                addFor('server', server, {
+                    id: `copy-ip-${server.id}`,
+                    group: 'Actions',
+                    label: `Copy the IP of ${server.name}`,
+                    hint: ip,
+                    icon: Clipboard,
+                    keywords: 'clipboard address dns',
+                    run: () => copyText(ip, ip),
+                });
+                addFor('server', server, {
+                    id: `copy-ssh-${server.id}`,
+                    group: 'Actions',
+                    label: `Copy the SSH command for ${server.name}`,
+                    hint: sshCommand(ip, server.ssh_port),
+                    icon: Clipboard,
+                    keywords: 'clipboard terminal shell',
+                    run: () => copyText(sshCommand(ip, server.ssh_port), 'the SSH command'),
+                });
             }
         }
 
@@ -712,35 +785,156 @@ export function CommandPalette() {
             group: 'Actions',
             label: 'Log out',
             icon: LogOut,
-            keywords: 'sign out',
+            keywords: 'sign out logout',
             typedOnly: true,
             run: () => router.post('/logout'),
         });
-        return list.filter(({ id }) => {
-            if (['new-server', 'new-site', 'new-token', 'add-channel'].includes(id)) return manage;
+        const allowed = ({ id }: Command) => {
+            if (['new-server', 'new-site', 'new-token', 'add-channel', 'invite'].includes(id)) return manage;
             if (/^(deploy|rollback|restart)-/.test(id)) return deploy;
             return true;
-        });
+        };
+        return {
+            commands: list.filter(allowed).map((command) => {
+                const id =
+                    command.group === 'Sites' || command.group === 'Servers'
+                        ? command.id.slice(command.id.indexOf('-') + 1)
+                        : null;
+                const address = (id && (sites.get(id)?.domain ?? servers.get(id)?.ip_address)) || '';
+                return {
+                    command,
+                    // Of a site or a server, the words around the name count, not those in it.
+                    words: vocabulary(
+                        id ? '' : command.label,
+                        `${id ? '' : (command.hint ?? '')} ${command.keywords ?? ''}`,
+                    ),
+                    named: id ? { id, name: normalise(command.label), address: normalise(address) } : undefined,
+                };
+            }),
+            perItem: [...each.values()].filter(({ rows }) => allowed([...rows.values()][0])),
+        };
     }, [open, index, setTheme, theme, recents, teams, team, projects, manage, deploy, menu]);
+
+    const asked = asking ? perItem.find(({ key }) => key === asking.key) : undefined;
 
     const results = useMemo(() => {
         const typed = query.trim();
+        const words = typedWords(typed);
+        const itemsOf = (kind: PerItem['kind']) =>
+            commands.filter(({ command }) => command.group === (kind === 'site' ? 'Sites' : 'Servers'));
+        const visited = (kind: PerItem['kind']) =>
+            recents.filter((item) => item.kind === kind).map((item) => item.key.slice(kind.length + 1));
+
+        if (asked) {
+            const group = asked.kind === 'site' ? 'Which site?' : 'Which server?';
+            const all = itemsOf(asked.kind);
+            let found = called(all, words, false).map(({ id }) => id);
+            const loose = found.length === 0;
+            if (loose) found = called(all, words, true).map(({ id }) => id);
+            const order = words.length > 0 ? found : [...new Set([...visited(asked.kind), ...found])];
+            const plain = new Map(all.map(({ command, named }) => [named?.id, command]));
+            const items = order.flatMap((id) => {
+                const [row, item] = [asked.rows.get(id), plain.get(id)];
+                return row && item ? { ...item, id: `ask-${row.id}`, group, run: row.run } : [];
+            }) as Command[];
+            const shown = items.slice(0, 50);
+            return {
+                sections: [
+                    { group: group as Group, items: shown, coming: 0, more: items.length - shown.length, best: 0 },
+                ],
+                flat: shown,
+                hits: new Map(shown.map((item) => [item.id, hitsIn(item.label, words, loose)])),
+                help: [],
+            };
+        }
+
         const troubled = fleet.down + fleet.serversUnreachable + fleet.serversFailed + fleet.deploying;
         // What the idle list will hold once the sites are here: its rows are kept free, so nothing jumps.
         const expected: Partial<Record<Group, number>> =
             loading && !typed ? { 'Needs a look': troubled, Sites: fleet.sites, Servers: fleet.servers ?? 0 } : {};
-        const words = normalise(typed).split(/\s+/).filter(Boolean);
-        const matched = commands
-            .filter((command) => words.length > 0 || !command.typedOnly)
-            .map((command) => ({ command, match: match(command, words) }))
-            .filter((entry): entry is { command: Command; match: Match } => entry.match !== null);
-        const hits = new Map(matched.map((entry) => [entry.command.id, entry.match.hits]));
+        const hits = new Map<string, Set<number>>();
+        const matched: Array<{ command: Command; best: number }> = [];
+        const add = (command: Command, best: number, loose = false) => {
+            matched.push({ command, best });
+            if (words.length > 0) hits.set(command.id, hitsIn(command.label, words, loose));
+        };
+
+        for (const entry of commands) {
+            const { command } = entry;
+            if (words.length === 0) {
+                if (!command.typedOnly) add(command, 1);
+                continue;
+            }
+            // They don't repeat what the full lists show when typing.
+            if (command.group === 'Recent' || command.group === 'Needs a look') continue;
+            const best = score(entry, words);
+            if (best !== null) add(command, best);
+        }
+
+        /** "restart shop": some words name the action, the others the site. */
+        const addPerItem = (loose: boolean) => {
+            for (const entry of perItem) {
+                const rest: string[] = [];
+                let best = 0;
+                for (const word of words) {
+                    const found = wordScore(entry.words, word);
+                    if (found === 0) rest.push(word);
+                    best += found;
+                }
+                if (best === 0 || entry.rows.size === 0) continue;
+                if (rest.length > 0) {
+                    for (const { id, best: name } of called(itemsOf(entry.kind), rest, loose).slice(0, IDLE_LIMIT)) {
+                        const row = entry.rows.get(id);
+                        if (row) add(row, best + name, loose);
+                    }
+                } else if (entry.rows.size <= FEW) {
+                    entry.rows.forEach((row) => add(row, best));
+                } else {
+                    add(
+                        {
+                            id: `asks-${entry.key}`,
+                            group: entry.group,
+                            label: `${entry.label}…`,
+                            hint: entry.kind === 'site' ? 'choose a site' : 'choose a server',
+                            icon: entry.icon,
+                            asks: entry.key,
+                            run: () => {},
+                        },
+                        best,
+                    );
+                    for (const id of visited(entry.kind).slice(0, VISITED)) {
+                        const row = entry.rows.get(id);
+                        if (row) add({ ...row, hint: 'opened before' }, best - 0.5);
+                    }
+                }
+            }
+        };
+        if (words.length > 0) {
+            addPerItem(false);
+            const [only, ...others] = matched;
+            const id =
+                only && others.length === 0 && commands.find(({ command }) => command === only.command)?.named?.id;
+            if (id) {
+                // The one site or server that is meant: also what can be done with it.
+                for (const { rows } of perItem) {
+                    const row = rows.get(id);
+                    if (row) add(row, 0);
+                }
+            }
+        }
+        const help = helpFor(words);
+        if (words.length > 0 && matched.length === 0 && help.length === 0) {
+            addPerItem(true);
+            for (const kind of ['site', 'server'] as const) {
+                const items = new Map(itemsOf(kind).map(({ command, named }) => [named?.id, command]));
+                for (const { id, best } of called(itemsOf(kind), words, true)) add(items.get(id)!, best, true);
+            }
+        }
+
         let grouped = groupOrder
             .map((group) => {
-                let items = matched.filter((entry) => entry.command.group === group);
-                if (words.length > 0) {
-                    items = [...items].sort((a, b) => b.match.score - a.match.score);
-                }
+                const items = matched.filter(({ command }) => command.group === group);
+                if (words.length > 0) items.sort((a, b) => b.best - a.best);
                 // Idle: recents, then a short "needs a look", then one row per area; long lists wait for typing.
                 const limit =
                     words.length > 0
@@ -752,24 +946,22 @@ export function CommandPalette() {
                             : IDLE_LIMIT;
                 return {
                     group,
-                    best: items[0]?.match.score ?? 0,
-                    items: items.slice(0, limit).map((entry) => entry.command),
+                    best: items[0]?.best ?? 0,
+                    items: items.slice(0, limit).map(({ command }) => command),
                     coming: Math.min(expected[group] ?? 0, limit),
                     more: Math.max((expected[group] ?? items.length) - limit, 0),
                 };
             })
             .filter((section) => section.items.length + section.coming > 0);
-        if (words.length > 0) {
-            // Recents and "needs a look" don't repeat what the full lists show when typing.
-            grouped = grouped.filter((section) => section.group !== 'Recent' && section.group !== 'Needs a look');
-            grouped.sort((a, b) => b.best - a.best);
-        }
+        if (words.length > 0) grouped.sort((a, b) => b.best - a.best);
+
         if (grouped.length === 0 && typed && index) {
             const domainish = typed.toLowerCase().replace(/\s+/g, '');
             const suggestSite = manage && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(typed.toLowerCase());
+            const group = help.length > 0 ? 'Go to' : 'Nothing found';
             grouped = [
                 {
-                    group: 'Nothing found',
+                    group,
                     best: 0,
                     coming: 0,
                     more: 0,
@@ -777,26 +969,23 @@ export function CommandPalette() {
                         suggestSite
                             ? {
                                   id: 'create-site-for',
-                                  group: 'Nothing found',
+                                  group,
                                   label: 'Create a site',
                                   run: () => router.visit(`/sites/create?domain=${encodeURIComponent(domainish)}`),
                               }
                             : {
                                   id: 'search-diary-for',
-                                  group: 'Nothing found',
-                                  label: 'Search the diary',
+                                  group,
+                                  label: help.length > 0 ? `Search the diary for “${typed}”` : 'Search the diary',
+                                  icon: 'diary',
                                   run: () => router.visit(`/audit?q=${encodeURIComponent(typed)}`),
                               },
                     ],
                 },
             ];
         }
-        return {
-            sections: grouped,
-            flat: grouped.flatMap((section) => section.items),
-            hits,
-        };
-    }, [commands, query, manage, index, loading, fleet]);
+        return { sections: grouped, flat: grouped.flatMap((section) => section.items), hits, help };
+    }, [commands, perItem, asked, recents, query, manage, index, loading, fleet]);
 
     const activeIndex = Math.max(
         results.flat.findIndex((command) => command.id === picked),
@@ -820,8 +1009,20 @@ export function CommandPalette() {
         if (activeCommand && index) run(activeCommand, waiting);
     }, [waiting, loading, index, activeCommand]);
 
+    function ask(next: { key: string; query: string } | null) {
+        setQuery(next ? '' : (asking?.query ?? ''));
+        setAsking(next);
+        setPicked(null);
+        inputRef.current?.focus();
+    }
+
     function run(command: Command, modifiers?: Modifiers) {
-        const site = command.site;
+        if (command.asks) {
+            ask({ key: command.asks, query });
+            return;
+        }
+        // Once an action waits for its site, the keys that act on a site have nothing to add.
+        const site = asked ? undefined : command.site;
         setOpen(false);
         if (site && deploy && modifiers?.mod) {
             deploySite(site);
@@ -837,7 +1038,10 @@ export function CommandPalette() {
     function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
         const count = results.flat.length;
         const pick = (at: number) => setPicked(results.flat[at]?.id ?? null);
-        if (event.key === 'ArrowDown') {
+        if (asking && event.key === 'Backspace' && query === '') {
+            event.preventDefault();
+            ask(null);
+        } else if (event.key === 'ArrowDown') {
             event.preventDefault();
             pick((activeIndex + 1) % count);
         } else if (event.key === 'ArrowUp') {
@@ -871,7 +1075,8 @@ export function CommandPalette() {
             aria-label="Command palette"
             onCancel={(event) => {
                 event.preventDefault();
-                setOpen(false);
+                if (asking) ask(null);
+                else setOpen(false);
             }}
             onKeyDown={(event) => trapTab(event, dialogRef.current)}
             onClick={(event) => event.target === event.currentTarget && setOpen(false)}
@@ -880,7 +1085,21 @@ export function CommandPalette() {
             {open && (
                 <div className="flex max-h-[min(560px,80dvh)] flex-col">
                     <div className="flex items-center gap-2.5 border-b border-line px-3.5 has-[input:focus-visible]:border-(--color-ring)">
-                        <Search size={16} aria-hidden="true" className="shrink-0 text-fg-2" />
+                        {asked ? (
+                            <Tip text="Back to search">
+                                <button
+                                    type="button"
+                                    aria-label="Back to search"
+                                    onClick={() => ask(null)}
+                                    className="tap-compact -ml-1.5 flex h-8 max-w-[60%] shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-subtle px-2 text-[12.5px] font-medium text-fg-2 hover:text-fg pointer-coarse:h-11"
+                                >
+                                    <ArrowLeft size={14} aria-hidden="true" className="shrink-0" />
+                                    <span className="truncate">{asked.label}…</span>
+                                </button>
+                            </Tip>
+                        ) : (
+                            <Search size={16} aria-hidden="true" className="shrink-0 text-fg-2" />
+                        )}
                         <input
                             ref={inputRef}
                             role="combobox"
@@ -888,7 +1107,11 @@ export function CommandPalette() {
                             aria-controls={listId}
                             aria-autocomplete="list"
                             aria-activedescendant={activeCommand ? optionId(activeCommand) : undefined}
-                            aria-label="Search pages, sites, servers and actions"
+                            aria-label={
+                                asked
+                                    ? `${asked.label} which ${asked.kind}?`
+                                    : 'Search pages, sites, servers and actions'
+                            }
                             aria-describedby={`${listId}-keys`}
                             value={query}
                             onChange={(event) => {
@@ -897,7 +1120,7 @@ export function CommandPalette() {
                                 setWaiting(null);
                             }}
                             onKeyDown={onKeyDown}
-                            placeholder="Search sites, servers and actions"
+                            placeholder={asked ? `Which ${asked.kind}?` : 'Search sites, servers and actions'}
                             autoComplete="off"
                             autoCapitalize="none"
                             spellCheck={false}
@@ -930,6 +1153,12 @@ export function CommandPalette() {
                         aria-label="Results"
                         className="min-h-0 flex-auto overflow-y-auto overscroll-contain p-1.5"
                     >
+                        {asked && results.flat.length === 0 && (
+                            <p className="px-2.5 py-6 text-center text-[13px] text-fg-muted">
+                                No {asked.kind} matches “{query.trim()}”.
+                            </p>
+                        )}
+                        {activeCommand?.id === 'search-diary-for' && <HelpLines lines={results.help} />}
                         {activeCommand?.group === 'Nothing found' ? (
                             <div
                                 id={optionId(activeCommand)}
@@ -1042,6 +1271,7 @@ export function CommandPalette() {
                                 </div>
                             ))
                         )}
+                        {activeCommand?.id !== 'search-diary-for' && <HelpLines lines={results.help} />}
                         {loading && query.trim() && <ComingRows count={3} />}
                     </div>
 
@@ -1049,7 +1279,7 @@ export function CommandPalette() {
                         id={`${listId}-keys`}
                         className="max-lg:sr-only flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-sunken px-3.5 py-2 font-mono text-[11px] text-fg-subtle"
                     >
-                        {activeCommand?.site ? (
+                        {activeCommand?.site && !asked ? (
                             <>
                                 <span>
                                     <kbd className={kbd}>↵</kbd> open
@@ -1077,18 +1307,33 @@ export function CommandPalette() {
                                     <kbd className={kbd}>↵</kbd> open
                                 </span>
                                 <span>
-                                    <kbd className={kbd}>esc</kbd> close
+                                    <kbd className={kbd}>esc</kbd> {asked ? 'back' : 'close'}
                                 </span>
                             </>
                         )}
                         <span className="ml-auto" role="status">
                             {loading ? 'Loading sites and servers…' : plural(results.flat.length, 'result')}
+                            {results.help.length > 0 && <span className="sr-only">. {results.help.join(' ')}</span>}
                         </span>
                     </div>
                 </div>
             )}
         </dialog>
     );
+}
+
+/** What Sokmo does by itself or does not have. The status line below reads it out. */
+function HelpLines({ lines }: { lines: string[] }) {
+    return lines.map((line) => (
+        <p
+            key={line}
+            aria-hidden="true"
+            className="flex gap-2.5 px-2.5 py-2 text-[12.5px] leading-relaxed text-fg-muted"
+        >
+            <Icon name="help" size={16} className="mt-0.5 shrink-0 text-fg-2" />
+            <span className="min-w-0">{line}</span>
+        </p>
+    ));
 }
 
 /** Rows of sites or servers that are still on their way. */

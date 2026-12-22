@@ -15,7 +15,7 @@ vi.mock('@inertiajs/react', async (original) => ({
     }),
 }));
 
-function page(loopback: boolean, verified: boolean) {
+function page(loopback: boolean, verified: boolean, max: 'read' | 'deploy' | 'admin' = 'admin') {
     const container = document.createElement('div');
     container.innerHTML = renderToStaticMarkup(
         <Authorize
@@ -24,7 +24,7 @@ function page(loopback: boolean, verified: boolean) {
             redirect_host={loopback ? 'localhost:52341' : 'claude.ai'}
             loopback={loopback}
             verified={verified}
-            max_scope="admin"
+            max_scope={max}
         />,
     );
     return container;
@@ -41,4 +41,18 @@ it('marks trusted metadata clients and omits the terminal warning for web apps',
     expect(view.textContent).toContain('Verified');
     expect(view.textContent).toContain('claude.ai');
     expect(view.textContent).not.toContain('own terminal');
+});
+
+it('shows only the access the app asked for, and how to give more', () => {
+    const choices = (view: Element) =>
+        Array.from(view.querySelectorAll<HTMLInputElement>('input[type=radio]'), (input) => input.value);
+    const read = page(true, false, 'read');
+    expect(choices(read)).toEqual(['read']);
+    expect(read.textContent).toContain('Claude Code asked for Read only. To allow more, start again from the app.');
+    const deploy = page(true, false, 'deploy');
+    expect(choices(deploy)).toEqual(['read', 'deploy']);
+    expect(deploy.textContent).toContain('asked for Deploy at most.');
+    const admin = page(true, false);
+    expect(choices(admin)).toEqual(['read', 'deploy', 'admin']);
+    expect(admin.textContent).not.toContain('start again from the app');
 });

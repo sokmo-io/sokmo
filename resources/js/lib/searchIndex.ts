@@ -73,6 +73,12 @@ export async function loadSearchIndex(): Promise<void> {
     }
 }
 
+/** After something here changed the sites. */
+export function refreshSearchIndex(): Promise<void> {
+    loadedAt = 0;
+    return loadSearchIndex();
+}
+
 /** For a button that opens a list of sites: it loads as the pointer or the focus gets there. */
 export const loadsSearchIndex = {
     onPointerEnter: () => void loadSearchIndex(),

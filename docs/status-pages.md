@@ -10,8 +10,8 @@ A page is a list of sites that you choose, so both work, and a site can be on se
 
 | You want | Start from | What is ticked already |
 |---|---|---|
-| One page for a product with several sites, such as a website, an API and a console | **Create a status page** on the project | All sites of the project |
-| A page for the sites of one server, such as one server for each customer | **Create a status page** on the server | All sites of the server |
+| One page for a product with several sites, such as a website, an API and a console | **Create a status page** on the project | All sites of the project, or none when it has more than 50 |
+| A page for the sites of one server, such as one server for each customer | **Create a status page** on the server | All sites of the server, or none when it has more than 50 |
 | A page for one site | **Create a status page** on the site | That site |
 | Something else, such as sites of two projects | **Activity > Status pages** | Nothing |
 
@@ -148,6 +148,8 @@ Sokmo does not check a site while a deploy runs. A deploy that failed and rolled
 ## Incidents
 
 Sokmo opens an incident when a site is down, and closes it when the site answers again. If the checks stop during an incident, it ends at the last failed check, because nobody knows what came after.
+
+On a site that is down and on a published page, **Tell visitors** in its **Uptime** card brings you to the incident, ready for a note. You need the right to deploy.
 
 For trouble the checks do not see, such as late emails, open an incident by hand. It belongs to one site, and every page with that site shows it. The site is degraded until you resolve the incident.
 

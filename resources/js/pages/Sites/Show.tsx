@@ -153,6 +153,7 @@ export default function SitesShow({
     can_deploy,
     uptime_days,
     status_page,
+    incident_page,
     latest_steps,
     setup_stage,
     ssh_access,
@@ -745,6 +746,17 @@ export default function SitesShow({
                                         days={uptime_days}
                                         label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
                                     />
+                                    {outage && incident_page && (
+                                        <div className="mt-3 flex justify-end">
+                                            <Button
+                                                size="sm"
+                                                variant="default"
+                                                href={`/status-pages/${incident_page}?tell=${site.id}`}
+                                            >
+                                                Tell visitors
+                                            </Button>
+                                        </div>
+                                    )}
                                 </Card>
                             )}
                         </div>
