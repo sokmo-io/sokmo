@@ -1122,8 +1122,10 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                                     </svg>
                                 )}
                             </span>
-                            Failed only
-                            <span className={cn('num', failedCount > 0 ? 'text-danger-fg' : 'text-fg-subtle')}>
+                            <span className="trim-text">Failed only</span>
+                            <span
+                                className={cn('trim-text num', failedCount > 0 ? 'text-danger-fg' : 'text-fg-subtle')}
+                            >
                                 {failedCount}
                             </span>
                         </button>

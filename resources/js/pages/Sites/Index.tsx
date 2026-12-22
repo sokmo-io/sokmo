@@ -259,8 +259,8 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                                                     )}
                                                 />
                                             )}
-                                            {filter.label}
-                                            <span className="num text-[11px] text-fg-subtle">
+                                            <span className="trim-text">{filter.label}</span>
+                                            <span className="trim-text num text-[11px] text-fg-subtle">
                                                 {counts[filter.value]}
                                             </span>
                                         </button>

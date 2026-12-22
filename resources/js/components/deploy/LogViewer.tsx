@@ -941,10 +941,10 @@ export function LogViewer({
                             disabled={item.key !== 'all' && item.key !== level && item.count === 0}
                             className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-medium transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:h-9"
                         >
-                            {item.label}
+                            <span className="trim-text">{item.label}</span>
                             <span
                                 className={cn(
-                                    'nums font-normal',
+                                    'trim-text nums font-normal',
                                     item.key === 'err' && item.count > 0 && 'text-danger-fg',
                                     item.key === 'warn' && item.count > 0 && 'text-attention-fg',
                                 )}
@@ -1066,7 +1066,7 @@ export function LogViewer({
                     className="ui-pill ui-press absolute bottom-3 left-1/2 inline-flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full bg-fg px-3 font-sans text-xs font-medium text-canvas shadow-overlay"
                 >
                     <ArrowDown size={13} aria-hidden="true" />
-                    <span className="nums">
+                    <span className="trim-text nums">
                         {formatNumber(newLines)} new {pluralWord(newLines, 'line')}
                     </span>
                 </button>

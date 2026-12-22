@@ -34,6 +34,7 @@ saves a picture of each state and `--json file` the full list. A new page of the
 | `clipped`, `short` | Text is cut off, or ends in an ellipsis with no title to read the rest |
 | `long-line` | Running text has more than about 90 characters on a line |
 | `overlap`, `covered` | Two controls lie on each other, or something covers a control |
+| `off-centre`, `uneven` | The words or icon of a button do not sit in its middle, or two buttons side by side differ in height |
 | `off-screen`, `bars` | A menu or dialog leaves the screen, or fixed bars take over 40% of its height |
 | `target` | A finger has less than 44 px to hit, counted by where a tap really lands |
 | `small-text` | A field has text under 16 px, so Safari zooms in |

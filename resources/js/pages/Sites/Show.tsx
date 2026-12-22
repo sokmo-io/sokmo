@@ -999,9 +999,9 @@ function SiteTabs({ tab, onTab, releases }: { tab: SiteTab; onTab: (tab: SiteTab
                             : 'border-transparent text-fg-muted hover:text-fg',
                     )}
                 >
-                    {t.label}
+                    <span className="trim-text">{t.label}</span>
                     {t.count !== undefined && t.count > 0 && (
-                        <span className="num text-[11px] text-fg-subtle">{t.count}</span>
+                        <span className="trim-text num text-[11px] text-fg-subtle">{t.count}</span>
                     )}
                 </button>
             ))}
