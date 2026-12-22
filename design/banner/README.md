@@ -18,10 +18,18 @@ waits for Geist and the images, then writes `docs/images/banner-light.png` and
 
 | Files | Contents |
 | --- | --- |
-| `shots/desktop-light.png`, `shots/desktop-dark.png` | Fleet overview at 1440 × 900, captured at 2× (2880 × 1800). |
-| `shots/phone-light.png`, `shots/phone-dark.png` | Site overview with the rollback notice and health history at 390 × 844, captured at 3× (1170 × 2532). |
+| `shots/desktop-light.png`, `shots/desktop-dark.png` | Site list at 1200 × 820, captured at 2× (2400 × 1640). |
+| `shots/phone-light.png`, `shots/phone-dark.png` | Site page with the health history and uptime at 390 × 838, captured at 3× (1170 × 2514). |
 | `../logo/sokmo-logo.svg`, `../logo/sokmo-logo-white.svg` | [Approved logo lockups](../logo/README.md) for light and dark backgrounds. |
 | `@fontsource-variable/geist` | The panel's Geist Variable font, loaded from the local npm installation. |
 | [`resources/css/app.css`](../../resources/css/app.css) | Source for the canvas, text, border and shadow colors copied into the inline CSS. |
 
 To refresh the panel, replace the four screenshots at their original dimensions and rerun the script. The page draws both frames and scales the screenshots down without changing their aspect ratios.
+
+Use demo data only: example domains, documentation IP addresses and invented names. Then compress the result:
+
+```sh
+pngquant --force --quality 90-100 --speed 1 --ext .png docs/images/banner-*.png
+```
+
+The other images in `docs/images/` are screenshots of the same demo data in the dark theme, captured at 2× (3× for the phones).
