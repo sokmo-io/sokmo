@@ -19,6 +19,10 @@ pub struct User {
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub current_team_id: u64,
+    /// Goes up to end every session that started before, on all devices...
+    #[default]
+    #[serde(skip)]
+    pub session_version: i32,
     /// Opaque WebAuthn user ID, set with the first passkey and cleared with the last.
     #[serde(skip)]
     pub passkey_handle: Option<Uuid>,

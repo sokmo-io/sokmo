@@ -12,6 +12,7 @@ use laravel::model::update;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
+use support::SignsIn as _;
 use url::Url;
 
 const CALLBACK: &str = "http://localhost:52341/callback";
@@ -62,7 +63,7 @@ async fn decide(app: &Application, user: &User, team: &Team, url: &str, scope: &
         .equals("loopback", true);
     let nonce = consent.page().props["nonce"].as_str().unwrap().to_owned();
     app.post("/oauth/authorize")
-        .acting_as(user)
+        .signed_in_as(user)
         .with_cookies_from(&page)
         .form([
             ("nonce", nonce.as_str()),
@@ -730,5 +731,46 @@ async fn a_grant_stops_working_when_its_owner_leaves_the_workspace(app: Applicat
     check(&app, &pair).await.assert_ok();
     user.teams().detach(team.id).await?;
     check(&app, &pair).await.assert_status(401);
+    Ok(())
+}
+
+#[laravel::test]
+async fn allowing_an_app_asks_to_confirm_and_the_answer_can_be_sent_again(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let client = register(&app).await;
+    let page = app.get(authorize(&client)).acting_as(&user).await;
+    let nonce = page.assert_inertia().page().props["nonce"].as_str().unwrap().to_owned();
+    let team_id = team.public_id.to_string();
+    let form = |decision| {
+        [
+            ("nonce", nonce.clone()),
+            ("decision", String::from(decision)),
+            ("team_id", team_id.clone()),
+            ("scope", "read".to_owned()),
+        ]
+    };
+    app.post("/oauth/authorize")
+        .acting_as(&user)
+        .with_cookies_from(&page)
+        .form(form("allow"))
+        .await
+        .assert_status(423)
+        .assert_header("x-sokmo-confirm", "password");
+    app.post("/oauth/authorize")
+        .signed_in_as(&user)
+        .with_cookies_from(&page)
+        .form(form("allow"))
+        .await
+        .assert_redirect_contains("code=");
+
+    // Saying no gives nothing away, so it does not ask.
+    let page = app.get(authorize(&client)).acting_as(&user).await;
+    let nonce = page.assert_inertia().page().props["nonce"].as_str().unwrap().to_owned();
+    app.post("/oauth/authorize")
+        .acting_as(&user)
+        .with_cookies_from(&page)
+        .form([("nonce", nonce.as_str()), ("decision", "deny")])
+        .await
+        .assert_redirect_contains("error=access_denied");
     Ok(())
 }

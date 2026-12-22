@@ -1,6 +1,7 @@
 pub mod access_tokens;
 pub mod agents;
 pub mod audit_logs;
+pub mod confirmations;
 pub mod connections;
 pub mod deployments;
 pub mod github_settings;
@@ -14,6 +15,7 @@ pub mod overview;
 pub mod owner_setup;
 pub mod passkey_sessions;
 pub mod passkeys;
+pub mod remembered_devices;
 pub mod server_agents;
 pub mod server_host_keys;
 pub mod server_maintenance;

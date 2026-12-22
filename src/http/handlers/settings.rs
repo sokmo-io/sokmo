@@ -67,6 +67,7 @@ pub async fn update(
 
 pub mod password {
     use super::*;
+    use crate::services::{confirmation, trusted_devices};
     use laravel::auth::Auth;
     use laravel::hash::Password;
 
@@ -82,17 +83,21 @@ pub mod password {
     pub async fn update(
         auth: Auth<User>,
         Authenticated(user): Authenticated<User>,
+        session: Session,
         Valid(input): Valid<ChangePassword>,
-    ) -> laravel::Result<Redirect> {
-        db::transaction(async |_| {
+    ) -> laravel::Result<Response> {
+        let user = db::transaction(async |_| {
             Team::current(&user).await?;
+            let mut user = user.lock_for_security().await?;
             auth.update_password(&input.password).await?;
             AuditLog::user(&user, "password.update", "password", "succeeded", None).await?;
-            Ok(())
+            trusted_devices::sign_out_everywhere(&mut user).await?;
+            Ok(user)
         })
         .await?;
+        confirmation::forget(&session);
         inertia::flash("success", "Password changed. Other sessions have been signed out.")?;
-        Ok(redirect!(super::show))
+        trusted_devices::keep_this_session(&session, &user, redirect!(super::show))
     }
 }
 

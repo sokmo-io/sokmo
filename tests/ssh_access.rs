@@ -6,6 +6,7 @@ use app::services::ssh_keys;
 use laravel::model::{joined, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeRunner;
+use support::SignsIn as _;
 
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv dev@laptop";
 
@@ -64,7 +65,7 @@ async fn a_pasted_key_is_stored_as_one_line_with_its_fingerprint(app: Applicatio
     let (user, _) = support::owner().await?;
 
     app.post("/settings/ssh-keys")
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(serde_json::json!({ "name": "MacBook", "public_key": format!("  {KEY}\n") }))
         .await
         .assert_redirect_to("/settings/ssh-keys");
@@ -74,14 +75,14 @@ async fn a_pasted_key_is_stored_as_one_line_with_its_fingerprint(app: Applicatio
 
     for bad in [format!("command=\"sh\" {KEY}"), "not a key".to_owned()] {
         app.post("/settings/ssh-keys")
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(serde_json::json!({ "name": "Bad", "public_key": bad }))
             .await
             .assert_invalid(&["public_key"]);
     }
     // The same key twice is refused too.
     app.post("/settings/ssh-keys")
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(serde_json::json!({ "name": "Again", "public_key": KEY }))
         .await
         .assert_invalid(&["public_key"]);
@@ -104,7 +105,7 @@ async fn granting_and_revoking_write_the_sites_keys_through_the_helper(app: Appl
     .await?;
 
     app.post(format!("/sites/{}/ssh-keys", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(serde_json::json!({ "ssh_key": key.public_id.to_string() }))
         .await
         .assert_redirect();
@@ -194,7 +195,7 @@ async fn remote_database_tunnel_uses_the_site_grant_and_app_server(app: Applicat
             .assert_inertia()
             .equals("ssh_access.database_tunnel", serde_json::Value::Null);
         app.post(format!("{path}/ssh-keys"))
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(serde_json::json!({"ssh_key":key.public_id}))
             .await
             .assert_redirect();
@@ -306,7 +307,7 @@ async fn only_managers_grant_and_only_team_keys_or_agent_servers(app: Applicatio
     })
     .await?;
     app.post(format!("/sites/{}/ssh-keys", site.public_id))
-        .acting_as(&deployer)
+        .signed_in_as(&deployer)
         .json(serde_json::json!({ "ssh_key": mine.public_id.to_string() }))
         .await
         .assert_forbidden();
@@ -315,7 +316,7 @@ async fn only_managers_grant_and_only_team_keys_or_agent_servers(app: Applicatio
     let (owner, owner_team) = support::owner().await?;
     let owners_site = agent_site(&owner_team).await?;
     app.post(format!("/sites/{}/ssh-keys", owners_site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(serde_json::json!({ "ssh_key": mine.public_id.to_string() }))
         .await
         .assert_invalid(&["ssh_key"]);
@@ -330,7 +331,7 @@ async fn only_managers_grant_and_only_team_keys_or_agent_servers(app: Applicatio
     })
     .await?;
     app.post(format!("/sites/{}/ssh-keys", root_site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(serde_json::json!({ "ssh_key": own.public_id.to_string() }))
         .await
         .assert_invalid(&["ssh_key"]);
@@ -367,7 +368,7 @@ async fn a_server_whose_helper_cannot_be_updated_gets_no_keys(app: Application) 
     .await?;
 
     app.post(format!("/sites/{}/ssh-keys", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(serde_json::json!({ "ssh_key": key.public_id.to_string() }))
         .await
         .assert_invalid(&["ssh_key"]);
@@ -473,7 +474,7 @@ async fn shared_ssh_access_reports_where_a_key_is_still_granted(app: Application
     .await?;
     for site in [&first, &second] {
         app.post(format!("/sites/{}/ssh-keys", site.public_id))
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"ssh_key":key.public_id}))
             .await
             .assert_redirect();
@@ -510,7 +511,7 @@ async fn deleting_a_personal_key_keeps_other_teams_sites_and_errors_out_of_the_s
         .attach((other.id, joined!(Membership { role: TeamRole::Admin })))
         .await?;
     app.post("/settings/ssh-keys")
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .form([("name", "Laptop"), ("public_key", KEY)])
         .await
         .assert_redirect();
@@ -587,7 +588,11 @@ async fn only_the_sites_managers_can_change_ssh_grants(app: Application) -> lara
 
     app.post(&url).form(&form).await.assert_redirect_to("/login");
     for (user, status) in denied {
-        app.post(&url).acting_as(user).form(&form).await.assert_status(status);
+        app.post(&url)
+            .signed_in_as(user)
+            .form(&form)
+            .await
+            .assert_status(status);
     }
     app.assert_database_empty("site_ssh_keys").await;
     assert_eq!(
@@ -597,7 +602,7 @@ async fn only_the_sites_managers_can_change_ssh_grants(app: Application) -> lara
     assert!(runner.keys().is_empty());
 
     app.post(&url)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .form(&form)
         .await
         .assert_redirect_to(format!("/sites/{}", site.public_id));

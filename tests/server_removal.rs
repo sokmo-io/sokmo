@@ -2,6 +2,7 @@ mod support;
 
 use app::models::{AuditLog, ProvisionStep, Server, ServerMetric, Site, StepStatus, TeamRole};
 use laravel::testing::prelude::*;
+use support::SignsIn as _;
 
 #[laravel::test]
 async fn owners_take_a_server_without_sites_off_the_panel(app: Application) -> laravel::Result<()> {
@@ -9,7 +10,7 @@ async fn owners_take_a_server_without_sites_off_the_panel(app: Application) -> l
     let server = Server::factory().recycle(&team).create().name("sg-old").await?;
 
     app.delete(format!("/servers/{}", server.public_id))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .await
         .assert_redirect_to("/servers");
 
@@ -45,7 +46,7 @@ async fn a_server_with_sites_or_mid_setup_stays(app: Application) -> laravel::Re
     let busy = Server::find_or_fail(site.server_id).await?;
 
     app.delete(format!("/servers/{}", busy.public_id))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&format!("/servers/{}", busy.public_id))
         .await
         .assert_redirect_back_with_errors(&["server"]);
@@ -63,7 +64,7 @@ async fn a_server_with_sites_or_mid_setup_stays(app: Application) -> laravel::Re
     })
     .await?;
     app.delete(format!("/servers/{}", setting_up.public_id))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&format!("/servers/{}", setting_up.public_id))
         .await
         .assert_redirect_back_with_errors(&["server"]);
@@ -77,14 +78,14 @@ async fn deployers_and_other_teams_cannot_remove_a_server(app: Application) -> l
     let (deployer, team) = support::member(TeamRole::Deployer).await?;
     let server = Server::factory().recycle(&team).create().await?;
     app.delete(format!("/servers/{}", server.public_id))
-        .acting_as(&deployer)
+        .signed_in_as(&deployer)
         .await
         .assert_forbidden();
 
     let (stranger, _) = support::owner().await?;
     let response = app
         .delete(format!("/servers/{}", server.public_id))
-        .acting_as(&stranger)
+        .signed_in_as(&stranger)
         .await;
     assert!(matches!(response.status().as_u16(), 403 | 404), "{}", response.status());
     assert!(Server::find(server.id).await?.is_some());

@@ -2,6 +2,7 @@ mod support;
 
 use app::models::{AccessToken, Deployment, Server, Site, Team, TeamRole, TokenScope, User};
 use laravel::testing::prelude::*;
+use support::SignsIn as _;
 
 #[laravel::test]
 async fn another_teams_records_are_not_found(app: Application) -> laravel::Result<()> {
@@ -189,7 +190,7 @@ async fn viewers_can_look_but_not_deploy(app: Application) -> laravel::Result<()
         .await
         .assert_forbidden();
     app.post("/agents/tokens")
-        .acting_as(&viewer)
+        .signed_in_as(&viewer)
         .form([("name", "Claude Code"), ("scope", "admin")])
         .await
         .assert_forbidden();

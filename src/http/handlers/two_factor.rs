@@ -13,9 +13,10 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::config::sokmo::Sokmo;
+use crate::http::handlers::remembered_devices;
 use crate::http::handlers::two_factor_challenges::now_seconds;
 use crate::models::{AuditLog, Passkey, User};
-use crate::services::two_factor;
+use crate::services::{trusted_devices, two_factor};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -52,7 +53,11 @@ struct TwoFactor {
     required: bool,
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, config: Section<Sokmo>) -> laravel::Result<Page> {
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    config: Section<Sokmo>,
+) -> laravel::Result<Page> {
     let enabled = user.has_two_factor();
     let pending = !user.has_totp() && user.two_factor_secret.is_some();
     let (otpauth_url, qr_svg, secret) = match (&user.two_factor_secret, pending) {
@@ -73,6 +78,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, config: Section<Sokm
         "Settings/Security",
         props! {
             passkeys => Passkey::for_user(user.id).await?,
+            devices => remembered_devices::list(&user, &session).await?,
             two_factor => TwoFactor {
                 enabled,
                 totp: user.has_totp(),
@@ -121,9 +127,10 @@ pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<
 /// Confirm the authenticator and issue fresh recovery codes.
 pub async fn confirm(
     Authenticated(user): Authenticated<User>,
+    session: Session,
     Valid(input): Valid<Confirm>,
-) -> laravel::Result<Redirect> {
-    let codes = db::transaction(async |_| {
+) -> laravel::Result<Response> {
+    let (user, codes) = db::transaction(async |_| {
         let mut user = user.lock_for_security().await?;
         let Some(secret) = user.two_factor_secret.as_deref().cloned() else {
             invalid!(code => "Start the setup first.");
@@ -144,7 +151,8 @@ pub async fn confirm(
         .await?;
 
         AuditLog::user(&user, "two_factor.enable", &user.email, "succeeded", None).await?;
-        Ok(codes)
+        trusted_devices::sign_out_everywhere(&mut user).await?;
+        Ok((user, codes))
     })
     .await?;
     inertia::flash("recovery_codes", codes)?;
@@ -153,21 +161,22 @@ pub async fn confirm(
         "Two-factor sign-in is on. Keep the recovery codes somewhere safe: they are shown only once.",
     )?;
 
-    Ok(redirect!(show))
+    trusted_devices::keep_this_session(&session, &user, redirect!(show))
 }
 
 /// Remove the authenticator app and revoke its old recovery codes.
 pub async fn destroy(
     auth: Auth<User>,
     Authenticated(user): Authenticated<User>,
+    session: Session,
     config: Section<Sokmo>,
     Valid(input): Valid<Disable>,
-) -> laravel::Result<Redirect> {
+) -> laravel::Result<Response> {
     if auth.validate(&user.email, &input.password).await?.is_none() {
         invalid!(password => "That password is not right.");
     }
 
-    db::transaction(async |_| {
+    let user = db::transaction(async |_| {
         let mut user = user.lock_for_security().await?;
         if !user.has_totp() {
             invalid!(password => "No authenticator app is enabled.");
@@ -191,10 +200,11 @@ pub async fn destroy(
         .await?;
 
         AuditLog::user(&user, "two_factor.disable", &user.email, "succeeded", None).await?;
-        Ok(())
+        trusted_devices::sign_out_everywhere(&mut user).await?;
+        Ok(user)
     })
     .await?;
     inertia::flash("success", "Authenticator app removed.")?;
 
-    Ok(redirect!(show))
+    trusted_devices::keep_this_session(&session, &user, redirect!(show))
 }

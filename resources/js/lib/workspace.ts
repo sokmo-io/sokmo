@@ -27,7 +27,12 @@ export function watchWorkspace() {
         if (!page.props.auth?.user) invalidate();
     });
     router.on('start', ({ detail: { visit } }) => {
-        if (visit.method !== 'post' || !/^\/(logout|teams(?:\/[^/]+\/switch)?)$/.test(visit.url.pathname)) return;
+        const path = visit.url.pathname;
+        const leaves =
+            visit.method === 'post'
+                ? /^\/(logout|teams(?:\/[^/]+\/switch)?)$/.test(path)
+                : visit.method === 'delete' && path === '/settings/security/sessions';
+        if (!leaves) return;
         invalidate();
         const unsubscribe = router.on('finish', ({ detail }) => {
             if (detail.visit !== visit) return;

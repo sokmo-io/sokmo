@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod confirmation;
 pub mod dns;
 pub mod github;
 pub mod health_report;
@@ -10,4 +11,5 @@ pub(crate) mod scheduler_report;
 pub mod site_data;
 pub mod ssh_keys;
 pub mod step_log;
+pub mod trusted_devices;
 pub mod two_factor;

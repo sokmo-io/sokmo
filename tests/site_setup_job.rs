@@ -5,6 +5,7 @@ use app::models::{AuditLog, Server, ServerStatus, SetupStatus, Site, SiteDatabas
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use sokmo_engine::{FakeResponse, RemoteCommand};
+use support::SignsIn as _;
 
 const CA: &str = "-----BEGIN CERTIFICATE-----\nU29rbW8=\n-----END CERTIFICATE-----\n";
 
@@ -431,12 +432,12 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
         assert_eq!(hosted[0].network, site.database_network);
         assert!(cards.iter().find(|s| s.id == web.public_id).unwrap().hosted.is_none());
         app.delete(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"confirmation":"wrong"}))
             .await
             .assert_invalid(&["confirmation"]);
         app.delete(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"confirmation":site.name,"drop_database":fallback}))
             .await
             .assert_redirect();
@@ -798,7 +799,7 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
     for (user, status) in [(&other, 404), (&deployer, 403), (&viewer, 403)] {
         app.post(&setup).acting_as(user).await.assert_status(status);
         app.delete(&path)
-            .acting_as(user)
+            .signed_in_as(user)
             .form(confirm)
             .await
             .assert_status(status);
@@ -816,7 +817,7 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
     queue.assert_pushed_times::<SetUpSite>(1);
     queue.assert_pushed_where::<SetUpSite>(|job| job.queue() == "high" && job.site.id == site.id);
     app.delete(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .form(confirm)
         .await
         .assert_redirect_to(&path);
@@ -923,7 +924,7 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
             json!({"confirmation":format!("{}!", site.name), "drop_database":true}),
         ] {
             app.delete(&path)
-                .acting_as(&owner)
+                .signed_in_as(&owner)
                 .json(body)
                 .await
                 .assert_status(422)
@@ -936,7 +937,7 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
             body["drop_database"] = true.into();
         }
         app.delete(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(body)
             .await
             .assert_redirect_to(&path)
@@ -953,7 +954,7 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
         )
         .await;
         app.delete(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"confirmation":site.name,"drop_database":!drop_database}))
             .await
             .assert_status(422)
@@ -1030,7 +1031,7 @@ async fn removal_waits_for_queued_and_running_deployments_and_refuses_a_missing_
     update!(site { database: "none" }).await?;
     let path = format!("/sites/{}", site.public_id);
     app.delete(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"confirmation":site.name,"drop_database":true}))
         .await
         .assert_status(422)
@@ -1039,7 +1040,7 @@ async fn removal_waits_for_queued_and_running_deployments_and_refuses_a_missing_
     for status in [DeploymentStatus::Queued, DeploymentStatus::Running] {
         update!(deployment { status }).await?;
         app.delete(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"confirmation":site.name}))
             .await
             .assert_status(422)
@@ -1075,7 +1076,7 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
     })
     .await?;
     app.delete(format!("/sites/{}", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"confirmation":site.name,"drop_database":true}))
         .await
         .assert_redirect();
@@ -1093,7 +1094,7 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
     )
     .await;
     app.delete(format!("/sites/{}", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"confirmation":site.name}))
         .await
         .assert_redirect();

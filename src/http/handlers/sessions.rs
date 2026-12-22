@@ -6,9 +6,9 @@ use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::{ValidRequest, invalid};
 
-use crate::http::handlers::overview;
 use crate::http::handlers::two_factor_challenges::{self, PendingLogin};
 use crate::models::User;
+use crate::services::trusted_devices;
 
 /// Sign-in attempts per email and client IP.
 const LOGIN_PER_CLIENT: Limit = Limit::per_minute(5);
@@ -38,7 +38,7 @@ pub async fn create() -> Page {
 
 /// Checks the password. An owner with two-factor sign-in on is not signed in yet: the session
 /// remembers who they are for the code page.
-pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {
+pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Response> {
     let (form, request) = login.into_parts();
     // Both limits count before the password is checked, so parallel guesses cannot slip past.
     // Per email and IP first: one client guessing stops there without using up the email's
@@ -53,7 +53,7 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
     for (key, limit) in &keys {
         if let Err(throttled) = rate_limit::attempt(key, *limit).await? {
             let seconds = std::time::Duration::from(throttled.retry_after()).as_secs().max(1);
-            invalid!(email => format!("Too many login attempts. Please try again in {seconds} seconds."));
+            invalid!(email => format!("Too many login attempts. Please try again in {}.", crate::support::seconds(seconds)));
         }
     }
 
@@ -78,18 +78,28 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
             },
         );
 
-        return Ok(redirect!(two_factor_challenges::create));
+        return Ok(redirect!(two_factor_challenges::create).into_response());
     }
 
-    auth.login(&user).remember(form.remember).await?;
-
-    Ok(Redirect::intended(overview::show, ()))
+    trusted_devices::sign_in(&auth, &request, &user, form.remember).await
 }
 
-pub async fn destroy(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redirect> {
+/// Signs out this browser, and forgets it if it was remembered.
+pub async fn destroy(
+    auth: Auth<User>,
+    Authenticated(user): Authenticated<User>,
+    session: Session,
+    inertia: Inertia,
+) -> laravel::Result<Response> {
+    trusted_devices::forget_current(&session, &user).await?;
+    end(&auth, &inertia).await
+}
+
+/// Ends this session and drops the device cookie with it.
+pub async fn end(auth: &Auth<User>, inertia: &Inertia) -> laravel::Result<Response> {
     auth.logout().await?;
 
     inertia.clear_history();
 
-    Ok(redirect!(create))
+    Ok(trusted_devices::without_cookie(redirect!(create)))
 }

@@ -361,3 +361,18 @@ pub fn database_queue() -> Application {
         .with_env("QUEUE_CONNECTION", "database")
         .create()
 }
+
+pub trait SignsIn {
+    /// Sends the request in the session this user has right after signing in. `acting_as` alone has
+    /// an empty session, so sensitive actions ask to confirm.
+    fn signed_in_as(self, user: &User) -> Self;
+}
+
+impl SignsIn for laravel::testing::TestRequest {
+    fn signed_in_as(self, user: &User) -> Self {
+        self.acting_as(user).with_session(serde_json::json!({ "security": {
+            "version": user.session_version,
+            "confirmed_at": laravel::now().timestamp().as_second(),
+        } }))
+    }
+}

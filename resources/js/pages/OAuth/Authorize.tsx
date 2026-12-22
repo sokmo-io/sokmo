@@ -2,6 +2,7 @@ import { Link, useForm, usePage } from '@inertiajs/react';
 import { ActionBar } from '@/components/ActionBar';
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
+import { ConfirmIdentity } from '@/components/ConfirmIdentity';
 import { FormAlert } from '@/components/FormAlert';
 import { Select } from '@/components/Field';
 import { ScopePicker } from '@/components/ScopePicker';
@@ -98,6 +99,7 @@ export default function Authorize({ nonce, client_name, redirect_host, loopback,
                     </Button>
                 </ActionBar>
             </div>
+            <ConfirmIdentity />
         </AuthFrame>
     );
 }

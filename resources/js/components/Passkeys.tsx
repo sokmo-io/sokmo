@@ -1,3 +1,4 @@
+import { HttpCancelledError } from '@inertiajs/core';
 import { useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
@@ -127,7 +128,8 @@ function PasskeyDialog({ action, close }: { action: Action; close: () => void })
             form.transform(() => ({ name, credential }));
             form.post(path, options);
         } catch (error) {
-            if (!controller.signal.aborted) form.setError('passkey', passkeyError(error));
+            if (!controller.signal.aborted && !(error instanceof HttpCancelledError))
+                form.setError('passkey', passkeyError(error));
         } finally {
             setWaiting(false);
         }

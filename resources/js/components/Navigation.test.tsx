@@ -55,7 +55,7 @@ it.each([
     [
         '/settings/security',
         'Security',
-        <Security passkeys={[]} two_factor={{ enabled: false, pending: false, recovery_codes_left: 0 }} />,
+        <Security passkeys={[]} devices={[]} two_factor={{ enabled: false, pending: false, recovery_codes_left: 0 }} />,
     ],
     ['/settings/ssh-keys', 'SSH keys', <SshKeys keys={[]} />],
     ['/settings/team', 'Team', <Team members={[]} />],

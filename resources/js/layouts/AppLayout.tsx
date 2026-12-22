@@ -1,3 +1,4 @@
+import { ConfirmIdentity } from '@/components/ConfirmIdentity';
 import { Tip } from '@/components/Tip';
 import { ListOrigin } from '@/components/PageHeader';
 import { Link, router, usePage } from '@inertiajs/react';
@@ -168,6 +169,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                 {workspace && <CommandPalette key={workspace} />}
                 {workspace && <DeployDialog key={`deploy-${workspace}`} />}
                 <ShortcutSheet />
+                <ConfirmIdentity />
             </div>
         </TopbarSlot.Provider>
     );

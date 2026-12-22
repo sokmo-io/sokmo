@@ -10,6 +10,7 @@ use crate::actions::oauth;
 use crate::config::sokmo::Sokmo;
 use crate::models::{AccessTokenPolicy, Team, TokenScope, User};
 use crate::services::{
+    confirmation,
     dns::Resolver,
     oauth_clients::{self, MetadataFetcher},
 };
@@ -137,6 +138,10 @@ pub async fn store(
         .get::<Pending>(PENDING)
         .filter(|p| p.nonce == input.nonce && p.user_id == user.id)
         .or_abort(400)?;
+    // Before the pending request is used up, so the same answer can be sent again.
+    if input.decision == "allow" {
+        confirmation::require(&session, &user)?;
+    }
     session.forget(PENDING);
     let params = pending.request;
     let client = oauth_clients::resolve(&params.client_id, &*dns, &*fetcher)

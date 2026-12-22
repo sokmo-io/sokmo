@@ -4,12 +4,12 @@ use laravel::inertia::{self, props};
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
-use laravel::validation::invalid;
+use laravel::validation::{ValidRequest, invalid};
 use serde::{Deserialize, Serialize};
 
-use crate::http::handlers::{overview, sessions};
+use crate::http::handlers::sessions;
 use crate::models::User;
-use crate::services::two_factor;
+use crate::services::{trusted_devices, two_factor};
 
 /// The session key for a sign-in that passed the password and waits for its code.
 pub const PENDING: &str = "two_factor.login";
@@ -57,14 +57,16 @@ pub async fn create(session: Session) -> laravel::Result<Response> {
     .into_response())
 }
 
-pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Challenge>) -> laravel::Result<Redirect> {
+pub async fn store(auth: Auth<User>, challenge: ValidRequest<Challenge>) -> laravel::Result<Response> {
+    let (input, request) = challenge.into_parts();
+    let session = request.session()?;
     let Some(mut pending) = session.get::<PendingLogin>(PENDING) else {
-        return Ok(redirect!(sessions::create));
+        return Ok(redirect!(sessions::create).into_response());
     };
     let key = format!("two-factor:{}", pending.user_id);
     if let Err(throttled) = rate_limit::attempt(&key, Limit::per_minute(5)).await? {
         let seconds = std::time::Duration::from(throttled.retry_after()).as_secs().max(1);
-        invalid!(code => format!("Too many tries. Please try again in {seconds} seconds."));
+        invalid!(code => format!("Too many tries. Please try again in {}.", crate::support::seconds(seconds)));
     }
 
     let outcome = laravel::db::transaction(async |_| {
@@ -105,7 +107,7 @@ pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Chall
         Ok(Some(user)) => user,
         Ok(None) => {
             session.forget(PENDING);
-            return Ok(redirect!(sessions::create));
+            return Ok(redirect!(sessions::create).into_response());
         }
         Err(message) => {
             pending.failures += 1;
@@ -119,12 +121,11 @@ pub async fn store(auth: Auth<User>, session: Session, Valid(input): Valid<Chall
 
     rate_limit::clear(&key).await?;
     session.forget(PENDING);
-    auth.login(&user).remember(pending.remember).await?;
-
-    Ok(Redirect::intended(overview::show, ()))
+    trusted_devices::sign_in(&auth, &request, &user, pending.remember).await
 }
 
-async fn verify(user: &mut User, input: &Challenge) -> laravel::Result<Option<&'static str>> {
+/// Checks a code once and uses it up. The caller holds the user's row lock.
+pub async fn verify(user: &mut User, input: &Challenge) -> laravel::Result<Option<&'static str>> {
     if let Some(code) = input.code.as_deref().filter(|code| !code.trim().is_empty()) {
         let Some(secret) = user.two_factor_secret.as_deref().filter(|_| user.has_totp()) else {
             return Ok(Some("Use a passkey to verify your account."));

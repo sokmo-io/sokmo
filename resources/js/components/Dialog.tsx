@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 import { trapTab } from '@/lib/focus';
 import type { IconSource } from './Icon';
+import { X } from './icons';
 
 /** Matches --dur-sheet-exit in app.css: how long the content outlives the close. */
 const EXIT_MS = 220;
@@ -18,6 +19,8 @@ interface DialogProps {
     children?: ReactNode;
     /** While true, Escape and the backdrop do nothing (a request is running). */
     locked?: boolean;
+    /** Shows a close button in the corner, for a dialog without a Cancel button. */
+    closeButton?: boolean;
     className?: string;
 }
 
@@ -26,7 +29,16 @@ interface DialogProps {
  * page inert, so focus stays inside; Escape closes it; focus goes back to
  * whatever opened it. The first element marked data-autofocus gets focus.
  */
-export function Dialog({ open, onClose, title, description, children, locked = false, className }: DialogProps) {
+export function Dialog({
+    open,
+    onClose,
+    title,
+    description,
+    children,
+    locked = false,
+    closeButton = false,
+    className,
+}: DialogProps) {
     const ref = useRef<HTMLDialogElement>(null);
     const returnTo = useRef<HTMLElement | null>(null);
     const swipe = useRef<{ x: number; y: number; at: number; dy: number; dragging: boolean } | null>(null);
@@ -157,6 +169,17 @@ export function Dialog({ open, onClose, title, description, children, locked = f
                                 </div>
                             )}
                         </div>
+                        {closeButton && (
+                            <button
+                                type="button"
+                                aria-label="Close"
+                                disabled={locked}
+                                onClick={onClose}
+                                className="ui-press -mt-1 -mr-1 ml-auto grid size-7 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-45 pointer-coarse:-mt-2 pointer-coarse:-mr-2 pointer-coarse:size-10"
+                            >
+                                <X size={16} aria-hidden="true" />
+                            </button>
+                        )}
                     </div>
                     {children}
                 </div>

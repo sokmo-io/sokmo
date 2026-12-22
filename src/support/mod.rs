@@ -1,3 +1,9 @@
 pub mod redact;
 pub(crate) mod site_name;
 pub mod status;
+pub mod user_agent;
+
+/// "1 second", "20 seconds".
+pub fn seconds(count: u64) -> String {
+    format!("{count} second{}", if count == 1 { "" } else { "s" })
+}

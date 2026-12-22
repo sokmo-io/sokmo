@@ -10,6 +10,7 @@ mod owner_setup;
 pub use owner_setup::OwnerSetup;
 mod passkey;
 mod release;
+mod remembered_device;
 mod server;
 mod server_metric;
 mod site;
@@ -31,6 +32,7 @@ pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH, UPTIME_DAY
 pub use oauth::{OAuthClient, OAuthCode, OAuthGrant, OAuthToken};
 pub use passkey::Passkey;
 pub use release::{RELEASES_KEPT, Release, ReleaseFactory, artifact_digest, short_sha};
+pub use remembered_device::RememberedDevice;
 pub use server::{
     AgentPhase, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory,
     ServerPolicy, ServerRole, ServerStatus,
