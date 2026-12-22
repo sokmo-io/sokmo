@@ -177,7 +177,12 @@ pub async fn create(
         .and_then(|v| agent::parse_version(&format!("sokmo-agent {v}")))
         .is_none_or(|v| v < agent::REMOTE_DATABASE_AGENT)
     {
-        let version = super::agent_updates::keep_current_now(&db, &mut server, agent::REMOTE_DATABASE_AGENT).await?;
+        let version = Box::pin(super::agent_updates::keep_current_now(
+            &db,
+            &mut server,
+            agent::REMOTE_DATABASE_AGENT,
+        ))
+        .await?;
         if version.is_some_and(|v| v < agent::REMOTE_DATABASE_AGENT) {
             return Err(laravel::Error::msg(format!(
                 "{} needs sokmo-agent 0.8.0 or later to host a site's database. Sokmo could not update it; see the server page.",
@@ -202,8 +207,8 @@ pub async fn create(
             ));
         };
         if public {
-            tls_agent(&db, &mut server).await?;
-            tls_agent(connection, app).await?;
+            Box::pin(tls_agent(&db, &mut server)).await?;
+            Box::pin(tls_agent(connection, app)).await?;
         }
         let grant = RemoteDatabase::Grant {
             site: site.database_identity(),
@@ -233,7 +238,7 @@ pub async fn create(
         };
         let probe = commands::capture(&*connection.runner, &probe(address)).await;
         if probe.is_ok_and(|out| out.succeeded) {
-            if public && let Err(error) = install_ca(connection, &mut server, site, output).await {
+            if public && let Err(error) = Box::pin(install_ca(connection, &mut server, site, output)).await {
                 revoke(&db, site, false).await?;
                 return Err(error);
             }
@@ -260,8 +265,8 @@ pub async fn create(
             database_network: Some(network)
         })
         .await?;
-        super::environments::set_database_url(site, &url).await?;
-        super::site_keys::placement_changed(site).await
+        Box::pin(super::environments::set_database_url(site, &url)).await?;
+        Box::pin(super::site_keys::placement_changed(site)).await
     })
     .await;
     if saved.is_err() {
@@ -309,7 +314,7 @@ pub(super) async fn begin_revoke(site: &mut Site) -> laravel::Result<Server> {
         database_revoking_at: laravel::now()
     })
     .await?;
-    super::site_keys::placement_changed(site).await?;
+    Box::pin(super::site_keys::placement_changed(site)).await?;
     Ok(server)
 }
 
@@ -339,13 +344,13 @@ pub(super) async fn cancel_revoke(site: &mut Site) -> laravel::Result<()> {
     })
     .await?;
     // A sync may already have disabled the tunnel. Restore it with a newer version.
-    super::site_keys::placement_changed(site).await
+    Box::pin(super::site_keys::placement_changed(site)).await
 }
 
 pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     let (claimed, server) = db::transaction(async |_| {
         let mut latest = lock_placement(site).await?;
-        let server = begin_revoke(&mut latest).await?;
+        let server = Box::pin(begin_revoke(&mut latest)).await?;
         Ok((latest, server))
     })
     .await?;
@@ -354,7 +359,7 @@ pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result
         revoke(&connection, &claimed, false).await
     }
     .await;
-    *site = db::transaction(async |_| finish_revoke(&claimed, result.is_ok()).await).await?;
+    *site = db::transaction(async |_| Box::pin(finish_revoke(&claimed, result.is_ok())).await).await?;
     result
 }
 
