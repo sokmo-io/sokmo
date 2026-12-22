@@ -33,7 +33,10 @@ pub async fn store(
     for (key, limit) in [(&minute, Limit::per_minute(5)), (&hour, Limit::per_hour(20))] {
         if let Err(throttled) = rate_limit::attempt(key, limit).await? {
             let seconds = std::time::Duration::from(throttled.retry_after()).as_secs().max(1);
-            let message = format!("Too many tries. Please try again in {seconds} seconds.");
+            let message = format!(
+                "Too many tries. Please try again in {}.",
+                crate::support::seconds(seconds)
+            );
             if is_code {
                 invalid!(code => message);
             }

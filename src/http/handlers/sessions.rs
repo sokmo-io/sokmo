@@ -53,7 +53,7 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
     for (key, limit) in &keys {
         if let Err(throttled) = rate_limit::attempt(key, *limit).await? {
             let seconds = std::time::Duration::from(throttled.retry_after()).as_secs().max(1);
-            invalid!(email => format!("Too many login attempts. Please try again in {seconds} seconds."));
+            invalid!(email => format!("Too many login attempts. Please try again in {}.", crate::support::seconds(seconds)));
         }
     }
 

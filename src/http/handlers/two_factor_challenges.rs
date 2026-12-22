@@ -66,7 +66,7 @@ pub async fn store(auth: Auth<User>, challenge: ValidRequest<Challenge>) -> lara
     let key = format!("two-factor:{}", pending.user_id);
     if let Err(throttled) = rate_limit::attempt(&key, Limit::per_minute(5)).await? {
         let seconds = std::time::Duration::from(throttled.retry_after()).as_secs().max(1);
-        invalid!(code => format!("Too many tries. Please try again in {seconds} seconds."));
+        invalid!(code => format!("Too many tries. Please try again in {}.", crate::support::seconds(seconds)));
     }
 
     let outcome = laravel::db::transaction(async |_| {
