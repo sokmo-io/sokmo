@@ -8,6 +8,9 @@ Sokmo tells your team when a site or server is down, a deploy fails or a disk fi
 A channel is one place that gets messages: a webhook, Slack, Discord, Telegram or an email address. Each channel has its
 own settings, so a quiet room and a loud one can live side by side. Press **Send test** after a change.
 
+Email needs a mail server for the panel, and a new panel has none. The page says so on every email channel, and nothing
+is sent there until you [set one up](mail.md). The other kinds work at once.
+
 | Setting | What it does | Default |
 |---|---|---|
 | What it hears about | The events that send a message | Problems and what fixes them |
@@ -18,6 +21,8 @@ own settings, so a quiet room and a loud one can live side by side. Press **Send
 
 "Back to normal" counts as important as the alert it ends. A channel for problems only still hears that a site is back,
 as long as "Site recovered" is ticked.
+
+Channels that hear "Site down" also hear "Backup failed" and "No good backup". See [backups](backups.md#alerts).
 
 ## Quiet hours
 

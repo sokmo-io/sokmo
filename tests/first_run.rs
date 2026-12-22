@@ -306,6 +306,25 @@ async fn a_database_server_or_an_app_that_is_not_installed_does_not_count(app: A
 }
 
 #[laravel::test]
+async fn an_inbox_is_no_way_to_get_alerts_without_a_mail_server(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    create!(Channel {
+        team_id: team.id,
+        kind: ChannelKind::Email,
+        name: "Inbox",
+        target: "ops@example.com",
+        secrets: (ChannelSecrets::Email {
+            address: "ops@example.com".to_owned()
+        }),
+        events: Vec::<app::notifications::EventType>::new(),
+    })
+    .await?;
+    let run = first_run(&app, &owner, "/").await;
+    assert_eq!(step(&run, "notifications")["state"], "todo");
+    Ok(())
+}
+
+#[laravel::test]
 async fn optional_steps_are_done_with_a_channel_and_a_bucket(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;
     create!(Channel {

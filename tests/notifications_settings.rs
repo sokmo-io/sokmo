@@ -2,8 +2,11 @@
 
 mod support;
 
-use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, DeliveryStatus, EventType};
+use app::notifications::{
+    AlertEmail, Channel, ChannelKind, ChannelSecrets, Delivery, DeliveryStatus, EventType, NO_MAIL_SERVER,
+};
 use laravel::http::client;
+use laravel::mail;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
@@ -81,7 +84,7 @@ async fn the_page_lists_channels_event_types_and_recent_deliveries(app: Applicat
                         .has("created_at")
                 })
         })
-        .has_count("event_types", 19)
+        .has_count("event_types", 21)
         .equals("event_types.10.value", "server_down")
         .equals("event_types.10.default", true)
         .equals("event_types.11.value", "server_recovered")
@@ -640,6 +643,95 @@ async fn the_test_button_sends_a_test_message(app: Application) -> laravel::Resu
     assert_eq!(delivery.attempts, 1);
     assert_eq!(delivery.response_code, Some(200));
 
+    Ok(())
+}
+
+async fn email_channel(team_id: u64) -> laravel::Result<Channel> {
+    let address = "ops@example.com";
+    create!(Channel {
+        team_id,
+        kind: ChannelKind::Email,
+        name: "Inbox",
+        target: address,
+        secrets: (ChannelSecrets::Email {
+            address: address.to_owned()
+        }),
+        events: vec![EventType::SiteDown],
+    })
+    .await
+}
+
+#[laravel::test]
+async fn without_a_mail_server_nothing_claims_that_an_email_was_sent(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let (user, team) = support::owner().await?;
+    let saved = app
+        .post("/notifications/channels")
+        .acting_as(&user)
+        .form([
+            ("type", "email"),
+            ("name", "Inbox"),
+            ("events[]", "site_down"),
+            ("email", "ops@example.com"),
+        ])
+        .await;
+    app.get("/notifications")
+        .acting_as(&user)
+        .with_cookies_from(&saved)
+        .await
+        .assert_inertia()
+        .equals("mail_ready", false)
+        .flash(
+            "success",
+            "Saved Inbox. It gets nothing until this panel has a mail server.",
+        );
+
+    let channel = Channel::first_where(Channel::team_id.eq(team.id))
+        .await?
+        .or_abort(404)?;
+    let tested = app
+        .post(format!("/notifications/channels/{}/test", channel.id))
+        .acting_as(&user)
+        .await;
+    app.get("/notifications")
+        .acting_as(&user)
+        .with_cookies_from(&tested)
+        .await
+        .assert_inertia()
+        .flash("error", "Nothing was sent to Inbox. This panel has no mail server.")
+        .missing_flash("success")
+        .first("deliveries", |row| {
+            row.equals("status", "failed")
+                .equals("error", NO_MAIL_SERVER)
+                .missing("sent_at")
+                .etc()
+        });
+    mail.assert_nothing_sent();
+    Ok(())
+}
+
+fn with_mailer() -> Application {
+    app::testing::configure()
+        .with_envs([("MAIL_MAILER", "resend"), ("RESEND_API_KEY", "re_test")])
+        .create()
+}
+
+#[laravel::test(app = with_mailer)]
+async fn with_a_mail_server_a_test_email_is_sent(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let (user, team) = support::owner().await?;
+    let channel = email_channel(team.id).await?;
+    app.post(format!("/notifications/channels/{}/test", channel.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/notifications");
+    app.get("/notifications")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("mail_ready", true)
+        .first("deliveries", |row| row.equals("status", "sent").etc());
+    mail.assert_sent_times::<AlertEmail>(1);
     Ok(())
 }
 

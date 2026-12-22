@@ -79,6 +79,39 @@ it('keeps a webhook secret in the card across polls until dismissed and accepts 
     expect(localStorage.length).toBe(0);
 });
 
+it('says that email gets nothing without a mail server, in the list and in the form', () => {
+    const show = (ready: boolean) =>
+        act(() =>
+            root.render(
+                <Notifications
+                    key={String(ready)}
+                    channels={[
+                        {
+                            id: 1,
+                            type: 'email',
+                            name: 'On call',
+                            target: 'oncall@example.com',
+                            events: ['site_down'],
+                            created_at: '2026-12-22T01:00:00Z',
+                            last_delivery: null,
+                        },
+                    ]}
+                    event_types={[]}
+                    deliveries={[]}
+                    channel_types={[]}
+                    mail_ready={ready}
+                    can_manage
+                />,
+            ),
+        );
+    show(false);
+    expect(document.body.textContent).toContain('needs a mail server');
+    expect(document.querySelector('a[href$="docs/mail.md"]')).not.toBeNull();
+    show(true);
+    expect(document.body.textContent).not.toContain('needs a mail server');
+    expect(document.querySelector('a[href$="docs/mail.md"]')).toBeNull();
+});
+
 it('remembers only the MCP client tab when a new token is shown', () => {
     page.url = '/agents';
     page.flash = { token: 'one-time-token' };

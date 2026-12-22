@@ -95,16 +95,13 @@ async fn owners_and_admins_manage_projects_and_record_the_changes(app: Applicati
                 .await
                 .assert_invalid(&["name"]);
         }
-        app.post("/projects")
-            .acting_as(&user)
-            .form([("name", " Shop ")])
-            .await
-            .assert_redirect_to("/projects");
+        let created = app.post("/projects").acting_as(&user).form([("name", " Shop ")]).await;
         let shop = Project::for_team(team.id)
             .filter(Project::name.eq("Shop"))
             .first_or_fail()
             .await?;
         let path = format!("/projects/{}", shop.public_id);
+        created.assert_redirect_to(&path);
         app.put(&path)
             .acting_as(&user)
             .form([("name", "default")])

@@ -6,6 +6,7 @@ use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::models::{DeploymentStatus, DropletState, Membership, ServerStatus, SetupStatus, TeamRole, User};
+use crate::support::mail::mail_is_set_up;
 use crate::support::status::FleetCounts;
 
 /// How many people a member without the right role is told to ask.
@@ -132,11 +133,14 @@ impl Progress {
     /// Follows the site that is furthest along, and its server. Without a site, the server that is.
     async fn for_team(team_id: u64) -> laravel::Result<Option<Self>> {
         let team_id = i64::try_from(team_id)?;
+        let mail_ready = mail_is_set_up();
         db::query!(
             "SELECT
                 github.id IS NOT NULL AS github_registered,
                 github.installation_id IS NOT NULL AS github_installed,
-                EXISTS (SELECT 1 FROM notification_channels WHERE team_id = {team_id}) AS has_channel,
+                EXISTS (
+                    SELECT 1 FROM notification_channels WHERE team_id = {team_id} AND (kind <> 'email' OR {mail_ready})
+                ) AS has_channel,
                 (SELECT bool_or(test_error IS NULL) FROM storage_connections WHERE team_id = {team_id}) AS storage_works,
                 site.public_id AS site_id, site.name AS site_name, site.setup_status,
                 site.deployment_id, site.deployment_status,

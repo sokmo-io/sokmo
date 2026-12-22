@@ -215,7 +215,7 @@ SELECT t.id, s.id FROM t0, access_tokens t JOIN my_sites s ON t.limited_to_sites
 
 -- Channels, storage, status pages
 INSERT INTO notification_channels(team_id, kind, name, target, secrets, events, created_at, updated_at)
-SELECT team, 'email', v, lower(replace(v, ' ', '-')) || '@example.com', '{{channel}}', '["site_down","site_recovered","deploy_failed","deploy_rolled_back","server_down","server_recovered","disk_low"]', n, n
+SELECT team, 'email', v, lower(replace(v, ' ', '-')) || '@example.com', '{{channel}}', '["site_down","site_recovered","deploy_failed","deploy_rolled_back","server_down","server_recovered","disk_low","backup_failed","backup_missing"]', n, n
 FROM t0, unnest(ARRAY['On call','Storefront team','Client sites team','Harbour Dental owner','Grand Northern Hotel IT desk','Data platform','Management summary','Night shift','Deploy log','Contractors','Security','Finance tools']) WITH ORDINALITY t(v, i);
 INSERT INTO notification_deliveries(team_id, channel_id, event, title, message, status, attempts, response_code, error, sent_at, created_at, updated_at)
 SELECT team, c.id, 'site_down', s.name || ' is down', jsonb_build_object('title', s.name || ' is down', 'text', s.domain || ' does not answer.', 'severity', 'danger', 'url', null, 'facts', '[]'::jsonb),
@@ -224,6 +224,24 @@ FROM t0, generate_series(1, 120) g JOIN LATERAL (SELECT * FROM my_sites ORDER BY
 INSERT INTO storage_connections(team_id, name, endpoint, region, bucket, prefix, keys, tested_at, test_error, created_at, updated_at)
 SELECT team, v, 'https://s3.example.com', 'ap-southeast-1', 'acme-' || lower(replace(v, ' ', '-')), CASE WHEN i % 3 = 0 THEN 'production' END, '{{storage}}', n - interval '1 day', CASE WHEN i = 4 THEN 'The key was refused.' END, n, n
 FROM t0, unnest(ARRAY['Backups','Storefront media','Storefront media staging','Client uploads','Client uploads archive 2019 to 2024','Data exports','Invoices','Sandbox','Logs','Museum photo library']) WITH ORDINALITY t(v, i);
+-- Backups at night of all but the staging and sandbox sites: 3 that fail, 2 without a good one for days
+CREATE TEMP TABLE backed_up ON COMMIT DROP AS
+SELECT s.*, c.id AS connection, d.name AS db, CASE WHEN r <= 3 THEN 'failing' WHEN r <= 5 THEN 'late' WHEN r <= 12 THEN 'new' ELSE 'good' END AS look,
+  date_trunc('day', n) - interval '7 hours' + (r % 240 || ' minutes')::interval AS slot
+FROM (SELECT *, row_number() OVER (ORDER BY md5(name)) AS r FROM my_sites WHERE status <> 'waiting' AND name NOT LIKE '%staging%') s
+JOIN site_databases d ON d.site_id = s.id, t0, storage_connections c WHERE c.team_id = team AND c.name = 'Backups';
+INSERT INTO backup_plans(team_id, site_id, storage_connection_id, every, keep_days, time_zone, next_run_at, turned_on_at, turned_on_by, failing_since, created_at, updated_at)
+SELECT team, id, connection, CASE WHEN r % 9 = 0 THEN 'six_hours' ELSE 'daily' END, CASE WHEN r % 5 = 0 THEN 30 ELSE 14 END, 'Asia/Singapore',
+  CASE WHEN slot > n THEN slot ELSE slot + interval '1 day' END, CASE WHEN look = 'new' THEN n - interval '2 hours' ELSE n - interval '30 days' END, 'Mei Tan', CASE WHEN look = 'failing' THEN slot - interval '1 day' END, n, n
+FROM backed_up, t0;
+INSERT INTO backup_defaults(team_id, storage_connection_id, every, keep_days, time_zone, chosen_by, created_at, updated_at)
+SELECT team, c.id, 'daily', 14, 'Asia/Singapore', 'Mei Tan', n, n FROM t0, storage_connections c WHERE c.team_id = team AND c.name = 'Backups';
+INSERT INTO backups(team_id, site_id, server_id, storage_connection_id, kind, site_name, domain, database_name, actor, status, trigger, attempt, public_key, object_key, bytes, postgres_version, error, started_at, finished_at, created_at, updated_at)
+SELECT team, b.id, server_id, connection, 'database', name, domain, db, 'The schedule', x.status, 'schedule', CASE WHEN x.status = 'failed' THEN 2 ELSE 1 END, 'age1example',
+  'sokmo/backups/' || domain || '/' || to_char(x.at, 'YYYYMMDD-HH24MISS') || '.dump.age', CASE WHEN x.status = 'succeeded' THEN 4e6 + (b.id * 7919 + g * 104729) % 900000000 END, 18,
+  CASE WHEN x.status = 'failed' THEN 'The server has no room for the backup. Free some disk space, then back up again.' END, x.at, x.at + interval '40 seconds', x.at, n
+FROM backed_up b, t0, generate_series(5, 0, -1) g, LATERAL (SELECT slot - ((g + CASE WHEN slot > n THEN 1 ELSE 0 END) || ' days')::interval AS at, CASE WHEN look = 'failing' AND g < 2 THEN 'failed' ELSE 'succeeded' END AS status) x
+WHERE look <> 'new' AND NOT (look = 'late' AND g < 3) ORDER BY x.at;
 INSERT INTO status_pages(team_id, name, slug, published, created_at, updated_at)
 SELECT team, v, lower(replace(v, ' ', '-')) || '-x', i % 3 <> 0, n, n FROM t0, unnest(ARRAY['Acme Store','Client sites','Harbour Dental','Grand Northern Hotel','Internal tools','Data platform','Atlas Logistics','Summit Law']) WITH ORDINALITY t(v, i);
 INSERT INTO status_page_sites(status_page_id, site_id, public_name, position, group_name, created_at, updated_at)

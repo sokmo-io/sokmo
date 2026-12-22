@@ -347,6 +347,17 @@ pub async fn of_site(site_id: u64) -> laravel::Result<Option<Uuid>> {
     .await
 }
 
+/// A published page that shows this site; the one about the fewest sites when there are more.
+pub async fn public_page_of_site(site_id: u64) -> laravel::Result<Option<Uuid>> {
+    let site_id = i64::try_from(site_id)?;
+    db::query!(
+        "SELECT p.public_id FROM status_pages p JOIN status_page_sites l ON l.status_page_id = p.id
+         WHERE p.published GROUP BY p.id HAVING bool_or(l.site_id = {site_id}) ORDER BY count(*), p.id LIMIT 1"
+    )
+    .scalar::<Uuid>()
+    .await
+}
+
 pub async fn publish(user: &User, page: &mut StatusPage, published: bool) -> laravel::Result<()> {
     if page.published == published {
         return Ok(());

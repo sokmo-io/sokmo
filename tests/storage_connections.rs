@@ -228,17 +228,22 @@ async fn private_endpoints_are_refused_when_saved_and_after_the_name_resolves(ap
             .acting_as(&owner)
             .json(form("https://s3.example.com"))
             .await
-            .assert_redirect_to(PAGE);
-        let connection = saved(&team).await?;
-        assert!(
-            connection
-                .test_error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("private or local")
-        );
-        connection.delete().await?;
+            .assert_status(422)
+            .assert_invalid(&["endpoint"])
+            .assert_see("private or local");
     }
+    app.assert_database_empty("storage_connections").await;
+
+    app.travel(1.minute());
+    let mut anyway = form("https://s3.example.com");
+    anyway["save_anyway"] = json!(true);
+    app.post(PAGE)
+        .acting_as(&owner)
+        .json(anyway)
+        .await
+        .assert_redirect_to(PAGE);
+    let reason = saved(&team).await?.test_error.unwrap_or_default();
+    assert!(reason.contains("private or local"), "{reason}");
     http.assert_nothing_sent();
     Ok(())
 }
@@ -249,12 +254,14 @@ async fn a_public_name_is_tested_at_its_checked_address(app: Application) -> lar
     let http = client::fake()
         .prevent_stray_requests()
         .with("https://s3.example.com/*", 403);
-    let (owner, team) = support::owner().await?;
+    let (owner, _) = support::owner().await?;
     app.post(PAGE)
         .acting_as(&owner)
         .json(form("https://s3.example.com/"))
         .await
-        .assert_redirect_to(PAGE);
+        .assert_status(422)
+        .assert_invalid(&["access_key", "test"])
+        .assert_see("may not write");
     http.assert_sent_count(1);
     let sent = http.sent();
     assert!(
@@ -262,12 +269,77 @@ async fn a_public_name_is_tested_at_its_checked_address(app: Application) -> lar
             .url()
             .starts_with("https://s3.example.com/acme-files/shop/files/sokmo/")
     );
-    assert!(
-        saved(&team)
-            .await?
-            .test_error
-            .unwrap_or_default()
-            .contains("may not write")
+    assert_eq!(StorageConnection::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_new_connection_that_fails_is_not_saved_and_names_the_field(app: Application) -> laravel::Result<()> {
+    let s3 = FakeS3::start();
+    let (owner, team) = support::owner().await?;
+    for (mode, field, reason) in [
+        (
+            Mode::Refuses("PUT", 403, "InvalidAccessKeyId"),
+            Some("access_key"),
+            "doesn't know this access key",
+        ),
+        (
+            Mode::Refuses("PUT", 403, "SignatureDoesNotMatch"),
+            Some("secret_key"),
+            "secret key doesn't match",
+        ),
+        (
+            Mode::Refuses("PUT", 404, "NoSuchBucket"),
+            Some("bucket"),
+            "no bucket named acme-files",
+        ),
+        (
+            Mode::Refuses("PUT", 400, "AuthorizationHeaderMalformed"),
+            Some("region"),
+            "is not in eu-west-1",
+        ),
+        (Mode::Floods, Some("endpoint"), "not the one it wrote"),
+        (
+            Mode::Refuses("PUT", 503, "SlowDown"),
+            None,
+            "Try again in a few minutes",
+        ),
+    ] {
+        s3.set(mode);
+        app.travel(1.minute());
+        let refused = app.post(PAGE).acting_as(&owner).json(form(&s3.endpoint)).await;
+        refused.assert_status(422);
+        let errors = refused.json()["errors"].clone();
+        let named: Vec<&String> = errors
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|key| *key != "test")
+            .collect();
+        assert_eq!(named, field.iter().collect::<Vec<_>>(), "{errors}");
+        let text = errors[field.unwrap_or("test")].to_string();
+        assert!(text.contains(reason), "{text}");
+        assert!(!errors["test"].is_null(), "the form offers to save anyway");
+        assert!(!errors.to_string().contains(ACCESS_KEY) && !errors.to_string().contains(SECRET_KEY));
+    }
+    assert_eq!(StorageConnection::query().count().await?, 0);
+    assert!(diary().await?.is_empty());
+
+    s3.set(Mode::Refuses("PUT", 404, "NoSuchBucket"));
+    app.travel(1.minute());
+    let mut anyway = form(&s3.endpoint);
+    anyway["save_anyway"] = json!(true);
+    app.post(PAGE)
+        .acting_as(&owner)
+        .json(anyway)
+        .await
+        .assert_redirect_to(PAGE);
+    let kept = saved(&team).await?;
+    assert!(kept.tested_at.is_some());
+    assert!(kept.test_error.unwrap_or_default().contains("no bucket named"));
+    assert_eq!(
+        diary().await?,
+        entries(&[("storage.create", "succeeded"), ("storage.test", "failed")])
     );
     Ok(())
 }
@@ -340,6 +412,11 @@ async fn editing_keeps_the_secret_until_a_new_one_is_typed(app: Application) -> 
     assert!(*saved(&team).await?.keys == *connection.keys);
 
     change(json!({"secret_key": "wrong-secret"}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["secret_key", "test"]);
+    assert!(*saved(&team).await?.keys == *connection.keys);
+    change(json!({"secret_key": "wrong-secret", "save_anyway": true}))
         .await
         .assert_redirect_to(PAGE);
     let wrong = saved(&team).await?;

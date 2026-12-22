@@ -5,9 +5,15 @@ use laravel::mail::{self, Mailable, Message as Email};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::notifications::{Channel, ChannelSecrets, Delivery, Message, NotificationSettings, Severity, truncate};
+use crate::notifications::{
+    Channel, ChannelKind, ChannelSecrets, Delivery, Message, NotificationSettings, Severity, truncate,
+};
 use crate::services::public_http::{ResolveError, Resolver};
 pub use crate::services::public_http::{is_local_name, is_public_ip};
+use crate::support::mail::mail_is_set_up;
+
+/// Why an email channel gets nothing on a panel that cannot send email.
+pub const NO_MAIL_SERVER: &str = "Not sent: this panel has no mail server.";
 
 /// Why an attempt failed, in words safe to show on the Notifications page: no URLs, tokens or bodies.
 #[derive(Debug)]
@@ -19,13 +25,18 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn permanent(message: impl Into<String>) -> Self {
+    pub(super) fn permanent(message: impl Into<String>) -> Self {
         Self {
             status: None,
             message: message.into(),
             retryable: false,
         }
     }
+}
+
+/// A channel this panel has no way to reach, whatever the message is.
+pub fn unreachable(channel: &Channel) -> Option<Failure> {
+    (channel.kind == ChannelKind::Email && !mail_is_set_up()).then(|| Failure::permanent(NO_MAIL_SERVER))
 }
 
 const USER_AGENT: &str = "Sokmo-Notifications/1.0";

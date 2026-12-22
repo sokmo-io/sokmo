@@ -282,7 +282,7 @@ function ConnectionDialog({ editing, onClose }: { editing: StorageConnection | '
             description={
                 connection
                     ? 'Sokmo tests the bucket again after a change. Sites keep the old keys until you choose “Use storage” on them again.'
-                    : 'After saving, Sokmo writes, reads and deletes one small file to test it.'
+                    : 'Sokmo writes, reads and deletes one small file first, and saves the connection when that works.'
             }
         >
             <ConnectionForm key={connection?.id ?? 'new'} connection={connection} onClose={onClose} onBusy={setBusy} />
@@ -324,13 +324,15 @@ function ConnectionForm({
         access_key: '',
         secret_key: '',
     });
+    const [anyway, setAnyway] = useState(false);
+    /** The test ran and failed. Without it, the errors are about what was typed. */
+    const testFailed = (form.errors as Record<string, string | undefined>).test;
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const held = (connection?.backups ?? 0) > 0;
     const shorter = withoutBucket(form.data.endpoint, form.data.bucket);
 
-    function submit(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
+    function submit(anyway: boolean) {
         const need = (field: keyof StorageForm, message: string) => (form.data[field].trim() ? undefined : message);
         const problems = compact<keyof StorageForm>({
             name: need('name', 'Give the connection a name.'),
@@ -346,6 +348,8 @@ function ConnectionForm({
             focusError();
             return;
         }
+        setAnyway(anyway);
+        form.transform((data) => ({ ...data, save_anyway: anyway }));
         const options = {
             preserveScroll: true,
             onStart: () => onBusy(true),
@@ -388,7 +392,15 @@ function ConnectionForm({
     );
 
     return (
-        <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col gap-5">
+        <form
+            ref={formRef}
+            onSubmit={(event: FormEvent<HTMLFormElement>) => {
+                event.preventDefault();
+                submit(false);
+            }}
+            noValidate
+            className="flex flex-col gap-5"
+        >
             <div className="flex flex-col gap-4">
                 {input('name', 'Name', undefined, {
                     mono: false,
@@ -440,9 +452,27 @@ function ConnectionForm({
                     maxLength: 256,
                 })}
             </div>
-            <ActionBar cancel={onClose} busy={form.processing}>
-                <Button type="submit" variant="primary" loading={form.processing} loadingText="Saving and testing…">
-                    {connection ? 'Save' : 'Connect and test'}
+            <FormAlert messages={[testFailed]} />
+            <ActionBar cancel={onClose} busy={form.processing} className="flex-wrap!">
+                {testFailed && (
+                    <Button
+                        variant="default"
+                        onClick={() => submit(true)}
+                        loading={form.processing && anyway}
+                        loadingText="Saving…"
+                        disabled={form.processing && !anyway}
+                    >
+                        Save anyway
+                    </Button>
+                )}
+                <Button
+                    type="submit"
+                    variant="primary"
+                    loading={form.processing && !anyway}
+                    loadingText="Testing…"
+                    disabled={form.processing && anyway}
+                >
+                    {testFailed ? 'Test again' : connection ? 'Test and save' : 'Connect and test'}
                 </Button>
             </ActionBar>
         </form>

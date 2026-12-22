@@ -48,7 +48,7 @@ pub enum DeliveryStatus {
     Failed,
     /// Waits for the end of the channel's quiet hours.
     Held,
-    /// Waited, and was sent as one line of a message that lists them all.
+    /// Waited, and became one line of a message that lists them all. That message says how it went.
     Grouped,
 }
 
@@ -80,8 +80,9 @@ impl DeliverNotification {
         let Some(channel) = Channel::find(delivery.channel_id).await? else {
             return Ok(());
         };
+        let unreachable = transport::unreachable(&channel);
         // Asked here, not when the message is written, so a late job or a retry respects it too.
-        if channel.holds(delivery.event, laravel::now().timestamp()) {
+        if unreachable.is_none() && channel.holds(delivery.event, laravel::now().timestamp()) {
             update!(delivery {
                 status: DeliveryStatus::Held,
                 attempts: 0,
@@ -95,7 +96,11 @@ impl DeliverNotification {
         let number = attempt.number();
         let attempts = i16::try_from(number).unwrap_or(i16::MAX);
 
-        match transport::send(&channel, &delivery, &settings).await {
+        let outcome = match unreachable {
+            Some(failure) => Err(failure),
+            None => transport::send(&channel, &delivery, &settings).await,
+        };
+        match outcome {
             Ok(response_code) => {
                 update!(delivery {
                     status: DeliveryStatus::Sent,

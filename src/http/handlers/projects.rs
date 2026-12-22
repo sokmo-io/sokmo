@@ -12,6 +12,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::actions::projects;
+use crate::http::handlers::backups::{Of, SiteCoverage, Summary};
 use crate::http::resources::ProjectRef;
 use crate::models::{
     AuditLog, Deployment, DeploymentStatus, Project, ProjectPolicy, Runtime, Server, ServerRole, ServerStatus, Site,
@@ -125,13 +126,14 @@ pub async fn show(Authenticated(user): Authenticated<User>, project: Project) ->
     user.authorize(ProjectPolicy::view, &project).await?;
     let (team_id, project_id) = (project.team_id, Some(project.id));
 
-    let (counts, servers, sites, deployments, problems, status_page) = task::try_join!(
+    let (counts, servers, sites, deployments, problems, status_page, coverage) = task::try_join!(
         FleetCounts::for_project(team_id, project_id),
         Box::pin(project_servers(&project)),
         Box::pin(project_sites(&project)),
         Box::pin(project_deploys(&project)),
         site_problems(&project),
         status_page(&project),
+        SiteCoverage::load(Of::Project(project.id)),
     )?;
     let site_problems_total = problems.first().map_or(0, |problem| problem.total);
 
@@ -143,6 +145,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, project: Project) ->
             counts, servers, sites, deployments, status_page,
             site_problems => problems,
             site_problems_total,
+            backups => Summary::of(&coverage, None),
         },
     ))
 }
@@ -278,15 +281,14 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     user.authorize(ProjectPolicy::create, ()).await?;
     let name = input.name.trim();
-    Box::pin(db::transaction(async |_| {
+    let project = Box::pin(db::transaction(async |_| {
         Team::lock(user.current_team_id).await?;
         check_name(user.current_team_id, name, None).await?;
-        projects::create_project(&user, name).await?;
-        Ok(())
+        projects::create_project(&user, name).await
     }))
     .await?;
     inertia::flash("success", "Project created.")?;
-    Ok(redirect!(index))
+    Ok(redirect!(show, project))
 }
 
 pub async fn update(

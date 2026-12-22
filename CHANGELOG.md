@@ -14,6 +14,24 @@ server's page shows the 7 days that Sokmo keeps, next to the last hour and 24 ho
 for an hour, 24 hours, 7 and 30 days: the typical time, a band up to the slowest 5%, and a mark for each deploy, red
 when it went back. Sokmo keeps these times from this update on, from the checks it already makes, for 30 days.
 
+A message that cannot leave the panel is never called "sent". Without a mail server, an email channel says "needs a mail
+server" in the list, the form and the alert settings, a test says that nothing was sent, and the history shows the
+message as failed with the reason. The panel suggests a channel that works at once, such as Slack or Telegram. The update
+also corrects old emails in the history that were marked as sent. See [send email from the panel](docs/mail.md).
+
+Search (`⌘K`) knows everyday words. "ssl", "cron", "logs" or "disk" lead to the right part of a site or server, and
+"password" or "invite" to the right page. With more than five sites, an action such as "restart" first asks which site,
+or you type "restart shop". Where Sokmo has no such thing, such as billing or FTP, one line says so. Words match exactly
+now, so "user" no longer finds a theme; only names of sites and servers forgive missing letters.
+
+A status page for a project or server with more than 50 sites starts with none ticked and says why, with a count while
+you choose. On a site that is down, "Tell visitors" in the Uptime card opens the incident on its published status page.
+
+Storage is tested before it is saved. When the test fails, the form stays open with the reason at the field it is about,
+and "Save anyway" keeps the connection as it is. A new project opens at once, with "Add sites" to move sites into it.
+When an app asks for access, you see only what it asked for and how to allow more. After "Set up an authenticator app",
+the keyboard focus goes to the setup. Overview says in words what an app may do, without ids.
+
 The first day is easier. Until the first deploy, a site's page shows a short list of what is left (setup, environment, domain,
 first deploy) instead of empty tiles, and there is no deploy button before the setup is done. The setup card says what it
 really waits for: the queue, the server, or you. A message says "Started" for work that only began, and where to follow it;
@@ -103,9 +121,18 @@ smooth while it grows. With reduced motion, or after a key press, everything cha
 Back up a site's database to your own bucket, from the new Backups tab of a site. The server encrypts the backup before it
 leaves and sends it straight to the bucket; storage keys never reach the server. The owner downloads the backup key first,
 because only that key opens the backups. A deploy goes before a backup, and a failed backup leaves nothing behind. The new
-Backups page lists the backups of all sites, also of removed ones, with the commands to restore one by hand. There is no
-schedule and no restore button yet, and the page says "not tested". A storage connection that holds backups cannot be
-removed. Servers need sokmo-agent 0.12.0. See [backups](docs/backups.md).
+Backups page also has the backups of removed sites, with the commands to restore one by hand. There is no restore button
+yet, and the page says "not tested". A storage connection that holds backups cannot be removed. Servers need sokmo-agent
+0.12.0. See [backups](docs/backups.md).
+
+Back up databases on a schedule: every day at night or every 6 hours, kept for 7, 14, 30 or 90 days. One press turns it
+on for a site, or for every site without a schedule on the Backups page, which says how many sites have a good backup
+from the last 24 hours and lists the missing ones first. New sites can join by themselves. A missed backup starts when
+the panel is back, a failed one is tried again, and one that a deploy stopped runs after it. Old scheduled backups are
+deleted, but never the last three good ones, never your own, and none while backups fail. Channels that hear "Site down"
+now also hear "Backup failed" and "No good backup", once, and when it works again. A server that is not on the Sokmo
+agent is named before a backup starts, with a button to switch. AI agents see the state of a site's backups in
+`site_status`.
 
 Pages no longer jump while they load. The panel's fonts are there before the first text, passkey buttons and counting
 numbers keep their place, and waiting lists, tables and the deploy dialog already have the shape of what comes. Quick

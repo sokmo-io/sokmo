@@ -1,14 +1,12 @@
 import { useForm } from '@inertiajs/react';
-import { useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { Checkbox } from '@/components/Checkbox';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
-import { ChevronRight } from '@/components/icons';
-import { Segmented } from '@/components/Segmented';
+import { SiteChooser } from '@/components/SiteChooser';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import {
     asChoice,
@@ -17,10 +15,8 @@ import {
     sectionsBy,
     usualSections,
     type Sections,
-    type SiteSection,
     type StatusPageFields,
 } from '@/lib/statusPages';
-import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { compact } from '@/lib/validate';
 import type { StatusSiteOption } from '@/types/models';
@@ -28,9 +24,6 @@ import type { StatusSiteOption } from '@/types/models';
 import { Frame } from './Frame';
 import { Preview } from './Preview';
 import { usePreview } from './usePreview';
-
-/** From here on the list gets a search field. */
-const MANY = 8;
 
 interface NewPageProps {
     slug: string;
@@ -40,8 +33,11 @@ interface NewPageProps {
 
 /** Only what a page cannot do without. The editor opens next, with everything else. */
 export function NewPage({ slug, options, chosen: start }: NewPageProps) {
-    const first = options.filter((site) => start.includes(site.id));
-    const [by, setBy] = useState<Sections>(() => startingSections(first, options));
+    const from = options.filter((site) => start.includes(site.id));
+    // Ticking more than a page can show would only lead to a refusal.
+    const tooMany = from.length > MOST_SITES ? from.length : 0;
+    const first = tooMany > 0 ? [] : from;
+    const fromName = sectionsBy(startingSections(from, options), from)[0]?.name;
     const form = useForm<StatusPageFields>({
         name: nameFor(first, options),
         slug,
@@ -49,29 +45,13 @@ export function NewPage({ slug, options, chosen: start }: NewPageProps) {
         sites: first.map(asChoice),
         look: defaultLook,
     });
-    const [search, setSearch] = useState('');
     /** The name follows the sites until somebody writes one. */
     const [named, setNamed] = useState(false);
-    /** The sections somebody opened, or closed, by hand. */
-    const [opened, setOpened] = useState<Record<string, boolean>>({});
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const { data, errors } = form;
     const preview = usePreview({ ...data, images: [] }, options);
     const chosen = new Set(data.sites.map((site) => site.id));
-    const wanted = search.trim().toLowerCase();
-    const found = options.filter((site) =>
-        `${site.name} ${site.domain} ${site.project} ${site.server}`.toLowerCase().includes(wanted),
-    );
-    // What somebody came from stands at the top.
-    const begun = (section: SiteSection) => section.sites.some((site) => start.includes(site.id));
-    const sections = sectionsBy(by, found).sort((one, other) => Number(begun(other)) - Number(begun(one)));
-    const split = sectionsBy(by, options).length > 1;
-    const both = (['project', 'server'] as const).every((one) => sectionsBy(one, options).length > 1);
-    // A long list starts closed, so a team with many servers sees them all at once.
-    const open = (section: SiteSection) =>
-        !split || wanted !== '' || (opened[section.id] ?? (options.length <= MANY || begun(section)));
-    const all = found.length > 0 && found.every((site) => chosen.has(site.id));
 
     function choose(ids: string[], on: boolean) {
         const next = new Set(chosen);
@@ -136,146 +116,23 @@ export function NewPage({ slug, options, chosen: start }: NewPageProps) {
                         aria-describedby={errors.sites ? 'sites-error' : undefined}
                     >
                         <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Sites to show</legend>
-                        {both && (
-                            <div className="flex">
-                                <Segmented
-                                    filter={false}
-                                    label="Sort the sites into"
-                                    value={by}
-                                    onChange={setBy}
-                                    options={[
-                                        { value: 'project', label: 'By project' },
-                                        { value: 'server', label: 'By server' },
-                                    ]}
-                                />
-                            </div>
+                        {tooMany > 0 && (
+                            <p className="text-[12.5px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">
+                                {fromName} has {plural(tooMany, 'site')}, and a page can show {MOST_SITES}. So none is
+                                chosen yet. Choose the ones your visitors use, or make more than one page.
+                            </p>
                         )}
-                        {options.length > MANY && (
-                            <TextInput
-                                type="search"
-                                aria-label="Search sites"
-                                placeholder="Site, domain, project or server"
-                                value={search}
-                                onChange={(event) => setSearch(event.target.value)}
-                            />
-                        )}
-                        {options.length > 0 ? (
-                            <div className="overflow-hidden rounded-md border border-line">
-                                <ul className="max-h-[max(18rem,calc(100dvh-30rem))] overflow-y-auto">
-                                    {sections.map((section) => {
-                                        const shown = open(section);
-                                        const count = section.sites.filter((site) => chosen.has(site.id)).length;
-                                        return (
-                                            <li key={section.id} className="border-line not-first:border-t">
-                                                {split && (
-                                                    <div className="flex items-stretch bg-sunken">
-                                                        <Row
-                                                            id={`choose-all-${section.id}`}
-                                                            checked={count === section.sites.length}
-                                                            indeterminate={count > 0 && count < section.sites.length}
-                                                            invalid={Boolean(errors.sites)}
-                                                            onChange={(on) =>
-                                                                choose(
-                                                                    section.sites.map((site) => site.id),
-                                                                    on,
-                                                                )
-                                                            }
-                                                            className="min-w-0 flex-1 pr-1"
-                                                        >
-                                                            <span className="flex min-w-0 flex-1 items-baseline justify-between gap-2">
-                                                                <span className="truncate text-[12.5px] font-semibold text-fg">
-                                                                    {section.name}
-                                                                </span>
-                                                                <span className="shrink-0 text-[11.5px] text-fg-muted tabular-nums">
-                                                                    {count > 0 && count < section.sites.length
-                                                                        ? `${count} of ${section.sites.length}`
-                                                                        : plural(section.sites.length, 'site')}
-                                                                </span>
-                                                            </span>
-                                                        </Row>
-                                                        <button
-                                                            type="button"
-                                                            aria-expanded={shown}
-                                                            aria-label={`Sites of ${section.name}`}
-                                                            disabled={wanted !== ''}
-                                                            onClick={() =>
-                                                                setOpened((now) => ({ ...now, [section.id]: !shown }))
-                                                            }
-                                                            className="flex w-9 shrink-0 items-center justify-center text-fg-2 transition-colors duration-[120ms] focus-inset hover:bg-hover disabled:opacity-40 pointer-coarse:w-11"
-                                                        >
-                                                            <ChevronRight
-                                                                size={14}
-                                                                aria-hidden="true"
-                                                                className={cn('ui-chevron', shown && 'rotate-90')}
-                                                            />
-                                                        </button>
-                                                    </div>
-                                                )}
-                                                {shown && (
-                                                    <ul
-                                                        className={cn(
-                                                            'divide-y divide-line-muted',
-                                                            split && 'border-t border-line-muted',
-                                                        )}
-                                                    >
-                                                        {section.sites.map((site) => (
-                                                            <li key={site.id}>
-                                                                <Row
-                                                                    id={`choose-${site.id}`}
-                                                                    checked={chosen.has(site.id)}
-                                                                    invalid={Boolean(errors.sites)}
-                                                                    onChange={(on) => choose([site.id], on)}
-                                                                    className={split ? 'pl-8' : undefined}
-                                                                >
-                                                                    <span className="flex min-w-0 flex-col">
-                                                                        <span className="truncate text-[12.5px] font-medium text-fg">
-                                                                            {site.name}
-                                                                        </span>
-                                                                        <span className="truncate font-mono text-[11.5px] text-fg-muted">
-                                                                            {site.domain}
-                                                                        </span>
-                                                                    </span>
-                                                                </Row>
-                                                            </li>
-                                                        ))}
-                                                    </ul>
-                                                )}
-                                            </li>
-                                        );
-                                    })}
-                                    {found.length === 0 && (
-                                        <li className="px-3 py-2.5 text-[12.5px] text-fg-muted">
-                                            Nothing has “{search.trim()}” in its name.
-                                        </li>
-                                    )}
-                                </ul>
-                            </div>
-                        ) : (
-                            <p className="text-[12.5px] text-fg-muted">This team has no sites yet.</p>
-                        )}
-                        {options.length > 1 && (
-                            <div className="flex min-h-7 items-center justify-between gap-2 text-[12px] text-fg-muted">
-                                <span role="status">
-                                    {data.sites.length} of {options.length} chosen
-                                    {data.sites.length > MOST_SITES && (
-                                        <span className="text-danger-fg">, at most {MOST_SITES}</span>
-                                    )}
-                                </span>
-                                <Button
-                                    size="sm"
-                                    variant="invisible"
-                                    disabled={found.length === 0}
-                                    onClick={() =>
-                                        choose(
-                                            found.map((site) => site.id),
-                                            !all,
-                                        )
-                                    }
-                                >
-                                    {all ? 'Choose none' : 'Choose all'}
-                                </Button>
-                            </div>
-                        )}
+                        <SiteChooser
+                            options={options}
+                            chosen={chosen}
+                            onChoose={choose}
+                            start={start}
+                            startBy={startingSections(from, options)}
+                            most={MOST_SITES}
+                            invalid={Boolean(errors.sites)}
+                            listClassName="max-h-[max(18rem,calc(100dvh-30rem))]"
+                            empty="This team has no sites yet."
+                        />
                         {errors.sites && <ValidationMessage id="sites-error">{errors.sites}</ValidationMessage>}
                     </fieldset>
 
@@ -288,37 +145,6 @@ export function NewPage({ slug, options, chosen: start }: NewPageProps) {
                 </form>
             </Card>
         </Frame>
-    );
-}
-
-interface RowProps {
-    id: string;
-    checked: boolean;
-    indeterminate?: boolean;
-    invalid: boolean;
-    onChange: (on: boolean) => void;
-    className?: string;
-    children: ReactNode;
-}
-
-function Row({ id, checked, indeterminate, invalid, onChange, className, children }: RowProps) {
-    return (
-        <label
-            htmlFor={id}
-            className={cn(
-                'flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors duration-[120ms] hover:bg-hover pointer-coarse:min-h-11',
-                className,
-            )}
-        >
-            <Checkbox
-                id={id}
-                checked={checked}
-                indeterminate={indeterminate}
-                aria-invalid={invalid}
-                onCheckedChange={onChange}
-            />
-            {children}
-        </label>
     );
 }
 
