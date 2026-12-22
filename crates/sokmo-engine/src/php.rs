@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::RemoteCommand;
 use crate::agent::HELPER;
-use crate::known::Known;
+use crate::known::{self, Known};
 
 /// A PHP version Sokmo installs. It becomes part of package, unit and file names, so nothing else
 /// parses.
@@ -149,6 +149,17 @@ pub struct PhpStatus {
     /// Every version with at least one installed package, oldest first.
     /// A version this Sokmo does not know is left out and counted.
     pub versions: Known<InstalledPhp>,
+    /// What `php` runs in a terminal outside the folders of the sites. In the folder of a PHP site it is
+    /// the site's own version. Nothing without PHP, and from agents before 0.14.0.
+    #[serde(default, deserialize_with = "known::one")]
+    pub terminal: Option<PhpVersion>,
+    /// The version most sites run, to suggest for `terminal`. The newest if several have as many.
+    #[serde(default, deserialize_with = "known::one")]
+    pub suggested: Option<PhpVersion>,
+    /// The program that answers to `php` when it is not Sokmo's, such as `/usr/local/bin/php`. Someone
+    /// put it there, so it stays, and `terminal` has no effect.
+    #[serde(default)]
+    pub other_php: Option<String>,
 }
 
 /// A PHP version on a server.
@@ -164,7 +175,25 @@ pub struct InstalledPhp {
     pub sites: Vec<u64>,
     /// A unit or a running process uses it, so it cannot be removed.
     pub in_use: bool,
+    /// Settings that are not the same for `sites` as in a terminal. `None` when they could not be read.
+    #[serde(default)]
+    pub differences: Option<Vec<PhpDifference>>,
 }
+
+/// A PHP setting with one value for the web and another in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhpDifference {
+    /// One of [`COMPARED`].
+    pub setting: String,
+    /// As PHP prints it, such as `128M`.
+    pub web: String,
+    /// `-1` is no limit for the memory, and `0` none for the time.
+    pub terminal: String,
+}
+
+/// The settings that make the same code behave in another way in a terminal. The limits for uploads
+/// are not here: they mean nothing there.
+pub const COMPARED: [&str; 3] = ["memory_limit", "max_execution_time", "date.timezone"];
 
 impl PhpStatus {
     /// Reads the agent's output.
@@ -179,6 +208,17 @@ pub fn status() -> RemoteCommand {
         key: "php.status".into(),
         script: format!("{HELPER} php status"),
         display: "Read the PHP versions".into(),
+        stdin: None,
+        timeout: Duration::from_secs(30),
+    }
+}
+
+/// Makes `version` the one that `php` runs outside the folders of the sites. It has to be installed.
+pub fn choose_terminal(version: PhpVersion) -> RemoteCommand {
+    RemoteCommand {
+        key: "php.terminal".into(),
+        script: format!("{HELPER} php terminal {version}"),
+        display: format!("Use PHP {version} in the terminal"),
         stdin: None,
         timeout: Duration::from_secs(30),
     }
@@ -222,12 +262,16 @@ mod tests {
             r#"{"versions":[
                 {"version":"8.5","release":"8.5.31","ready":true,"sites":[7],"in_use":true,"mood":"good"},
                 {"version":"8.7","release":"8.7.0","ready":true,"sites":[8],"in_use":true}
-            ],"era":"later"}"#,
+            ],"era":"later","terminal":"8.7","suggested":"8.5"}"#,
         )
         .unwrap();
         assert_eq!(status.versions.len(), 1);
         assert_eq!(status.versions[0].version, PhpVersion::V8_5);
         assert_eq!(status.versions.skipped(), 1);
+        assert_eq!((status.terminal, status.suggested), (None, Some(PhpVersion::V8_5)));
+        // An agent before 0.14.0 says nothing about the terminal.
+        let older = PhpStatus::parse(r#"{"versions":[]}"#).unwrap();
+        assert_eq!((older.terminal, older.suggested, older.other_php), (None, None, None));
     }
 
     #[test]
@@ -255,8 +299,16 @@ mod tests {
                 ready: true,
                 sites: vec![7],
                 in_use: true,
+                differences: Some(vec![PhpDifference {
+                    setting: "memory_limit".into(),
+                    web: "128M".into(),
+                    terminal: "-1".into(),
+                }]),
             }]
             .into(),
+            terminal: Some(PhpVersion::V8_5),
+            suggested: Some(PhpVersion::V8_5),
+            other_php: Some("/usr/local/bin/php".into()),
         };
         let text = serde_json::to_string(&status).unwrap();
         assert_eq!(PhpStatus::parse(&format!("{text}\n")), Some(status));
