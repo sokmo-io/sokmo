@@ -4,6 +4,8 @@ pub mod audit_logs;
 pub mod confirmations;
 pub mod connections;
 pub mod deployments;
+pub mod digitalocean_accounts;
+pub mod droplets;
 pub mod github_settings;
 pub mod github_webhooks;
 pub mod invitations;

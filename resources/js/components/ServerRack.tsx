@@ -464,7 +464,13 @@ export function ServerCard({
             {/* A draft has nothing to measure or host yet: its status line is the whole card. */}
             {waiting ? (
                 <div className="mt-2.5 rounded-md bg-raised px-2.5 py-2 text-[12px] text-fg-2">
-                    {server.command_expires_at ? (
+                    {server.droplet_state ? (
+                        server.droplet_state === 'failed' ? (
+                            'The droplet is not ready'
+                        ) : (
+                            'Creating the droplet…'
+                        )
+                    ) : server.command_expires_at ? (
                         <DraftStatus id={server.id} expiresAt={server.command_expires_at} />
                     ) : (
                         'Waiting for setup'

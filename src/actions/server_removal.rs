@@ -5,7 +5,7 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::jobs::RevokeDatabaseAccess;
-use crate::models::{AuditLog, ProvisionStep, Server, Site, StepStatus, User};
+use crate::models::{AuditLog, Droplet, ProvisionStep, Server, Site, StepStatus, User};
 
 const NAMED: usize = 3;
 
@@ -32,6 +32,12 @@ pub async fn remove(user: &User, server: &Server, confirmation: Option<&str>) ->
                 server.name,
                 domains(sites.iter(), sites.len())
             ));
+        }
+        if Droplet::for_server(server.id)
+            .await?
+            .is_some_and(|droplet| droplet.is_unsettled())
+        {
+            invalid!(server => "Sokmo is asking DigitalOcean for this droplet right now. Wait until the page shows how that ended, then remove it.");
         }
         let setting_up = ProvisionStep::query()
             .filter(ProvisionStep::server_id.eq(server.id) & ProvisionStep::status.eq(StepStatus::Running))

@@ -76,6 +76,8 @@ export interface ServerSummary {
     metrics_error?: string;
     open_alerts?: string[];
     command_expires_at?: Timestamp;
+    /** While the server's droplet is made at DigitalOcean. */
+    droplet_state?: DropletState | null;
     /** Provision steps finished so far, 0 to 8. */
     provision_step: number;
     cpu_percent?: number | null;
@@ -103,7 +105,34 @@ export interface FoundRootKey {
     fingerprint: string;
 }
 
+export type DropletState = 'queued' | 'checking' | 'asking' | 'created' | 'active' | 'failed';
+
+export interface DropletDetail {
+    state: DropletState;
+    problem: string | null;
+    /** What went wrong and what to do. */
+    message: string | null;
+    /** DigitalOcean's own words. */
+    detail: string | null;
+    region: string;
+    size: string;
+    price_monthly: string;
+    ip_address: string | null;
+    tag: string;
+    /** Its page at DigitalOcean, or the list of droplets. */
+    url: string;
+    created: boolean;
+    /** It exists at DigitalOcean, or might. */
+    may_still_run: boolean;
+    /** It should have connected by now. */
+    stalled: boolean;
+    /** The scopes a new token needs, when only a new token helps. */
+    scopes?: string[];
+}
+
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    /** The droplet Sokmo made for this server. */
+    droplet?: DropletDetail;
     /** Only present for owners who can install a key before setup. */
     root_key_choices?: { id: PublicId; name: string; fingerprint: string; on_root: boolean }[];
     connection?: {

@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod confirmation;
+pub mod digitalocean;
 pub mod dns;
 pub mod github;
 pub mod health_report;

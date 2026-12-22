@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Create a server without leaving the panel. Connect your DigitalOcean account once with a token that has only the scopes
+the panel lists, then pick a region, a size and an Ubuntu version under Servers > Add a server > Create a droplet. The
+panel shows the monthly price before anything is created. The new droplet connects itself. Setup then starts right away
+if you own the team and saved an SSH key; otherwise Sokmo first asks how you can get back in. Pressing twice, or a lost
+answer, never makes a second droplet. DigitalOcean bills you for it, and removing a server from Sokmo does not delete the
+droplet.
+
 Invite people to your team under Settings > Team. Each invitation is for one email address and one role, and its link
 works once, for 7 days. The panel shows the link to copy, and also emails it when a mail server is set up. People
 without an account make one from the link. Owners can change every role; admins manage deployers and viewers; a team

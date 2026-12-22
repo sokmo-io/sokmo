@@ -236,6 +236,7 @@ const pageTitles: Record<string, string> = {
     'Servers/Index': 'Servers',
     'Projects/Index': 'Projects',
     'Servers/Create': 'Add a server',
+    'Servers/CreateDroplet': 'Create a droplet',
     'Sites/Index': 'Sites',
     'Sites/Create': 'Create a site',
     'Deployments/Index': 'Deploys',
@@ -266,6 +267,7 @@ function usePageTitle(): string {
         if (
             server.status === 'waiting' &&
             server.connection &&
+            !server.droplet &&
             (!server.connection.reported || server.connection.failures.length)
         )
             return 'Connect your server';

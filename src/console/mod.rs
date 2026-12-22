@@ -4,7 +4,7 @@ use laravel::container::Inject;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
-use crate::actions::{builds, connect, favicons, health, metrics, panel_updates, recovery, retention};
+use crate::actions::{builds, connect, droplets, favicons, health, metrics, panel_updates, recovery, retention};
 use crate::jobs::CheckSites;
 use crate::services::panel_updater::PanelUpdater;
 
@@ -65,6 +65,12 @@ fn schedule(schedule: &mut Schedule) {
         .name("servers.expire-drafts")
         .every_five_minutes()
         .without_overlapping_for(10.minutes());
+
+    schedule
+        .call(droplets::follow_up)
+        .name("servers.follow-droplets")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
 
     schedule
         .call(collect_server_metrics)
