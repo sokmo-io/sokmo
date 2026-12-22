@@ -303,7 +303,7 @@ export default function SitesShow({
 
     const siteLook = lookFor(siteStatus, site.status);
     const lastCheck = pulse[pulse.length - 1];
-    const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.sha === site.release_sha);
+    const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);
 
     return (
         <>
@@ -390,9 +390,12 @@ export default function SitesShow({
                                         kind="sha"
                                         value={site.release_sha}
                                         repo={site.repository}
-                                        href={liveDeploymentHref(deployments, site.release_sha)}
+                                        href={liveDeploy && `/deployments/${liveDeploy.id}`}
                                         className="text-fg"
                                     />
+                                    {site.release_id && site.repeated_releases?.includes(site.release_id) && (
+                                        <small>#{site.release_id}</small>
+                                    )}
                                 </span>
                             )}
                             {site.repository && (
@@ -541,7 +544,12 @@ export default function SitesShow({
                     {deployments.length === 0 ? (
                         emptyDeploys
                     ) : (
-                        <ReleaseLineage deployments={deployments} liveSha={site.release_sha} repo={site.repository} />
+                        <ReleaseLineage
+                            deployments={deployments}
+                            liveRelease={site.release_id}
+                            repeated={site.repeated_releases}
+                            repo={site.repository}
+                        />
                     )}
                 </section>
             ) : tab === 'logs' ? (
@@ -693,7 +701,8 @@ export default function SitesShow({
                                         <DeployDurations deployments={deployments} />
                                         <ReleaseLineage
                                             deployments={deployments.slice(0, 5)}
-                                            liveSha={site.release_sha}
+                                            liveRelease={site.release_id}
+                                            repeated={site.repeated_releases}
                                             repo={site.repository}
                                         />
                                     </Card>
@@ -863,7 +872,12 @@ export default function SitesShow({
                     <p>
                         Restore {rollback?.message} on {site.server_name}
                     </p>
-                    <code className="select-all rounded-md bg-sunken p-2 text-xs">{rollback?.sha}</code>
+                    <code className="select-all rounded-md bg-sunken p-2 text-xs">
+                        {rollback?.sha}
+                        {rollback &&
+                            site.repeated_releases?.includes(rollback.release_id) &&
+                            ` #${rollback.release_id}`}
+                    </code>
                     <p>Processes restart. Database migrations stay in place.</p>
                 </div>
                 <ActionBar cancel={() => setRollback(null)} busy={busy} focusCancel>
@@ -874,12 +888,6 @@ export default function SitesShow({
             </Dialog>
         </>
     );
-}
-
-/** The deploy page of the release that serves now, when it is in the list. */
-function liveDeploymentHref(deployments: DeploymentRow[], sha: string): string | undefined {
-    const live = deployments.find((d) => d.status === 'succeeded' && d.sha === sha);
-    return live ? `/deployments/${live.id}` : undefined;
 }
 
 type SiteTab = 'overview' | 'deployments' | 'logs' | 'environment' | 'database' | 'queue' | 'settings';
@@ -951,14 +959,16 @@ function SiteTabs({ tab, onTab, releases }: { tab: string; onTab: (tab: SiteTab)
  */
 function ReleaseLineage({
     deployments,
-    liveSha,
+    liveRelease,
+    repeated,
 }: {
     deployments: SiteShowPageProps['deployments'];
-    liveSha?: string | null;
+    liveRelease?: number | null;
+    repeated?: number[];
     repo?: string | null;
 }) {
     const liveId = deployments.find(
-        (d) => (d.status === 'succeeded' || d.status === 'failed') && liveSha === d.sha,
+        (d) => (d.status === 'succeeded' || d.status === 'failed') && liveRelease === d.release_id,
     )?.id;
     return (
         <ol className="flex flex-col divide-y divide-line-muted">
@@ -974,6 +984,9 @@ function ReleaseLineage({
                     >
                         <span title={deployment.sha} className="font-mono text-[12px] font-medium text-fg">
                             {shortSha(deployment.sha)}
+                            {deployment.release_id && repeated?.includes(deployment.release_id) && (
+                                <small className="block text-fg-muted">#{deployment.release_id}</small>
+                            )}
                         </span>
                         <span className="col-start-2 row-start-1 sm:col-start-auto sm:row-start-auto">
                             <StatusPill tone={tone}>{word}</StatusPill>

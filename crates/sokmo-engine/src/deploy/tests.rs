@@ -38,7 +38,8 @@ fn site(runtime: Runtime) -> SiteTarget {
 fn release(sha: &str) -> Release {
     Release {
         sha: sha.into(),
-        artifact_url: "https://artifacts.example.net/a.zip?sig=s3cret".into(),
+        artifact_url: Some("https://artifacts.example.net/a.zip?sig=s3cret".into()),
+        build_id: None,
         artifact_sha256: None,
     }
 }
@@ -483,7 +484,8 @@ fn malicious_input_never_becomes_a_plan() {
     }
     let file_url = Release {
         sha: NEW.into(),
-        artifact_url: "file:///etc/shadow".into(),
+        artifact_url: Some("file:///etc/shadow".into()),
+        build_id: None,
         artifact_sha256: None,
     };
     assert!(DeployPlan::new(&server("ubuntu"), site(Runtime::Rust), file_url, options()).is_err());
@@ -528,7 +530,7 @@ async fn a_manual_rollback_switches_restarts_and_checks() {
         runner.keys(),
         ["deploy.switch", "deploy.restart", "deploy.schedule_interrupt"]
     );
-    assert!(unwrapped(&runner.history()[0].script).contains(&format!("sha='{OLD}'")));
+    assert!(unwrapped(&runner.history()[0].script).contains(&format!("folder='{OLD}'")));
     // A manual rollback never runs migrations.
     assert!(
         runner
@@ -669,7 +671,8 @@ impl Lab {
         assert!(status.success());
         Release {
             sha: sha.into(),
-            artifact_url: format!("file://{}", artifact.display()),
+            artifact_url: Some(format!("file://{}", artifact.display())),
+            build_id: None,
             artifact_sha256: None,
         }
     }
@@ -857,7 +860,8 @@ async fn real_scripts_never_switch_to_an_incomplete_release() {
     // A missing artifact fails the download too.
     let missing = Release {
         sha: sha(3),
-        artifact_url: format!("file://{}", lab.root.join("artifacts/nope.tar.gz").display()),
+        artifact_url: Some(format!("file://{}", lab.root.join("artifacts/nope.tar.gz").display())),
+        build_id: None,
         artifact_sha256: None,
     };
     let plan = lab.plan(Runtime::Rust, missing, fast());
@@ -877,7 +881,12 @@ async fn real_scripts_unpack_a_github_artifact_zip() {
     }
     let lab = Lab::new("zip");
     let tarball = lab.artifact(&sha(1), Runtime::Rust, true);
-    let tar_path = tarball.artifact_url.trim_start_matches("file://").to_owned();
+    let tar_path = tarball
+        .artifact_url
+        .as_ref()
+        .unwrap()
+        .trim_start_matches("file://")
+        .to_owned();
     // GitHub wraps uploads in a zip; the Actions template puts one tarball inside.
     let zip_path = lab.root.join("artifacts/release.zip");
     let status = std::process::Command::new("zip")
@@ -890,7 +899,8 @@ async fn real_scripts_unpack_a_github_artifact_zip() {
     assert!(status.success());
     let release = Release {
         sha: sha(1),
-        artifact_url: format!("file://{}", zip_path.display()),
+        artifact_url: Some(format!("file://{}", zip_path.display())),
+        build_id: None,
         artifact_sha256: None,
     };
     let plan = lab.plan(Runtime::Rust, release, fast());
@@ -1231,7 +1241,8 @@ async fn real_scripts_clean_up_a_failed_download() {
     let health = FakeHealthChecker::always(200);
     let missing = Release {
         sha: sha(3),
-        artifact_url: format!("file://{}", lab.root.join("artifacts/nope.tar.gz").display()),
+        artifact_url: Some(format!("file://{}", lab.root.join("artifacts/nope.tar.gz").display())),
+        build_id: None,
         artifact_sha256: None,
     };
     let plan = lab.plan(Runtime::Rust, missing, fast());
@@ -1350,7 +1361,12 @@ async fn a_download_is_checked_against_the_recorded_sha256() {
 
     // The right digest: the release goes live.
     let mut release = lab.artifact(&sha(1), Runtime::Rust, true);
-    let path = release.artifact_url.trim_start_matches("file://").to_owned();
+    let path = release
+        .artifact_url
+        .as_ref()
+        .unwrap()
+        .trim_start_matches("file://")
+        .to_owned();
     release.artifact_sha256 = Some(file_sha256(&path));
     let plan = lab.plan(Runtime::Rust, release, fast());
     let mut lines = Vec::new();
@@ -1665,4 +1681,166 @@ journalctl() {
     assert_eq!(data["workers"][0]["Id"], "example-com-worker@1.service");
     assert_eq!(data["disks"][1]["mount"], "/data");
     assert_eq!(data["oom_kills"]["web"], 0);
+}
+
+async fn inventory(lab: &Lab) -> Vec<String> {
+    let command = list_releases(&server("ubuntu"), lab.site(Runtime::Rust)).unwrap();
+    let mut running = lab.runner().run(&command).await.unwrap();
+    let mut names = Vec::new();
+    while let Some(line) = running.next_line().await {
+        names.push(line.text);
+    }
+    assert!(running.wait().await.unwrap().success());
+    assert_eq!(names.pop().as_deref(), Some("end"));
+    names
+}
+
+#[tokio::test]
+async fn builds_of_a_commit_keep_their_own_files_through_retries_and_both_rollbacks() {
+    let lab = Lab::new("rebuild");
+    let runner = lab.runner();
+    let health = FakeHealthChecker::always(200);
+    let deploy = |id| {
+        let mut release = lab.artifact(&format!("files-{id}"), Runtime::Rust, true);
+        release.sha = NEW.to_owned();
+        release.build_id = Some(id);
+        lab.plan(Runtime::Rust, release, fast())
+    };
+    let first = deploy(41);
+    let second = deploy(42);
+    let files = || std::fs::read_to_string(lab.root.join("site/current/public/build/app.js")).unwrap();
+    for (id, plan) in [(41, &first), (42, &second)] {
+        assert!(matches!(
+            run_deploy(plan, &runner, &health, &mut |_| {}).await,
+            DeployOutcome::Succeeded { .. }
+        ));
+        assert_eq!(files(), format!("files-{id}"));
+        assert_eq!(lab.current(), format!("releases/{NEW}-{id}"));
+        assert_eq!(
+            std::fs::read_to_string(lab.root.join("site/current/.sokmo-release")).unwrap(),
+            format!("{NEW}-{id}\n")
+        );
+    }
+    std::fs::remove_file(lab.root.join("artifacts/files-42.tar.gz")).unwrap();
+    assert!(matches!(
+        run_deploy(&second, &runner, &health, &mut |_| {}).await,
+        DeployOutcome::Succeeded { previous: None, .. }
+    ));
+    let rollback = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), &format!("{NEW}-41"), fast()).unwrap();
+    assert!(matches!(
+        run_rollback(&rollback, &runner, &health, &mut |_| {}).await,
+        RollbackOutcome::Succeeded { .. }
+    ));
+    assert_eq!(files(), "files-41");
+    assert!(
+        matches!(run_deploy(&second, &runner, &FakeHealthChecker::always(500), &mut |_| {}).await,
+        DeployOutcome::RolledBack { restored, .. } if restored == format!("{NEW}-41"))
+    );
+    assert_eq!(files(), "files-41");
+
+    std::fs::write(
+        lab.root.join(format!("site/releases/{NEW}-42/.sokmo-release")),
+        format!("{NEW}-41\n"),
+    )
+    .unwrap();
+    let wrong = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), &format!("{NEW}-42"), fast()).unwrap();
+    assert!(matches!(
+        run_rollback(&wrong, &runner, &health, &mut |_| {}).await,
+        RollbackOutcome::Failed { switched: false, .. }
+    ));
+    assert!(matches!(
+        run_deploy(&second, &runner, &health, &mut |_| {}).await,
+        DeployOutcome::Failed { step: "download", .. }
+    ));
+    assert_eq!(files(), "files-41");
+    assert_eq!(inventory(&lab).await, [format!("{NEW}-41")]);
+}
+
+#[tokio::test]
+async fn legacy_and_rebuilt_folders_share_one_prune_order_and_protect_the_previous_release() {
+    let lab = Lab::new("mixed");
+    let runner = lab.runner();
+    let health = FakeHealthChecker::always(200);
+    let mut legacy = lab.artifact(NEW, Runtime::Rust, true);
+    let plan = lab.plan(Runtime::Rust, legacy.clone(), fast());
+    assert!(matches!(
+        run_deploy(&plan, &runner, &health, &mut |_| {}).await,
+        DeployOutcome::Succeeded { .. }
+    ));
+    legacy.artifact_url = None;
+    let cached = lab.plan(Runtime::Rust, legacy, fast());
+    assert!(matches!(
+        run_deploy(&cached, &runner, &health, &mut |_| {}).await,
+        DeployOutcome::Succeeded { .. }
+    ));
+    for id in 1..=5 {
+        let mut release = lab.artifact(NEW, Runtime::Rust, true);
+        release.build_id = Some(id);
+        let plan = lab.plan(Runtime::Rust, release, fast());
+        assert!(matches!(
+            run_deploy(&plan, &runner, &health, &mut |_| {}).await,
+            DeployOutcome::Succeeded { .. }
+        ));
+        if id == 4 {
+            let restore = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), NEW, fast()).unwrap();
+            assert!(matches!(
+                run_rollback(&restore, &runner, &health, &mut |_| {}).await,
+                RollbackOutcome::Succeeded { .. }
+            ));
+            // Simulate a clock change that puts the release needed for automatic rollback last.
+            std::fs::File::open(lab.root.join("site/current/.sokmo-release"))
+                .unwrap()
+                .set_modified(UNIX_EPOCH)
+                .unwrap();
+        }
+    }
+    assert_eq!(inventory(&lab).await.len(), 6);
+    assert!(lab.releases().contains(&NEW.to_owned()));
+    assert_eq!(lab.current(), format!("releases/{NEW}-5"));
+    let restore = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), &format!("{NEW}-1"), fast()).unwrap();
+    assert!(matches!(
+        run_rollback(&restore, &runner, &health, &mut |_| {}).await,
+        RollbackOutcome::Succeeded { .. }
+    ));
+    let kept = inventory(&lab).await;
+    assert_eq!(kept.len(), 5);
+    assert_eq!(kept[0], format!("{NEW}-1"));
+    assert!(!lab.releases().contains(&NEW.to_owned()));
+}
+
+#[test]
+fn release_folders_only_accept_a_commit_and_an_optional_decimal_build_id() {
+    for suffix in [
+        "-",
+        "-0",
+        "-01",
+        "-1-2",
+        "-+1",
+        "-18446744073709551616",
+        "-../1",
+        "-1\n",
+    ] {
+        assert!(parse_release_folder(&format!("{NEW}{suffix}")).is_err());
+    }
+    assert_eq!(parse_release_folder(NEW).unwrap(), (NEW, None));
+    assert_eq!(parse_release_folder(&format!("{NEW}-1")).unwrap(), (NEW, Some(1)));
+    assert!(validate_sha(&format!("{NEW}-1")).is_err());
+}
+
+#[tokio::test]
+async fn an_interrupted_manual_switch_is_distinct_from_a_missing_target() {
+    let runner = FakeRunner::new();
+    runner.on_key(
+        "deploy.switch",
+        FakeResponse::exit(255).stdout(format!("sokmo:previous={NEW}-42")),
+    );
+    let plan = RollbackPlan::new(&server("sokmo"), site(Runtime::Rust), &format!("{NEW}-41"), fast()).unwrap();
+    assert!(matches!(
+        run_rollback(&plan, &runner, &FakeHealthChecker::always(200), &mut |_| {}).await,
+        RollbackOutcome::Failed {
+            switched: false,
+            interrupted: true,
+            ..
+        }
+    ));
 }

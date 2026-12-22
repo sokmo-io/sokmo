@@ -352,7 +352,9 @@ On each push to `main` (or a manual run), on `ubuntu-24.04` to keep the older gl
 4. package `release.tar.gz` with the binary, `public/` (without `public/hot`), `resources/views/` for Rust, and `bootstrap/ssr/` if present;
 5. upload it as the artifact **`sokmo-<sha>`**, where `<sha>` is the pushed commit.
 
-The artifact is a zip that holds `release.tar.gz`; the tarball inside keeps the binary's executable bit, which artifact zips lose. The deploy engine downloads the artifact, unzips it, and extracts the tarball into `releases/<sha>/`.
+The artifact is a zip that holds `release.tar.gz`; the tarball inside keeps the binary's executable bit, which artifact zips lose. The deploy engine downloads the artifact, unzips it, and extracts the tarball into `releases/<sha>-<artifact-id>/`. The `.sokmo-release` marker holds the folder name. Older releases use the commit alone for both. Leave them in place.
+
+The panel checks the complete folders after deploys and rollbacks and during server polls. The first poll after an upgrade replaces the initial estimate from deployment history. A failed read leaves the last list in place. The engine normally keeps the five most recently used folders and always protects the current and previous releases.
 
 v0.1 does not run an Inertia SSR process; the workflows package `bootstrap/ssr/` so a later unit can.
 

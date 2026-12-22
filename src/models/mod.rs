@@ -32,7 +32,7 @@ pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery, PendingBuild};
 pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH, UPTIME_DAYS};
 pub use oauth::{OAuthClient, OAuthCode, OAuthGrant, OAuthToken};
 pub use passkey::Passkey;
-pub use release::{RELEASES_KEPT, Release, ReleaseFactory, artifact_digest, short_sha};
+pub use release::{Release, ReleaseFactory, artifact_digest, short_sha};
 pub use remembered_device::RememberedDevice;
 pub use server::{
     AgentPhase, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory,

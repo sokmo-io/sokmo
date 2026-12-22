@@ -110,7 +110,7 @@ impl GitHub {
             .await
             .map_err(github_error)?;
 
-        let artifact_id = match (release.github_artifact_id, release.github_run_id) {
+        let artifact_id = match (release.build_id.or(release.github_artifact_id), release.github_run_id) {
             (Some(artifact_id), _) => artifact_id,
             (None, None) => {
                 let artifact = match self
@@ -203,24 +203,28 @@ impl GitHub {
             .await
             .map_err(github_error)?;
 
-        let candidates: Vec<_> = builds
-            .iter()
-            .filter_map(|artifact| artifact.name.strip_prefix("sokmo-"))
-            .collect();
         let known = site
             .releases()
-            .filter(Release::sha.is_in(candidates))
-            .pluck(Release::sha)
+            .filter(
+                Release::sha.is_in(
+                    builds
+                        .iter()
+                        .filter_map(|a| a.name.strip_prefix("sokmo-"))
+                        .collect::<Vec<_>>(),
+                ),
+            )
+            .get()
             .await?;
-        // The newest build that passes the same checks a webhook would. A few at most are looked at, so a
-        // repository full of untrusted runs cannot make this slow.
         for artifact in builds
             .into_iter()
             .filter(|artifact| {
-                artifact
-                    .name
-                    .strip_prefix("sokmo-")
-                    .is_some_and(|sha| !known.iter().any(|recorded| recorded == sha))
+                !known.iter().any(|release| match release.github_artifact_id {
+                    Some(id) => id == artifact.id,
+                    None => {
+                        release.artifact_name() == artifact.name
+                            && release.github_run_id == artifact.workflow_run.as_ref().map(|run| run.id)
+                    }
+                })
             })
             .take(5)
         {

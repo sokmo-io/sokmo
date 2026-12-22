@@ -19,17 +19,21 @@ interface Plan {
     failed_at: string | null;
     redeploy: boolean;
     live_sha: string | null;
+    release_id: number | null;
+    live_id: number | null;
+    artifact_id: number | null;
+    repeated: boolean;
     release_unknown: boolean;
 }
 
 const eventName = 'sokmo:preview-deploy';
 
-export function previewDeploy(id: string, sha?: string) {
-    window.dispatchEvent(new CustomEvent(eventName, { detail: { id, sha } }));
+export function previewDeploy(id: string, sha?: string, releaseId?: number) {
+    window.dispatchEvent(new CustomEvent(eventName, { detail: { id, sha, releaseId } }));
 }
 
 export function DeployDialog() {
-    const [target, setTarget] = useState<{ id: string; sha?: string } | null>(null);
+    const [target, setTarget] = useState<{ id: string; sha?: string; releaseId?: number } | null>(null);
     const [plan, setPlan] = useState<Plan | null>(null);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
@@ -45,11 +49,14 @@ export function DeployDialog() {
     useEffect(() => {
         if (!target) return;
         const controller = new AbortController();
-        async function load({ id, sha }: NonNullable<typeof target>) {
+        async function load({ id, sha, releaseId }: NonNullable<typeof target>) {
             try {
+                const query = new URLSearchParams();
+                if (sha) query.set('sha', sha);
+                if (releaseId) query.set('release_id', String(releaseId));
                 const data = await panelJson<Plan | { error: string }>({
                     method: 'get',
-                    url: `/sites/${id}/deploy${sha ? `?sha=${encodeURIComponent(sha)}` : ''}`,
+                    url: `/sites/${id}/deploy${query.size ? `?${query}` : ''}`,
                     signal: controller.signal,
                 });
                 if (controller.signal.aborted) return;
@@ -66,7 +73,7 @@ export function DeployDialog() {
                     setError('Couldn’t load the deployment preview. Refresh the page and try again.');
                 } else {
                     setTarget(null);
-                    panelUnavailable(() => previewDeploy(id, sha));
+                    panelUnavailable(() => previewDeploy(id, sha, releaseId));
                 }
             }
         }
@@ -79,7 +86,13 @@ export function DeployDialog() {
         setBusy(true);
         router.post(
             `/sites/${target.id}/deploy`,
-            { sha: plan.sha, live_sha: plan.live_sha },
+            {
+                sha: plan.sha,
+                live_sha: plan.live_sha,
+                release_id: plan.release_id,
+                live_id: plan.live_id,
+                artifact_id: plan.artifact_id,
+            },
             {
                 onSuccess: close,
                 onError: (errors) => {
@@ -110,6 +123,7 @@ export function DeployDialog() {
                         <p className="mt-1 flex flex-wrap items-center gap-x-1.5 font-mono text-[11.5px] text-fg-muted">
                             <code title={plan.sha} className="text-fg-2">
                                 {plan.sha.slice(0, 7)}
+                                {plan.repeated && ` #${plan.release_id}`}
                             </code>
                             <span aria-hidden="true">·</span>
                             <span>{plan.branch}</span>
@@ -131,9 +145,9 @@ export function DeployDialog() {
                     )}
                     <p className="text-fg-muted">
                         {plan.redeploy
-                            ? 'This redeploys the live commit.'
+                            ? 'This redeploys the live release.'
                             : plan.live_sha
-                              ? 'This replaces the live commit.'
+                              ? 'This replaces the live release.'
                               : plan.release_unknown
                                 ? 'The live release is unknown. Check the server before deploying.'
                                 : 'This is the first deploy.'}{' '}

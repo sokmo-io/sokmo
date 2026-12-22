@@ -259,9 +259,12 @@ function buildEvents(
 
 /** The releases this deploy touched, in the order the story runs. */
 function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailRelease[] {
-    const sha = shortSha(deployment.sha);
-    const previous = deployment.previous_sha ? shortSha(deployment.previous_sha) : null;
-    const serving = site.release_sha ? shortSha(site.release_sha) : null;
+    const label = (commit: string, id?: number | null) =>
+        shortSha(commit) + (id && site.repeated_releases?.includes(id) ? ` #${id}` : '');
+    const sha = label(deployment.sha, deployment.release_id);
+    const previous = deployment.previous_sha ? label(deployment.previous_sha, deployment.previous_release_id) : null;
+    const serving = site.release_id === deployment.release_id;
+    const restored = site.release_id === deployment.previous_release_id;
     if (site.release_unknown) {
         return [
             {
@@ -282,21 +285,21 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
             }
             return [
                 { sha, state: 'failed', note: 'failed', tone: 'bad' },
-                ...(previous && previous === serving
+                ...(previous && restored
                     ? [{ sha: previous, state: 'live' as const, note: 'current', tone: 'ok' as const }]
                     : []),
             ];
         case 'succeeded':
             return [
-                ...(previous && previous !== sha
+                ...(previous && deployment.previous_release_id !== deployment.release_id
                     ? [{ sha: previous, state: 'shipped' as const, note: 'replaced', tone: 'muted' as const }]
                     : []),
-                serving === sha
+                serving
                     ? { sha, state: 'live', note: 'serving', tone: 'ok' }
                     : { sha, state: 'shipped', note: 'since replaced', tone: 'muted' },
             ];
         case 'failed':
-            if (serving === sha) {
+            if (serving) {
                 return [{ sha, state: 'live', note: 'current', tone: 'warn' }];
             }
             if (deployment.restored_healthy === false) {
@@ -313,7 +316,7 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): RailReleas
             }
             return [
                 { sha, state: 'failed', note: 'failed', tone: 'bad' },
-                ...(previous && serving === previous
+                ...(previous && restored
                     ? [{ sha: previous, state: 'live' as const, note: 'current', tone: 'ok' as const }]
                     : []),
             ];
@@ -447,7 +450,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
               : `by ${deployment.actor}`;
 
     function redeploy() {
-        previewDeploy(site.id, deployment.full_sha);
+        previewDeploy(site.id, deployment.full_sha, deployment.release_id);
     }
     function viewLogs() {
         setLogOpen(true);

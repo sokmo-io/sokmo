@@ -2,8 +2,8 @@
 //!
 //! The steps follow `docs/deployment.md` in Laravel for Rust 0.4.0 and Laravel for Go 0.4.0:
 //!
-//! 1. `download`: fetch the artifact into `releases/.partial-<sha>/`, check it, and rename it to
-//!    `releases/<sha>/` only when it is complete (a `.sokmo-release` marker is written last). The
+//! 1. `download`: fetch the artifact into `releases/.partial-<folder>/`, check it, and rename it to
+//!    `releases/<folder>/` only when it is complete (a `.sokmo-release` marker is written last). The
 //!    signed URL reaches curl on standard input, never on a command line. A failed download
 //!    deletes its partial directory.
 //! 2. `link_shared`: link `shared/.env` and `shared/storage/` into the release. When `.env` has no
@@ -34,7 +34,8 @@ use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep, run_command_step};
 use crate::target::{
-    Release, Runtime, ServerTarget, SiteTarget, redact_url, validate_artifact_url, validate_sha, validate_sha256,
+    Release, Runtime, ServerTarget, SiteTarget, parse_release_folder, redact_url, release_folder,
+    validate_artifact_url, validate_sha, validate_sha256,
 };
 
 /// How many byte ranges a large artifact downloads in at once.
@@ -197,38 +198,47 @@ impl DeployPlan {
     ) -> Result<Self, PlanError> {
         server.validate()?;
         validate_sha(&release.sha)?;
-        validate_artifact_url(&release.artifact_url, allow_file_url)?;
+        if let Some(url) = &release.artifact_url {
+            validate_artifact_url(url, allow_file_url)?;
+        }
         if let Some(digest) = &release.artifact_sha256 {
             validate_sha256(digest)?;
         }
         let scripts = Scripts::new(server, site, &options)?;
 
-        let sha = &release.sha;
+        let folder = release_folder(&release.sha, release.build_id);
+        parse_release_folder(&folder)?;
         let bin = &scripts.site.binary_name;
         let mut download = scripts.command(
             keys::DOWNLOAD,
             scripts.download(&release),
-            format!("download {} into releases/{sha}", redact_url(&release.artifact_url)),
+            match &release.artifact_url {
+                Some(url) => format!("download {} into releases/{folder}", redact_url(url)),
+                None => format!("check releases/{folder}"),
+            },
             options.download_timeout,
         );
         // The URL may be signed: it goes to curl on standard input, as a config file line, so it
         // never shows in a process list on the server or in the ssh arguments on the panel.
-        download.stdin = Some(curl_url_config(&release.artifact_url).into_bytes());
+        download.stdin = release
+            .artifact_url
+            .as_deref()
+            .map(|url| curl_url_config(url).into_bytes());
         let commands = vec![
             download,
             scripts.command(
                 keys::LINK_SHARED,
-                scripts.link_shared(sha),
-                format!("ln -s shared/.env shared/storage into releases/{sha}"),
+                scripts.link_shared(&folder),
+                format!("ln -s shared/.env shared/storage into releases/{folder}"),
                 options.command_timeout,
             ),
             scripts.command(
                 keys::MIGRATE,
-                scripts.migrate(sha),
+                scripts.migrate(&folder),
                 format!("./{bin} migrate --force"),
                 options.migrate_timeout,
             ),
-            scripts.switch_command(sha),
+            scripts.switch_command(&folder),
             scripts.restart_command(),
             scripts.interrupt_command(),
         ];
@@ -281,7 +291,7 @@ impl DeployPlan {
 
     /// The command the rollback step runs to go back to `previous`.
     pub fn rollback_command(&self, previous: &str) -> Result<RemoteCommand, ValidationError> {
-        validate_sha(previous)?;
+        parse_release_folder(previous)?;
         Ok(self.scripts.command(
             keys::ROLLBACK,
             self.scripts.rollback(previous),
@@ -351,7 +361,7 @@ where
             let run = step::run_command(runner, observer, planned, &commands[index]).await;
             if planned.key == keys::SWITCH {
                 since = switched_at(&run.control).unwrap_or(since);
-                previous = previous_release(&run.control, &plan.release.sha);
+                previous = previous_release(&run.control, &release_folder(&plan.release.sha, plan.release.build_id));
                 if run.result.is_err() && !has_control(&run.control, "switched") {
                     // A disconnect after reading current can hide a successful rename.
                     new_or_unknown = if run.control.iter().any(|line| line.starts_with("previous=")) {
@@ -422,7 +432,10 @@ where
         Ok(command) => {
             let run = step::run_command(runner, observer, rollback_step, &command).await;
             restored_since = switched_at(&run.control).unwrap_or(restored_since);
-            (run.result, has_control(&run.control, "switched"))
+            (
+                run.result,
+                has_control(&run.control, "switched") || has_control(&run.control, "restoring"),
+            )
         }
         Err(error) => (Err(error.to_string()), false),
     };
@@ -512,6 +525,7 @@ fn has_control(control: &[String], message: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct RollbackPlan {
     scripts: Scripts,
+    folder: String,
     sha: String,
     steps: Vec<PlannedStep>,
     commands: Vec<RemoteCommand>,
@@ -536,6 +550,8 @@ pub enum RollbackOutcome {
         reason: String,
         /// Whether `current` already pointed at the chosen release when the step failed.
         switched: bool,
+        /// The switch was cut off between reading current and confirming the rename.
+        interrupted: bool,
         /// Diagnosis after the switch.
         cause: Cause,
         /// The result of checking the chosen release, if switched.
@@ -544,13 +560,18 @@ pub enum RollbackOutcome {
 }
 
 impl RollbackPlan {
-    /// Builds the plan to put `sha`, a release kept on the server, back live.
-    pub fn new(server: &ServerTarget, site: SiteTarget, sha: &str, options: DeployOptions) -> Result<Self, PlanError> {
+    /// Builds the plan to put `folder`, a release kept on the server, back live.
+    pub fn new(
+        server: &ServerTarget,
+        site: SiteTarget,
+        folder: &str,
+        options: DeployOptions,
+    ) -> Result<Self, PlanError> {
         server.validate()?;
-        validate_sha(sha)?;
+        let (sha, _) = parse_release_folder(folder)?;
         let scripts = Scripts::new(server, site, &options)?;
         let commands = vec![
-            scripts.switch_command(sha),
+            scripts.switch_command(folder),
             scripts.restart_command(),
             scripts.interrupt_command(),
         ];
@@ -573,6 +594,7 @@ impl RollbackPlan {
         Ok(Self {
             scripts,
             sha: sha.to_owned(),
+            folder: folder.to_owned(),
             steps,
             commands,
             options,
@@ -604,7 +626,7 @@ where
         if planned.key == keys::SWITCH {
             since = switched_at(&run.control).unwrap_or(since);
             switched = has_control(&run.control, "switched") || run.result.is_ok();
-            previous = previous_release(&run.control, &plan.sha);
+            previous = previous_release(&run.control, &plan.folder);
         }
         if let Err(reason) = run.result {
             if !switched {
@@ -613,6 +635,7 @@ where
                     step: planned.key,
                     reason,
                     switched,
+                    interrupted: run.control.iter().any(|line| line.starts_with("previous=")),
                     cause: Cause::Unknown,
                     restored_healthy: None,
                 };
@@ -639,6 +662,7 @@ where
             step,
             reason: with_findings(reason, &cause),
             switched,
+            interrupted: false,
             cause,
             restored_healthy: Some(false),
         };
@@ -649,6 +673,7 @@ where
             step,
             reason,
             switched,
+            interrupted: false,
             cause: Cause::Unknown,
             restored_healthy: Some(true),
         };
@@ -665,13 +690,13 @@ fn skip_from<O: Observer + ?Sized>(observer: &mut O, steps: &[PlannedStep], from
     }
 }
 
-/// Reads `previous=<sha>` from the switch step. Anything that is not a valid sha, or is the
+/// Reads `previous=<folder>` from the switch step. Anything that is not a valid folder, or is the
 /// release just deployed, means there is nothing to go back to.
-fn previous_release(control: &[String], new_sha: &str) -> Option<String> {
+fn previous_release(control: &[String], new_folder: &str) -> Option<String> {
     control
         .iter()
         .find_map(|line| line.strip_prefix("previous="))
-        .filter(|sha| validate_sha(sha).is_ok() && *sha != new_sha)
+        .filter(|folder| parse_release_folder(folder).is_ok() && *folder != new_folder)
         .map(str::to_owned)
 }
 
@@ -765,6 +790,63 @@ pub fn as_user_prefix(root: bool, user: &str) -> String {
         format!("sudo -n -u {user} /usr/bin/dash")
     }
 }
+
+/// A retry can use a complete folder even after its download URL has expired.
+pub fn check_release(server: &ServerTarget, site: SiteTarget, folder: &str) -> Result<RemoteCommand, PlanError> {
+    parse_release_folder(folder)?;
+    let scripts = Scripts::new(server, site, &DeployOptions::default())?;
+    Ok(scripts.command(
+        "cached",
+        scripts.as_app(format!(
+            r#"{}if complete "$folder"; then echo cached; fi"#,
+            scripts.header(folder)
+        )),
+        format!("check releases/{folder}"),
+        Duration::from_secs(5),
+    ))
+}
+
+/// Lists complete rollback targets in marker order, including any protected during pruning.
+pub fn list_releases(server: &ServerTarget, site: SiteTarget) -> Result<RemoteCommand, PlanError> {
+    let scripts = Scripts::new(server, site, &DeployOptions::default())?;
+    Ok(RemoteCommand {
+        key: "site.releases".into(),
+        script: scripts.as_app(format!("{}kept\necho end\n", scripts.header(""))),
+        display: "list kept releases".into(),
+        stdin: None,
+        timeout: Duration::from_secs(5),
+    })
+}
+
+const RELEASE_CHECKS: &str = r#"
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '%s\n' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in ''|*[!0-9a-f-]*) continue ;; esac
+    printf '%s\n' "$name" | grep -Eq '^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+"#;
 
 /// Builds the shell scripts for one site. Every value is validated, then quoted once, into a
 /// shell variable at the top of each script.
@@ -883,37 +965,45 @@ impl Scripts {
         format!("{} -c {}", self.app_prefix(), quote(body))
     }
 
-    /// The lines every script starts with. `sha` may be empty for scripts that do not need it.
-    fn header(&self, sha: &str) -> String {
+    /// The lines every script starts with. `folder` may be empty for scripts that do not need it.
+    fn header(&self, folder: &str) -> String {
         format!(
             "set -eu\n\
              umask 027\n\
              fail() {{ printf '%s\\n' \"$*\" >&2; exit 1; }}\n\
              base={base}\n\
              bin={bin}\n\
-             sha={sha}\n\
-             rel=\"releases/$sha\"\n\
-             cd \"$base\" || fail \"The site directory $base does not exist.\"\n",
+             folder={folder}\n\
+             rel=\"releases/$folder\"\n\
+             cd \"$base\" || fail \"The site directory $base does not exist.\"\n\
+             views_present() {{ {views}; }}\n\
+             {checks}\n",
             base = quote(&self.site.base_dir),
             bin = quote(&self.site.binary_name),
-            sha = quote(sha),
+            folder = quote(folder),
+            checks = RELEASE_CHECKS,
+            views = if self.site.runtime == Runtime::Rust {
+                r#"[ -d "$dir/resources/views" ]"#
+            } else {
+                ":"
+            },
         )
     }
 
     fn download(&self, release: &Release) -> String {
-        let scheme = if release.artifact_url.starts_with("file:") {
-            "=file"
-        } else {
-            "=https"
+        let folder = release_folder(&release.sha, release.build_id);
+        let Some(url) = &release.artifact_url else {
+            return self.as_app(format!(
+                r#"{}complete "$folder" || fail "Release $folder is no longer complete."
+echo "Release $folder is already on the server."
+"#,
+                self.header(&folder)
+            ));
         };
+        let scheme = if url.starts_with("file:") { "=file" } else { "=https" };
         let rust = self.site.runtime == Runtime::Rust;
         let views_check = if rust {
             "[ -d \"$tmp/resources/views\" ] || fail \"The artifact has no resources/views/ directory, which a Laravel for Rust app reads at runtime.\"\n"
-        } else {
-            ""
-        };
-        let views_kept = if rust {
-            " && [ -d \"$rel/resources/views\" ]"
         } else {
             ""
         };
@@ -922,16 +1012,16 @@ impl Scripts {
 # Partial downloads that a killed deploy left behind.
 find releases -maxdepth 1 -name '.partial-*' -mmin +1440 -exec rm -rf {{}} + 2>/dev/null || true
 if [ -f "$rel/.sokmo-release" ]; then
-  if [ -x "$rel/$bin" ] && [ -d "$rel/public" ]{views_kept}; then
-    echo "Release $sha is already on the server; using it as it is."
+  if complete "$folder"; then
+    echo "Release $folder is already on the server; using it as it is."
     exit 0
   fi
-  echo "Release $sha is on the server but incomplete; downloading it again."
+  echo "Release $folder is on the server but incomplete; downloading it again."
 fi
-if [ -L current ] && [ "$(basename "$(readlink current)")" = "$sha" ]; then
-  fail "current points at the incomplete release $sha. Point it at a complete release first."
+if [ -L current ] && [ "$(basename "$(readlink current)")" = "$folder" ]; then
+  fail "current points at the incomplete release $folder. Point it at a complete release first."
 fi
-tmp="releases/.partial-$sha"
+tmp="releases/.partial-$folder"
 rm -rf -- "$tmp"
 mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT
@@ -1003,13 +1093,14 @@ rm -f -- "$tmp/.artifact"
 [ -f "$tmp/$bin" ] || fail "The artifact has no file named $bin at its top level."
 chmod 0755 "$tmp/$bin"
 [ -d "$tmp/public" ] || fail "The artifact has no public/ directory."
-{views_check}printf '%s\n' "$sha" > "$tmp/.sokmo-release"
+{views_check}rm -f -- "$tmp/.sokmo-release"
+printf '%s\n' "$folder" > "$tmp/.sokmo-release"
 rm -rf -- "$rel"
 mv -T -- "$tmp" "$rel"
 trap - EXIT HUP INT TERM
-echo "Release $sha is ready in $rel"
+echo "Release $folder is ready in $rel"
 "#,
-            header = self.header(&release.sha),
+            header = self.header(&folder),
             scheme = quote(scheme),
             parts = DOWNLOAD_PARTS,
             sha256 = quote(release.artifact_sha256.as_deref().unwrap_or_default()),
@@ -1017,14 +1108,18 @@ echo "Release $sha is ready in $rel"
         ))
     }
 
-    fn link_shared(&self, sha: &str) -> String {
+    fn link_shared(&self, folder: &str) -> String {
         self.as_app(format!(
-            r#"{header}[ -f "$rel/.sokmo-release" ] || fail "Release $sha was not downloaded completely."
+            r#"{header}complete "$folder" || fail "Release $folder was not downloaded completely."
 [ -f shared/.env ] || fail "shared/.env is missing. Save the site's environment before deploying."
 mkdir -p shared/storage
-rm -rf -- "$rel/storage" "$rel/.env"
-ln -s "$base/shared/.env" "$rel/.env"
-ln -s "$base/shared/storage" "$rel/storage"
+for item in .env storage; do
+  if [ -L "$rel/$item" ] && [ "$(readlink "$rel/$item")" = "$base/shared/$item" ]; then
+    continue
+  fi
+  rm -rf -- "$rel/$item"
+  ln -s "$base/shared/$item" "$rel/$item"
+done
 echo "Linked shared/.env and shared/storage into $rel"
 if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env; then
   out=$(cd "$rel" && "./$bin" key:generate --show </dev/null)
@@ -1038,30 +1133,28 @@ if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env; then
   echo "Generated APP_KEY on the server and saved it in shared/.env. It is not shown here."
 fi
 "#,
-            header = self.header(sha),
+            header = self.header(folder),
         ))
     }
 
-    fn migrate(&self, sha: &str) -> String {
+    fn migrate(&self, folder: &str) -> String {
         self.as_app(format!(
-            r#"{header}[ -f "$rel/.sokmo-release" ] || fail "Release $sha was not downloaded completely."
+            r#"{header}complete "$folder" || fail "Release $folder was not downloaded completely."
 cd "$rel"
 "./$bin" migrate --force </dev/null
 "#,
-            header = self.header(sha),
+            header = self.header(folder),
         ))
     }
 
-    fn switch_command(&self, sha: &str) -> RemoteCommand {
+    fn switch_command(&self, folder: &str) -> RemoteCommand {
         let body = format!(
             r#"{header}keep={keep}
-[ -f "$rel/.sokmo-release" ] || fail "Release $sha was not downloaded completely, so current stays where it is."
-[ -x "$rel/$bin" ] || fail "Release $sha has no binary named $bin."
-[ -L "$rel/.env" ] || fail "Release $sha is not linked to shared/.env."
+linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
 previous=''
 if [ -L current ]; then
   previous=$(basename "$(readlink current)")
-  if [ "$previous" != "$sha" ] && {{ [ ! -f "releases/$previous/.sokmo-release" ] || [ ! -x "releases/$previous/$bin" ]; }}; then
+  if ! linked "$previous"; then
     echo "current pointed at $previous, which is not a complete release, so there is nothing to roll back to."
     previous=''
   fi
@@ -1076,14 +1169,9 @@ echo "sokmo:switched"
 echo "sokmo:switched_at=$(date +%s)"
 echo "current now points at $rel"
 n=0
-for marker in $(ls -1t releases/*/.sokmo-release 2>/dev/null || true); do
-  name=${{marker#releases/}}
-  name=${{name%/.sokmo-release}}
-  case "$name" in
-    ''|*[!0-9a-f]*) continue ;;
-  esac
+for name in $(kept); do
   n=$((n + 1))
-  if [ "$n" -le "$keep" ] || [ "$name" = "$sha" ] || [ "$name" = "$previous" ]; then
+  if [ "$n" -le "$keep" ] || [ "$name" = "$folder" ] || [ "$name" = "$previous" ]; then
     continue
   fi
   # The marker goes first, so a prune cut short never leaves a release that looks complete.
@@ -1094,13 +1182,13 @@ for marker in $(ls -1t releases/*/.sokmo-release 2>/dev/null || true); do
   fi
 done
 "#,
-            header = self.header(sha),
+            header = self.header(folder),
             keep = self.keep_releases,
         );
         self.command(
             keys::SWITCH,
             self.as_app(body),
-            format!("ln -sfn releases/{sha} current.sokmo-new && mv -T current.sokmo-new current"),
+            format!("ln -sfn releases/{folder} current.sokmo-new && mv -T current.sokmo-new current"),
             self.command_timeout,
         )
     }
@@ -1181,8 +1269,9 @@ done
 
     fn rollback(&self, previous: &str) -> String {
         let switch_back = format!(
-            r#"{header}[ -x "$rel/$bin" ] || fail "The previous release $sha is gone, so there is nothing to go back to."
+            r#"{header}linked "$folder" || fail "The previous release $folder is gone, so there is nothing to go back to."
 ln -sfn "$rel" current.sokmo-new
+echo "sokmo:restoring"
 mv -T -- current.sokmo-new current
 echo "sokmo:switched"
 echo "sokmo:switched_at=$(date +%s)"

@@ -319,11 +319,13 @@ impl SiteTarget {
 /// A build to deploy.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Release {
-    /// The commit sha. The release lives in `releases/<sha>/`.
+    /// The commit sha.
     pub sha: String,
-    /// Where to download the artifact. Must be `https`. It may carry a signature, so it is never
+    /// Absent for existing folders named by commit alone.
+    pub build_id: Option<u64>,
+    /// None requires a complete copy on the server. Otherwise the download URL must be `https`. It may carry a signature, so it is never
     /// shown in step commands, errors or `Debug` output.
-    pub artifact_url: String,
+    pub artifact_url: Option<String>,
     /// The artifact's SHA-256 in lowercase hex, when the build system recorded one. The download is
     /// checked against it, and a mismatch stops the deploy.
     pub artifact_sha256: Option<String>,
@@ -333,7 +335,8 @@ impl fmt::Debug for Release {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Release")
             .field("sha", &self.sha)
-            .field("artifact_url", &redact_url(&self.artifact_url))
+            .field("build_id", &self.build_id)
+            .field("artifact_url", &self.artifact_url.as_deref().map(redact_url))
             .finish()
     }
 }
@@ -342,8 +345,34 @@ impl Release {
     /// Checks the sha and the URL.
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_sha(&self.sha)?;
-        validate_artifact_url(&self.artifact_url, false)
+        if let Some(url) = &self.artifact_url {
+            validate_artifact_url(url, false)?;
+        }
+        Ok(())
     }
+}
+
+/// The directory name is also the exact content of its completion marker.
+pub fn release_folder(sha: &str, build_id: Option<u64>) -> String {
+    match build_id {
+        Some(id) => format!("{sha}-{id}"),
+        None => sha.to_owned(),
+    }
+}
+
+/// Accept a bare legacy commit or a commit with a canonical decimal artifact ID.
+pub fn parse_release_folder(name: &str) -> Result<(&str, Option<u64>), ValidationError> {
+    let Some((sha, id)) = name.split_once('-') else {
+        validate_sha(name)?;
+        return Ok((name, None));
+    };
+    validate_sha(sha)?;
+    let id = id
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value > 0 && id == value.to_string())
+        .ok_or_else(|| ValidationError::Sha(name.to_owned()))?;
+    Ok((sha, Some(id)))
 }
 
 /// Checks a commit sha: 7 to 64 lowercase hex characters.
@@ -861,7 +890,8 @@ mod tests {
         ] {
             let release = Release {
                 sha: "abcdef1".into(),
-                artifact_url: url.into(),
+                artifact_url: Some(url.into()),
+                build_id: None,
                 artifact_sha256: None,
             };
             assert!(
@@ -915,7 +945,8 @@ mod tests {
         assert_eq!(shown, "https://example.com/a.zip?…");
         let release = Release {
             sha: "abcdef1".into(),
-            artifact_url: "https://x.test/a?sig=secret".into(),
+            artifact_url: Some("https://x.test/a?sig=secret".into()),
+            build_id: None,
             artifact_sha256: None,
         };
         assert!(!format!("{release:?}").contains("secret"));

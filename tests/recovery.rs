@@ -985,3 +985,35 @@ async fn an_upgrade_gives_active_servers_time_and_recognizes_old_messages(app: A
     assert_eq!((recovered.agent_switches, recovered.provisions), (1, 1));
     Ok(())
 }
+
+#[laravel::test]
+async fn recovery_distinguishes_legacy_and_rebuilt_folders_for_the_same_commit(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    for suffix in ["", "-41", "-42", "-43", "-041"] {
+        let (site, releases) = support::site_with_releases(&team, 1).await?;
+        let legacy = &releases[0];
+        let first = support::rebuild(&site, legacy, 41).await?;
+        let second = support::rebuild(&site, legacy, 42).await?;
+        let run = running_deploy(&site, 50).await?;
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "site.current",
+            FakeResponse::ok().stdout(format!("releases/{}{suffix}", legacy.sha)),
+        );
+        Box::pin(recovery::recover_lost_runs()).await?;
+        app.job(CheckLiveRelease { deployment_id: run.id })
+            .await
+            .assert_succeeded();
+        let expected = match suffix {
+            "" => Some(legacy.id),
+            "-41" => Some(first.id),
+            "-42" => Some(second.id),
+            _ => None,
+        };
+        assert_eq!(Site::find_or_fail(site.id).await?.current_release_id, expected);
+    }
+    Ok(())
+}

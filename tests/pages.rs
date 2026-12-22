@@ -285,6 +285,8 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("removing", false)
                 .equals("setup_status", "ok")
                 .equals("release_unknown", false)
+                .equals("release_id", shop.current_release_id)
+                .equals("repeated_releases", json!([]))
                 .equals("release_sha", "b7e21d0")
                 .has("response_ms")
                 .equals("aliases", json!([]))
@@ -296,6 +298,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .first("deployments", |deployment| {
             deployment
                 .has("id")
+                .has("release_id")
                 .equals("sha", "e19c3f4")
                 .equals("message", "Cache the cart in Redis")
                 .equals("trigger", "push")
@@ -379,6 +382,8 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
         .scope("deployment", |detail| {
             detail
                 .equals("id", deployment.public_id)
+                .equals("release_id", deployment.release_id)
+                .equals("previous_release_id", deployment.previous_release_id)
                 .equals("status", "rolled_back")
                 .equals("cause", json!(null))
                 .equals("findings", json!(null))

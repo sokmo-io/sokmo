@@ -318,6 +318,8 @@ pub struct SiteDetail {
     pub removing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removal_error: Option<String>,
+    pub release_id: Option<u64>,
+    pub repeated_releases: Vec<u64>,
     pub release_unknown: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_sha: Option<String>,
@@ -337,6 +339,12 @@ pub struct SiteDetail {
 }
 
 impl SiteDetail {
+    pub async fn load(site: &Site) -> laravel::Result<Self> {
+        let mut detail = Self::from(site);
+        detail.repeated_releases = crate::actions::releases::repeated(site).await?;
+        Ok(detail)
+    }
+
     /// What a site detail reads besides the site's own columns...
     pub fn relations() -> impl IntoEager<Site> {
         (
@@ -375,6 +383,8 @@ impl From<&Site> for SiteDetail {
             environment_error: site.environment_error.clone(),
             removing: site.removing(),
             removal_error: site.removal_error.clone(),
+            release_id: site.current_release_id,
+            repeated_releases: Vec::new(),
             release_unknown: site.release_unknown(),
             release_sha: release_sha(site),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),

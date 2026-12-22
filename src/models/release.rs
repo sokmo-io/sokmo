@@ -3,14 +3,14 @@ use laravel::time::Timestamp;
 
 use crate::models::Site;
 
-/// How many releases a server keeps; older ones are deleted after a deploy...
-pub const RELEASES_KEPT: u64 = 5;
-
 #[model]
 pub struct Release {
     pub id: u64,
     pub site_id: u64,
     pub sha: String,
+    /// The artifact that names the folder. Older folders are named by commit alone.
+    pub build_id: Option<u64>,
+    pub kept_position: Option<i32>,
     pub message: String,
     pub artifact_size_bytes: Option<i64>,
     pub path: String,
@@ -28,6 +28,35 @@ pub struct Release {
 }
 
 impl Release {
+    pub fn folder(&self) -> String {
+        sokmo_engine::target::release_folder(&self.sha, self.build_id)
+    }
+
+    pub async fn for_artifact(
+        site: &Site,
+        sha: &str,
+        message: &str,
+        installation_id: u64,
+        run_id: u64,
+        artifact: &sokmo_github::Artifact,
+    ) -> laravel::Result<Self> {
+        let folder = sokmo_engine::target::release_folder(sha, Some(artifact.id));
+        Release::first_or_create(
+            Release::site_id.eq(site.id) & Release::sha.eq(sha) & Release::build_id.eq(artifact.id),
+            create!(Release {
+                path: format!("{}/releases/{folder}", site.base_dir()),
+                message,
+                github_installation_id: Some(installation_id),
+                github_run_id: Some(run_id),
+                github_artifact_id: Some(artifact.id),
+                artifact_digest: artifact_digest(artifact),
+                artifact_size_bytes: i64::try_from(artifact.size_in_bytes).ok(),
+                ..
+            }),
+        )
+        .await
+    }
+
     /// The name of the release's Actions artifact, as `ops/github-actions` uploads it...
     pub fn artifact_name(&self) -> String {
         format!("sokmo-{}", self.sha)

@@ -3,7 +3,7 @@
 use laravel::db;
 use laravel::time::{Dates, Timestamp, ToSpan};
 
-use crate::models::{GitHubDelivery, RELEASES_KEPT, RememberedDevice};
+use crate::models::{GitHubDelivery, RememberedDevice};
 
 /// A year of the Diary answers who changed what, and when.
 pub const AUDIT_LOGS_KEPT_YEARS: i64 = 1;
@@ -73,7 +73,6 @@ async fn delete_audit_logs(before: Timestamp) -> laravel::Result<u64> {
 async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
     let batch = i64::try_from(BATCH)?;
     let last_kept = DEPLOYMENTS_KEPT_PER_SITE - 1;
-    let releases_kept = i64::try_from(RELEASES_KEPT)?;
     let mut total = 0;
     loop {
         let deleted = db::query!(
@@ -88,11 +87,15 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
                 CROSS JOIN LATERAL (
                     SELECT ARRAY(
                         SELECT MAX(id) FROM deployments
-                        WHERE release_id IN (
+                        WHERE status NOT IN ('queued', 'running') AND release_id IN (
                             SELECT id FROM releases
                             WHERE site_id = sites.id
-                            ORDER BY created_at DESC, id DESC
-                            LIMIT {releases_kept}
+                              AND (kept_position IS NOT NULL OR id = sites.current_release_id
+                                   OR EXISTS (
+                                       SELECT 1 FROM deployments active
+                                       WHERE active.site_id = sites.id AND active.status IN ('queued', 'running')
+                                         AND releases.id IN (active.release_id, active.previous_release_id)
+                                   ))
                         )
                         GROUP BY release_id
                     ) AS ids

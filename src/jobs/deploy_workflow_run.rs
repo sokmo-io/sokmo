@@ -1,6 +1,6 @@
 use laravel::container::Inject;
 use laravel::db;
-use laravel::model::{create, update};
+use laravel::model::create;
 use laravel::queue::{Attempt, Queueable, job};
 use laravel::time::ToSpan;
 use serde_json::json;
@@ -52,29 +52,14 @@ impl DeployWorkflowRun {
             return Ok(());
         };
 
-        let mut release = Release::first_or_create(
-            Release::site_id.eq(site.id) & Release::sha.eq(&self.sha),
-            create!(Release {
-                site_id: site.id,
-                sha: &self.sha,
-                message: &self.message,
-                path: format!("{}/releases/{}", site.base_dir(), self.sha),
-            }),
+        let release = Release::for_artifact(
+            site,
+            &self.sha,
+            &self.message,
+            self.installation_id,
+            self.run_id,
+            &artifact,
         )
-        .await?;
-        let message = if self.message.is_empty() {
-            release.message.clone()
-        } else {
-            self.message.clone()
-        };
-        update!(release {
-            message,
-            github_installation_id: Some(self.installation_id),
-            github_run_id: Some(self.run_id),
-            github_artifact_id: Some(artifact.id),
-            artifact_digest: crate::models::artifact_digest(&artifact),
-            artifact_size_bytes: i64::try_from(artifact.size_in_bytes).ok(),
-        })
         .await?;
 
         match actions::deployments::deploy_build(site, &release, build).await {

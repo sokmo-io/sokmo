@@ -207,6 +207,8 @@ export interface ServerOption {
 }
 
 export interface SiteDetail {
+    release_id?: number | null;
+    repeated_releases?: number[];
     release_unknown?: boolean;
     environment_status?: 'pending' | 'saved' | 'applied' | 'failed';
     environment_restart?: boolean;
@@ -248,6 +250,7 @@ export interface SiteDetail {
 }
 
 export interface DeploymentRow {
+    release_id?: number;
     id: PublicId;
     sha: string;
     message: string;
@@ -280,6 +283,7 @@ export interface ListedDeployment {
 
 export interface DeploymentDetail extends DeploymentRow {
     full_sha: string;
+    previous_release_id?: number | null;
     started_at?: Timestamp | null;
     finished_at?: Timestamp | null;
     /** The release a rollback restored, when there was one. */

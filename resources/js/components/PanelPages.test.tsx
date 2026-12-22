@@ -241,8 +241,10 @@ it('uses the panel client for deployment previews and reports revoked access', a
         .spyOn(http.getClient(), 'request')
         .mockRejectedValue(new HttpResponseError('Forbidden', { status: 403, headers: {}, data: '' }));
     act(() => root.render(<DeployDialog />));
-    await act(async () => previewDeploy('shop', 'abc'));
-    expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: 'get', url: '/sites/shop/deploy?sha=abc' }));
+    await act(async () => previewDeploy('shop', 'abc', 41));
+    expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'get', url: '/sites/shop/deploy?sha=abc&release_id=41' }),
+    );
     expect(document.body.textContent).toContain('no longer have deploy access');
 });
 
@@ -313,7 +315,7 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
     expect(document.body.textContent).toContain('/home/app/shop/current');
 
     page.url = '/deployments/run';
-    function show(release?: string) {
+    function show(release?: string, repeated = false) {
         act(() =>
             root.render(
                 <DeploymentShow
@@ -327,12 +329,16 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
                         status: 'down',
                         release_unknown: !release,
                         release_sha: release,
+                        release_id: release === 'abc1234' ? 42 : 41,
+                        repeated_releases: repeated ? [41, 42] : [],
                     }}
                     deployment={{
                         id: 'run',
                         sha: 'abc1234',
                         full_sha: 'abc1234'.padEnd(40, '0'),
-                        previous_sha: 'def4567',
+                        release_id: 42,
+                        previous_release_id: 41,
+                        previous_sha: repeated ? 'abc1234' : 'def4567',
                         message: 'Update',
                         trigger: 'manual',
                         actor: 'Owner',
@@ -354,6 +360,7 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
     expect(document.body.textContent).not.toContain('still serving');
     expect(show('abc1234')).toContain('abc1234current');
     expect(show('def4567')).toContain('def4567current');
+    expect(show('abc1234', true)).toContain('abc1234 #42current');
 });
 
 it('labels uptime in UTC and keeps the recorded calendar date', () => {

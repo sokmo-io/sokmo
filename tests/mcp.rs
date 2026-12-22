@@ -779,6 +779,13 @@ async fn rollback_only_accepts_a_kept_noncurrent_release_of_this_site(app: Appli
     let (owner, team) = support::owner().await?;
     let (_, other) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 6).await?;
+    let mut oldest = releases[0].clone();
+    let mut pruned = releases[4].clone();
+    update!(oldest { kept_position: 2i32 }).await?;
+    update!(pruned {
+        kept_position: None::<i32>
+    })
+    .await?;
     let (_, sibling) = support::site_with_releases(&team, 1).await?;
     let (_, foreign) = support::site_with_releases(&other, 1).await?;
     let token = AccessToken::issue(&owner, "rollback-bot", TokenScope::Deploy).await?;
@@ -792,7 +799,7 @@ async fn rollback_only_accepts_a_kept_noncurrent_release_of_this_site(app: Appli
     for (release, reason) in [
         (&sibling[0], "not one of the 5 releases"),
         (&foreign[0], "not one of the 5 releases"),
-        (&releases[0], "not one of the 5 releases"),
+        (&pruned, "not one of the 5 releases"),
         (&releases[5], "already serving"),
     ] {
         let response = rollback(release.id).await;
@@ -810,13 +817,26 @@ async fn rollback_only_accepts_a_kept_noncurrent_release_of_this_site(app: Appli
     }
     queue.assert_nothing_pushed();
     app.assert_database_empty("deployments").await;
-    let response = rollback(releases[4].id).await;
+    let status = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("site_status", json!({"site_id":site.id})),
+    )
+    .await
+    .json();
+    let kept = status["result"]["structuredContent"]["releases_kept"]
+        .as_array()
+        .unwrap();
+    assert_eq!(kept.len(), 5);
+    assert!(kept.iter().any(|row| row["id"] == oldest.id));
+    assert!(!kept.iter().any(|row| row["id"] == pruned.id));
+    let response = rollback(oldest.id).await;
     let deployment = site.deployments().first_or_fail().await?;
     response
         .assert_ok()
         .assert_json_path("result.isError", false)
         .assert_json_path("result.structuredContent.deployment_id", deployment.id);
-    assert_eq!(deployment.release_id, releases[4].id);
+    assert_eq!(deployment.release_id, oldest.id);
     assert_eq!(deployment.status, app::models::DeploymentStatus::Queued);
     queue.assert_pushed_times::<app::jobs::RunDeployment>(1);
     app.assert_database_has(

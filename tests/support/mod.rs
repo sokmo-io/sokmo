@@ -27,8 +27,15 @@ pub async fn site_with_releases(team: &Team, count: usize) -> laravel::Result<(S
     let mut site = Site::factory().recycle(team).create().await?;
     let mut releases = Vec::new();
 
-    for _ in 0..count {
-        releases.push(Release::factory().for_(Release::site, &site).create().await?);
+    for n in (1..=count).rev() {
+        let mut release = Release::factory().for_(Release::site, &site).create().await?;
+        if n <= 5 {
+            update!(release {
+                kept_position: i32::try_from(n)?
+            })
+            .await?;
+        }
+        releases.push(release);
     }
 
     if let Some(current) = releases.last() {
@@ -375,4 +382,11 @@ impl SignsIn for laravel::testing::TestRequest {
             "confirmed_at": laravel::now().timestamp().as_second(),
         } }))
     }
+}
+
+pub async fn rebuild(site: &Site, original: &Release, id: u64) -> laravel::Result<Release> {
+    let mut response: serde_json::Value = serde_json::from_str(&artifacts_json(&original.sha))?;
+    response["artifacts"][0]["id"] = serde_json::json!(id);
+    let artifact = serde_json::from_value(response["artifacts"][0].take())?;
+    Release::for_artifact(site, &original.sha, "Rebuilt", 77, 555, &artifact).await
 }

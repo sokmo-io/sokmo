@@ -141,7 +141,9 @@ pub fn read_current(site: &SiteTarget, agent: bool) -> RemoteCommand {
 cd {}
 if [ -L current ]; then
     test -f current/.sokmo-release
-    readlink -- current
+    target=$(readlink -- current)
+    printf '%s\\n' \"${{target##*/}}\" | cmp -s - current/.sokmo-release
+    printf '%s\\n' \"$target\"
 elif [ ! -e current ]; then
     echo absent
 else
@@ -484,7 +486,9 @@ mod agent_tests {
         let release = dir.path().join("releases/abc1234");
         fs::create_dir_all(&release).unwrap();
         assert!(!read().status.success());
-        fs::write(release.join(".sokmo-release"), "").unwrap();
+        fs::write(release.join(".sokmo-release"), "abc1234-1\n").unwrap();
+        assert!(!read().status.success());
+        fs::write(release.join(".sokmo-release"), "abc1234\n").unwrap();
         let output = read();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"releases/abc1234\n");

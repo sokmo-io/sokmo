@@ -557,3 +557,46 @@ async fn concurrent_deploys_queue_only_one_run(app: Application) -> laravel::Res
     queue.assert_pushed_where::<RunDeployment>(|job| job.queue() == "high" && job.deployment.id == queued.id);
     Ok(())
 }
+
+#[laravel::test]
+async fn same_commit_previews_pin_both_the_chosen_and_live_build(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 1).await?;
+    let first = &releases[0];
+    let mut rebuilt = support::rebuild(&site, first, 42).await?;
+    succeeded(&site, first).await?;
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let preview = format!("{url}?sha={}&release_id={}", first.sha, first.id);
+    assert_eq!(app.get(&preview).acting_as(&owner).await.json()["repeated"], false);
+    laravel::model::update!(rebuilt { kept_position: 1i32 }).await?;
+    laravel::model::update!(site {
+        current_release: &rebuilt
+    })
+    .await?;
+    let plan = app.get(&preview).acting_as(&owner).await.json();
+    assert_eq!(plan["release_id"], first.id);
+    assert_eq!(plan["live_id"], rebuilt.id);
+    assert_eq!(plan["redeploy"], false);
+    assert_eq!(plan["repeated"], true);
+    app.get(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("rollback_target.release_id", first.id)
+        .equals("site.release_id", rebuilt.id)
+        .has_count("site.repeated_releases", 2);
+    let post = |live_id: u64| {
+        app.post(&url).acting_as(&owner).from("/sites").form([
+            ("release_id", first.id.to_string()),
+            ("sha", first.sha.clone()),
+            ("live_id", live_id.to_string()),
+            ("live_sha", first.sha.clone()),
+        ])
+    };
+    post(first.id).await.assert_redirect_back_with_errors(&["deploy"]);
+    queue.assert_nothing_pushed();
+    post(rebuilt.id).await.assert_redirect();
+    queue.assert_pushed_where::<RunDeployment>(|job| job.deployment.release_id == first.id);
+    Ok(())
+}
