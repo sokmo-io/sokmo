@@ -628,11 +628,16 @@ for backup in "$root"/var/backups/sokmo/*; do
     private "$backup" "backup"
 done
 [[ $(stat -c %a "$root/var/backups/sokmo") == 700 ]] || die "the backup folder is not private"
-for old in 1 2 3 4 5; do touch "$root/var/backups/sokmo/sokmo-2020010${old}T000000Z-v0.1.0.dump"; done
+rm "$root"/var/backups/sokmo/*
+# Two from before the last good install, then five from tries that failed since.
+touch -d 2020-01-01 "$root"/var/backups/sokmo/sokmo-2020010{1,2}T000000Z-v0.1.0.dump
+touch "$root"/var/backups/sokmo/sokmo-2021010{1,2,3,4,5}T000000Z-v1.0.0.dump
+backups() { find "$root/var/backups/sokmo" -type f -printf '%f\n' | sort | cut -c7-14 | paste -sd' '; }
 install_panel rebuilt || die "an upgrade over SSH"
-(($(find "$root/var/backups/sokmo" -type f | wc -l) == 3)) || die "not three backups"
-[[ ! -e $root/var/backups/sokmo/sokmo-20200103T000000Z-v0.1.0.dump ]] || die "an old backup was kept instead of a new one"
-echo "ok: no backup, no migration; a bad release goes back; three backups stay"
+[[ $(backups) == "20210101 20210104 20210105 $(date -u +%Y)"* ]] || die "kept after failed tries: $(backups)"
+install_panel rebuilt || die "a second upgrade over SSH"
+[[ $(backups) != *20210101* && $(backups | wc -w) -eq 3 ]] || die "kept after a good install: $(backups)"
+echo "ok: no backup, no migration; a bad release goes back; the last three backups and the clean one stay"
 
 # The panel's user plants symlinks. Root must not write through them.
 updatable "$work/links"

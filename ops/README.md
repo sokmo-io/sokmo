@@ -335,7 +335,7 @@ curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh
 
 ### Database backups
 
-Every upgrade, from the panel or over SSH, saves the database before the migrations run. The files are in `/var/backups/sokmo` (root only), such as `sokmo-20261222T081500Z-v0.1.0.dump`: the time in UTC, and the version that ran. The last three stay. The upgrade stops before the migrations if the disk has less free space than the size of the database plus 200 MB.
+Every upgrade, from the panel or over SSH, saves the database before the migrations run. The files are in `/var/backups/sokmo` (root only), such as `sokmo-20261222T081500Z-v0.1.0.dump`: the time in UTC, and the version that ran. The last three stay, and so does the first one since the last upgrade that worked, because later copies can hold half of a failed migration. The upgrade stops before the migrations if the disk has less free space than the size of the database plus 200 MB.
 
 These copies are on the same disk and exist only for updates. They do not replace a backup of the server.
 

@@ -425,7 +425,7 @@ EOF
 
 # Saves the database before a migration changes it. A first install has nothing to save.
 backup_database() {
-    local size free need file tmp old from
+    local size free need file tmp old from first=
     if ! database_has_tables; then return 0; fi
     from=$(serving_version)
     install -d -m 700 "$backup_dir"
@@ -447,8 +447,12 @@ backup_database() {
     fi
     mv -T "$tmp" "$backup_dir/$file"
     ok "Saved the database ($(($(stat -c %s "$backup_dir/$file") / 1000)) kB)"
-    # The names sort by time.
-    while IFS= read -r old; do rm -f "$old"; done < <(printf '%s\n' "$backup_dir/$db"-*.dump | sort -r | tail -n +$((keep_backups + 1)))
+    # The first one since the last good install also stays: a try that failed can have left half of its
+    # migrations, and every later copy has them too. The names sort by time.
+    [[ ! -f $settings ]] || first=$(find "$backup_dir" -name "$db-*.dump" -newer "$settings" | sort | head -n 1)
+    while IFS= read -r old; do
+        [[ $old == "$first" ]] || rm -f "$old"
+    done < <(printf '%s\n' "$backup_dir/$db"-*.dump | sort -r | tail -n +$((keep_backups + 1)))
 }
 
 migrate() {
