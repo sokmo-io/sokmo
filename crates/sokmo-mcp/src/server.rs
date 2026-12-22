@@ -32,8 +32,8 @@ const MAX_UNKNOWN_TOOL_NAME: usize = 64;
 
 const INSTRUCTIONS: &str = "Sokmo runs this team's servers and sites. Find ids with list_servers \
 and list_sites, check a site with site_status, deploy_log and app_log, and ship with deploy_site, \
-then follow deploy_log until the deploy finishes. list_env shows names and types. get_env and set_env require admin scope; deploy_site, \
-rollback_site, restart_daemon and retry_failed_job need a token with the deploy scope. Use list_repositories, list_branches and dns_status before create_site (admin only). Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
+then follow deploy_log until the deploy finishes. list_env shows names and types. server_metrics reads stored measurements. get_env, set_env and create_database require admin scope. deploy_site, \
+rollback_site, restart_daemon, run_command and retry_failed_job need a token with the deploy scope. Use list_repositories, list_branches and dns_status before create_site (admin only). Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
 
 /// Sokmo's MCP server.
 ///
@@ -69,6 +69,7 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
         target: Option<String>,
         outcome: AuditOutcome,
         environment_key: Option<String>,
+        command: Option<crate::AppCommand>,
     ) -> bool {
         let entry = AuditEntry {
             team_id: caller.team_id,
@@ -77,6 +78,7 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
             target,
             outcome,
             environment_key,
+            command,
         };
         if let Err(error) = self.audit.record(entry).await {
             tracing::error!(%error, tool, team_id = caller.team_id, "MCP audit entry was not written");
@@ -88,6 +90,24 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
     async fn run(&self, tool: ToolName, caller: &Caller, arguments: JsonObject) -> Result<Value, PanelError> {
         let panel = self.panel.as_ref();
         match tool {
+            ToolName::ServerMetrics => {
+                let input: crate::tools::MetricsArguments = parse(arguments)?;
+                to_json(&panel.server_metrics(caller, input.server_id, input.window).await?)
+            }
+            ToolName::RunCommand => {
+                let input: crate::tools::CommandArguments = parse(arguments).map_err(|_| {
+                    PanelError::InvalidInput("Provide site_id and one allowed command without arguments. Use migrate:status (Rust) or queue:restart (Rust and Go).".into())
+                })?;
+                to_json(&panel.run_command(caller, input.site_id, input.command).await?)
+            }
+            ToolName::CreateDatabase => {
+                let input: SiteArguments = parse(arguments).map_err(|_| {
+                    PanelError::InvalidInput(
+                        "Provide only site_id. Sokmo chooses the database name and password.".into(),
+                    )
+                })?;
+                to_json(&panel.create_database(caller, input.site_id).await?)
+            }
             ToolName::ListEnv => {
                 let input: SiteArguments = parse(arguments)?;
                 to_json(&panel.list_env(caller, input.site_id).await?)
@@ -232,6 +252,7 @@ impl<P: PanelApi, A: AuditSink> ServerHandler for SokmoMcp<P, A> {
                 target,
                 AuditOutcome::Failed(FailureKind::UnknownTool),
                 None,
+                None,
             )
             .await;
             return Err(ErrorData::invalid_params(
@@ -241,18 +262,25 @@ impl<P: PanelApi, A: AuditSink> ServerHandler for SokmoMcp<P, A> {
         };
 
         if !authorize(caller.scope, tool) {
-            self.record(&caller, tool.as_str(), target, AuditOutcome::Denied, None)
+            self.record(&caller, tool.as_str(), target, AuditOutcome::Denied, None, None)
                 .await;
             return Err(denied(tool, &caller));
         }
         if caller.sites.is_some() && tool.needs_every_site() {
-            self.record(&caller, tool.as_str(), target, AuditOutcome::Denied, None)
+            self.record(&caller, tool.as_str(), target, AuditOutcome::Denied, None, None)
                 .await;
             return Err(site_limited(tool, &caller));
         }
 
         let key = if matches!(tool, ToolName::GetEnv | ToolName::SetEnv) {
             arguments.get("key").and_then(Value::as_str).map(str::to_owned)
+        } else {
+            None
+        };
+        let command = if tool == ToolName::RunCommand {
+            arguments
+                .get("command")
+                .and_then(|value| serde::Deserialize::deserialize(value).ok())
         } else {
             None
         };
@@ -263,7 +291,14 @@ impl<P: PanelApi, A: AuditSink> ServerHandler for SokmoMcp<P, A> {
             Err(error) => AuditOutcome::Failed(error.kind()),
         };
         let recorded = self
-            .record(&caller, tool.as_str(), target, outcome, key.filter(|_| result.is_ok()))
+            .record(
+                &caller,
+                tool.as_str(),
+                target,
+                outcome,
+                key.filter(|_| result.is_ok()),
+                command,
+            )
             .await;
         if tool == ToolName::GetEnv && !recorded {
             return Err(ErrorData::internal_error("Could not record the reveal.", None));

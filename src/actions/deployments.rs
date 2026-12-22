@@ -1,5 +1,5 @@
-use laravel::db;
 use laravel::model::create;
+use laravel::{cache, db, time::ToSpan};
 use serde_json::json;
 
 use crate::jobs::RunDeployment;
@@ -53,7 +53,7 @@ impl Actor<'_> {
 
 /// The site already has a deploy queued or running; only one runs at a time...
 #[derive(Debug, thiserror::Error)]
-#[error("A deploy or the site setup is already running for this site. Wait for it to finish.")]
+#[error("A deploy, setup or command is in progress for this site. Wait for it to finish.")]
 pub struct SiteBusy;
 
 #[derive(Debug, thiserror::Error)]
@@ -182,7 +182,35 @@ async fn record_queued(
     Ok(())
 }
 
+// A command holds this through SSH. Deploys hold it only until the queued row is visible.
+pub(super) fn release_lock(site: &Site) -> laravel::Result<cache::Lock> {
+    cache::lock(&format!("site:release:{}", site.public_id), 2.minutes())
+}
+
+pub(crate) async fn active(site: &Site) -> laravel::Result<bool> {
+    site.deployments()
+        .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
+        .exists()
+        .await
+}
+
 async fn start(
+    site: &Site,
+    release: &Release,
+    previous: Option<&Release>,
+    trigger: Trigger,
+    actor: Actor<'_>,
+    operation: Operation,
+) -> laravel::Result<Deployment> {
+    // Boxed: the lock and the transaction together overflow a worker's stack in debug builds.
+    Box::pin(
+        release_lock(site)?.get(async || Box::pin(enqueue(site, release, previous, trigger, actor, operation)).await),
+    )
+    .await?
+    .ok_or_else(|| SiteBusy.into())
+}
+
+async fn enqueue(
     site: &Site,
     release: &Release,
     previous: Option<&Release>,
@@ -208,11 +236,7 @@ async fn start(
             || locked.environment_pending_at.is_some()
             || locked.removing()
             || locked.setup_status == SetupStatus::Running
-            || Deployment::query()
-                .filter(Deployment::site_id.eq(site.id))
-                .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
-                .exists()
-                .await?;
+            || active(&locked).await?;
 
         if busy {
             return Err(SiteBusy.into());

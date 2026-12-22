@@ -1030,6 +1030,15 @@ fn describe(entry: &AuditLog) -> String {
         ("app_log", "succeeded") => format!("read the app log of {target}{over_mcp}."),
         ("deploy_site", "succeeded") => format!("started a deploy of {target}{over_mcp}."),
         ("rollback_site", "succeeded") => format!("asked to roll {target} back{over_mcp}."),
+        ("run_command", "succeeded") => {
+            let command = entry
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("command"))
+                .and_then(Value::as_str)
+                .unwrap_or("an app command");
+            format!("ran {command} on {target}{over_mcp}.")
+        }
         ("queue_status", "succeeded") => format!("checked the queue on {target}{over_mcp}."),
         ("retry_failed_job" | "site.queue.retry", "succeeded") => format!("retried failed jobs on {target}{over_mcp}."),
         ("site.queue.forget", "succeeded") => format!("deleted a failed job on {target}."),
@@ -1060,6 +1069,7 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "agent.configure" => ("configured the agent on", "configure the agent on"),
         "agent.update" => ("updated the agent on", "update the agent on"),
         "app_log" => ("read the app log of", "read the app log of"),
+        "create_database" => ("queued database setup for", "queue database setup for"),
         "create_site" => ("created the site", "create the site"),
         "deploy_log" => ("read the deploy log of", "read the deploy log of"),
         "deploy_site" => ("started a deploy of", "deploy"),
@@ -1076,6 +1086,8 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "restart_daemon" => ("restarted a process of", "restart a process of"),
         "retry_failed_job" | "site.queue.retry" => ("retried failed jobs on", "retry failed jobs on"),
         "rollback_site" => ("asked for a rollback of", "roll back"),
+        "run_command" => ("ran an app command on", "run an app command on"),
+        "server_metrics" => ("checked the metrics for", "check the metrics for"),
         "server.delete" => ("removed the server", "remove the server"),
         "server.host_key.pin" => ("verified the host key of", "verify the host key of"),
         "server.host_key.reset" => ("removed the host key of", "remove the host key of"),

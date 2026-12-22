@@ -32,7 +32,7 @@ struct Tool {
     description: &'static str,
 }
 
-/// The v0.1 MCP tools, as `docs/mcp.md` lists them...
+/// The MCP tools, as `docs/mcp.md` lists them...
 const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
     Tool {
         name: "list_servers",
@@ -123,6 +123,21 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         name: "retry_failed_job",
         scope: TokenScope::Deploy,
         description: "Retry one failed job by ID",
+    },
+    Tool {
+        name: "server_metrics",
+        scope: TokenScope::Read,
+        description: "Stored CPU, memory, disk, load and uptime over 1 or 24 hours",
+    },
+    Tool {
+        name: "run_command",
+        scope: TokenScope::Deploy,
+        description: "Run migrate:status (Rust) or queue:restart (Rust and Go) in the current release",
+    },
+    Tool {
+        name: "create_database",
+        scope: TokenScope::Admin,
+        description: "Queue setup to create a site's missing managed PostgreSQL database",
     },
 ];
 

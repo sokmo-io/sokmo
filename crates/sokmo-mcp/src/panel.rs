@@ -141,10 +141,122 @@ pub struct JobRetried {
     pub job_id: String,
 }
 
+/// History measured back from the time of the call.
+#[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
+pub enum MetricsWindow {
+    #[default]
+    #[serde(rename = "1h")]
+    Hour,
+    #[serde(rename = "24h")]
+    Day,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasurementStatus {
+    Fresh,
+    Stale,
+    Missing,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct MetricPoint {
+    pub captured_at: String,
+    /// One-minute load as a percentage of CPU count, capped at 100.
+    pub cpu_percent: Option<f32>,
+    pub mem_used_percent: Option<i16>,
+    /// The fuller of / and /home.
+    pub disk_used_percent: Option<i16>,
+    pub load_1m: Option<f64>,
+    pub uptime_seconds: Option<i64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct MetricsSnapshot {
+    #[serde(flatten)]
+    pub point: MetricPoint,
+    pub cpus: Option<i32>,
+    pub load_5m: Option<f64>,
+    pub load_15m: Option<f64>,
+    pub mem_total_bytes: Option<i64>,
+    pub mem_used_bytes: Option<i64>,
+    pub mem_available_bytes: Option<i64>,
+    pub root_total_bytes: Option<i64>,
+    pub root_used_bytes: Option<i64>,
+    pub root_free_bytes: Option<i64>,
+    pub home_total_bytes: Option<i64>,
+    pub home_used_bytes: Option<i64>,
+    pub home_free_bytes: Option<i64>,
+    pub home_same_fs: Option<bool>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ServerMetrics {
+    pub server_id: i64,
+    pub window: MetricsWindow,
+    /// Stale if the last measurement is over 20 minutes old or the server is unreachable.
+    pub status: MeasurementStatus,
+    /// Most recent measurement even if outside the window. Null before the first measurement.
+    pub latest: Option<MetricsSnapshot>,
+    /// Oldest first, up to 49 points.
+    pub history: Vec<MetricPoint>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub enum AppCommand {
+    #[serde(rename = "migrate:status")]
+    MigrateStatus,
+    #[serde(rename = "queue:restart")]
+    QueueRestart,
+}
+
+impl AppCommand {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MigrateStatus => "migrate:status",
+            Self::QueueRestart => "queue:restart",
+        }
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct CommandResult {
+    pub site_id: i64,
+    pub command: AppCommand,
+    /// Untrusted application output, redacted and limited to 8 KiB.
+    pub output: String,
+    pub truncated: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct DatabaseQueued {
+    pub site_id: i64,
+    pub database: String,
+    pub connection_details: String,
+}
+
 /// Panel operations behind the MCP tools.
 ///
 /// The methods return `impl Future + Send`, so an implementation may write them as `async fn`.
 pub trait PanelApi: Send + Sync + 'static {
+    fn server_metrics(
+        &self,
+        caller: &Caller,
+        server_id: i64,
+        window: MetricsWindow,
+    ) -> impl Future<Output = Result<ServerMetrics, PanelError>> + Send;
+    fn run_command(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        command: AppCommand,
+    ) -> impl Future<Output = Result<CommandResult, PanelError>> + Send;
+    fn create_database(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+    ) -> impl Future<Output = Result<DatabaseQueued, PanelError>> + Send;
+
     /// List names and types only.
     fn list_env(&self, caller: &Caller, site_id: i64) -> impl Future<Output = Result<EnvList, PanelError>> + Send;
     /// Reveal a Config value to an admin.

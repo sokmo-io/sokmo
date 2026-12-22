@@ -9,6 +9,10 @@ use sokmo_engine::{
     shell::quote,
 };
 
+fn as_site_user(site: &SiteTarget, agent: bool, body: &str) -> String {
+    format!("exec {} -c {}", as_user_prefix(!agent, &site.user), quote(body))
+}
+
 pub enum Report {
     Database,
     Queue,
@@ -26,7 +30,7 @@ impl Report {
         );
         RemoteCommand {
             key: key.into(),
-            script: format!("exec {} -c {}", as_user_prefix(!agent, &site.user), quote(&body)),
+            script: as_site_user(site, agent, &body),
             display: "Read site statistics".into(),
             stdin: Some(query.as_bytes().to_vec()),
             timeout: Duration::from_secs(12),
@@ -42,6 +46,22 @@ impl JobId {
         let number = value.len() <= 20 && value.bytes().all(|b| b.is_ascii_digit()) && value.parse::<u64>().is_ok();
         let uuid = value.len() == 36 && value.parse::<Uuid>().is_ok();
         (number || uuid).then(|| Self(value.to_owned()))
+    }
+}
+
+pub fn app_command(site: &SiteTarget, agent: bool, command: sokmo_mcp::AppCommand) -> RemoteCommand {
+    let body = format!(
+        "set -eu\ncd {}/current\nexec ./{} {} </dev/null",
+        quote(&site.base_dir),
+        quote(&site.binary_name),
+        command.as_str()
+    );
+    RemoteCommand {
+        key: "site.command".into(),
+        script: as_site_user(site, agent, &body),
+        display: command.as_str().into(),
+        stdin: None,
+        timeout: Duration::from_secs(20),
     }
 }
 
@@ -83,7 +103,7 @@ impl QueueAction {
         );
         RemoteCommand {
             key: self.key().into(),
-            script: format!("exec {} -c {}", as_user_prefix(!agent, &site.user), quote(&body)),
+            script: as_site_user(site, agent, &body),
             display: self.key().into(),
             stdin: self.id().map(|id| format!("{id}\n").into_bytes()),
             timeout: Duration::from_secs(60),
@@ -109,6 +129,24 @@ mod tests {
             aliases: vec![],
             www_redirect: false,
             workers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn app_commands_use_the_current_release_and_site_account_under_both_logins() {
+        let mut site = target();
+        site.user = "shop".into();
+        site.base_dir = "/home/shop/shop-example-com".into();
+        site.validate().unwrap();
+        for (agent, prefix) in [
+            (false, "exec runuser -u shop -- sh"),
+            (true, "exec sudo -n -u shop /usr/bin/dash"),
+        ] {
+            let command = app_command(&site, agent, sokmo_mcp::AppCommand::QueueRestart);
+            let body = "set -eu\ncd '/home/shop/shop-example-com'/current\nexec ./'shop' queue:restart </dev/null";
+            assert_eq!(command.script, format!("{prefix} -c {}", quote(body)));
+            assert!(command.stdin.is_none());
+            assert_eq!(command.timeout.as_secs(), 20);
         }
     }
 

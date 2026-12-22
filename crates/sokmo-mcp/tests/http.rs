@@ -230,7 +230,7 @@ async fn initialize_names_sokmo_and_explains_the_tools() {
 }
 
 #[tokio::test]
-async fn tools_list_returns_the_v0_1_tools_with_schemas() {
+async fn tools_list_returns_the_tools_with_schemas() {
     let fixture = fixture();
     let (status, body) = post(
         &fixture.service,
@@ -248,6 +248,7 @@ async fn tools_list_returns_the_v0_1_tools_with_schemas() {
         [
             "app_log",
             "create_connect_command",
+            "create_database",
             "create_site",
             "deploy_log",
             "deploy_site",
@@ -262,10 +263,24 @@ async fn tools_list_returns_the_v0_1_tools_with_schemas() {
             "restart_daemon",
             "retry_failed_job",
             "rollback_site",
+            "run_command",
+            "server_metrics",
             "set_env",
             "site_status",
         ]
     );
+
+    for (name, read_only) in [
+        ("server_metrics", true),
+        ("run_command", false),
+        ("create_database", false),
+    ] {
+        let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], read_only);
+        assert_eq!(tool["annotations"]["destructiveHint"], !read_only);
+        assert_eq!(tool["annotations"]["idempotentHint"], read_only);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+    }
 
     let set_env = tools.iter().find(|tool| tool["name"] == "set_env").unwrap();
     assert_eq!(set_env["inputSchema"]["properties"]["restart"]["type"], "boolean");
@@ -910,4 +925,40 @@ async fn environment_values_need_admin_scope_and_are_not_echoed_in_errors() {
     assert_eq!(body["result"]["isError"], true);
     assert!(!body.to_string().contains("never-echo"));
     assert!(!json!(fixture.audit.entries()).to_string().contains("never-echo"));
+}
+
+#[tokio::test]
+async fn metric_windows_and_app_commands_are_closed_sets() {
+    let fixture = fixture();
+    let send = |token, tool, args| post(&fixture.service, Some(token), call(1, tool, args));
+    let (_, metrics) = send(READ_TOKEN, "server_metrics", json!({"server_id":1})).await;
+    let data = &metrics["result"]["structuredContent"];
+    assert_eq!(data["window"], "1h");
+    assert_eq!(data["status"], "missing");
+    assert_eq!(data["history"], json!([]));
+    let (_, hidden) = send(OTHER_TEAM_TOKEN, "server_metrics", json!({"server_id":1})).await;
+    assert_eq!(hidden["result"]["isError"], true);
+    let (_, invalid) = send(READ_TOKEN, "server_metrics", json!({"server_id":1, "window":"7d"})).await;
+    assert_eq!(invalid["result"]["isError"], true);
+
+    for args in [
+        json!({"site_id":10, "command":"migrate:fresh"}),
+        json!({"site_id":10, "command":"queue:flush"}),
+        json!({"site_id":10, "command":"migrate:status; echo example"}),
+        json!({"site_id":10, "command":"queue:restart", "args":["example"]}),
+    ] {
+        let (_, body) = send(DEPLOY_TOKEN, "run_command", args).await;
+        assert_eq!(body["result"]["isError"], true);
+        let text = body["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("migrate:status") && text.contains("queue:restart"));
+        assert!(!text.contains("example"));
+    }
+    for (token, tool) in [
+        (READ_TOKEN, "run_command"),
+        (READ_TOKEN, "create_database"),
+        (DEPLOY_TOKEN, "create_database"),
+    ] {
+        let (_, body) = send(token, tool, json!({"site_id":10})).await;
+        assert_eq!(body["error"]["code"], -32003);
+    }
 }

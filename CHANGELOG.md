@@ -13,6 +13,10 @@ repeated message shows a count. Swipe one away on a phone; press `G` then `N` to
 
 Turning off automatic reboots happens at once, with Undo in the message, instead of asking first.
 
+Three new MCP tools are available. Read tokens can check saved measurements with `server_metrics`.
+Deploy tokens can run `queue:restart` on Rust and Go sites and `migrate:status` on Rust sites with `run_command`.
+Admin tokens can use `create_database` to queue setup for a site's missing database without seeing its password.
+
 The Overview shows why a site or server needs a look without cutting the text off, and the Diary beside it fills the
 space it has. Every Diary entry reads as a sentence; some showed an internal name such as `server.update`.
 

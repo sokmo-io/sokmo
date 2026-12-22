@@ -25,6 +25,8 @@ pub struct AuditEntry {
     pub target: Option<String>,
     /// Verified key name for a successful environment read or write.
     pub environment_key: Option<String>,
+    /// Only the fixed command name, never its output or any rejected input.
+    pub command: Option<crate::AppCommand>,
     /// How the call ended.
     pub outcome: AuditOutcome,
 }

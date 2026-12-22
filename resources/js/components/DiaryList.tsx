@@ -22,7 +22,7 @@ function metaText(meta: DiaryMeta | null | undefined): string {
     // already says that a call came over MCP and what it was about.
     return (
         Object.entries(meta)
-            .filter(([key]) => !['id', 'via', 'target'].includes(key) && !/_(id|at)$/.test(key))
+            .filter(([key]) => !['id', 'via', 'target', 'command'].includes(key) && !/_(id|at)$/.test(key))
             // Codes such as `not_found` and `health_check` read as words.
             .map(([, value]) => (typeof value === 'string' && CODE.test(value) ? value.replaceAll('_', ' ') : value))
             .filter((value): value is string | number => typeof value === 'string' || typeof value === 'number')

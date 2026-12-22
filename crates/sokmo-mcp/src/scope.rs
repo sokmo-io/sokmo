@@ -89,7 +89,11 @@ mod tests {
                 authorize(Scope::Deploy, tool),
                 !matches!(
                     tool,
-                    ToolName::CreateConnectCommand | ToolName::CreateSite | ToolName::GetEnv | ToolName::SetEnv
+                    ToolName::CreateDatabase
+                        | ToolName::CreateConnectCommand
+                        | ToolName::CreateSite
+                        | ToolName::GetEnv
+                        | ToolName::SetEnv
                 ),
                 "{tool}"
             );

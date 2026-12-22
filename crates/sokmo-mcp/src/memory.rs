@@ -82,7 +82,7 @@ impl State {
 fn find_site<'a>(sites: &'a mut [SiteEntry], caller: &Caller, site_id: i64) -> Result<&'a mut SiteEntry, PanelError> {
     sites
         .iter_mut()
-        .find(|entry| entry.team_id == caller.team_id && entry.status.site.id == site_id)
+        .find(|entry| caller.may_reach(site_id) && entry.team_id == caller.team_id && entry.status.site.id == site_id)
         .ok_or_else(|| site_not_found(site_id))
 }
 
@@ -142,6 +142,50 @@ impl InMemoryPanel {
 }
 
 impl PanelApi for InMemoryPanel {
+    async fn server_metrics(
+        &self,
+        caller: &Caller,
+        server_id: i64,
+        window: crate::MetricsWindow,
+    ) -> Result<crate::ServerMetrics, PanelError> {
+        let state = lock(&self.state);
+        if !state
+            .servers
+            .iter()
+            .any(|(team, server)| *team == caller.team_id && server.id == server_id)
+            || (caller.sites.is_some()
+                && !state.sites.iter().any(|entry| {
+                    entry.team_id == caller.team_id
+                        && entry.status.site.server_id == server_id
+                        && caller.may_reach(entry.status.site.id)
+                }))
+        {
+            return Err(PanelError::NotFound("Server not found in this team.".into()));
+        }
+        Ok(crate::ServerMetrics {
+            server_id,
+            window,
+            status: crate::MeasurementStatus::Missing,
+            latest: None,
+            history: vec![],
+        })
+    }
+
+    async fn run_command(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+        _: crate::AppCommand,
+    ) -> Result<crate::CommandResult, PanelError> {
+        lock(&self.state).site_mut(caller, site_id)?;
+        Err(PanelError::Conflict("No application in memory.".into()))
+    }
+
+    async fn create_database(&self, caller: &Caller, site_id: i64) -> Result<crate::DatabaseQueued, PanelError> {
+        lock(&self.state).site_mut(caller, site_id)?;
+        Err(PanelError::Conflict("No database in memory.".into()))
+    }
+
     async fn list_env(&self, caller: &Caller, site_id: i64) -> Result<crate::EnvList, PanelError> {
         lock(&self.state).site_mut(caller, site_id)?;
         Ok(crate::EnvList { keys: vec![] })
