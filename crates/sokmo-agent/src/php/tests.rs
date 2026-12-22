@@ -20,6 +20,9 @@ struct Server {
     busy: Cell<u32>,
     /// apt commands with this word fail.
     broken: Cell<&'static str>,
+    /// Every program with the name `php`, and the one somebody chose by hand.
+    programs: RefCell<BTreeSet<String>>,
+    by_hand: Cell<Option<&'static str>>,
     calls: RefCell<Vec<String>>,
     lock: tempfile::NamedTempFile,
 }
@@ -44,6 +47,10 @@ impl Host for Server {
             None => self.files.borrow_mut().remove(path),
         };
         Ok(())
+    }
+
+    fn install_script(&self, path: &str, content: &str) -> Result<()> {
+        self.install(path, Some(content))
     }
 
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
@@ -74,6 +81,7 @@ impl Host for Server {
                 .packages
                 .borrow()
                 .iter()
+                .filter(|name| name.starts_with(args[3].trim_end_matches('*')))
                 .map(|name| format!("{name} {} 8.4.29-1+debsuryorg24.04.1+1\n", self.package_state.get()))
                 .chain(["php8.4-xdebug config-files 3.5.0-1\n".into()])
                 .collect(),
@@ -84,6 +92,27 @@ impl Host for Server {
                     plan += &format!("Remv {name} [8.4.29-1]\n");
                 }
                 plan + self.also_removed.get()
+            }
+            (ALTERNATIVES, "--query") => self.alternatives(),
+            (ALTERNATIVES, "--install") => {
+                assert_eq!(args[1..], ["/usr/bin/php", "php", TERMINAL_PATH, "1000"]);
+                assert!(self.files.borrow().contains_key(TERMINAL_PATH));
+                self.programs.borrow_mut().insert(TERMINAL_PATH.into());
+                String::new()
+            }
+            (ALTERNATIVES, "--remove") => {
+                assert!(self.programs.borrow_mut().remove(args[2]));
+                String::new()
+            }
+            ("/usr/bin/readlink", _) => match args[1] {
+                "/usr/bin/php" => self.answers().unwrap_or_default() + "\n",
+                path => format!("{path}\n"),
+            },
+            ("/usr/sbin/php-fpm8.4", "-i") => {
+                "memory_limit => 128M => 128M\nmax_execution_time => 30 => 30\ndate.timezone => UTC => UTC\n".into()
+            }
+            ("/usr/bin/php8.4", "-i") => {
+                "memory_limit => -1 => -1\nmax_execution_time => 0 => 0\ndate.timezone => UTC => UTC\n".into()
             }
             ("/usr/bin/php8.4", "-v") => "PHP 8.4.29 (cli)\n".into(),
             ("/usr/sbin/php-fpm8.4", "-v") => "PHP 8.4.29 (fpm-fcgi)\n".into(),
@@ -109,13 +138,42 @@ impl Host for Server {
             assert!(self.masked.get(), "FPM would start");
             self.packages.borrow_mut().extend(named.map(|name| name.to_string()));
             self.packages.borrow_mut().insert("php8.4-common".into());
+            self.programs.borrow_mut().insert("/usr/bin/php8.4".into());
             if args.contains(&"acl") {
                 self.files.borrow_mut().insert(SETFACL.into(), String::new());
             }
         } else if args.contains(&"remove") {
             self.packages.borrow_mut().clear();
+            self.programs.borrow_mut().remove("/usr/bin/php8.4");
         }
         Ok((true, String::new()))
+    }
+}
+
+impl Server {
+    /// What `php` leads to: the choice of a person, else the highest priority.
+    fn answers(&self) -> Option<String> {
+        if let Some(path) = self.by_hand.get() {
+            return Some(path.into());
+        }
+        let programs = self.programs.borrow();
+        let ours = programs.get(TERMINAL_PATH);
+        ours.or(programs.iter().next_back()).cloned()
+    }
+
+    fn alternatives(&self) -> String {
+        let Some(now) = self.answers() else {
+            return String::new();
+        };
+        let mut text = format!("Name: php\nLink: /usr/bin/php\nStatus: auto\nBest: {now}\nValue: {now}\n");
+        for path in self.programs.borrow().iter() {
+            text += &format!("\nAlternative: {path}\nPriority: 1\n");
+        }
+        text
+    }
+
+    fn choice(&self) -> Option<String> {
+        self.files.borrow().get(CHOICE_PATH).cloned()
     }
 }
 
@@ -139,6 +197,8 @@ impl Fixture {
                 also_removed: Cell::new(""),
                 busy: Cell::new(0),
                 broken: Cell::new(""),
+                programs: RefCell::default(),
+                by_hand: Cell::new(None),
                 calls: RefCell::default(),
                 lock: tempfile::NamedTempFile::new().unwrap(),
             },
@@ -295,7 +355,7 @@ fn a_failed_install_can_run_again_and_says_nothing_of_apts_words() {
 fn packages_an_interrupted_run_left_halfway_are_not_ready() {
     let fixture = Fixture::new();
     fixture.php().install(NOW).unwrap();
-    let ready = || fixture.php().status(&[]).unwrap().versions[1].ready;
+    let ready = || fixture.php().status(&[]).unwrap().versions[0].ready;
     assert!(ready());
     fixture.server.package_state.set("half-configured");
     assert!(!ready());
@@ -419,8 +479,225 @@ fn a_status_names_the_sites_whose_units_run_a_version() {
             ready: false,
             sites: vec![2],
             in_use: true,
+            differences: None,
         }
     );
+}
+
+#[test]
+fn an_installed_version_never_changes_what_php_is() {
+    // Ubuntu's own 8.3 was there first.
+    let fixture = Fixture::new();
+    fixture.server.programs.borrow_mut().insert("/usr/bin/php8.3".into());
+    fixture.php().install(NOW).unwrap();
+    assert_eq!(fixture.server.choice().as_deref(), Some("8.3\n"));
+    assert_eq!(fixture.server.answers().as_deref(), Some(TERMINAL_PATH));
+
+    // Without any, the first one it is.
+    let fixture = Fixture::new();
+    fixture.php().install(NOW).unwrap();
+    assert_eq!(fixture.server.choice().as_deref(), Some("8.4\n"));
+    fixture.calls();
+    fixture.server.programs.borrow_mut().insert("/usr/bin/php8.6".into());
+    configure(&fixture.server).unwrap();
+    assert_eq!(fixture.server.choice().as_deref(), Some("8.4\n"));
+    assert!(
+        !fixture
+            .calls()
+            .iter()
+            .any(|call| call.contains("write ") || call.contains("--install"))
+    );
+
+    // A choice that got lost comes from what is installed.
+    fixture.server.files.borrow_mut().remove(CHOICE_PATH);
+    configure(&fixture.server).unwrap();
+    assert_eq!(fixture.server.choice().as_deref(), Some("8.6\n"));
+}
+
+#[test]
+fn a_php_that_someone_put_there_is_left_alone() {
+    for path in ["/usr/bin/php7.4", "/opt/php/bin/php"] {
+        let fixture = Fixture::new();
+        fixture.server.by_hand.set(Some(path));
+        fixture.server.programs.borrow_mut().insert(path.into());
+        fixture.php().install(NOW).unwrap();
+        assert!(
+            !fixture
+                .calls()
+                .iter()
+                .any(|call| call.contains("--install") || call.contains("sokmo-php "))
+        );
+        assert_eq!(fixture.server.choice(), None, "{path}");
+        fixture
+            .server
+            .files
+            .borrow_mut()
+            .insert("/usr/bin/php".into(), String::new());
+        assert_eq!(fixture.php().status(&[]).unwrap().other_php.as_deref(), Some(path));
+    }
+    // It comes first in PATH.
+    let fixture = Fixture::new();
+    fixture.php().install(NOW).unwrap();
+    let mut files = fixture.server.files.borrow_mut();
+    files.insert("/usr/bin/php".into(), String::new());
+    drop(files);
+    assert_eq!(fixture.php().status(&[]).unwrap().other_php, None);
+    fixture
+        .server
+        .files
+        .borrow_mut()
+        .insert("/usr/local/bin/php".into(), String::new());
+    let status = fixture.php().status(&[]).unwrap();
+    assert_eq!(status.other_php.as_deref(), Some("/usr/local/bin/php"));
+}
+
+#[test]
+fn the_chosen_version_stays_until_another_one_is_chosen() {
+    let fixture = Fixture::new();
+    assert!(fixture.php().choose(NOW).is_err());
+    assert_eq!(fixture.server.choice(), None);
+    fixture.php().install(NOW).unwrap();
+    assert!(fixture.php().choose(PhpVersion::V8_5).is_err(), "It is not installed");
+
+    fixture.server.packages.borrow_mut().insert("php8.5-cli".into());
+    fixture.calls();
+    assert_eq!(reason(fixture.php().remove(NOW)), JobProblem::PhpInTerminal);
+    assert!(!fixture.calls().iter().any(|call| call.contains("apt-get")));
+
+    fixture
+        .server
+        .files
+        .borrow_mut()
+        .insert(CHOICE_PATH.into(), "8.5\n".into());
+    fixture.php().choose(NOW).unwrap();
+    assert_eq!(fixture.server.choice().as_deref(), Some("8.4\n"));
+
+    // With the last version nothing is left to choose, and nothing answers to `php`.
+    fixture.server.packages.borrow_mut().remove("php8.5-cli");
+    fixture.php().remove(NOW).unwrap();
+    assert_eq!(fixture.server.choice(), None);
+    assert!(fixture.server.programs.borrow().is_empty());
+    assert!(!fixture.server.files.borrow().contains_key(TERMINAL_PATH));
+}
+
+#[test]
+fn a_status_has_the_terminal_and_where_it_differs_from_the_web() {
+    let fixture = Fixture::new();
+    fixture.php().install(NOW).unwrap();
+    let status = fixture.php().status(&[]).unwrap();
+    assert_eq!((status.terminal, status.suggested), (Some(NOW), Some(NOW)));
+    let differences = status
+        .versions
+        .iter()
+        .find(|php| php.version == NOW)
+        .unwrap()
+        .differences
+        .clone();
+    let found: Vec<_> = differences
+        .unwrap()
+        .into_iter()
+        .map(|it| format!("{} {} {}", it.setting, it.web, it.terminal))
+        .collect();
+    assert_eq!(found, ["memory_limit 128M -1", "max_execution_time 30 0"]);
+
+    // The status has one answer for all sites of a version.
+    let pool = include_str!("../../../../ops/templates/site-php-web.conf");
+    assert!(COMPARED.iter().all(|name| !pool.contains(name)));
+}
+
+#[test]
+fn a_purge_takes_php_away_again() {
+    let postrm = include_str!("../../debian/postrm");
+    assert!(postrm.contains(&format!("update-alternatives --remove php {TERMINAL_PATH}")));
+    assert!(postrm.contains(&format!("rm -f {TERMINAL_PATH} {CHOICE_PATH}\n")));
+    assert!(TERMINAL.contains(&format!("read -r sokmo_version <{CHOICE_PATH}\n")));
+}
+
+/// The program itself, with folders of the test in place of the server's.
+#[test]
+fn php_is_the_version_of_the_site_whose_folder_this_is() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let at = |path: &str| root.join(path);
+    for folder in [
+        "home/acme/shop/releases/1/public",
+        "home/acme/blog",
+        "home/acme/notes",
+        "home/eve/shop",
+        "units",
+        "bin",
+    ] {
+        fs::create_dir_all(at(folder)).unwrap();
+    }
+    std::os::unix::fs::symlink("releases/1", at("home/acme/shop/current")).unwrap();
+    std::os::unix::fs::symlink(at("home/acme/shop/current"), at("home/acme/notes/link")).unwrap();
+    let home = at("home").display().to_string();
+    let unit = |name: &str, start: &str| {
+        let text = format!(
+            "# WorkingDirectory=/elsewhere\n[Service]\nWorkingDirectory={home}/acme/{name}\nExecStart=/usr/sbin/{start}\n"
+        );
+        fs::write(at(&format!("units/{name}-web.service")), text).unwrap();
+    };
+    unit("shop", "php-fpm8.3 --nodaemonize");
+    unit("blog", "app");
+    for version in PhpVersion::ALL {
+        let path = at(&format!("bin/php{version}"));
+        host::replace(
+            &path,
+            format!("#!/bin/sh\necho {version} \"$@\" $version$name\nexit 7\n").as_bytes(),
+            0o755,
+        )
+        .unwrap();
+    }
+    let program = TERMINAL
+        .replace("/etc/systemd/system", at("units").to_str().unwrap())
+        .replace("/home/", &format!("{home}/"))
+        .replace("/usr/bin/", &format!("{}/", at("bin").display()))
+        .replace(CHOICE_PATH, at("choice").to_str().unwrap());
+    let run = |folder: &str| {
+        let mut command = std::process::Command::new("/bin/sh");
+        let output = command
+            .args(["-c", &program, "php", "a b", "*"])
+            .env_clear()
+            .env("PWD", "/etc")
+            .envs([("version", "v"), ("name", "n")])
+            .current_dir(at(folder))
+            .output()
+            .unwrap();
+        (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap())
+    };
+    assert_eq!(run("units"), (127, String::new()), "nothing is chosen");
+    fs::write(at("choice"), "8.5\n").unwrap();
+    let site = (7, "8.3 a b * vn\n".to_owned());
+    let server = (7, "8.5 a b * vn\n".to_owned());
+    for folder in [
+        "home/acme/shop",
+        "home/acme/shop/current",
+        "home/acme/shop/releases/1/public",
+        "home/acme/notes/link",
+    ] {
+        assert_eq!(run(folder), site, "{folder}");
+    }
+    // Not PHP, no site, another user's folder of the same name, and outside.
+    for folder in [
+        "home/acme/blog",
+        "home/acme/notes",
+        "home/eve/shop",
+        "home/acme",
+        "home",
+        "units",
+    ] {
+        assert_eq!(run(folder), server, "{folder}");
+    }
+    unit("shop", "php-fpm8.6 --nodaemonize");
+    assert_eq!(run("home/acme/shop").1, "8.6 a b * vn\n");
+    // Never another version than the site's.
+    fs::remove_file(at("bin/php8.6")).unwrap();
+    assert_eq!(run("home/acme/shop"), (127, String::new()));
+    for bad in ["", "8.5.1", "../8.5", "8.5 -r x"] {
+        fs::write(at("choice"), format!("{bad}\n")).unwrap();
+        assert_eq!(run("units"), (127, String::new()), "{bad}");
+    }
 }
 
 #[test]
@@ -440,10 +717,18 @@ fn a_new_agent_renews_only_a_source_that_is_there() {
 
 #[test]
 fn only_these_commands_exist_and_none_takes_input() {
-    for args in [&["install", "8.4"][..], &["remove", "8.4"], &["status", "8.4"], &[]] {
+    for args in [
+        &["install", "8.4"][..],
+        &["remove", "8.4"],
+        &["status", "8.4"],
+        &["terminal"],
+        &[],
+    ] {
         assert_eq!(execute(args, b"").unwrap_err().to_string(), "Unknown operation");
     }
     assert_eq!(execute(&["status"], b"x").unwrap_err().to_string(), "Unexpected input");
+    let error = execute(&["terminal", "../8.4"], b"").unwrap_err();
+    assert_eq!(error.to_string(), sokmo_engine::php::UnknownPhpVersion.to_string());
 }
 
 #[test]

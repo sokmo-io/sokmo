@@ -64,7 +64,7 @@ The agent renders these; the old root setup refuses them. systemd holds the sock
 
 Caddy serves files, so its user gets ACLs: pass through the home, the site, `releases` and `shared`, and read `shared/storage/app/public`. A default ACL closes everything else, also files the app makes world-readable. `site apply` sets this up. A deploy then opens each release with `setfacl -m u:caddy:x <release>` and `setfacl -R -m u:caddy:rX,d:u:caddy:rx <release>/public`. It refuses a release with a link that leads out of the site, because Caddy would follow it. Keep `shared/.env` at mode 600: the default ACL replaces the umask.
 
-`scripts/test-agent-php-sites.sh` checks all of this on a real server. `scripts/test-agent-change-php.sh` does the same for a change of the PHP version, also when it is killed half way or the server restarts.
+`scripts/test-agent-php-sites.sh` checks all of this on a real server. `scripts/test-agent-change-php.sh` does the same for a change of the PHP version, also when it is killed half way or the server restarts. `scripts/test-agent-php-terminal.sh` checks which version `php` is in a terminal.
 
 ## Aliases and the www redirect
 
