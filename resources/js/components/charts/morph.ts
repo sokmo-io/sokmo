@@ -8,7 +8,7 @@ export const MORPH_MS = 480;
 /** What a chart draws: its items, the stretch of them that fills the width, and its scales. */
 export interface Frame<T> {
     items: T[];
-    /** Places in `items`; between two items while the chart moves. */
+    /** Places in `items`, between two items while the chart moves, or moments when the series is `timed`. */
     start: number;
     end: number;
     scale: number[];
@@ -19,6 +19,8 @@ export interface Series<T> {
     key: (item: T) => string | number | null | undefined;
     /** An item on its way from one reading to another. */
     blend: (from: T, to: T, k: number) => T;
+    /** Items stand at their own time, and a frame starts and ends at a moment. */
+    timed?: boolean;
 }
 
 const mix = (from: number, to: number, k: number) => from + (to - from) * k;
@@ -75,13 +77,14 @@ export interface Morph<T> {
     place: (index: number) => number;
 }
 
-export function morphBetween<T>(from: Frame<T>, to: Frame<T>, { key, blend }: Series<T>): Morph<T> | null {
+export function morphBetween<T>(from: Frame<T>, to: Frame<T>, { key, blend, timed }: Series<T>): Morph<T> | null {
     if (from.scale.length !== to.scale.length) return null;
     const joined = joinItems(from.items, to.items, key);
     if (!joined) return null;
     const { row, fromAt, toAt } = joined;
-    const start = [placeIn(fromAt, from.start), placeIn(toAt, to.start)];
-    const end = [placeIn(fromAt, from.end), placeIn(toAt, to.end)];
+    const inRow = (places: number[], place: number) => (timed ? place : placeIn(places, place));
+    const start = [inRow(fromAt, from.start), inRow(toAt, to.start)];
+    const end = [inRow(fromAt, from.end), inRow(toAt, to.end)];
     return {
         at(t) {
             const k = ease(t);

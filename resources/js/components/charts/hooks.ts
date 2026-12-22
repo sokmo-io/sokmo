@@ -1,23 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefCallback, type RefObject } from 'react';
 
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
-/** The element's width in CSS pixels, kept up to date as it resizes. */
-export function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
-    const ref = useRef<T>(null);
+/** The element's width in CSS pixels, kept up to date as it resizes, and measured again when it comes back. */
+export function useWidth<T extends HTMLElement>(): [RefCallback<T>, number] {
     const [width, setWidth] = useState(0);
-    useIsoLayoutEffect(() => {
-        const element = ref.current;
+    const ref = useCallback((element: T | null) => {
         if (!element) {
             return;
         }
-        setWidth(element.clientWidth);
+        // Hidden, it is 0 wide. It keeps the last width, so it is not empty for a moment when it comes back.
+        const measured = (next: number) => setWidth((last) => next || last);
+        measured(element.clientWidth);
         if (typeof ResizeObserver === 'undefined') {
             return;
         }
-        const observer = new ResizeObserver(([entry]) => setWidth(Math.round(entry.contentRect.width)));
+        const observer = new ResizeObserver(([entry]) => measured(Math.round(entry.contentRect.width)));
         observer.observe(element);
         return () => observer.disconnect();
     }, []);

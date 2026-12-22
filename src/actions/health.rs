@@ -7,7 +7,7 @@ use laravel::time::{Dates, ToSpan};
 use sokmo_engine::{HealthChecker, HealthError, HealthResponse};
 
 use crate::actions::incidents;
-use crate::models::{DomainChangeState, HealthCheck, PULSE_LENGTH, Site, SiteDomainChange, SiteStatus};
+use crate::models::{ANSWER_DAYS, DomainChangeState, HealthCheck, PULSE_LENGTH, Site, SiteDomainChange, SiteStatus};
 use crate::notifications;
 use crate::services::remote::Remote;
 
@@ -113,7 +113,7 @@ async fn record_answer(site: &Site, answer: Answer) -> laravel::Result<i32> {
     Ok(status_code)
 }
 
-/// Keep the pulse and the calendar in sync in a single round trip.
+/// Keeps the pulse, the calendar and the hours in step: one statement, so a restart leaves all of them or none.
 async fn record(site_id: u64, status_code: i32, response_ms: Option<i32>) -> laravel::Result<()> {
     let site_id = i64::try_from(site_id)?;
     let checked_at = laravel::now().timestamp();
@@ -121,13 +121,22 @@ async fn record(site_id: u64, status_code: i32, response_ms: Option<i32>) -> lar
         "WITH recorded AS (
             INSERT INTO health_checks (site_id, status_code, response_ms, checked_at)
             VALUES ({site_id}, {status_code}, {response_ms}, {checked_at})
-            RETURNING site_id, checked_at, status_code
+            RETURNING site_id, checked_at, status_code, response_ms
+        ), calendar AS (
+            INSERT INTO site_uptime_days (site_id, day, checks, passed)
+            SELECT site_id, checked_at::date, 1, (status_code = 200)::int FROM recorded
+            ON CONFLICT (site_id, day) DO UPDATE SET
+                checks = site_uptime_days.checks + 1,
+                passed = site_uptime_days.passed + EXCLUDED.passed
         )
-        INSERT INTO site_uptime_days (site_id, day, checks, passed)
-        SELECT site_id, checked_at::date, 1, (status_code = 200)::int FROM recorded
-        ON CONFLICT (site_id, day) DO UPDATE SET
-            checks = site_uptime_days.checks + 1,
-            passed = site_uptime_days.passed + EXCLUDED.passed"
+        INSERT INTO site_answer_hours (site_id, hour, checks, times)
+        SELECT site_id, date_trunc('hour', checked_at), 1,
+            CASE WHEN status_code = 200 AND response_ms IS NOT NULL
+                THEN ARRAY[LEAST(response_ms, 32767)::smallint] ELSE '{{}}' END
+        FROM recorded
+        ON CONFLICT (site_id, hour) DO UPDATE SET
+            checks = site_answer_hours.checks + 1,
+            times = site_answer_hours.times || EXCLUDED.times"
     )
     .statement()
     .await?;
@@ -137,6 +146,14 @@ async fn record(site_id: u64, status_code: i32, response_ms: Option<i32>) -> lar
 pub async fn prune_uptime_days() -> laravel::Result<()> {
     let first = laravel::now().minus((crate::models::UPTIME_DAYS - 1).days()).date();
     db::query!("DELETE FROM site_uptime_days WHERE day < {first}")
+        .statement()
+        .await?;
+    Ok(())
+}
+
+pub async fn prune_answer_hours() -> laravel::Result<()> {
+    let first = laravel::now().minus(ANSWER_DAYS.days()).timestamp();
+    db::query!("DELETE FROM site_answer_hours WHERE hour < {first}")
         .statement()
         .await?;
     Ok(())

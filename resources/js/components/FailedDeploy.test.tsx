@@ -91,6 +91,7 @@ function showSite(props: Partial<SiteShowPageProps> = {}) {
                 daemons={[]}
                 pulse={[]}
                 uptime_days={[]}
+                answers_day={{ from: t, at: t, every: 3600, since: null, steps: [], deploys: [] }}
                 releases_kept={2}
                 rollback_target={{ release_id: 1, live_id: 2, sha: 'b7e21d0ffff', message: 'Before' }}
                 can_manage

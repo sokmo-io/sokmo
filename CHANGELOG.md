@@ -16,6 +16,13 @@ change in the build workflow; the live release stays. A new health path is tried
 finds a site by the domains it had. The main domain changes only on servers with the Sokmo agent, and domains that
 redirect need sokmo-agent 0.13.0.
 
+The charts tell the truth about time. A server that did not answer for five hours used to look like a small step in the
+line; now those hours are hatched, as wide as they were long, and say how long. The lines go straight from reading to
+reading, the values and the alert limit stand beside them, and the arrow keys and a table give the same numbers. A
+server's page shows the 7 days that Sokmo keeps, next to the last hour and 24 hours. A site's page shows its answer time
+for an hour, 24 hours, 7 and 30 days: the typical time, a band up to the slowest 5%, and a mark for each deploy, red
+when it went back. Sokmo keeps these times from this update on, from the checks it already makes, for 30 days.
+
 A message that cannot leave the panel is never called "sent". Without a mail server, an email channel says "needs a mail
 server" in the list, the form and the alert settings, a test says that nothing was sent, and the history shows the
 message as failed with the reason. The panel suggests a channel that works at once, such as Slack or Telegram. The update

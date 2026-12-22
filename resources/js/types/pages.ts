@@ -34,6 +34,8 @@ import type {
     ServerRole,
     ServerStatus,
     ServerMetrics,
+    MetricsWeek,
+    SiteAnswerTimes,
     ServerOption,
     ServerSummary,
     ServerUpdates,
@@ -225,6 +227,8 @@ export interface ServerShowPageProps {
     sites: SiteUnit[];
     /** Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
+    /** Sent only when asked for. */
+    metrics_week?: MetricsWeek;
     /** What waits and what uses old files. Missing until the server is set up. */
     updates?: ServerUpdates | null;
     metric_limits?: { cpu: number; memory: number; disk: number };
@@ -313,6 +317,10 @@ export interface SiteShowPageProps {
     daemons: Daemon[];
     /** The last 60 health checks, oldest first. */
     pulse: HealthCheck[];
+    answers_day: SiteAnswerTimes;
+    /** Sent only when asked for. */
+    answers_week?: SiteAnswerTimes;
+    answers_month?: SiteAnswerTimes;
     releases_kept: number;
     rollback_target: {
         release_id: number;

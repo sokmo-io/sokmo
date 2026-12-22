@@ -10,7 +10,8 @@ import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 're
 import { ConfirmButton, RestartPostgresButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
 import { Reaction, Who } from '@/components/notifications/Outages';
-import { Bars, Heatmap, LineChart } from '@/components/charts';
+import { AnswerTimes, useAnswerRange } from '@/components/AnswerTimes';
+import { Bars, Heatmap } from '@/components/charts';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { RuntimeChip } from '@/components/icons/Chips';
 import { Kpi, latencyTile } from '@/components/Kpi';
@@ -145,6 +146,9 @@ export default function SitesShow({
     deployments,
     daemons,
     pulse,
+    answers_day,
+    answers_week,
+    answers_month,
     releases_kept,
     rollback_target,
     can_manage,
@@ -273,11 +277,21 @@ export default function SitesShow({
 
     const [tab, setTab] = useUrlState('tab', 'overview');
     const openTab = siteTabs.find((value) => value === tab) ?? 'overview';
+    const answerView = useAnswerRange(answers_day);
     // Between deploys only the health checks move, once a minute.
     useLivePoll(
         !working && openTab === 'overview',
         60_000,
-        ['pulse', 'uptime_days', 'site', 'outage', 'failed_build', 'fleet'],
+        [
+            'pulse',
+            'uptime_days',
+            'site',
+            'outage',
+            'failed_build',
+            'fleet',
+            'answers_day',
+            ...(answerView.prop ? [answerView.prop] : []),
+        ],
         'pause',
     );
     const [logSource, setLogSource] = useUrlState('source', 'web');
@@ -971,7 +985,17 @@ export default function SitesShow({
                                         </div>
                                     )}
                                 </Card>
-                                <ResponseCard pulse={checks} path={site.health_path ?? '/up'} />
+                                {checks.length > 0 && (
+                                    <AnswerTimes
+                                        path={site.health_path ?? '/up'}
+                                        pulse={pulse}
+                                        deployments={deployments}
+                                        day={answers_day}
+                                        week={answers_week}
+                                        month={answers_month}
+                                        view={answerView}
+                                    />
+                                )}
                             </div>
                         </div>
                     </>
@@ -1756,42 +1780,6 @@ function DeployDurations({ deployments }: { deployments: DeploymentRow[] }) {
                 }))}
             />
         </div>
-    );
-}
-
-/** Response time of /up over the last checks: the median line in a p50–p95 band from a rolling window. */
-function ResponseCard({ pulse, path }: { pulse: ChartCheck[]; path: string }) {
-    const window = 8;
-    const points = pulse.map((check, i) => {
-        const slice = goodTimes(pulse.slice(Math.max(0, i - window + 1), i + 1));
-        return {
-            v: ok(check) ? (check.response_ms ?? null) : null,
-            missing: check.response_ms == null ? 'No latency' : formatLatency(check.response_ms),
-            deploy: check.deploy,
-            status: check.status_code ? `HTTP ${check.status_code}${ok(check) ? '' : ' · Failed'}` : 'No answer',
-            t: check.checked_at,
-            lo: pct(slice, 0.5),
-            hi: pct(slice, 0.95),
-        };
-    });
-    if (points.filter((p) => p.v !== null).length < 3) return null;
-    const last = points.at(-1);
-    return (
-        <Card as="section" aria-labelledby="response-title">
-            <CardHeader id="response-title" title="Response time" icon="clock" description={`${path} · band p50–p95`} />
-            <div className="px-4 pt-3 pb-4">
-                <LineChart
-                    label={`Response time of the last ${pulse.length} checks; latest ${last?.status ?? 'unknown'}`}
-                    points={points}
-                    format={formatLatency}
-                    height={96}
-                    grid
-                    yMin={0}
-                    padTop={12}
-                    axis={[formatTime(pulse[0]?.checked_at), formatTime(pulse.at(-1)?.checked_at)]}
-                />
-            </div>
-        </Card>
     );
 }
 
