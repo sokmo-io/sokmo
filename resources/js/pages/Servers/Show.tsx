@@ -15,6 +15,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { CellGrid, RangeControl, LineChart, type LinePoint, type LineTone } from '@/components/charts';
 import { Dialog } from '@/components/Dialog';
 import { SshKeyFields } from '@/components/SshKeyFields';
+import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
@@ -167,6 +168,10 @@ export default function ServersShow({
             </Banner>
         ));
     const items = checklist(steps, waiting);
+    const droplet = server.droplet;
+    // The install command by hand, for a droplet that did not connect on its own.
+    const [byHand, setByHand] = useState(() => Boolean(commandFor(server.id)));
+    const creating = waiting && !connection?.reported && !byHand ? droplet : undefined;
     const checks = connectionChecks(server);
     const [awaitingReport, setAwaitingReport] = useState(() => waiting && !connection?.reported);
     useEffect(() => {
@@ -181,13 +186,14 @@ export default function ServersShow({
     const unfinished = items.findIndex((item) => item.state !== 'ok' && item.state !== 'skipped');
     const done = unfinished === -1 ? items.length : unfinished;
 
-    useLivePoll(Boolean(waiting && connection?.active) || provisioning || server.switching_agent, 3000, [
-        'server',
-        'steps',
-        'sites',
-        'databases',
-        'fleet',
-    ]);
+    useLivePoll(
+        Boolean(waiting && connection?.active) ||
+            Boolean(creating && creating.state !== 'failed') ||
+            provisioning ||
+            server.switching_agent,
+        3000,
+        ['server', 'steps', 'sites', 'databases', 'fleet'],
+    );
 
     function provision() {
         router.post(
@@ -222,6 +228,27 @@ export default function ServersShow({
         (a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain),
     );
 
+    if (creating) {
+        return (
+            <>
+                <PageHeader
+                    icon="server"
+                    crumbs={[{ label: 'Servers', href: '/servers' }, { label: server.name }]}
+                    title={<span className="font-mono tracking-[-0.02em]">{server.name}</span>}
+                    actions={project}
+                    badge={<RoleChip role={server.role} />}
+                />
+                <DropletProgress
+                    server={server}
+                    droplet={creating}
+                    setup={items}
+                    canManage={canManage}
+                    onCommand={() => setByHand(true)}
+                    remove={<RemoveServerButton server={server} disabled={false} />}
+                />
+            </>
+        );
+    }
     if (waiting && connection && (!connection.reported || connection.failures.length > 0)) {
         return (
             <>
@@ -669,7 +696,7 @@ export default function ServersShow({
                     </div>
                     <div aria-live="polite" className="border-t border-line">
                         <StepChecklist
-                            items={[...checks, ...items]}
+                            items={[...(droplet ? dropletSteps(droplet, true) : []), ...checks, ...items]}
                             reveal={awaitingReport ? checks.length : 0}
                             waterfall
                         />
@@ -2207,11 +2234,20 @@ function RemoveServerButton({ server, disabled }: { server: ServerDetail; disabl
                         <span className="block">
                             Sokmo forgets this server: its setup steps, metrics and the SSH key it made for it.
                         </span>
-                        <span className="mt-2 block prose-width">
-                            The server itself keeps running, and its root account still accepts that key. Delete the
-                            server at its provider, or remove the key from root’s authorized_keys, if you are done with
-                            it.
-                        </span>
+                        {server.droplet?.may_still_run && (
+                            <strong className="mt-2 block prose-width font-medium text-fg">
+                                This does not delete the droplet. DigitalOcean bills you until you delete it there.
+                            </strong>
+                        )}
+                        {server.droplet && !server.droplet.may_still_run ? (
+                            <span className="mt-2 block">There is no droplet, so nothing is left to pay for.</span>
+                        ) : (
+                            <span className="mt-2 block prose-width">
+                                The server itself keeps running, and its root account still accepts that key. Delete the
+                                server at its provider, or remove the key from root’s authorized_keys, if you are done
+                                with it.
+                            </span>
+                        )}
                     </>
                 }
                 confirmLabel="Remove server"
@@ -2482,7 +2518,7 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
                     </ActionBar>
                     {error && <FormAlert messages={[error]} />}
                 </div>
-                {!state.reported && (
+                {!state.reported && !server.droplet && (
                     <details className="group border-t border-line">
                         <Summary>Can&apos;t run commands on it? Add Sokmo&apos;s key by hand</Summary>
                         <div className="grid gap-3 px-4 pb-4 text-ui">

@@ -1,6 +1,7 @@
 mod check_live_release;
 mod check_sites;
 mod collect_server_metrics;
+mod create_droplet;
 mod deploy_workflow_run;
 mod fetch_favicon;
 mod provision_server;
@@ -17,6 +18,7 @@ mod sync_site_keys;
 pub use check_live_release::CheckLiveRelease;
 pub use check_sites::CheckSites;
 pub use collect_server_metrics::CollectServerMetrics;
+pub use create_droplet::CreateDroplet;
 pub use deploy_workflow_run::DeployWorkflowRun;
 pub use fetch_favicon::FetchFavicon;
 pub use provision_server::ProvisionServer;
@@ -53,6 +55,7 @@ mod tests {
     #[test]
     fn site_actions_server_maintenance_and_polling_have_dedicated_queues() {
         for job in [
+            CreateDroplet::options(),
             DeployWorkflowRun::options(),
             PushEnvironment::options(),
             RemoveSite::options(),

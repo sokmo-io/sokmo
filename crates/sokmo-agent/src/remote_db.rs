@@ -263,7 +263,7 @@ fn revoke(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, dro
     host.save(STATE, &serde_json::to_vec(&grants)?)
 }
 
-fn query(host: &impl Host, db: &str, sql: &str) -> Result<String> {
+pub(crate) fn query(host: &impl Host, db: &str, sql: &str) -> Result<String> {
     host.run(
         "/usr/sbin/runuser",
         &[

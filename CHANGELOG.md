@@ -14,6 +14,13 @@ a second channel can step in after a time you pick. The panel can also call an a
 warns you when the panel's own server is down. Channels you already have work as before. See
 [Notifications](docs/notifications.md).
 
+Create a server without leaving the panel. Connect your DigitalOcean account once with a token that has only the scopes
+the panel lists, then pick a region, a size and an Ubuntu version under Servers > Add a server > Create a droplet. The
+panel shows the monthly price before anything is created. The new droplet connects itself. Setup then starts right away
+if you own the team and saved an SSH key; otherwise Sokmo first asks how you can get back in. Pressing twice, or a lost
+answer, never makes a second droplet. DigitalOcean bills you for it, and removing a server from Sokmo does not delete the
+droplet.
+
 Menus, lists and tooltips grow out of the button that opened them, open upwards when there is no room below, and leave as
 smoothly as they came. A dialog keeps its text until it is gone, and you can already click the page or open the next one
 while it closes. Search and anything opened with a key still appear at once.
@@ -305,6 +312,14 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.11.0 — 2026-12-22
+
+- `job start`, `job status <id>` and `job stop <id>` run work that goes on when the panel or its connection goes
+  away. The first kind measures a dump of a site's database: it keeps nothing and reports the time and size.
+- An ID runs once, a server runs one job at a time, and systemd holds each job to its limits of time, memory and
+  file size. The state files hold only numbers and fixed words, and are removed after 7 days.
+- needrestart leaves running jobs alone.
 
 ### 0.10.0 — 2026-12-22
 

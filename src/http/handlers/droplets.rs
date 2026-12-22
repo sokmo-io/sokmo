@@ -1,0 +1,161 @@
+//! Creating a server as a new droplet in the team's DigitalOcean account.
+
+use laravel::head::{self, Head};
+use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use serde::Serialize;
+
+use crate::actions::droplets::{self, NewDroplet};
+use crate::models::{
+    DigitaloceanAccount, DigitaloceanAccountPolicy, Droplet, POSTGRES_DEFAULT, POSTGRES_VERSIONS, Server, ServerPolicy,
+    ServerRole, User,
+};
+use crate::services::digitalocean::{ApiError, Catalog, SCOPES};
+
+#[derive(Serialize)]
+struct AccountState {
+    /// The end of the token, never the token.
+    token_hint: Option<String>,
+    token_changed_at: Timestamp,
+}
+
+/// The catalog, or why there is none.
+#[derive(Serialize)]
+struct Offer {
+    catalog: Option<Catalog>,
+    error: Option<&'static str>,
+    /// A new token would help.
+    token_problem: bool,
+}
+
+/// What a failed droplet was meant to be, to fill in the form again.
+#[derive(Serialize)]
+struct Again {
+    server_id: Uuid,
+    name: String,
+    role: ServerRole,
+    postgres_version: i16,
+    region: String,
+    image: String,
+}
+
+#[laravel::query]
+pub struct Replacing {
+    /// The failed server that the new droplet takes the place of.
+    replaces: Option<Uuid>,
+}
+
+pub async fn create(
+    Authenticated(user): Authenticated<User>,
+    Query(replacing): Query<Replacing>,
+) -> laravel::Result<Page> {
+    user.authorize(DigitaloceanAccountPolicy::manage, ()).await?;
+    let account = DigitaloceanAccount::for_team(user.current_team_id).await?;
+    let again = match replacing.replaces {
+        Some(id) => again(&user, id).await?,
+        None => None,
+    };
+
+    head::merge(Head::new().title("Create a droplet"));
+
+    Ok(inertia::render(
+        "Servers/CreateDroplet",
+        props! {
+            account => account.as_ref().map(|account| AccountState {
+                token_hint: account.token.hint(),
+                token_changed_at: account.token_changed_at,
+            }),
+            scopes => SCOPES,
+            attempt => laravel::str::uuid(),
+            again,
+            postgres_versions => POSTGRES_VERSIONS,
+            postgres_default => POSTGRES_DEFAULT,
+            if let Some(account) = account {
+                offer => inertia::defer(async move || {
+                    Ok::<_, laravel::Error>(match droplets::catalog(&account).await? {
+                        Ok(catalog) => Offer { catalog: Some(catalog), error: None, token_problem: false },
+                        Err(error) => Offer {
+                            catalog: None,
+                            error: Some(droplets::could_not_load(&error)),
+                            token_problem: matches!(error, ApiError::Token | ApiError::Scopes),
+                        },
+                    })
+                }),
+            }
+        },
+    ))
+}
+
+async fn again(user: &User, server: Uuid) -> laravel::Result<Option<Again>> {
+    let Some(server) = Server::query()
+        .filter(Server::public_id.eq(server) & Server::team_id.eq(user.current_team_id))
+        .first()
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Droplet::for_server(server.id).await?.map(|droplet| Again {
+        server_id: server.public_id,
+        name: server.name,
+        role: server.role,
+        postgres_version: server.postgres_version,
+        region: droplet.region,
+        image: droplet.image,
+    }))
+}
+
+#[laravel::input]
+#[validate(authorize(DigitaloceanAccountPolicy::manage))]
+pub struct Order {
+    pub attempt: Uuid,
+    #[validate(required, max_length(63), regex(r"\A[a-z0-9]([a-z0-9-]*[a-z0-9])?\z").message("Use lowercase letters, digits and dashes, like sg-prod-1."))]
+    pub name: String,
+    #[validate(required, max_length(40))]
+    pub region: String,
+    #[validate(required, max_length(100))]
+    pub size: String,
+    #[validate(required, max_length(100))]
+    pub image: String,
+    #[validate(required, max_length(30))]
+    pub price_monthly: String,
+    #[serde(default)]
+    pub role: ServerRole,
+    #[validate(between(17, 19).message("Pick PostgreSQL 17, 18 or 19."))]
+    pub postgres_version: Option<i16>,
+    pub project_id: Option<Uuid>,
+    pub replaces: Option<Uuid>,
+}
+
+pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid<Order>) -> laravel::Result<Redirect> {
+    let server = Box::pin(droplets::create(
+        &user,
+        NewDroplet {
+            attempt: input.attempt,
+            name: input.name,
+            region: input.region,
+            size: input.size,
+            image: input.image,
+            price_monthly: input.price_monthly,
+            role: input.role,
+            postgres_version: input.postgres_version.unwrap_or(POSTGRES_DEFAULT),
+            project_id: input.project_id,
+            replaces: input.replaces,
+        },
+    ))
+    .await?;
+
+    Ok(redirect!(super::servers::show, &server))
+}
+
+pub mod retries {
+    use super::*;
+
+    pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Redirect> {
+        user.authorize(ServerPolicy::provision, &server).await?;
+        Box::pin(droplets::retry(&user, &server)).await?;
+
+        Ok(redirect!(crate::http::handlers::servers::show, &server))
+    }
+}

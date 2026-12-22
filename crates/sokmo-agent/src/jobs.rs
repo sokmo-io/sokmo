@@ -1,0 +1,465 @@
+//! Jobs that go on when the panel or its SSH connection goes away.
+//!
+//! `start` runs one job in a temporary systemd unit, which calls `run` for the work and `finish`
+//! however it ends. The status file is all that is kept, and [`JobStatus`] has no room for a URL,
+//! a key or data. The request goes to the unit through a named pipe: arguments, unit files and
+//! the journal can be read by others.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail, ensure};
+use sokmo_engine::job::{
+    JOB_ID_VALID, JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, job_id_time,
+};
+
+use crate::SYSTEMCTL;
+use crate::host::{self, Host, System, private_dir};
+use crate::remote_db::query;
+use crate::system::postgres_config::version;
+
+const DIR: &str = "/var/lib/sokmo/jobs";
+const PIPES: &str = "/run/sokmo-jobs";
+const LOCK: &str = "/run/sokmo-jobs.lock";
+/// Must stay longer than [`JOB_ID_VALID`], or an ID could run again after its file is gone.
+const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const HANDOVER: Duration = Duration::from_secs(15);
+const PROGRESS: Duration = Duration::from_secs(5);
+
+/// `finish` is called by units an older version started, so its arguments must not change.
+pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
+    let jobs = Jobs {
+        host: &System,
+        dir: DIR.into(),
+        pipes: PIPES.into(),
+        lock: LOCK.into(),
+    };
+    let answer = match args {
+        ["start"] => {
+            private_dir("/var/lib/sokmo")?;
+            private_dir(DIR)?;
+            private_dir(PIPES)?;
+            jobs.start(data)?
+        }
+        [verb @ ("status" | "stop" | "run"), id] if data.is_empty() => {
+            job_id_time(id).context("Invalid job ID")?;
+            match *verb {
+                "status" => jobs.status(id)?,
+                "stop" => jobs.stop(id)?,
+                _ => return jobs.run(id),
+            }
+        }
+        ["finish", id, result] if data.is_empty() => {
+            job_id_time(id).context("Invalid job ID")?;
+            return jobs.finish(id, result);
+        }
+        _ => bail!("Unknown operation"),
+    };
+    println!("{}", serde_json::to_string(&answer)?);
+    Ok(())
+}
+
+struct Jobs<'a, H> {
+    host: &'a H,
+    dir: PathBuf,
+    pipes: PathBuf,
+    lock: PathBuf,
+}
+
+impl<H: Host> Jobs<'_, H> {
+    fn start(&self, data: &[u8]) -> Result<JobAnswer> {
+        // serde's own message can quote the request.
+        let request: JobRequest = serde_json::from_slice(data).map_err(|_| anyhow::anyhow!("Invalid job request"))?;
+        request.validate()?;
+        let _lock = host::lock(&self.lock)?;
+        if let Some(known) = self.settled(&request.id)? {
+            return Ok(JobAnswer::Job(known));
+        }
+        let now = now();
+        let made = Duration::from_millis(job_id_time(&request.id).context("Invalid job ID")?);
+        ensure!(
+            now.abs_diff(made) <= JOB_ID_VALID,
+            "The job ID is not from the last 24 hours. Check the clocks of the panel and this server."
+        );
+        if let Some(running) = self.sweep(now)? {
+            return Ok(JobAnswer::Busy { running });
+        }
+        self.check(&request.work)?;
+
+        let mut status = JobStatus {
+            id: request.id.clone(),
+            kind: request.work.kind(),
+            state: JobState::Running,
+            step: JobStep::Starting,
+            started_at: now.as_secs(),
+            updated_at: now.as_secs(),
+            finished_at: None,
+            bytes: 0,
+            problem: None,
+        };
+        self.write(&mut status)?;
+        if self.launch(&request, data).is_err() {
+            self.stop_unit(&request.id)?;
+            self.end(&mut status, JobState::Failed, Some(JobProblem::NotStarted))?;
+        }
+        Ok(self.settled(&request.id)?.map_or(JobAnswer::Unknown, JobAnswer::Job))
+    }
+
+    fn status(&self, id: &str) -> Result<JobAnswer> {
+        let mut status = self.read(id)?;
+        if status.as_ref().is_some_and(|s| s.state == JobState::Running) && !self.alive(id)? {
+            // It may have ended, or `start` may still be on its way to the unit.
+            let _lock = host::lock(&self.lock)?;
+            status = self.settled(id)?;
+        }
+        Ok(status.map_or(JobAnswer::Unknown, JobAnswer::Job))
+    }
+
+    fn stop(&self, id: &str) -> Result<JobAnswer> {
+        if self.read(id)?.is_none() {
+            return Ok(JobAnswer::Unknown);
+        }
+        let _lock = host::lock(&self.lock)?;
+        if self.settled(id)?.is_some_and(|s| s.state == JobState::Running) {
+            host::replace(self.stopping(id), b"", 0o600)?;
+            self.stop_unit(id)?;
+        }
+        Ok(self.settled(id)?.map_or(JobAnswer::Unknown, JobAnswer::Job))
+    }
+
+    /// The unit's work. An error or a signal leaves the result to [`Jobs::finish`].
+    fn run(&self, id: &str) -> Result<()> {
+        self.inside(id)?;
+        let request = self.receive(id)?;
+        let mut status = self.read(id)?.context("Unknown job")?;
+        ensure!(status.state == JobState::Running, "The job has ended");
+        status.step = JobStep::Dumping;
+        self.write(&mut status)?;
+        let JobWork::MeasureDump { database } = &request.work;
+        let problem = match version(self.host) {
+            Ok(version) => dump(pg_dump(&version, &database.name), |bytes| {
+                status.bytes = bytes;
+                self.write(&mut status)
+            })?,
+            Err(_) => Some(JobProblem::DumpFailed),
+        };
+        let state = if problem.is_some() {
+            JobState::Failed
+        } else {
+            JobState::Succeeded
+        };
+        self.end(&mut status, state, problem)
+    }
+
+    /// systemd calls this after the unit ended for any reason, with its own word for it.
+    fn finish(&self, id: &str, result: &str) -> Result<()> {
+        self.inside(id)?;
+        let Some(mut status) = self.read(id)? else {
+            return Ok(());
+        };
+        if status.state != JobState::Running {
+            return Ok(());
+        }
+        self.cut_off(
+            &mut status,
+            match result {
+                "timeout" => JobProblem::TimeLimit,
+                "oom-kill" => JobProblem::MemoryLimit,
+                _ => JobProblem::Interrupted,
+            },
+        )
+    }
+
+    /// Only the job's own unit has its limits, and only it may write a result.
+    fn inside(&self, id: &str) -> Result<()> {
+        let group = self.host.config("/proc/self/cgroup")?.unwrap_or_default();
+        ensure!(group.contains(&format!("/{}", unit(id))), "Runs only inside its unit");
+        Ok(())
+    }
+
+    /// The status, corrected if the unit ended without a result. The caller holds the lock.
+    fn settled(&self, id: &str) -> Result<Option<JobStatus>> {
+        if !self.read(id)?.is_some_and(|s| s.state == JobState::Running) || self.alive(id)? {
+            return self.read(id);
+        }
+        // The unit can have written its result between the two checks.
+        let mut status = self.read(id)?;
+        if let Some(status) = status.as_mut().filter(|s| s.state == JobState::Running) {
+            self.cut_off(status, JobProblem::Interrupted)?;
+        }
+        Ok(status)
+    }
+
+    /// Removes old files and what killed writers left. Returns a job that still runs, if any.
+    fn sweep(&self, now: Duration) -> Result<Option<String>> {
+        let mut remove = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            let id = path
+                .file_name()
+                .and_then(|name| name.to_str()?.strip_suffix(".json"))
+                .and_then(|id| Some((id, Duration::from_millis(job_id_time(id)?))));
+            if let Some((id, made)) = id {
+                // One damaged file must not block every later job.
+                if self.read(id).is_ok() && self.settled(id)?.is_some_and(|s| s.state == JobState::Running) {
+                    return Ok(Some(id.into()));
+                }
+                if now.saturating_sub(made) <= KEEP {
+                    continue;
+                }
+            }
+            remove.push(path);
+        }
+        for path in remove {
+            fs::remove_file(path)?;
+        }
+        Ok(None)
+    }
+
+    /// The same mark that guards a site's database everywhere else.
+    fn check(&self, work: &JobWork) -> Result<()> {
+        let JobWork::MeasureDump { database } = work;
+        let (name, owner) = (&database.name, &database.owner);
+        let sql = format!(
+            "SELECT count(*) FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba \
+             WHERE d.datname = '{name}' AND r.rolname = '{name}' \
+             AND shobj_description(r.oid, 'pg_authid') = 'sokmo:{owner}';"
+        );
+        ensure!(
+            query(self.host, "postgres", &sql)?.trim() == "1",
+            "This server has no such site database"
+        );
+        Ok(())
+    }
+
+    fn launch(&self, request: &JobRequest, data: &[u8]) -> Result<()> {
+        // Left by an agent that was killed on the way.
+        for entry in fs::read_dir(&self.pipes)? {
+            fs::remove_file(entry?.path())?;
+        }
+        let pipe = self.pipes.join(&request.id);
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes())?;
+        if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let args = unit_args(request, &self.dir);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let result = self
+            .host
+            .exec("/usr/bin/systemd-run", &args)
+            .and_then(|_| hand_over(&pipe, data));
+        fs::remove_file(&pipe)?;
+        result
+    }
+
+    fn receive(&self, id: &str) -> Result<JobRequest> {
+        let mut data = Vec::new();
+        // Ends the process if nobody writes: the agent that started it was killed.
+        unsafe { libc::alarm(2 * HANDOVER.as_secs() as libc::c_uint) };
+        File::open(self.pipes.join(id))?.read_to_end(&mut data)?;
+        unsafe { libc::alarm(0) };
+        let request: JobRequest = serde_json::from_slice(&data).map_err(|_| anyhow::anyhow!("Invalid job request"))?;
+        request.validate()?;
+        ensure!(request.id == id, "Wrong job");
+        Ok(request)
+    }
+
+    fn alive(&self, id: &str) -> Result<bool> {
+        let state = self
+            .host
+            .exec(SYSTEMCTL, &["show", "--property=ActiveState", "--value", &unit(id)])?;
+        Ok(!matches!(state.trim(), "inactive" | "failed"))
+    }
+
+    fn stop_unit(&self, id: &str) -> Result<()> {
+        // 5: the unit is already gone.
+        self.host.run(SYSTEMCTL, &["stop", &unit(id)], &[], &[0, 5])?;
+        Ok(())
+    }
+
+    fn cut_off(&self, status: &mut JobStatus, problem: JobProblem) -> Result<()> {
+        if self.stopping(&status.id).exists() {
+            self.end(status, JobState::Stopped, None)
+        } else {
+            self.end(status, JobState::Failed, Some(problem))
+        }
+    }
+
+    fn end(&self, status: &mut JobStatus, state: JobState, problem: Option<JobProblem>) -> Result<()> {
+        status.state = state;
+        status.problem = problem;
+        status.finished_at = Some(now().as_secs());
+        self.write(status)
+    }
+
+    fn write(&self, status: &mut JobStatus) -> Result<()> {
+        status.updated_at = now().as_secs();
+        host::replace(self.path(&status.id), &serde_json::to_vec(status)?, 0o600)
+    }
+
+    fn read(&self, id: &str) -> Result<Option<JobStatus>> {
+        match fs::read(self.path(id)) {
+            Ok(data) => Ok(Some(serde_json::from_slice(&data).context("Damaged job status")?)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.json"))
+    }
+
+    /// Tells a requested stop from any other end. The next job's start removes it.
+    fn stopping(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.stop"))
+    }
+}
+
+fn now() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
+fn unit(id: &str) -> String {
+    format!("sokmo-job-{id}.service")
+}
+
+fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
+    let id = &request.id;
+    let limits = request.limits;
+    let mut args = vec![
+        "--quiet".into(),
+        "--collect".into(),
+        format!("--unit={}", unit(id)),
+        "--description=Sokmo job".into(),
+        "--service-type=exec".into(),
+    ];
+    args.extend(
+        [
+            format!("ExecStopPost=/usr/sbin/sokmo-agent job finish {id} ${{SERVICE_RESULT}}"),
+            format!("RuntimeMaxSec={}", limits.seconds),
+            "TimeoutStopSec=20".into(),
+            format!("MemoryMax={}M", limits.memory_mib),
+            "MemorySwapMax=0".into(),
+            // All at once, so nothing is left to report the wrong reason.
+            "OOMPolicy=kill".into(),
+            format!("LimitFSIZE={}M", limits.file_mib),
+            // A core file would hold the request and data.
+            "LimitCORE=0".into(),
+            "TasksMax=32".into(),
+            "ProtectSystem=strict".into(),
+            format!("ReadWritePaths={}", dir.display()),
+            "ProtectHome=yes".into(),
+            "Nice=10".into(),
+            "CPUWeight=20".into(),
+            "IOWeight=20".into(),
+            // Other programs' messages can hold names and data.
+            "StandardOutput=null".into(),
+            "StandardError=null".into(),
+            // At shutdown the job ends first, so it is not reported as a PostgreSQL error.
+            "After=postgresql.service".into(),
+        ]
+        .map(|property: String| format!("--property={property}")),
+    );
+    args.extend(["/usr/sbin/sokmo-agent", "job", "run", id].map(String::from));
+    args
+}
+
+fn hand_over(pipe: &Path, data: &[u8]) -> Result<()> {
+    let deadline = Instant::now() + HANDOVER;
+    let mut writer = loop {
+        // Without a reader this fails at once; a plain open would wait for ever.
+        match OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(pipe)
+        {
+            Ok(writer) => break writer,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    ensure!(
+        unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, 0) } == 0,
+        "Could not prepare the pipe"
+    );
+    Ok(writer.write_all(data)?)
+}
+
+/// PostgreSQL refuses a `pg_dump` older than itself, so take the one that came with it.
+fn pg_dump(version: &str, database: &str) -> Command {
+    let mut command = Command::new("/usr/sbin/runuser");
+    command.args(["-u", "postgres", "--"]);
+    command.arg(format!("/usr/lib/postgresql/{version}/bin/pg_dump"));
+    command.args(["--format=custom", "--compress=zstd", "--lock-wait-timeout=60s"]);
+    command.args(["--no-password", "--port=5432", "--dbname", database]);
+    command
+}
+
+/// Counts what the command prints and throws it away. An error means that the command was
+/// stopped from outside.
+fn dump(mut command: Command, mut progress: impl FnMut(u64) -> Result<()>) -> Result<Option<JobProblem>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().context("no output")?;
+    let mut stderr = child.stderr.take().context("no errors")?;
+    let mut fds = [stdout.as_raw_fd(), stderr.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let (mut bytes, mut errors) = (0, Vec::new());
+    let mut buffer = vec![0; 64 * 1024];
+    let mut reported = Instant::now();
+    // Both pipes are read in turn, or a full one would block the command for ever.
+    while fds.iter().any(|entry| entry.fd >= 0) {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+            let error = std::io::Error::last_os_error();
+            ensure!(error.kind() == ErrorKind::Interrupted, error);
+            continue;
+        }
+        if fds[0].revents != 0 {
+            match stdout.read(&mut buffer)? {
+                0 => fds[0].fd = -1,
+                read => bytes += read as u64,
+            }
+        }
+        if fds[1].revents != 0 {
+            match stderr.read(&mut buffer)? {
+                0 => fds[1].fd = -1,
+                read if errors.len() < buffer.len() => errors.extend_from_slice(&buffer[..read]),
+                _ => {}
+            }
+        }
+        if reported.elapsed() >= PROGRESS {
+            progress(bytes)?;
+            reported = Instant::now();
+        }
+    }
+    let code = child.wait()?.code();
+    progress(bytes)?;
+    let errors = String::from_utf8_lossy(&errors);
+    // runuser reports a signal as 128 and more; pg_dump ends with 1 and this message.
+    ensure!(
+        code.is_some_and(|code| code < 128) && !errors.contains("terminated by user"),
+        "The dump was stopped"
+    );
+    Ok(match code {
+        Some(0) if bytes > 0 => None,
+        // pg_dump's own words. The server's part of the message depends on its language.
+        _ if errors.contains("Query was: LOCK TABLE") => Some(JobProblem::TableLocked),
+        _ => Some(JobProblem::DumpFailed),
+    })
+}
+
+#[cfg(test)]
+mod tests;

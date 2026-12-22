@@ -534,7 +534,8 @@ echo "ok: refuses anything but a newer version, and a panel without its settings
 wait_for_end() { until [[ -e $root/ended ]]; do command sleep 0.05; done; }
 touch "$root/hold"
 answers new 'v1.1.0\n' accepted
-status_is running "$(field step)" v1.0.0 "held"
+until [[ $(field step) == prepare ]]; do command sleep 0.05; done
+status_is running prepare v1.0.0 "held"
 answers new 'v1.1.0\n' 'refused busy'
 answers new 'v1.2.0\n' 'refused busy'
 if install_panel rebuilt; then die "an install over SSH ran next to an update"; fi
