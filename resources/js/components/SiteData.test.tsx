@@ -95,7 +95,7 @@ function click(label: string, selector = 'button') {
 it('opens Database, gates the tunnel by personal access and refreshes statistics', () => {
     act(() => root.render(<Show {...props} />));
     expect(document.querySelector('[role="tablist"][aria-label="Site sections"]')?.textContent).toBe(
-        'OverviewDeploymentsLogsEnvironmentDatabaseQueueSettings',
+        'OverviewDeploymentsLogsEnvironmentDatabaseBackupsQueueSettings',
     );
     expect(document.body.textContent).toContain('PostgreSQL 18');
     expect(document.body.textContent).toContain('public.jobs');

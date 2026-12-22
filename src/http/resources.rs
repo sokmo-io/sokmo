@@ -17,10 +17,59 @@ use crate::http::handlers::{
     storage_connections,
 };
 use crate::models::{
-    ActorType, AuditLog, ConnectToken, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH,
-    Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole,
-    short_sha,
+    ActorType, AuditLog, Backup, BackupStatus, ConnectToken, Deployment, DeploymentStatus, GitHubApp, HealthCheck,
+    PULSE_STRIP_LENGTH, Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site,
+    SiteStatus, TeamRole, short_sha,
 };
+
+/// A backup in a list. It says where the file is, because a person may need it without the panel.
+#[derive(Serialize)]
+pub struct BackupRow {
+    pub id: Uuid,
+    /// The site's page, while the site exists.
+    pub site_id: Option<Uuid>,
+    pub site_name: String,
+    pub domain: String,
+    pub database: String,
+    pub status: BackupStatus,
+    pub error: Option<String>,
+    pub actor: String,
+    pub bytes: Option<i64>,
+    pub postgres_version: Option<i16>,
+    pub storage: Option<String>,
+    pub bucket: Option<String>,
+    pub object_key: Option<String>,
+    pub file_name: String,
+    pub created_at: Timestamp,
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
+}
+
+impl From<&Backup> for BackupRow {
+    /// Needs the site and the storage connection.
+    fn from(backup: &Backup) -> Self {
+        let storage = backup.storage_connection.as_ref();
+        Self {
+            id: backup.public_id,
+            site_id: backup.site.as_ref().map(|site| site.public_id),
+            site_name: backup.site_name.clone(),
+            domain: backup.domain.clone(),
+            database: backup.database_name.clone(),
+            status: backup.status,
+            error: backup.error.clone(),
+            actor: backup.actor.clone(),
+            bytes: backup.bytes,
+            postgres_version: backup.postgres_version,
+            storage: storage.map(|storage| storage.name.clone()),
+            bucket: storage.map(|storage| storage.bucket.clone()),
+            object_key: backup.object_key.clone(),
+            file_name: backup.file_name(),
+            created_at: backup.created_at,
+            started_at: backup.started_at,
+            finished_at: backup.finished_at,
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub struct ServerCard {
@@ -892,6 +941,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         "server.connect.expire" => return Some((TargetKind::Server, TargetKey::Unnamed)),
         _ if action.starts_with("server.") => TargetKind::Server,
         _ if action.starts_with("notification_channel.") => TargetKind::Channel,
+        _ if action.starts_with("backup.") => TargetKind::Site,
         _ if action.starts_with("storage.") => TargetKind::Storage,
         _ if action.starts_with("status_page.") => TargetKind::StatusPage,
         _ if action.starts_with("incident.") => TargetKind::Site,
@@ -1179,6 +1229,7 @@ fn describe(entry: &AuditLog) -> String {
                 site.unwrap_or("a site")
             )
         }
+        ("backup.finish", "stopped") => format!("stopped the backup of {target}."),
         ("env.update", "queued") => format!("queued an environment update for {target}."),
         ("env.update", "failed") => format!("couldn’t apply the environment for {target}."),
         ("env.update", _) if entry.meta.as_ref().is_some_and(|m| m["restarted"] == true) => {
@@ -1293,6 +1344,11 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "site.queue.flush" => ("deleted all failed jobs on", "delete all failed jobs on"),
         "site.queue.forget" => ("deleted a failed job on", "delete a failed job on"),
         "site.update" => ("changed the settings of", "change the settings of"),
+        "backup.start" => ("asked for a backup of", "ask for a backup of"),
+        "backup.finish" => ("backed up", "back up"),
+        "backup.download" => ("downloaded a backup of", "download a backup of"),
+        "backup.delete" => ("deleted a backup of", "delete a backup of"),
+        "backup_key.download" => ("downloaded the backup key of", "download the backup key of"),
         "site_status" => ("checked", "check"),
         "incident.close" => ("resolved an incident on", "resolve an incident on"),
         "incident.delete" => ("deleted an incident on", "delete an incident on"),

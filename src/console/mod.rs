@@ -4,9 +4,10 @@ use laravel::container::Inject;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
-use crate::actions::{builds, connect, favicons, health, metrics, panel_updates, recovery, retention};
+use crate::actions::{backups, builds, connect, favicons, health, metrics, panel_updates, recovery, retention};
 use crate::jobs::CheckSites;
 use crate::services::panel_updater::PanelUpdater;
+use crate::services::public_http::Resolver;
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -61,6 +62,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping_for(5.minutes());
 
     schedule
+        .call(move_backups_along)
+        .name("backups.move-along")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
         .call(connect::expire_drafts)
         .name("servers.expire-drafts")
         .every_five_minutes()
@@ -92,6 +99,11 @@ pub async fn recover_lost_runs() -> laravel::Result<()> {
         tracing::warn!(?recovered, "marked runs the panel lost track of as failed");
     }
     Ok(())
+}
+
+/// Starts waiting backups and asks about running ones. See [`backups`].
+pub async fn move_backups_along(resolver: Inject<Resolver>) -> laravel::Result<()> {
+    Box::pin(backups::move_along(&resolver)).await
 }
 
 /// Starts a panel update that waits, and records one that ended.

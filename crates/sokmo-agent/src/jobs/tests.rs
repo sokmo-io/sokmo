@@ -1,3 +1,4 @@
+use super::upload::tests::{Act, Storage};
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{Receiver, channel};
@@ -297,7 +298,7 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
         "-c",
         "echo planted-row; echo 'https://planted.example/x?X-Amz-Signature=planted AGE-SECRET-KEY-planted' >&2; exit 1",
     ]);
-    let problem = dump(noisy, |bytes| {
+    let problem = dump(noisy, &mut io::sink(), |bytes| {
         status.bytes = bytes;
         jobs.write(&mut status)
     })
@@ -323,13 +324,14 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
     // A new field must be a number or a fixed word too, or be added here with a reason.
     let JobStatus {
         id: _, // checked: a UUID in one spelling
-        kind: JobKind::MeasureDump,
+        kind: JobKind::MeasureDump | JobKind::BackUp,
         state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped,
         step: JobStep::Starting | JobStep::Dumping,
         started_at: 0..=u64::MAX,
         updated_at: 0..=u64::MAX,
         finished_at: None | Some(0..=u64::MAX),
         bytes: 0..=u64::MAX,
+        postgres: None | Some(0..=u16::MAX),
         problem: _, // `JobProblem` is `Copy`, so it cannot hold text
     } = status;
 }
@@ -338,7 +340,7 @@ fn shell(script: &str) -> Result<(u64, Option<JobProblem>)> {
     let mut command = Command::new("/bin/sh");
     command.args(["-c", script]);
     let mut total = 0;
-    let problem = dump(command, |bytes| {
+    let problem = dump(command, &mut io::sink(), |bytes| {
         total = bytes;
         Ok(())
     })?;
@@ -364,6 +366,91 @@ fn a_dump_is_counted_and_its_end_is_judged() {
     ] {
         assert!(shell(stopped).is_err(), "{stopped}");
     }
+}
+
+#[expect(deprecated)]
+fn new_key() -> age::x25519::Identity {
+    age::x25519::Identity::generate()
+}
+
+fn back_up(
+    storage: &Storage,
+    key: &age::x25519::Identity,
+    script: &str,
+) -> (JobStatus, Result<Option<JobProblem>>, String) {
+    let fixture = Fixture::new();
+    let id = id(NEW, 1);
+    let mut status = job(fixture.start(&id).unwrap());
+    let recipient = key.to_public().to_string();
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]);
+    let result = fixture
+        .jobs()
+        .back_up(&mut status, command, &storage.upload(&recipient, 3));
+    (status, result, fixture.kept())
+}
+
+#[test]
+fn storage_gets_the_dump_encrypted_and_only_the_key_opens_it() {
+    let key = new_key();
+    let storage = Storage::new([]);
+    // Longer than one part, and with text that is easy to find when it is not encrypted.
+    let (status, result, _) = back_up(&storage, &key, "yes planted-row | head -c 6000000");
+    assert_eq!(result.unwrap(), None);
+    let object = storage.object();
+    assert_eq!(status.bytes, object.len() as u64);
+    assert!(object.starts_with(b"age-encryption.org/v1\n"));
+    assert!(!object.windows(11).any(|text| text == b"planted-row"));
+
+    let open = |key: &age::x25519::Identity, object: &[u8]| -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        age::Decryptor::new(object)?
+            .decrypt(std::iter::once(key as _))?
+            .read_to_end(&mut data)?;
+        Ok(data)
+    };
+    let data = open(&key, &object).unwrap();
+    assert_eq!(data.len(), 6_000_000);
+    assert!(data.starts_with(b"planted-row\nplanted-row\n"));
+    assert!(open(&key, &object[..object.len() / 2]).is_err(), "cut off");
+    assert!(open(&new_key(), &object).is_err(), "wrong key");
+}
+
+#[test]
+fn a_backup_that_fails_says_why_and_never_sends_its_end() {
+    let key = new_key();
+    let storage = Storage::new([]);
+    let (_, result, _) = back_up(&storage, &key, "head -c 100000 /dev/zero; exit 1");
+    assert_eq!(result.unwrap(), Some(JobProblem::DumpFailed));
+    assert!(storage.object().is_empty());
+
+    let storage = Storage::new([Act::Accept, Act::Answer(403)]);
+    let (status, result, kept) = back_up(&storage, &key, "head -c 12000000 /dev/zero");
+    assert_eq!(result.unwrap(), Some(JobProblem::UploadRefused));
+    assert_eq!(status.bytes, 5 * 1024 * 1024);
+    assert!(!kept.contains("planted") && !kept.contains("http"), "{kept}");
+
+    let storage = Storage::new([]);
+    assert!(
+        back_up(&storage, &key, "head -c 100000 /dev/zero; kill -9 $$")
+            .1
+            .is_err()
+    );
+    assert!(storage.object().is_empty());
+}
+
+#[test]
+fn a_public_key_with_a_typing_mistake_starts_nothing() {
+    let fixture = Fixture::new();
+    let mut request = request(&id(NEW, 1));
+    let storage = Storage::new([]);
+    request.work = JobWork::BackUp {
+        database: request.work.database().clone(),
+        upload: storage.upload(&format!("age1{}", "q".repeat(58)), 1),
+    };
+    let start = fixture.jobs().start(&serde_json::to_vec(&request).unwrap());
+    assert_eq!(start.unwrap_err().to_string(), "Invalid public key");
+    assert_eq!((fixture.started(), fixture.kept()), (0, String::new()));
 }
 
 #[test]

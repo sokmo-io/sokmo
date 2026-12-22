@@ -45,6 +45,7 @@ import {
 } from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { isHostKeyMismatch } from '@/lib/hostKey';
+import { BackupsPanel } from '@/pages/Sites/Backups';
 import { DatabasePanel } from '@/pages/Sites/Database';
 import { LogsPanel } from '@/pages/Sites/Logs';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
@@ -130,6 +131,7 @@ export default function SitesShow({
     worker_states,
     env_keys = [],
     storage_connections = [],
+    backups,
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
     const canRemove = ssh_access?.agent || site.server_unreachable;
@@ -595,6 +597,13 @@ export default function SitesShow({
                     ) : (
                         <DatabasePanel siteId={site.id} database={database} access={ssh_access} host={database_host} />
                     )
+                ) : tab === 'backups' ? (
+                    <BackupsPanel
+                        key={site.id}
+                        siteId={site.id}
+                        ready={setupStatus === 'ok' || Boolean(site.release_id)}
+                        backups={backups}
+                    />
                 ) : tab === 'queue' ? (
                     <QueuePanel
                         site={site}
@@ -924,7 +933,16 @@ export default function SitesShow({
     );
 }
 
-const siteTabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'queue', 'settings'] as const;
+const siteTabs = [
+    'overview',
+    'deployments',
+    'logs',
+    'environment',
+    'database',
+    'backups',
+    'queue',
+    'settings',
+] as const;
 type SiteTab = (typeof siteTabs)[number];
 
 /** The active tab is kept in the URL (?tab=). */
@@ -935,6 +953,7 @@ function SiteTabs({ tab, onTab, releases }: { tab: SiteTab; onTab: (tab: SiteTab
         { value: 'logs', label: 'Logs' },
         { value: 'environment', label: 'Environment', keys: 'e' },
         { value: 'database', label: 'Database' },
+        { value: 'backups', label: 'Backups' },
         { value: 'queue', label: 'Queue' },
         { value: 'settings', label: 'Settings' },
     ];

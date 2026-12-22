@@ -1,5 +1,6 @@
 mod access_token;
 mod audit_log;
+mod backup;
 mod connect_token;
 mod daemon;
 mod deployment;
@@ -30,6 +31,7 @@ mod user;
 
 pub use access_token::{AccessToken, AccessTokenPolicy, NewToken, TokenScope};
 pub use audit_log::{ActorType, AuditLog};
+pub use backup::{Backup, BackupKey, BackupKeyPolicy, BackupKind, BackupPolicy, BackupStatus};
 pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use deployment::{
@@ -53,7 +55,7 @@ pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentPolicy};
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};
 pub use status_page::{StatusPage, StatusPagePolicy, StatusPageSite};
-pub use storage_connection::{StorageConnection, StorageConnectionPolicy, StorageKeys};
+pub use storage_connection::{StorageConnection, StorageConnectionPolicy, StorageKeys, StorageOption};
 pub use team::{Membership, Team, TeamFactory, TeamPolicy, TeamRole, team_access};
 pub use team_invitation::TeamInvitation;
 pub use user::{User, UserFactory};

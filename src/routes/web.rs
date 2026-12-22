@@ -4,13 +4,13 @@ use laravel::prelude::*;
 use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, confirmations, connections, deployments, github_settings, invitations, oauth,
-    overview, owner_setup, panel_releases, panel_updates, passkey_sessions, passkeys, project_switches, projects,
-    remembered_devices, server_agents, server_host_keys, server_maintenance, server_metric_limits, server_projects,
-    server_provisions, server_root_keys, servers, sessions, settings, site_deployments, site_environments,
-    site_favicons, site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys,
-    site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_invitations, team_members,
-    team_switches, teams, two_factor, two_factor_challenges,
+    access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_runs, backups, confirmations, connections,
+    deployments, github_settings, invitations, oauth, overview, owner_setup, panel_releases, panel_updates,
+    passkey_sessions, passkeys, project_switches, projects, remembered_devices, server_agents, server_host_keys,
+    server_maintenance, server_metric_limits, server_projects, server_provisions, server_root_keys, servers, sessions,
+    settings, site_backups, site_deployments, site_environments, site_favicons, site_logs, site_queue, site_restarts,
+    site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests,
+    storage_connections, team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{incident_notes, incidents, status_page_publications, status_pages};
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
@@ -71,6 +71,10 @@ pub fn routes(route: &mut Router) {
             route.post("/sites/{site}/ssh-keys", site_ssh_keys::store);
             route.post("/sites/{site}/environment/reveal", site_environments::reveals::store);
             route.post("/agents/tokens", access_tokens::store);
+            route
+                .post("/backups/key", backup_keys::store)
+                .middleware(Throttle::per_minute(10).bucket("backup-keys"));
+            route.delete("/backups/{backup}", backups::destroy);
             route
                 .middleware(Throttle::per_minute(10).bucket("team-invitations"))
                 .group(|route| {
@@ -162,6 +166,16 @@ pub fn routes(route: &mut Router) {
             site_environments::applications::store,
         );
         route.post("/sites/{site}/storage", site_storage::store);
+
+        route
+            .post("/sites/{site}/backups", site_backups::store)
+            .middleware(Throttle::per_minute(10).bucket("site-backups"));
+
+        route.get("/backups", backups::index);
+        route
+            .post("/backups/{backup}/download", backup_downloads::store)
+            .middleware(Throttle::per_minute(20).bucket("backup-downloads"));
+        route.delete("/backups/{backup}/run", backup_runs::destroy);
 
         route.get("/deployments", deployments::index);
         route.get("/deployments/{deployment}", deployments::show);

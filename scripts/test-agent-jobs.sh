@@ -5,6 +5,8 @@
 # on port 5432, and the sokmo-agent to test at /usr/sbin/sokmo-agent.
 #
 #   test-agent-jobs.sh all              every check except a reboot and SSH, about 6 minutes
+#   test-agent-jobs.sh backup           every check of a real backup and its restore.
+#                                       Needs the age program: apt-get install age
 #   test-agent-jobs.sh request          print a new job request, to start one over SSH
 #   test-agent-jobs.sh hold             keep a table locked for 50 seconds, so the next job waits
 #   test-agent-jobs.sh before-reboot    start a job that is still running when you reboot
@@ -17,6 +19,8 @@ jobs=/var/lib/sokmo/jobs
 db=sokmo_jobtest
 owner=planted-owner-7f3a
 saved=/root/sokmo-job-before-reboot
+store=/root/sokmo-job-storage
+storage_port=9177
 failures=0
 
 [[ $EUID == 0 ]] || { echo "Run as root." >&2; exit 1; }
@@ -100,6 +104,7 @@ setup() {
 }
 clean() {
     release 2>/dev/null || true
+    sql "drop database if exists ${db}_restored with (force)" postgres
     sql "drop database if exists $db with (force)" postgres
     sql "drop role if exists $db" postgres
     rm -f "$saved"
@@ -257,8 +262,171 @@ all() {
     echo "Every check passed."
 }
 
+# Takes parts like S3 does. The file `mode` says how it behaves.
+storage() {
+    rm -rf "$store"
+    mkdir -m 700 "$store"
+    echo works >"$store/mode"
+    cat >"$store/server.py" <<'PYTHON'
+import base64, hashlib, http.server, pathlib, sys, time
+from urllib.parse import parse_qs, urlsplit
+
+store = pathlib.Path(__file__).parent
+seen = {}
+
+class Storage(http.server.BaseHTTPRequestHandler):
+    def do_PUT(self):
+        mode = (store / "mode").read_text().strip()
+        part = parse_qs(urlsplit(self.path).query)["partNumber"][0]
+        seen[part] = seen.get(part, 0) + 1
+        if mode == "hangs":
+            (store / "hanging").touch()
+            time.sleep(120)
+            return
+        if mode == "cuts" and seen[part] == 1:
+            self.rfile.read(1000)
+            self.close_connection = True
+            return
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        status = 200
+        if mode == "refuses":
+            status = 403
+        elif mode == "busy" and seen[part] < 3:
+            status = 503
+        elif base64.b64encode(hashlib.md5(body).digest()).decode() != self.headers["Content-MD5"]:
+            status = 400
+        else:
+            (store / f"part-{int(part):05}").write_bytes(body)
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Storage).serve_forever()
+PYTHON
+}
+serve() { # <mode>: an empty storage that behaves like this
+    echo "$1" >"$store/mode"
+    rm -f "$store"/part-* "$store/hanging"
+    [[ -z ${server_pid:-} ]] || { kill "$server_pid" && wait "$server_pid"; } 2>/dev/null || true
+    python3 "$store/server.py" "$storage_port" &
+    server_pid=$!
+    local end=$((SECONDS + 10))
+    until (exec 3<>"/dev/tcp/127.0.0.1/$storage_port") 2>/dev/null || ((SECONDS > end)); do sleep 0.2; done
+}
+back_up() { # <id> <part size in MiB> <parts>
+    local signatures
+    signatures=$(for ((n = 1; n <= $3; n++)); do printf '"%064x",' "$n"; done)
+    printf '{"id":"%s","work":{"kind":"back_up","database":{"name":"%s","owner":"%s"},"upload":{"recipient":"%s","url":"http://127.0.0.1:%s/planted-bucket/key?uploadId=planted-upload","part_mib":%s,"signatures":[%s]}},"limits":{"seconds":3600,"memory_mib":512,"file_mib":1}}\n' \
+        "$1" "$db" "$owner" "$(age-keygen -y "$store/key.txt")" "$storage_port" "$2" "${signatures%,}" | "$agent" job start
+}
+uploading() { # sets $id to a backup whose first part hangs
+    serve hangs
+    id=$(new_id)
+    back_up "$id" 5 64 >/dev/null
+    local end=$((SECONDS + 30))
+    until [[ -e $store/hanging ]] || ((SECONDS > end)); do sleep 0.5; done
+}
+rows() { sql "select count(*) || ' ' || md5(string_agg(text, '' order by id)) from rows" "$1"; }
+no_curl() { ! pgrep -x curl; }
+
+backup() {
+    local id answer props parts bytes
+    command -v age >/dev/null || { echo "Install age first: apt-get install age" >&2; exit 1; }
+    trap 'kill "${server_pid:-}" 2>/dev/null || true; rm -rf "$store"' EXIT
+    setup
+    storage
+    age-keygen -o "$store/key.txt" 2>/dev/null
+
+    echo "== A whole backup"
+    serve works
+    id=$(new_id)
+    back_up "$id" 5 64 >/dev/null
+    answer=$(ended "$id" 180)
+    echo "       $answer"
+    check "it succeeded" is "$(field state <<<"$answer")" succeeded
+    check "it says which PostgreSQL" test "$(field postgres <<<"$answer")" -ge 17
+    parts=("$store"/part-*)
+    cat "${parts[@]}" >"$store/backup.age"
+    bytes=$(stat -c %s "$store/backup.age")
+    check "it came in several parts" test "${#parts[@]}" -gt 3
+    check "its size is what storage has" is "$(field bytes <<<"$answer")" "$bytes"
+    check "it is encrypted" is "$(head -c 21 "$store/backup.age")" "age-encryption.org/v1"
+    check "and shows no data" fails grep -qa "planted-row" "$store/backup.age"
+    check "age opens it" age --decrypt -i "$store/key.txt" -o "$store/restore.dump" "$store/backup.age"
+    sql "create database ${db}_restored template template0" postgres
+    check "pg_restore restores it" runuser -u postgres -- pg_restore -p 5432 --no-owner --no-privileges \
+        --exit-on-error -d "${db}_restored" <"$store/restore.dump"
+    check "every row is the same" is "$(rows "${db}_restored")" "$(rows "$db")"
+    sql "drop database ${db}_restored" postgres
+    rm -f "$store/restore.dump" "$store/backup.age"
+
+    echo "== While it sends"
+    uploading
+    check "curl is at work" pgrep -x curl
+    # The brackets keep grep from finding itself.
+    check "the URL is in no argument" is "$(grep -lsa '[p]lanted' /proc/[0-9]*/cmdline || true)" ""
+    props=$(systemctl show "$(unit "$id")")
+    check "nor in the unit" lacks "$props" planted
+    check "deploys are not blocked" flock -n /run/sokmo-agent.lock true
+    answer=$("$agent" job stop "$id")
+    check "it can be stopped" is "$(field state <<<"$answer")" stopped
+    check "no curl is left" no_curl
+    check "no pg_dump is left" no_dump
+
+    echo "== Trouble with storage"
+    uploading
+    echo works >"$store/mode"
+    pkill -9 -x curl
+    check "a killed curl is tried again" is "$(ended "$id" 180 | field state)" succeeded
+    local mode
+    for mode in busy cuts; do
+        serve "$mode"
+        id=$(new_id)
+        back_up "$id" 16 64 >/dev/null
+        check "storage that $mode at first gets it after all" is "$(ended "$id" 180 | field state)" succeeded
+    done
+    serve refuses
+    id=$(new_id)
+    back_up "$id" 5 64 >/dev/null
+    check "a refusal ends it" is "$(ended "$id" 60 | field problem)" upload_refused
+    check "no pg_dump is left" no_dump
+    serve works
+    id=$(new_id)
+    back_up "$id" 5 2 >/dev/null
+    check "more data than signed parts ends it" is "$(ended "$id" 60 | field problem)" too_large
+    check "no pg_dump is left" no_dump
+
+    echo "== The largest parts, in the memory the panel allows"
+    sql "create table big as select md5(random()::text) || md5(random()::text) as text from generate_series(1, 9000000)"
+    serve works
+    id=$(new_id)
+    back_up "$id" 128 64 >/dev/null
+    answer=$(ended "$id" 600)
+    echo "       $answer"
+    check "it succeeded" is "$(field state <<<"$answer")" succeeded
+    parts=("$store"/part-*)
+    check "in more than two parts" test "${#parts[@]}" -gt 2
+    sql "drop table big"
+
+    echo "== Afterwards"
+    check "no state file holds the request or data" fails grep -rqE "planted|http|age1|$db" "$jobs"
+    check "nor does the journal" lacks "$(journalctl -u 'sokmo-job-*' -o cat --no-pager)" planted
+    check "the pipe is gone" empty /run/sokmo-jobs
+    clean
+    echo
+    if ((failures)); then
+        echo "$failures checks failed."
+        exit 1
+    fi
+    echo "Every check passed."
+}
+
 case "${1:-}" in
 all) all ;;
+backup) backup ;;
 request)
     setup >&2
     request "$(new_id)"

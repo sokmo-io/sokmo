@@ -1,4 +1,6 @@
 pub mod agent_updates;
+pub mod backup_keys;
+pub mod backups;
 pub mod builds;
 pub mod connect;
 pub mod databases;

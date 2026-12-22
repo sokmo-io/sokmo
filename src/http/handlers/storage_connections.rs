@@ -1,16 +1,18 @@
 //! The Storage page: the buckets the team connected.
 
+use laravel::db;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 
 use crate::actions::storage::{self, Destination};
-use crate::models::{AuditLog, StorageConnection, StorageConnectionPolicy, User};
+use crate::models::{AuditLog, Backup, StorageConnection, StorageConnectionPolicy, User};
 use crate::services::public_http::Resolver;
 
 #[derive(Serialize)]
@@ -25,6 +27,8 @@ struct ConnectionRow {
     key_hint: Option<String>,
     tested_at: Option<Timestamp>,
     test_error: Option<String>,
+    /// The backups it holds. While there are any, it keeps its endpoint and bucket.
+    backups: u64,
 }
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
@@ -32,11 +36,13 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 
     let connections: Vec<ConnectionRow> = StorageConnection::query()
         .filter(StorageConnection::team_id.eq(user.current_team_id))
+        .with_count_where(StorageConnection::backups, Backup::is_held())
         .order_by(StorageConnection::id)
         .get()
         .await?
         .into_iter()
         .map(|connection| ConnectionRow {
+            backups: connection.backups.count(),
             key_hint: connection.keys.hint(),
             id: connection.public_id,
             name: connection.name,
@@ -136,11 +142,11 @@ pub struct ConnectionChanges {
 
 pub async fn update(
     Authenticated(user): Authenticated<User>,
-    mut storage_connection: StorageConnection,
+    storage_connection: StorageConnection,
     resolver: Inject<Resolver>,
     Valid(input): Valid<ConnectionChanges>,
 ) -> laravel::Result<Redirect> {
-    let before = storage_connection.clone();
+    let before = storage_connection;
     let checked = Destination {
         endpoint: input.endpoint,
         region: input.region,
@@ -162,18 +168,30 @@ pub async fn update(
         (before.tested_at, before.test_error.clone())
     };
 
-    update!(storage_connection {
-        name: input.name.trim(),
-        endpoint: checked.endpoint,
-        region: checked.region,
-        bucket: checked.bucket,
-        prefix: checked.prefix,
-        keys: checked.keys,
-        tested_at: tested_at,
-        test_error: test_error,
+    let moved = (&checked.endpoint, &checked.bucket) != (&before.endpoint, &before.bucket);
+    let connection = db::transaction(async |_| {
+        let mut connection = StorageConnection::query()
+            .filter(StorageConnection::id.eq(before.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if moved && let Some(held) = held(&connection).await? {
+            invalid!(bucket => format!("{held} in this bucket. Add another connection for the new place."));
+        }
+        update!(connection {
+            name: input.name.trim(),
+            endpoint: checked.endpoint.clone(),
+            region: checked.region.clone(),
+            bucket: checked.bucket.clone(),
+            prefix: checked.prefix.clone(),
+            keys: checked.keys.clone(),
+            tested_at: tested_at,
+            test_error: test_error.clone(),
+        })
+        .await?;
+        Ok(connection)
     })
     .await?;
-    let connection = storage_connection;
     AuditLog::user(
         &user,
         "storage.update",
@@ -195,6 +213,21 @@ pub async fn update(
     Ok(redirect!(index))
 }
 
+/// "There are 3 backups", or `None`. A connection that holds backups stays where it is, because it
+/// is the only way to them.
+async fn held(connection: &StorageConnection) -> laravel::Result<Option<String>> {
+    let count = Backup::query()
+        .filter(Backup::storage_connection_id.eq(connection.id))
+        .filter(Backup::is_held())
+        .count()
+        .await?;
+    Ok(match count {
+        0 => None,
+        1 => Some("There is 1 backup".to_owned()),
+        count => Some(format!("There are {count} backups")),
+    })
+}
+
 /// Sites keep the keys they were given: those live in each site's own `.env`.
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
@@ -204,7 +237,24 @@ pub async fn destroy(
         .await?;
 
     let name = storage_connection.name.clone();
-    storage_connection.delete().await?;
+    db::transaction(async |_| {
+        let connection = StorageConnection::query()
+            .filter(StorageConnection::id.eq(storage_connection.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if let Some(held) = held(&connection).await? {
+            invalid!(storage => format!("{held} in {name}. Delete them first."));
+        }
+        // What is left are backups that failed. They stay in the list without a place.
+        update!(Backup::query().filter(Backup::storage_connection_id.eq(connection.id)) {
+            storage_connection_id: None::<u64>,
+            upload_open: false,
+        })
+        .await?;
+        connection.delete().await
+    })
+    .await?;
     AuditLog::user(&user, "storage.delete", &name, "succeeded", None).await?;
     inertia::flash("success", format!("Removed {name}."))?;
 
