@@ -134,6 +134,7 @@ fn fixture() -> Fixture {
         id: 1,
         name: "sg-prod-1".to_owned(),
         ip_address: "203.0.113.10".to_owned(),
+        second_ip_address: None,
         role: "app_database".to_owned(),
         provider: Provider::Digitalocean,
         size_label: Some("2 vCPU / 4 GB".to_owned()),

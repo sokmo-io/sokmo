@@ -511,6 +511,10 @@ impl Remote for StopsMeanwhile {
     async fn panel_online(&self) -> bool {
         true
     }
+
+    async fn answers_outside(&self, _: std::net::IpAddr) -> Option<bool> {
+        None
+    }
 }
 
 #[laravel::test(app = local_storage)]

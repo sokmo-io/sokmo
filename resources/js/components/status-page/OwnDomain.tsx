@@ -105,14 +105,17 @@ function Record({ record }: { record?: DnsRecord }) {
 export function DomainStatus({
     domain,
     published,
+    record,
     children,
 }: {
     domain: StatusPageDomain;
     published: boolean;
+    /** Tells which of the addresses are not this panel. */
+    record?: DnsTarget | null;
     children?: ReactNode;
 }) {
     const now = useNow(30_000);
-    const { tone, title, text } = describe(domain, published, now);
+    const { tone, title, text } = describe(domain, published, now, record?.wrong);
     return (
         <div className="flex flex-col gap-2">
             <div role="status" className="flex items-start gap-2">
@@ -134,6 +137,7 @@ function describe(
     { name, state, addresses, checked_at, https_since, live }: StatusPageDomain,
     published: boolean,
     now: number,
+    wrong: string[] = [],
 ): { tone: Tone; title: string; text: string } {
     switch (state) {
         case 'waiting':
@@ -146,12 +150,23 @@ function describe(
                 title: 'Not found yet',
                 text: `There is no record for ${name}. After you add it, it can take a few minutes until the panel sees it.`,
             };
-        case 'elsewhere':
+        case 'elsewhere': {
+            const known = addresses.filter((address) => wrong.includes(address));
+            const old = known.length > 0 ? known : addresses;
+            const text =
+                old.length === 1
+                    ? `The ${old[0].includes(':') ? 'AAAA' : 'A'} record of ${name} leads to ${old[0]}. Change or remove it.`
+                    : `${name} leads to ${formatList(old)}. Change or remove the old records.`;
             return {
                 tone: 'warn',
                 title: 'Points somewhere else',
-                text: `${name} leads to ${formatList(addresses)}. Change or remove the old record. If your DNS company offers a proxy for the record, turn the proxy off.`,
+                // A proxy answers with its own addresses only.
+                text:
+                    old.length === addresses.length
+                        ? `${text} If your DNS company offers a proxy for the record, turn the proxy off.`
+                        : text,
             };
+        }
         case 'proxied':
             return {
                 tone: 'warn',

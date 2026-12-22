@@ -93,6 +93,8 @@ pub mod records {
             .filter(Server::team_id.eq(user.current_team_id) & Server::public_id.eq(query.server_id))
             .first_or_fail()
             .await?;
-        Ok(Json(dns::status(&*resolver, &query.domain, server.ip_address).await?))
+        Ok(Json(
+            dns::status(&*resolver, &query.domain, &server.public_addresses()).await?,
+        ))
     }
 }

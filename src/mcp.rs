@@ -753,7 +753,7 @@ impl PanelApi for Panel {
             .scope(async {
                 let server = team_server(caller, server_id).await?;
                 let resolver = laravel::resolve::<dyn dns::Resolver>().await.map_err(internal)?;
-                let answer = dns::status(&*resolver, &domain.to_ascii_lowercase(), server.ip_address)
+                let answer = dns::status(&*resolver, &domain.to_ascii_lowercase(), &server.public_addresses())
                     .await
                     .map_err(lookup_error)?;
                 Ok(sokmo_mcp::DnsStatus {
@@ -762,6 +762,25 @@ impl PanelApi for Panel {
                     name: answer.name,
                     record_type: answer.record_type.into(),
                     value: answer.value,
+                    records: answer
+                        .records
+                        .into_iter()
+                        .map(|record| sokmo_mcp::DnsRecord {
+                            record_type: record.record_type.into(),
+                            value: record.value,
+                            optional: record.optional,
+                            found: record.found,
+                        })
+                        .collect(),
+                    wrong: answer
+                        .wrong
+                        .into_iter()
+                        .map(|record| sokmo_mcp::WrongDnsRecord {
+                            record_type: record.record_type.into(),
+                            address: record.address,
+                        })
+                        .collect(),
+                    advice: answer.advice,
                 })
             })
             .await
@@ -915,6 +934,7 @@ impl PanelApi for Panel {
                         } else {
                             server.ip_address.to_string()
                         },
+                        second_ip_address: server.second_ip_address.map(|address| address.to_string()),
                         role: server.role.provisioning().as_str().to_owned(),
                         provider: match server.provider {
                             crate::models::Provider::Digitalocean => sokmo_mcp::Provider::Digitalocean,

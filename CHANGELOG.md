@@ -89,6 +89,14 @@ the log goes on where it was; when lines are missing, the page says so. A hidden
 touched for 30 minutes stops until you press Continue. Secrets are now also hidden when a program writes one in two
 pieces. This needs sokmo-agent 0.15.0 on the server; with an older one the page works as before.
 
+A server can have two addresses, IPv4 and IPv6, and Sokmo now knows both. It learns the second one when the server
+connects and from the regular measurement, shows it on the server's page with its own copy button, and tries from
+outside about once a day whether it answers. A domain is right when each of its records leads to one of the two, so a
+site with a right A and a right AAAA record is ready. When a record is old, Sokmo names it and says what to do: "The
+AAAA record points to 2001:db8::9. Change it to 2001:db8::5 or remove it." The records to add show A first, then AAAA as
+optional, and only when that address answers. AI clients get the same facts. The Diary says when the second address
+changes.
+
 While Sokmo sets up a server, the running step shows what the server prints, at the newest line, and counts its time.
 Scroll up to read and it holds still; one press goes back to the newest line. A finished step folds its output away, and
 a failed one stays open. The output has the colours of the deploy log, and among what apt prints the packages stand out.

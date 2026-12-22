@@ -66,9 +66,9 @@ async fn change(
     if Domains::of(site).role(choice.domain).is_none() {
         invalid!(domain => "Add this domain to the site first.");
     }
-    let server = Server::find_or_fail(site.server_id).await?.ip_address;
+    let server = Server::find_or_fail(site.server_id).await?.public_addresses();
     let names = vec![choice.domain.to_owned()];
-    let seen = site_domains::check_all(site, names, server, dns, http, remote).await?;
+    let seen = site_domains::check_all(site, names, &server, dns, http, remote).await?;
     let seen = seen.first().or_abort(404)?;
     site_domains::make_main(user, site, choice, seen).await?;
     laravel::inertia::flash("success", format!("Changing the main domain to {}…", choice.domain))?;

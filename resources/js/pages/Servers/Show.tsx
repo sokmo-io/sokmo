@@ -482,6 +482,22 @@ export default function ServersShow(page: ServerShowPageProps) {
                                 showCopy
                                 className="text-[12px] text-fg-2"
                             />
+                            {server.second_ip_address && (
+                                <span className="flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5">
+                                    <Ident
+                                        kind="ip"
+                                        value={server.second_ip_address}
+                                        showCopy
+                                        className="text-[12px] text-fg-2"
+                                    />
+                                    {/* A database server keeps the ports closed that the panel tries. */}
+                                    {server.second_ip_answers === false && server.role !== 'database' && (
+                                        <span title="Sokmo tried ports 443 and 80. It tries again once a day.">
+                                            no answer from outside
+                                        </span>
+                                    )}
+                                </span>
+                            )}
                             {meta && <span className="nums [overflow-wrap:anywhere]">{meta}</span>}
                             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
                                 <RoleChip role={server.role} />

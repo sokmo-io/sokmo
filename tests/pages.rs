@@ -158,6 +158,8 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .has("id").has("project_id")
                 .equals("name", "sg-prod-2")
                 .equals("ip_address", "203.0.113.24")
+                .equals("second_ip_address", serde_json::Value::Null)
+                .equals("second_ip_answers", serde_json::Value::Null)
                 .equals("role", "app_database")
                 .equals("ssh_port", 22)
                 .equals("ssh_user", "root")

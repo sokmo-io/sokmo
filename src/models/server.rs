@@ -13,6 +13,7 @@ use crate::models::{
     ConnectToken, MetricAlerts, Project, Runtime, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User,
     team_access,
 };
+use crate::services::dns::Addresses;
 
 /// The provisioning steps as `(key, label)`, in order: the engine's own list. `provision_step` counts
 /// how many of them have finished...
@@ -37,7 +38,13 @@ pub struct Server {
     #[default]
     pub project_id: u64,
     pub name: String,
+    /// The address Sokmo connects to.
     pub ip_address: IpAddr,
+    /// The public address of the other family: IPv6 beside IPv4, or IPv4 beside IPv6.
+    pub second_ip_address: Option<IpAddr>,
+    /// Whether the second address answers the panel. `None` until it was tried, or when the panel cannot tell.
+    pub second_ip_answers: Option<bool>,
+    pub second_ip_checked_at: Option<Timestamp>,
     pub private_ip_address: Option<IpAddr>,
     #[serde(skip)]
     pub postgres_ca_pem: Option<String>,
@@ -180,6 +187,20 @@ impl Server {
     pub fn unreachable_since(&self) -> Option<Timestamp> {
         self.metrics_failed_at
             .filter(|_| self.status == ServerStatus::Ready && self.metrics_failures >= 2)
+    }
+
+    /// The addresses a domain can lead to. An IPv6 address nobody reaches would only break the site for
+    /// some visitors, so it is suggested once it answers. IPv4 is what most visitors need, so it is left
+    /// out only when it is known not to answer.
+    pub fn public_addresses(&self) -> Addresses {
+        let suggested = self.second_ip_address.filter(|address| match address {
+            IpAddr::V4(_) => self.second_ip_answers != Some(false),
+            IpAddr::V6(_) => self.second_ip_answers == Some(true),
+        });
+        Addresses::new(
+            std::iter::once(self.ip_address).chain(suggested).collect(),
+            self.second_ip_address.into_iter().collect(),
+        )
     }
 
     pub fn adding_root_key(&self) -> bool {

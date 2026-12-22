@@ -1,15 +1,16 @@
 mod support;
 
 use app::jobs::{CollectServerMetrics, ServerUpkeep};
-use app::models::{Daemon, DaemonKind, Release, Server, ServerMetric, ServerStatus, SetupStatus, Site, Team};
+use app::models::{AuditLog, Daemon, DaemonKind, Release, Server, ServerMetric, ServerStatus, SetupStatus, Site, Team};
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, Severity};
 use app::services::health_report::{Disk, Memory, Reboot, ReportError};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
-use laravel::time::{Dates, Timestamp};
+use laravel::time::{Dates, Timestamp, ToSpan};
 use sokmo_engine::{FakeResponse, FakeRunner};
+use std::net::IpAddr;
 use std::time::Duration;
 
 const GB: i64 = 1_000_000_000;
@@ -180,6 +181,148 @@ async fn a_measurement_tells_which_ubuntu_a_server_runs_and_where_it_stands(app:
     let server = Server::find_or_fail(server.id).await?;
     assert_eq!(server.os_version.as_deref(), Some("26.04"));
     assert_eq!(server.region.as_deref(), Some("fsn1-dc14"));
+    Ok(())
+}
+
+/// Measures the server once, with `lines` at the end of the report, and gives the server and the
+/// addresses the panel tried.
+async fn measured(
+    app: &Application,
+    server: &Server,
+    lines: &str,
+    answers: Option<bool>,
+) -> laravel::Result<(Server, Vec<IpAddr>)> {
+    // One measurement every five minutes.
+    app.travel(5.minutes());
+    let mut remote = support::FakeRemote::new();
+    remote.answers = answers;
+    let tried = remote.tried.clone();
+    let runner = remote.install(app);
+    answer(&runner, "health.reboot_required", &format!("{REBOOT}{lines}"));
+    healthy(&runner, &disk(42, 29 * GB, None));
+    app.job(CollectServerMetrics {
+        server: Server::find_or_fail(server.id).await?,
+    })
+    .await
+    .assert_succeeded();
+    assert_eq!(runner.keys().len(), 3);
+    let tried = tried.lock().unwrap().clone();
+    Ok((Server::find_or_fail(server.id).await?, tried))
+}
+
+fn ip(address: &str) -> IpAddr {
+    address.parse().unwrap()
+}
+
+async fn address_entries() -> laravel::Result<Vec<Option<serde_json::Value>>> {
+    let entries = AuditLog::query()
+        .filter(AuditLog::action.eq("server.address"))
+        .order_by(AuditLog::id)
+        .get()
+        .await?;
+    Ok(entries.into_iter().map(|entry| entry.meta).collect())
+}
+
+#[laravel::test]
+async fn a_measurement_finds_the_second_address_and_tries_it_about_once_a_day(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    assert!(server.ip_address.is_ipv4());
+    let both = "public_ipv4=203.0.113.200\npublic_ipv6=2001:db8::10\n";
+
+    let (seen, tried) = measured(&app, &server, both, Some(true)).await?;
+    assert_eq!(tried, [ip("2001:db8::10")]);
+    assert_eq!(seen.second_ip_address, Some(ip("2001:db8::10")));
+    assert_eq!(seen.second_ip_answers, Some(true));
+    assert!(seen.second_ip_checked_at.is_some());
+    // The address Sokmo connects to is the owner's, whatever the server says.
+    assert_eq!(seen.ip_address, server.ip_address);
+
+    // Not again with every measurement, nor when the server gets one more or an old agent says nothing.
+    for lines in [
+        both,
+        "public_ipv6=2001:db8::99,2001:db8::10\n",
+        "",
+        "public_ipv6=-1\n",
+        "public_ipv6=fd00::1\n",
+    ] {
+        let (seen, tried) = measured(&app, &server, lines, Some(false)).await?;
+        assert_eq!(tried, [] as [IpAddr; 0], "{lines}");
+        assert_eq!(seen.second_ip_address, Some(ip("2001:db8::10")), "{lines}");
+        assert_eq!(seen.second_ip_answers, Some(true), "{lines}");
+    }
+
+    // A day later, also with an agent that does not name it. A panel without IPv6 cannot tell.
+    app.travel(24.hours());
+    let (seen, tried) = measured(&app, &server, "", None).await?;
+    assert_eq!(tried.len(), 1);
+    assert_eq!(seen.second_ip_answers, None);
+    assert!(seen.second_ip_checked_at.is_some());
+    assert_eq!(address_entries().await?.len(), 0);
+
+    // A new address is tried at once, and the diary says it.
+    let (seen, tried) = measured(&app, &server, "public_ipv6=2001:db8::20\n", Some(false)).await?;
+    assert_eq!(tried, [ip("2001:db8::20")]);
+    assert_eq!(seen.second_ip_address, Some(ip("2001:db8::20")));
+    assert_eq!(seen.second_ip_answers, Some(false));
+    let (seen, tried) = measured(&app, &server, "public_ipv6=\n", Some(true)).await?;
+    assert!(tried.is_empty());
+    assert_eq!(
+        (
+            seen.second_ip_address,
+            seen.second_ip_answers,
+            seen.second_ip_checked_at
+        ),
+        (None, None, None)
+    );
+    assert_eq!(
+        address_entries().await?,
+        [
+            Some(serde_json::json!({ "from": "2001:db8::10", "to": "2001:db8::20" })),
+            Some(serde_json::json!({ "from": "2001:db8::20", "to": null })),
+        ]
+    );
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.actor_name", "Sokmo")
+        .equals("entries.0.meta.from", "2001:db8::20")
+        .equals("entries.1.meta.to", "2001:db8::20");
+    Ok(())
+}
+
+#[laravel::test]
+async fn behind_ipv6_the_second_address_is_the_public_ipv4_one(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let server = Server::factory()
+        .state(|s, _| s.ip_address(ip("2001:db8::1")))
+        .create()
+        .await?;
+    let (seen, _) = measured(&app, &server, "public_ipv4=10.0.0.4\npublic_ipv6=2001:db8::1\n", None).await?;
+    assert_eq!(seen.second_ip_address, None);
+    let (seen, _) = measured(&app, &server, "public_ipv4=203.0.113.44\n", Some(true)).await?;
+    assert_eq!(seen.second_ip_address, Some(ip("203.0.113.44")));
+    // Behind NAT the server does not see it itself.
+    let (seen, _) = measured(&app, &server, "public_ipv4=\n", Some(true)).await?;
+    assert_eq!(seen.second_ip_address, Some(ip("203.0.113.44")));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_address_edited_during_the_measurement_wins(_app: Application) -> laravel::Result<()> {
+    let before = Server::factory().create().await?;
+    let mut server = before.clone();
+    update!(server {
+        ip_address: ip("2001:db8::10")
+    })
+    .await?;
+    let report = Reboot::parse(&format!("{REBOOT}public_ipv6=2001:db8::10")).unwrap();
+    app::actions::server_addresses::follow(&before, &report, &support::FakeRemote::new()).await?;
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.ip_address, ip("2001:db8::10"));
+    assert_eq!(server.second_ip_address, None);
     Ok(())
 }
 

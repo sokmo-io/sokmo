@@ -631,6 +631,8 @@ pub struct Server {
     pub name: String,
     /// The public IP address.
     pub ip_address: String,
+    /// The public address of the other kind, IPv6 beside IPv4 or IPv4 beside IPv6, when it has one.
+    pub second_ip_address: Option<String>,
     /// app_database, app or database. Both app roles accept sites.
     pub role: String,
     /// Where it runs.
@@ -908,14 +910,42 @@ pub struct BranchList {
 pub struct DnsStatus {
     /// All observed A and AAAA answers.
     pub addresses: Vec<std::net::IpAddr>,
-    /// matches, elsewhere or missing.
+    /// matches, elsewhere or missing. It matches when every answer is an address of the server.
     pub status: String,
-    /// A or AAAA.
+    /// A or AAAA, of the first record in `records`.
     pub record_type: String,
     /// Record name.
     pub name: String,
+    /// The server IP that the first record needs.
+    pub value: std::net::IpAddr,
+    /// Every record that leads the name to the server. The first one is needed, the others are optional.
+    pub records: Vec<DnsRecord>,
+    /// The records that lead somewhere else. Behind a proxy these are the proxy's own.
+    pub wrong: Vec<WrongDnsRecord>,
+    /// Which records to change, in words. Null when none are wrong.
+    pub advice: Option<String>,
+}
+
+/// A record that leads a name to the server.
+#[derive(Serialize, JsonSchema)]
+pub struct DnsRecord {
+    /// A or AAAA.
+    pub record_type: String,
     /// Server IP.
     pub value: std::net::IpAddr,
+    /// Whether the name works without it.
+    pub optional: bool,
+    /// Whether the name has it already.
+    pub found: bool,
+}
+
+/// A record that leads a name somewhere else.
+#[derive(Serialize, JsonSchema)]
+pub struct WrongDnsRecord {
+    /// A or AAAA.
+    pub record_type: String,
+    /// Where it leads.
+    pub address: std::net::IpAddr,
 }
 
 /// Managed PostgreSQL placement.

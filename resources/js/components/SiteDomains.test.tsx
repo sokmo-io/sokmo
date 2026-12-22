@@ -1,7 +1,7 @@
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
 
-import type { DomainCheck, SiteDetail, SiteDomains } from '@/types/models';
+import type { DnsFacts, DomainCheck, SiteDetail, SiteDomains } from '@/types/models';
 
 import { domainLook, SiteDomainsCard } from './SiteDomains';
 import { BuildOfBranch, SiteRunsCard } from './SiteRuns';
@@ -88,13 +88,17 @@ it('has words for every state, and calls only a working domain live', () => {
         'live',
         'unknown',
     ];
+    const dns: DnsFacts = {
+        name: 'a.example.com',
+        addresses: ['198.51.100.7'],
+        records: [{ record_type: 'A', value: '203.0.113.8', optional: false, found: false }],
+        wrong: [{ record_type: 'A', address: '198.51.100.7' }],
+        advice: 'The A record points to 198.51.100.7. Change it to 203.0.113.8.',
+    };
     const looks = states.map((state) =>
         domainLook({
-            name: 'a.example.com',
             state,
-            addresses: ['198.51.100.7'],
-            record_type: 'A',
-            value: '203.0.113.8',
+            ...dns,
         }),
     );
     expect(new Set(looks.map(({ label }) => label)).size).toBe(states.length);
@@ -103,7 +107,11 @@ it('has words for every state, and calls only a working domain live', () => {
         expect(looks[index].tone === 'ok').toBe(works);
         expect(Boolean(looks[index].help)).toBe(!works);
     });
-    expect(looks[1].help).toContain('198.51.100.7');
+    expect(looks[1].help).toMatch(/198\.51\.100\.7.*proxy/);
+
+    // With one right record beside it, no proxy is in the way.
+    const mixed = domainLook({ ...dns, state: 'elsewhere', addresses: ['203.0.113.8', '198.51.100.7'] });
+    expect(mixed).toMatchObject({ label: 'Also leads somewhere else', help: dns.advice });
 });
 
 it('says what the next push to another branch does', () => {

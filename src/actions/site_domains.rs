@@ -338,8 +338,13 @@ pub struct DomainCheck {
     pub name: String,
     pub state: Seen,
     pub addresses: Vec<IpAddr>,
+    /// The first of `records`.
     pub record_type: &'static str,
     pub value: IpAddr,
+    pub records: Vec<dns::Record>,
+    pub wrong: Vec<dns::WrongRecord>,
+    /// Which records to change, while they lead somewhere else.
+    pub advice: Option<String>,
 }
 
 impl DomainCheck {
@@ -350,7 +355,8 @@ impl DomainCheck {
             Seen::Live | Seen::Proxied | Seen::Refused => return None,
             Seen::Waiting => format!("{name} has no DNS record yet. Add the record to {value} first."),
             Seen::Elsewhere => {
-                format!("{name} does not lead to this server yet. Point its DNS record to {value} first.")
+                let advice = self.advice.as_deref().unwrap_or_default();
+                format!("{name} does not lead to this server yet. {advice}")
             }
             Seen::Certificate => format!("{name} does not answer over HTTPS yet. Wait for its certificate."),
             Seen::Unknown => format!("Sokmo could not look up {name}. Try again."),
@@ -362,7 +368,7 @@ impl DomainCheck {
 pub async fn check_all(
     site: &Site,
     names: Vec<String>,
-    server: IpAddr,
+    server: &dns::Addresses,
     dns: &dyn dns::Resolver,
     http: &public_http::Resolver,
     remote: &dyn Remote,
@@ -377,7 +383,7 @@ pub async fn check_all(
 async fn check(
     site: &Site,
     name: String,
-    server: IpAddr,
+    server: &dns::Addresses,
     dns: &dyn dns::Resolver,
     http: &public_http::Resolver,
     health: &dyn HealthChecker,
@@ -402,11 +408,16 @@ async fn check(
         }
         Some(_) => Seen::Elsewhere,
     };
+    let found = found.unwrap_or_else(|| dns::DnsStatus::new(&name, Vec::new(), server));
     DomainCheck {
+        addresses: found.addresses,
+        record_type: found.record_type,
+        value: found.value,
+        records: found.records,
+        wrong: found.wrong,
+        // A proxy's own addresses are right.
+        advice: found.advice.filter(|_| state == Seen::Elsewhere),
         state,
-        addresses: found.map(|found| found.addresses).unwrap_or_default(),
-        record_type: if server.is_ipv4() { "A" } else { "AAAA" },
-        value: server,
         name,
     }
 }

@@ -429,6 +429,16 @@ async fn each_domain_says_what_a_visitor_meets(app: Application) -> laravel::Res
     assert_eq!(seen[1]["record_type"], "A");
     assert_eq!(seen[1]["value"], json!(shop.server.ip_address));
     assert_eq!(seen[2]["addresses"], json!([ELSEWHERE]));
+    assert_eq!(seen[2]["wrong"], json!([{ "record_type": "A", "address": ELSEWHERE }]));
+    assert_eq!(
+        seen[2]["advice"],
+        format!(
+            "The A record points to {ELSEWHERE}. Change it to {}.",
+            shop.server.ip_address
+        )
+    );
+    // The addresses of a proxy are right.
+    assert_eq!(seen[4]["advice"], json!(null));
 
     // One name, as Check again asks for it. A name the site does not have is not looked up.
     for (name, count) in [(names[0], 1), ("other.example.net", 0)] {
@@ -436,6 +446,72 @@ async fn each_domain_says_what_a_visitor_meets(app: Application) -> laravel::Res
             .acting_as(&shop.owner)
             .await
             .assert_json_count(count);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn both_addresses_of_a_server_are_right_and_an_old_record_is_named(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let mut shop = shop(&app, vec![FakeHealth::Status(200); 8]).await?;
+    shop.with_names(&[NEW], &[]).await?;
+    let v4 = shop.server.ip_address;
+    let v6: IpAddr = "2001:db8::5".parse()?;
+    let old: IpAddr = "2001:db8::9".parse()?;
+    let server = &mut shop.server;
+    update!(server {
+        second_ip_address: Some(v6),
+        second_ip_answers: Some(true)
+    })
+    .await?;
+    let look = async || {
+        let answer = app
+            .get(shop.path(&format!("/domains?name={NEW}")))
+            .acting_as(&shop.owner)
+            .await;
+        answer.assert_ok().json()[0].clone()
+    };
+
+    for found in [vec![v4], vec![v6], vec![v4, v6]] {
+        shop.dns.says(NEW, Some(found.clone()));
+        let seen = look().await;
+        assert_eq!(seen["state"], "live", "{found:?}");
+        assert_eq!(seen["wrong"], json!([]));
+        assert_eq!(
+            seen["records"],
+            json!([
+                { "record_type": "A", "value": v4, "optional": false, "found": found.contains(&v4) },
+                { "record_type": "AAAA", "value": v6, "optional": true, "found": found.contains(&v6) },
+            ])
+        );
+    }
+
+    shop.dns.says(NEW, Some(vec![v4, old]));
+    let advice = "The AAAA record points to 2001:db8::9. Change it to 2001:db8::5 or remove it.";
+    let seen = look().await;
+    assert_eq!((&seen["state"], &seen["advice"]), (&json!("elsewhere"), &json!(advice)));
+    // The main domain is refused with the same words.
+    shop.make_main(&app, NEW, "redirect", true)
+        .await
+        .assert_invalid_messages(&[("domain", advice)]);
+    queue.assert_nothing_pushed();
+
+    // An IPv6 address that does not answer is right in a record, but nobody is told to add it.
+    for answers in [Some(false), None] {
+        let mut server = Server::find_or_fail(shop.server.id).await?;
+        update!(server {
+            second_ip_answers: answers
+        })
+        .await?;
+        shop.dns.says(NEW, Some(vec![v4, v6]));
+        let seen = look().await;
+        assert_eq!(seen["state"], "live");
+        assert_eq!(seen["records"].as_array().unwrap().len(), 1);
+        shop.dns.says(NEW, Some(vec![v4, old]));
+        assert_eq!(
+            look().await["advice"],
+            "The AAAA record points to 2001:db8::9. Remove it."
+        );
     }
     Ok(())
 }

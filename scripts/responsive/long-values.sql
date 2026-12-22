@@ -14,10 +14,10 @@ select id from added;
 
 create temp table long_server as
 with added as (
-    insert into servers (team_id, project_id, name, ip_address, provider, size_label, status, provision_step,
-        ssh_private_key, ssh_public_key, private_ip_address, created_at, updated_at)
+    insert into servers (team_id, project_id, name, ip_address, second_ip_address, second_ip_answers, provider, size_label, status,
+        provision_step, ssh_private_key, ssh_public_key, private_ip_address, created_at, updated_at)
     select team_id, (select id from long_project), 'acme-logistics-eu-central-production-app-server-01',
-        '2001:db8:85a3:8d3:1319:8a2e:370:7348', 'hetzner', '32 GB · 16 vCPU · Falkenstein, Germany (FSN1)', 'ready', 8,
+        '203.0.113.142', '2001:db8:85a3:8d3:1319:8a2e:370:7348', false, 'hetzner', '32 GB · 16 vCPU · Falkenstein, Germany (FSN1)', 'ready', 8,
         ssh_private_key, ssh_public_key, '10.0.0.12', now() at time zone 'utc' - interval '90 days', now() at time zone 'utc'
     from servers where name = 'sg-prod-1'
     returning id, team_id, project_id

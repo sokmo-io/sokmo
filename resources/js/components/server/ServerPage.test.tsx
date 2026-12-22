@@ -194,6 +194,26 @@ it('asks for a restart in every state but a silent one, and counts it', () => {
     expect(updates.textContent).not.toContain('Get the restart command');
 });
 
+it('shows the second address with a copy button, and says when nothing answers there', () => {
+    const header = (more: Partial<ServerDetail>) =>
+        page('overview', 1, { server: { ...server, ...more } }).querySelector('header')!;
+    const copies = (box: Element) => box.querySelectorAll('button[aria-label^="Copy IP address"]').length;
+    expect(copies(header({}))).toBe(1);
+    const quiet = { second_ip_address: '2001:db8::8', second_ip_answers: false };
+    const both = header(quiet);
+    expect(copies(both)).toBe(2);
+    expect(both.textContent).toMatch(/2001:db8::8.*no answer from outside/);
+    // Not known is not a no, and a database server has its web ports closed.
+    for (const more of [
+        { ...quiet, second_ip_answers: null },
+        { ...quiet, role: 'database' as const },
+    ]) {
+        const box = header(more);
+        expect(box.textContent).toContain('2001:db8::8');
+        expect(box.textContent).not.toContain('no answer');
+    }
+});
+
 it('has at most one solid button in its header, and only where it leads', () => {
     const add = (box: Element) => box.querySelector('header a[href="/sites/create?server=one"]');
     const healthy = { sites: [{ ...site(1) }], reading: { at } };

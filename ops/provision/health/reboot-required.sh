@@ -16,6 +16,9 @@
 #   uptime_seconds=…
 #   os_version=…                     the Ubuntu release, such as 26.04; empty when unknown
 #   region=…                         where the provider says it stands, such as fsn1-dc14; empty when unknown
+#   public_ipv4=…                    comma-separated public addresses that stay, the best first, at most 8;
+#   public_ipv6=…                    empty when it sees none, -1 when unknown. Behind NAT the IPv4 one is
+#                                    what the provider told cloud-init
 #
 # Unattended upgrades never reboot by themselves (provision step 2); the panel
 # shows this report and the owner chooses when to reboot.
@@ -77,6 +80,42 @@ for key in availability_zone region; do
     [[ -z $region || $region == nova ]] || break
 done
 
+# The public addresses of one family (4 or 6), those on the default route first. Temporary and deprecated
+# ones go away by themselves, so no DNS record should name them.
+public_addresses() {
+    local family=$1 main
+    main=$(ip -o "-$family" route show default |
+        awk '{ for (i = 1; i < NF; i++) if ($i == "dev" && !dev) dev = $(i + 1) } END { print dev }')
+    ip -o "-$family" address show up scope global | awk -v main="$main" '
+        function public(address, part) {
+            if (address ~ /:/) return address ~ /^[23][0-9a-f][0-9a-f][0-9a-f]:/
+            split(address, part, ".")
+            return !(part[1] == 0 || part[1] == 10 || part[1] == 127 || part[1] >= 224 ||
+                (part[1] == 100 && part[2] >= 64 && part[2] < 128) ||
+                (part[1] == 169 && part[2] == 254) ||
+                (part[1] == 172 && part[2] >= 16 && part[2] < 32) ||
+                (part[1] == 192 && part[2] == 168))
+        }
+        / (temporary|deprecated|tentative|dadfailed)( |$)/ { next }
+        {
+            split($2, device, "@")
+            split($4, address, "/")
+            if (!public(address[1]) || seen[address[1]]++) next
+            if (device[1] == main) best[++b] = address[1]; else other[++o] = address[1]
+        }
+        END {
+            for (i = 1; i <= b; i++) all[++n] = best[i]
+            for (i = 1; i <= o; i++) all[++n] = other[i]
+            for (i = 1; i <= n && i <= 8; i++) printf "%s%s", (i > 1 ? "," : ""), all[i]
+        }'
+}
+public_ipv4=$(public_addresses 4 2>/dev/null) || public_ipv4=-1
+public_ipv6=$(public_addresses 6 2>/dev/null) || public_ipv6=-1
+if [[ -z $public_ipv4 ]]; then
+    public_ipv4=$(sed -n 's/^ *"public[-_]ipv4": "\([0-9.]*\)",\{0,1\}$/\1/p' /run/cloud-init/instance-data.json 2>/dev/null |
+        awk 'NR == 1' || true)
+fi
+
 printf 'schema=1\n'
 printf 'reboot_required=%s\n' "$reboot_required"
 printf 'reboot_required_packages=%s\n' "$packages"
@@ -88,3 +127,5 @@ printf 'services_need_restart=%s\n' "$services"
 printf 'uptime_seconds=%s\n' "${uptime%.*}"
 printf 'os_version=%s\n' "$os_version"
 printf 'region=%s\n' "$region"
+printf 'public_ipv4=%s\n' "$public_ipv4"
+printf 'public_ipv6=%s\n' "$public_ipv6"

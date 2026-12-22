@@ -24,6 +24,7 @@ pub mod releases;
 pub mod restores;
 pub mod retention;
 pub mod schedulers;
+pub mod server_addresses;
 pub mod server_agents;
 pub mod server_alerts;
 pub mod server_removal;

@@ -65,8 +65,11 @@ detect_provider() {
 }
 
 # Prefer the address seen by the panel only if it belongs to this machine.
+# Temporary and deprecated ones go away by themselves, so only the panel's own view brings one in.
 addresses() {
-    ip -o address show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}'
+    ip -o address show scope global 2>/dev/null | awk -v src="$source_ip" '
+        {split($4,a,"/")}
+        a[1]==src || !/ (temporary|deprecated|tentative|dadfailed)( |$)/ {print a[1]}'
     if command -v cloud-init >/dev/null; then
         cloud-init query ds.meta_data.public_ipv4 2>/dev/null || :
     fi

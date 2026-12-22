@@ -12,12 +12,11 @@ import { Banner, FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { MAX_ALIASES, wwwCounterpart } from '@/components/SiteSettingsFields';
-import { RecordToAdd } from '@/components/SiteSource';
+import { RecordsToAdd } from '@/components/SiteSource';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
-import { formatList } from '@/lib/format';
 import { panelJson } from '@/lib/panelHttp';
 import type { Tone } from '@/lib/status';
 import { checkDomain, domainFrom } from '@/lib/validate';
@@ -96,14 +95,17 @@ export function domainLook(
             return {
                 tone: 'neutral',
                 label: 'Waiting for DNS',
-                help: 'Add this record at the company where you bought the domain. It can take a few minutes until it works.',
+                help: `Add ${check.records.length > 1 ? 'these records' : 'this record'} at the company where you bought the domain. It can take a few minutes until it works.`,
             };
-        case 'elsewhere':
+        case 'elsewhere': {
+            // A proxy answers with its own addresses only.
+            const all = check.wrong.length === check.addresses.length;
             return {
                 tone: 'warn',
-                label: 'Leads somewhere else',
-                help: `It points to ${formatList(check.addresses)}. Change that record to this one. Behind a proxy, turn the proxy off until the domain is live.`,
+                label: all ? 'Leads somewhere else' : 'Also leads somewhere else',
+                help: `${check.advice ?? ''}${all ? ' Behind a proxy, turn the proxy off until the domain is live.' : ''}`,
             };
+        }
         case 'certificate':
             return {
                 tone: 'info',
@@ -420,7 +422,7 @@ function DomainRow({
             {showState && look.help && (
                 <div className="text-[12px] leading-relaxed text-fg-muted">
                     <p className="prose-width [overflow-wrap:anywhere]">{look.help}</p>
-                    {needsRecord && check && <RecordToAdd {...check} />}
+                    {needsRecord && check && <RecordsToAdd {...check} />}
                 </div>
             )}
         </li>

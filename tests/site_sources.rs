@@ -2,6 +2,7 @@ mod support;
 
 use app::models::{Server, TeamRole};
 use app::services::{dns::Resolver, github::GitHub};
+use laravel::model::update;
 use laravel::testing::prelude::*;
 use sokmo_github::FakeHttpClient;
 use std::{net::IpAddr, sync::Arc};
@@ -240,8 +241,25 @@ async fn dns_compares_all_answers_with_a_team_server(app: Application) -> larave
             .assert_ok()
             .assert_json(json!({
                 "name":name,"status":status,"record_type":"AAAA","value":"2001:db8::1"
-            }));
+            }))
+            .assert_json_path("records.0.record_type", "AAAA")
+            .assert_json_path("records.0.optional", false)
+            .assert_json_count_at("records", 1);
     }
+
+    // With an IPv4 address too, that is the record that every visitor needs.
+    let mut server = server;
+    update!(server {
+        second_ip_address: Some(IpAddr::from([192, 0, 2, 1]))
+    })
+    .await?;
+    app.get(format!("{url}mixed.test"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json(json!({"status":"matches","record_type":"A","value":"192.0.2.1","advice":null}))
+        .assert_json_path("records.1.record_type", "AAAA")
+        .assert_json_path("records.1.optional", true);
     app.get(format!("{url}error.test"))
         .acting_as(&user)
         .await

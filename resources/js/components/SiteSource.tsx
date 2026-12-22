@@ -9,7 +9,9 @@ import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
 import type { PackageManager } from '@/lib/findings';
+import { formatList } from '@/lib/format';
 import { checkDomain } from '@/lib/validate';
+import type { DnsFacts } from '@/types/models';
 import type { Runtime } from '@/types/models';
 import rust from '../../../ops/github-actions/deploy-rust.yml?raw';
 import go from '../../../ops/github-actions/deploy-go.yml?raw';
@@ -26,12 +28,8 @@ interface Catalog {
     settings_url: string;
 }
 
-export interface Answer {
-    addresses: string[];
+export interface Answer extends DnsFacts {
     status: 'matches' | 'elsewhere' | 'missing';
-    name: string;
-    record_type: 'A' | 'AAAA';
-    value: string;
 }
 
 export function useLookup<T>(path: string | null, delay = 0) {
@@ -246,7 +244,17 @@ export function DnsHelp({
                 {error && (
                     <>
                         Couldn’t check DNS.
-                        <RecordToAdd name={domain} value={ip} record_type={ip.includes(':') ? 'AAAA' : 'A'} />
+                        <RecordsToAdd
+                            name={domain}
+                            records={[
+                                {
+                                    record_type: ip.includes(':') ? 'AAAA' : 'A',
+                                    value: ip,
+                                    optional: false,
+                                    found: false,
+                                },
+                            ]}
+                        />
                     </>
                 )}
                 {data && <DnsAnswer answer={data} />}
@@ -272,40 +280,58 @@ export function DnsAnswer({ answer }: { answer: Answer }) {
     if (answer.status === 'matches')
         return (
             <>
-                <span className="text-success-fg">Points to {answer.value}</span>
-                <RecordToAdd {...answer} />
+                <span className="text-success-fg">Points to {formatList(answer.addresses)}</span>
+                <RecordsToAdd {...answer} />
             </>
         );
 
     return (
         <>
-            <p>
-                {answer.status === 'missing'
-                    ? 'No record yet'
-                    : 'Points elsewhere (' + answer.addresses.join(', ') + ')'}
-            </p>
-            <RecordToAdd {...answer} />
+            <p>{answer.status === 'missing' ? 'No record yet' : answer.advice}</p>
+            <RecordsToAdd {...answer} />
         </>
     );
 }
 
-/** The DNS record as it has to be typed. */
-export function RecordToAdd(answer: Pick<Answer, 'record_type' | 'name' | 'value'>) {
-    const record = [answer.record_type, answer.name, answer.value].join(' ');
+/** The DNS records as they have to be typed. */
+export function RecordsToAdd({ name, records }: Pick<Answer, 'name' | 'records'>) {
     return (
-        <div className="mt-2 flex flex-wrap items-center gap-3 rounded-md border border-line bg-sunken p-3">
-            {[
-                ['Type', answer.record_type],
-                ['Name', answer.name],
-                ['Value', answer.value],
-            ].map(([label, value]) => (
-                <div key={label} className="min-w-0">
-                    <div>{label}</div>
-                    <code className="text-fg [overflow-wrap:anywhere]">{value}</code>
-                </div>
+        <ul className="@container mt-2 divide-y divide-line rounded-md border border-line bg-sunken">
+            {records.map(({ record_type, value, optional, found }) => (
+                <li key={value} className="relative flex items-start gap-3 p-3">
+                    <div className="flex min-w-0 flex-1 flex-wrap gap-x-3 gap-y-2">
+                        {[
+                            ['Type', record_type],
+                            ['Name', name],
+                            ['Value', value],
+                        ].map(([label, text]) => (
+                            <div
+                                key={label}
+                                className={label === 'Type' ? 'w-8 shrink-0 @max-[26rem]:w-full' : 'min-w-0'}
+                            >
+                                <div>{label}</div>
+                                <code className="text-fg [overflow-wrap:anywhere]">{text}</code>
+                            </div>
+                        ))}
+                        {records.length > 1 && (found || optional) && (
+                            <p className="w-full">
+                                {found
+                                    ? 'This record is there already.'
+                                    : `Optional. It lets visitors with ${record_type === 'AAAA' ? 'IPv6' : 'IPv4'} connect directly.`}
+                            </p>
+                        )}
+                    </div>
+                    {/* In a narrow card only the icon, beside the type, so an address has the whole line. */}
+                    <div className="shrink-0 @max-[26rem]:absolute @max-[26rem]:top-3 @max-[26rem]:right-3">
+                        <CopyButton
+                            className="@max-[26rem]:[&_.trim-text]:hidden"
+                            value={[record_type, name, value].join(' ')}
+                            aria-label={`Copy the ${record_type} record`}
+                        />
+                    </div>
+                </li>
             ))}
-            <CopyButton className="ml-auto" value={record} />
-        </div>
+        </ul>
     );
 }
 

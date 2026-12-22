@@ -104,6 +104,16 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Whether a machine can have this address as its own on the internet.
+pub fn is_own_public(address: IpAddr) -> bool {
+    let given_out = match address {
+        IpAddr::V4(_) => true,
+        // Only 2000::/3 is. The rest is mapped, translated or reserved.
+        IpAddr::V6(ip) => ip.segments()[0] & 0xe000 == 0x2000,
+    };
+    given_out && is_public_ip(address)
+}
+
 fn is_public_v4(ip: Ipv4Addr) -> bool {
     let [a, b, c, _] = ip.octets();
 
@@ -152,6 +162,12 @@ mod tests {
         }
         for ip in ["1.1.1.1", "2606:4700:4700::1111", "64:ff9b::808:808"] {
             assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["64:ff9b::808:808", "::ffff:8.8.8.8", "::5", "fd00::1", "10.0.0.4"] {
+            assert!(!is_own_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(is_own_public(ip.parse().unwrap()), "{ip}");
         }
         for name in ["foo.internal", "localhost.", "Foo.INTERNAL."] {
             assert!(is_local_name(name), "{name}");
