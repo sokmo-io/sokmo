@@ -1,4 +1,17 @@
 import {
+    SiBun,
+    SiInertia,
+    SiLaravel,
+    SiLivewire,
+    SiMariadb,
+    SiMysql,
+    SiNpm,
+    SiPnpm,
+    SiReact,
+    SiSqlite,
+    SiSvelte,
+    SiVuedotjs,
+    SiYarn,
     SiAkamai,
     SiAlibabacloud,
     SiContabo,
@@ -17,7 +30,7 @@ import {
     SiVultr,
 } from '@icons-pack/react-simple-icons';
 import { cn } from '@/lib/cn';
-import { Cloud, Server, Terminal } from './index';
+import { Activity, Bolt, Cloud, Database, Scheduler, Server, Terminal, Worker } from './index';
 
 interface Brand {
     name: string;
@@ -46,6 +59,26 @@ const software: Record<string, Brand> = {
     ubuntu: { name: 'Ubuntu', mark: SiUbuntu },
     postgresql: { name: 'PostgreSQL', mark: SiPostgresql },
     caddy: { name: 'Caddy', mark: SiCaddy },
+    laravel: { name: 'Laravel', mark: SiLaravel },
+    react: { name: 'React', mark: SiReact },
+    vue: { name: 'Vue', mark: SiVuedotjs },
+    svelte: { name: 'Svelte', mark: SiSvelte },
+    inertia: { name: 'Inertia', mark: SiInertia },
+    livewire: { name: 'Livewire', mark: SiLivewire },
+    npm: { name: 'npm', mark: SiNpm },
+    pnpm: { name: 'pnpm', mark: SiPnpm },
+    yarn: { name: 'Yarn', mark: SiYarn },
+    bun: { name: 'Bun', mark: SiBun },
+    mysql: { name: 'MySQL', mark: SiMysql },
+    mariadb: { name: 'MariaDB', mark: SiMariadb },
+    sqlite: { name: 'SQLite', mark: SiSqlite },
+    // These have no logo in the package, so they get a plain icon.
+    sqlserver: { name: 'SQL Server', mark: Database },
+    queue: { name: 'Queue', mark: Worker },
+    scheduler: { name: 'Scheduler', mark: Scheduler },
+    horizon: { name: 'Horizon', mark: Worker },
+    octane: { name: 'Octane', mark: Bolt },
+    reverb: { name: 'Reverb', mark: Activity },
 };
 
 function brand(brands: Record<string, Brand>, id: string, fallback: typeof Server) {
@@ -61,6 +94,22 @@ function brand(brands: Record<string, Brand>, id: string, fallback: typeof Serve
 const runtimeTints: Record<string, string> = {
     rust: 'text-[#c0401f] dark:text-[#ee7d57]',
     go: 'text-[#007d9c] dark:text-[#00add8]',
+};
+
+/** The same for what an app is made of. A mark that is not here keeps the colour of the text. */
+const partTints: Record<string, string> = {
+    laravel: 'text-[#d9291c] dark:text-[#ff5a4f]',
+    react: 'text-[#087ea4] dark:text-[#61dafb]',
+    vue: 'text-[#2a8a5c] dark:text-[#4fc08d]',
+    svelte: 'text-[#d93a00] dark:text-[#ff5a26]',
+    livewire: 'text-[#4e56a6] dark:text-[#9299ea]',
+    npm: 'text-[#cb3837] dark:text-[#f0605f]',
+    pnpm: 'text-[#b05c00] dark:text-[#f69220]',
+    yarn: 'text-[#2477a0] dark:text-[#4fb3e0]',
+    postgresql: 'text-[#3c62d0] dark:text-[#7f9cf5]',
+    mysql: 'text-[#3a6c93] dark:text-[#6ba3cf]',
+    mariadb: 'text-[#00506b] dark:text-[#5fa9c4]',
+    sqlite: 'text-[#0f6292] dark:text-[#5aa9d8]',
 };
 
 function Chip({
@@ -131,6 +180,23 @@ export function runtimeName(runtime: string) {
 /** A runtime's mark in its own colour, without its name. Decorative. */
 export function RuntimeMark({ runtime, size = 16 }: { runtime: string; size?: number }) {
     return <BrandMark name={runtime} size={size} className={runtimeTints[runtime.toLowerCase()]} />;
+}
+
+/** The mark of a part of an app (a library, a database, a background program) in its own colour. Decorative. */
+export function PartMark({ part, size = 16 }: { part: string; size?: number }) {
+    // Half of the MySQL logo is its name, which cannot be read as small as the others.
+    const wide = part === 'mysql';
+    return (
+        <BrandMark
+            name={part}
+            size={wide ? size * 1.5 : size}
+            className={cn(partTints[part] ?? runtimeTints[part], wide && '-my-1')}
+        />
+    );
+}
+
+export function partName(part: string) {
+    return brand(software, part, Terminal).name;
 }
 
 /** The providers a server can be on, in the order the Add server picker shows them. */

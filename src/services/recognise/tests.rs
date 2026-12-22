@@ -178,6 +178,25 @@ fn one_php_version_is_suggested_with_a_reason() {
 }
 
 #[test]
+fn a_blocked_php_version_names_what_blocks_it() {
+    let blocked = |php: &str, name: &str| {
+        let composer = format!(r#"{{"require":{{"laravel/framework":"^13.0","php":"{php}"}}}}"#);
+        let lock = format!(r#"{{"packages":[{{"name":"{name}","require":{{"php":"<8.5"}}}}]}}"#);
+        let files = files(&[("composer.json", &composer), ("composer.lock", &lock)]);
+        let choices = recognise(&files, (2026, 12, 23)).php.unwrap().choices;
+        let said = choices.into_iter().map(|choice| (choice.allowed, choice.blocked_by));
+        said.collect::<Vec<_>>()
+    };
+    let pdf = || Some("acme/pdf".to_owned());
+    let rest = [(true, None), (true, None)];
+    assert_eq!(blocked("^8.3", "acme/pdf")[..2], [(false, pdf()), (false, pdf())]);
+    assert_eq!(blocked("^8.3", "acme/pdf")[2..], rest);
+    // The app itself comes first: without a change there, another package does not help.
+    assert_eq!(blocked("<8.6", "acme/pdf")[..2], [(false, None), (false, pdf())]);
+    assert_eq!(blocked("^8.3", &"x".repeat(90))[0].1.as_deref(), Some("A package"));
+}
+
+#[test]
 fn a_php_version_without_support_is_not_suggested() {
     let composer = r#"{"require":{"php":"~8.3.0","laravel/framework":"^13.0"}}"#;
     let project = recognise(&files(&[("composer.json", composer)]), (2028, 1, 1));

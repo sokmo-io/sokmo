@@ -16,6 +16,8 @@ export interface PickItem {
     tone?: Tone;
     /** A small picture before the name, such as a provider's logo. */
     icon?: ReactNode;
+    /** A second line under the name, such as the room on a server. */
+    detail?: ReactNode;
     /** Items of one group stand together under its name. */
     group?: string;
     current?: boolean;
@@ -64,12 +66,24 @@ interface PickListProps {
     find: (query: string) => PickItem[];
     /** In place of the items while they load, or when they did not. */
     status?: ReactNode;
+    /** Under the last item. */
+    note?: ReactNode;
     onPick: (item: PickItem) => void;
     onClose: () => void;
 }
 
 /** The choices of a Picker, filtered as you type. ↑ ↓ Home End move, Enter picks, Esc and Tab close. */
-export function PickList({ label, placeholder, searchable, sheet, find, status, onPick, onClose }: PickListProps) {
+export function PickList({
+    label,
+    placeholder,
+    searchable,
+    sheet,
+    find,
+    status,
+    note,
+    onPick,
+    onClose,
+}: PickListProps) {
     const [query, setQuery] = useState('');
     /** Null until someone moves: then it is the best match, or the current item. */
     const [picked, setPicked] = useState<string | null>(null);
@@ -237,7 +251,11 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                                 )}
                                 {item.tone && <StatusMark tone={item.tone} size={8} pulse={false} />}
                                 <span
-                                    className={cn('flex min-w-0 flex-1', sheet ? 'flex-col' : 'items-baseline gap-3')}
+                                    className={cn(
+                                        'flex min-w-0 flex-1',
+                                        sheet ? 'flex-col' : 'items-baseline gap-3',
+                                        Boolean(item.detail) && !sheet && 'flex-wrap gap-y-1 py-0.5',
+                                    )}
                                 >
                                     <span
                                         title={item.label}
@@ -263,6 +281,9 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                                             {item.hint}
                                         </span>
                                     )}
+                                    {item.detail && (
+                                        <span className={cn('w-full basis-full', sheet && 'mt-1')}>{item.detail}</span>
+                                    )}
                                 </span>
                                 {item.current && (
                                     <Check
@@ -279,6 +300,7 @@ export function PickList({ label, placeholder, searchable, sheet, find, status, 
                         {formatNumber(more)} more, type to find one
                     </p>
                 )}
+                {!status && note && <p className="px-2.5 py-2 text-[11.5px] leading-4 text-fg-muted">{note}</p>}
             </div>
             <p role="status" className="sr-only">
                 {typed && `${formatNumber(found.length)} found`}

@@ -46,6 +46,7 @@ const FAILS = [
     'uneven',
     'cut-tails',
     'title-gone',
+    'below-fold',
     'broken',
 ];
 
@@ -233,6 +234,20 @@ function markOpeners(named) {
         .map((button) => ({ mark: button.dataset.opener, label: button.dataset.openerLabel }));
 }
 
+/** Runs in the page: fields that a person has to scroll to, or that something lies on. */
+function belowFold(labels) {
+    return labels.flatMap((text) => {
+        const label = [...document.querySelectorAll('main label')].find((one) => one.innerText.trim() === text);
+        const field = label && document.getElementById(label.htmlFor);
+        if (!field) return [{ kind: 'below-fold', el: text, detail: 'the field is not there' }];
+        const { left, width, bottom } = field.getBoundingClientRect();
+        const top = document.elementFromPoint(left + width / 2, bottom - 2);
+        return field.contains(top)
+            ? []
+            : [{ kind: 'below-fold', el: text, detail: `ends at ${Math.round(bottom)} px` }];
+    });
+}
+
 const SHARED = /^(Search|Keyboard shortcuts|More$|.*account|Switch (team|project))/i;
 
 async function checkPage(tab, page, view, found) {
@@ -287,11 +302,13 @@ async function checkPage(tab, page, view, found) {
         add('', [{ kind: 'broken', el: page.path, detail: 'the page did not draw' }]);
         return;
     }
-    if (page.press)
+    for (const text of page.press ?? [])
         await tab.evaluate(`(async () => {
-            [...document.querySelectorAll('main button')].find((button) => button.innerText.includes(${JSON.stringify(page.press)}))?.click();
+            [...document.querySelectorAll('main button')].find((button) => button.innerText.includes(${JSON.stringify(text)}))?.click();
             await new Promise((r) => setTimeout(r, 800));
         })()`);
+    if (page.seen && view.height >= 800)
+        add('', await tab.evaluate(`(${String(belowFold)})(${JSON.stringify(page.seen)})`));
     await picture('');
     add('', await measured());
 

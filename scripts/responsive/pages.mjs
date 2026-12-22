@@ -2,7 +2,8 @@
  * What check.mjs opens. `path` is a real address of the demo panel. `component` and `props` change
  * the page data on its way to the browser, for pages that need a setup the demo data does not have
  * (another person's sign-in, GitHub, a bucket). `answers` are what the page gets when it asks an address
- * with that text in it, and `press` is a button to press before the page is measured. `open` names buttons that open a dialog without
+ * with that text in it, and `press` are buttons to press before the page is measured. `seen` are fields that have to be on the
+ * screen without scrolling where it is at least 800 px tall. `open` names buttons that open a dialog without
  * saying so in aria-haspopup; the ones that do are found and opened by themselves.
  */
 const soon = new Date(Date.now() + 9e6).toISOString();
@@ -81,10 +82,11 @@ const app = {
 };
 
 /** The create page after a repository was chosen, with what Sokmo read in it. */
-const chosen = (name, project, rest) => ({
+const chosen = (name, project, rest, { press = [], seen } = {}) => ({
     name: `site-create-${name}`,
     path: '/sites/create',
-    press: repository,
+    press: [repository, ...press],
+    seen,
     props: { github_connected: true },
     answers: {
         'create/repositories': {
@@ -95,21 +97,31 @@ const chosen = (name, project, rest) => ({
         'create/source': { binary: null, go_command: null, workflow: false, program: missing, project, ...rest },
     },
 });
+const rust = {
+    ...app,
+    kind: found('laravel_rust', 'Cargo.toml'),
+    laravel: found('0.4.0', 'Cargo.lock'),
+    language: missing,
+};
+const program = 'customer-support-and-warehouse-synchronisation-service-europe';
+const unsure = { runtime: 'rust', binary: program, program: guessed(program, 'Cargo.toml') };
 const repositories = [
     chosen(
-        'rust',
+        'ordinary',
         {
-            ...app,
-            kind: found('laravel_rust', 'Cargo.toml'),
-            laravel: found('0.4.0', 'Cargo.lock'),
-            language: missing,
+            ...rust,
+            package_manager: found('npm', 'package-lock.json'),
+            database: found('postgresql', 'Cargo.toml'),
+            running: app.running.slice(0, 2),
+            environment: { file: '.env.example', names: 20, asked: ['MAPS_KEY', 'PAYMENT_SECRET'], more: 0 },
+            unread: [],
         },
-        {
-            runtime: 'rust',
-            binary: 'customer-support-and-warehouse-synchronisation-service-europe',
-            program: found('customer-support-and-warehouse-synchronisation-service-europe', 'Cargo.toml'),
-        },
+        { runtime: 'rust', binary: 'shop', program: found('shop', 'Cargo.toml') },
+        { seen: ['Web address', 'Server'] },
     ),
+    chosen('unsure', rust, unsure),
+    chosen('details', rust, unsure, { press: ['See details'] }),
+    chosen('servers', rust, unsure, { press: ['Pick a ready server'] }),
     chosen(
         'php',
         {
@@ -120,8 +132,8 @@ const repositories = [
             php: {
                 asked: found('^8.2 || ^8.3 || ^8.4', 'composer.json'),
                 choices: [
-                    { version: '8.6', state: 'new', allowed: false },
-                    { version: '8.5', state: 'suggested', allowed: false },
+                    { version: '8.6', state: 'new', allowed: false, blocked_by: null },
+                    { version: '8.5', state: 'suggested', allowed: false, blocked_by: 'acme/stock' },
                     { version: '8.4', state: 'supported', allowed: true },
                     { version: '8.3', state: 'security_only', allowed: true },
                 ],
@@ -132,6 +144,7 @@ const repositories = [
             },
         },
         { runtime: 'php' },
+        { press: ['See details'] },
     ),
     chosen(
         'other',

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::models::{
     AccessToken, ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, HealthCheck, Project, Server,
-    ServerStatus, SetupStatus, Site, SiteStatus, StepStatus, Team, TokenScope, User,
+    ServerMetric, ServerStatus, SetupStatus, Site, SiteStatus, StepStatus, Team, TokenScope, User,
 };
 use app::notifications::SiteMonitor;
 use laravel::db;
@@ -793,5 +793,74 @@ async fn diary_pages_search_and_activity_include_entries_beyond_the_latest_two_h
         .equals("entries.0.id", old.id)
         .equals("next_page", Value::Null)
         .equals("activity.13.total", 202);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_create_page_shows_the_room_on_each_server(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    // The newest reading of each: fresh with a fuller /home, an hour old, none, and no longer reachable.
+    let mut servers = Vec::new();
+    for name in ["a-fresh", "b-old", "c-none", "d-lost"] {
+        servers.push(Server::factory().recycle(&team).create().name(name).await?);
+    }
+    let reading = async |server: &Server, minutes: i64, free: i64| {
+        create!(ServerMetric {
+            server_id: server.id,
+            captured_at: laravel::now().minus(minutes.minutes()),
+            mem_available_bytes: Some(free),
+            mem_used_percent: Some(40i16),
+            root_free_bytes: Some(90i64),
+            root_used_percent: Some(20i16),
+            home_free_bytes: Some(30i64),
+            home_used_percent: Some(70i16),
+        })
+        .await
+    };
+    reading(&servers[0], 60, 1).await?;
+    reading(&servers[0], 5, 2).await?;
+    reading(&servers[1], 60, 3).await?;
+    reading(&servers[3], 5, 4).await?;
+    let lost = &mut servers[3];
+    update!(lost {
+        metrics_failures: 2,
+        metrics_failed_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    add_sites(&team, &servers[0], 3).await?;
+
+    let page = app.get("/sites/create").acting_as(&user).await;
+    page.assert_ok();
+    assert_eq!(prop(&page, "servers.0.sites"), 3);
+    assert_eq!(
+        prop(&page, "servers.0.room"),
+        serde_json::json!({
+            "memory": {"free_bytes": 2, "used_percent": 40},
+            "disk": {"free_bytes": 30, "used_percent": 70},
+        })
+    );
+    for (index, read, unreachable) in [(1, true, false), (2, false, false), (3, true, true)] {
+        assert!(prop(&page, &format!("servers.{index}.room")).is_null(), "{index}");
+        assert_eq!(
+            prop(&page, &format!("servers.{index}.read_at")).is_string(),
+            read,
+            "{index}"
+        );
+        assert_eq!(
+            prop(&page, &format!("servers.{index}.unreachable")),
+            unreachable,
+            "{index}"
+        );
+    }
+
+    let counter = query_counter();
+    let few = queries_for(&app, &user, "/sites/create", &counter).await;
+    for _ in 0..8 {
+        let server = Server::factory().recycle(&team).create().await?;
+        reading(&server, 5, 2).await?;
+    }
+    assert!(few > 0);
+    assert_eq!(queries_for(&app, &user, "/sites/create", &counter).await, few);
+
     Ok(())
 }

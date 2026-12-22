@@ -11,12 +11,14 @@ use super::{
 };
 
 /// One PHP version that Sokmo installs, for this app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Choice {
     pub version: PhpVersion,
     pub state: PhpState,
     /// Whether the app and all its packages accept it.
     pub allowed: bool,
+    /// The package that does not. `None` when `composer.json` itself does not.
+    pub blocked_by: Option<String>,
 }
 
 /// Why no newer version is suggested.
@@ -148,10 +150,18 @@ fn php(composer: &Value, packages: &[Value], today: Day) -> Php {
     let choices: Vec<Choice> = PhpVersion::ALL
         .into_iter()
         .rev()
-        .map(|version| Choice {
-            version,
-            state: version.state(today),
-            allowed: app(version) != Some(false) && blocking(version).is_none(),
+        .map(|version| {
+            let accepted = app(version) != Some(false);
+            let package = blocking(version).filter(|_| accepted);
+            Choice {
+                version,
+                state: version.state(today),
+                allowed: accepted && package.is_none(),
+                blocked_by: package.map(|package| {
+                    let name = package["name"].as_str().and_then(short);
+                    name.unwrap_or_else(|| "A package".into())
+                }),
+            }
         })
         .collect();
     let usable = |choice: &&Choice| choice.allowed && choice.state != PhpState::Ended;

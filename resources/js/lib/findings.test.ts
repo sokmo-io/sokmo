@@ -1,10 +1,17 @@
 import { expect, it } from 'vite-plus/test';
 import {
-    databaseNote,
+    atAGlance,
+    cannotRun,
+    databaseNotes,
     findings,
+    keysToAdd,
+    lookedFor,
     notLaravel,
+    phpBlocked,
     phpReason,
     type Answer,
+    type AppDatabase,
+    type AppFeature,
     type Detection,
     type PhpFindings,
     type Project,
@@ -53,7 +60,7 @@ const detection = (changes: Partial<Project>, rest: Partial<Detection> = {}): De
     project: { ...project, ...changes },
     ...rest,
 });
-const line = (from: Detection, id: string, runs = true) => findings(from, runs).find((one) => one.id === id);
+const line = (from: Detection, id: string) => findings(from).find((one) => one.id === id);
 
 it('says one thing on each line, with the file that says it', () => {
     expect(findings(detection({})).map(({ label, value, file }) => [label, value, file])).toEqual([
@@ -91,7 +98,7 @@ it('gives the reason for a PHP version', () => {
         'The newest your app accepts. It asks for PHP <8.5.',
     );
     expect(phpReason({ ...php, suggested: '8.4', reason: 'package', package: 'acme/pdf' })).toBe(
-        'The package acme/pdf does not accept a newer one yet.',
+        'The newest that every package of your app accepts.',
     );
     const none = { ...php, suggested: null, reason: 'app' as const };
     expect(phpReason(none)).toBe('Your app accepts none of the versions Sokmo installs, 8.3 to 8.6.');
@@ -103,38 +110,100 @@ it('gives the reason for a PHP version', () => {
     expect(line(app, 'language')?.note).toContain('does not install imagick and rdkafka');
 });
 
-it('says what Sokmo cannot run, and promises nothing for an app it cannot run at all', () => {
-    const running = (['scheduler', 'horizon', 'reverb'] as const).map((feature) => ({
+const run = (...names: AppFeature[]) =>
+    names.map((feature) => ({
         feature,
         certainty: 'found' as const,
         file: 'composer.json',
-        supported: feature === 'scheduler',
+        supported: feature === 'queue' || feature === 'scheduler',
     }));
+
+const parts = (of: Project) => atAGlance(of).parts.map(({ id, guess }) => (guess ? `${id}?` : id));
+
+it('shows the app with a mark for each thing, without what is missing', () => {
+    const app = { ...project, running: run('queue', 'scheduler') };
+    expect(atAGlance(app).name).toBe('Laravel for Rust 0.4');
+    expect(parts(app)).toEqual(['react', 'npm', 'postgresql', 'queue', 'scheduler']);
+    expect(parts({ ...project, frontend: missing, package_manager: missing, database: missing })).toEqual([]);
+    expect(atAGlance({ ...project, kind: missing })).toEqual({ name: '', parts: [] });
+});
+
+it('keeps a guess a guess there, and leaves out what it cannot run', () => {
+    const guess = <T>(value: T) => ({ value, certainty: 'guessed' as const, file: 'x' });
+    const app = {
+        ...project,
+        laravel: guess('0.4'),
+        database: guess('mysql' as const),
+        running: run('queue', 'reverb'),
+    };
+    expect(atAGlance(app).name).toBe('Laravel for Rust');
+    expect(parts(app)).toEqual(['react', 'npm', 'mysql?', 'queue']);
+    const php = {
+        ...project,
+        kind: found('laravel_php' as const, 'composer.json'),
+        laravel: found('13.4.1', 'composer.lock'),
+        frontend: found({ pages: 'livewire' as const, library: null }, 'composer.json'),
+        running: run('horizon', 'scheduler'),
+    };
+    expect(atAGlance(php).name).toBe('Laravel 13.4');
+    expect(parts(php)).toEqual(['livewire', 'npm', 'postgresql', 'horizon', 'scheduler']);
+});
+
+it('counts the keys and names what Sokmo cannot run', () => {
     const environment = { file: '.env.example', names: 9, asked: ['A', 'B', 'C', 'D', 'E', 'F'], more: 3 };
-    const app = detection({ running, environment });
-    expect(line(app, 'background')?.note).toBe('Sokmo cannot run Horizon and Reverb yet.');
-    expect(line(app, 'keys')).toMatchObject({ value: 'A, B, C, D and 5 more' });
-    expect(line(app, 'keys')?.note).toContain('after you create the site');
-    expect(line(app, 'background', false)?.note).toBeUndefined();
-    expect(line(app, 'keys', false)?.note).toBe('Only you know these.');
+    expect(line(detection({ environment }), 'keys')).toMatchObject({ value: 'A, B, C, D and 5 more' });
+    expect(keysToAdd({ ...project, environment })).toBe(9);
+    expect(keysToAdd(project)).toBe(0);
+    expect(cannotRun({ ...project, running: run('scheduler', 'horizon', 'reverb') })).toBe(
+        'Sokmo cannot run Horizon and Reverb yet.',
+    );
+    expect(cannotRun({ ...project, running: run('queue') })).toBeUndefined();
 });
 
 it('warns about a database that Sokmo does not set up', () => {
-    const with_ = (database: Project['database']) => databaseNote({ ...project, database });
-    expect(databaseNote(project)).toBeUndefined();
-    expect(databaseNote(null)).toBeUndefined();
-    expect(with_({ value: 'mysql', certainty: 'guessed', file: '.env.example' })).toBe(
-        '.env.example names MySQL. Sokmo sets up PostgreSQL. To keep MySQL, choose None and enter your own server later.',
-    );
-    expect(with_(found('mariadb', 'Cargo.toml'))).toContain('Your app is built for MariaDB');
-    expect(with_({ value: 'sqlite', certainty: 'guessed', file: '.env.example' })).toContain('has to support');
+    const notes = (value: AppDatabase, certainty: 'found' | 'guessed') =>
+        databaseNotes({ ...project, database: { value, certainty, file: 'x' } });
+    expect(databaseNotes(project)).toEqual({});
+    expect(databaseNotes(null)).toEqual({});
+    expect(notes('mysql', 'guessed')).toEqual({
+        now: 'Your app probably uses MySQL. Sokmo sets up PostgreSQL.',
+        field: 'To keep MySQL, choose None and enter your own server later.',
+    });
+    expect(notes('mariadb', 'found').now).toContain('Your app is built for MariaDB');
+    expect(notes('sqlite', 'found').now).toContain('has to support');
+    // Every new Laravel app starts with it, so it is nothing to stop for.
+    expect(notes('sqlite', 'guessed').now).toBeUndefined();
+    expect(notes('sqlite', 'guessed').field).toContain('has to support');
 });
 
-it('says what is missing when it is not a Laravel app', () => {
+it('shows what it looked for when it is not a Laravel app', () => {
     const other = { ...project, kind: missing };
+    const states = (of: Project | null) => lookedFor(of).map(({ file, text }) => `${file}: ${text}`);
     const lacking = [{ file: 'composer.json', needs: 'laravel/framework' }];
-    expect(notLaravel({ ...other, lacking }).detail).toContain('composer.json does not have laravel/framework');
-    expect(notLaravel({ ...other, looks_like: 'Python' }).detail).toContain('It looks like Python.');
+    expect(notLaravel({ ...other, lacking })).toBe('This does not look like a Laravel app');
+    expect(states({ ...other, lacking })).toEqual([
+        'Cargo.toml: Not there',
+        'go.mod: Not there',
+        'composer.json: No laravel/framework in it',
+    ]);
+    expect(notLaravel({ ...other, looks_like: 'Python' })).toBe('This looks like Python, not a Laravel app');
+    expect(notLaravel(other)).toBe('No Laravel app at the top of this branch');
     // A file that did not arrive says nothing about the app.
-    expect(notLaravel({ ...other, unread: ['composer.json'] }).title).toBe('Sokmo could not tell what this app is');
+    const unread = { ...other, unread: ['composer.json'] };
+    expect(notLaravel(unread)).toBe('Sokmo could not tell what this app is');
+    expect(states(unread)[2]).toBe('composer.json: Could not be read');
+    expect(lookedFor(null).every((one) => one.state === 'unread')).toBe(true);
+});
+
+it('names the packages that hold a PHP version back, one time each', () => {
+    const choices = ['8.6', '8.5'].map((version) => ({
+        version,
+        state: 'supported' as const,
+        allowed: false,
+        blocked_by: 'acme/pdf',
+    }));
+    expect(phpBlocked({ ...php, choices: [...choices, php.choices[2]] })).toEqual([
+        'acme/pdf does not accept 8.6 and 8.5.',
+    ]);
+    expect(phpBlocked(php)).toEqual([]);
 });

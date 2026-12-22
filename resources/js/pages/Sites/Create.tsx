@@ -2,7 +2,7 @@ import { RuntimeMark, runtimeName } from '@/components/icons/Chips';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { useForm, usePage } from '@inertiajs/react';
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import {
     RepositoryPicker,
@@ -13,10 +13,33 @@ import {
     temporaryAddress,
     type Repository,
 } from '@/components/SiteSource';
-import { FindingCell, FindingsLoading, PhpVersionPicker, wide } from '@/components/RepositoryFindings';
-import { databaseNote, findings, listed, notLaravel, type Detection } from '@/lib/findings';
+import {
+    AppPicture,
+    CardFoot,
+    FindingCell,
+    FindingsLoading,
+    LookedFor,
+    Need,
+    PhpVersions,
+    wide,
+} from '@/components/RepositoryFindings';
+import { ServerRoom } from '@/components/ServerRoom';
+import { SitePlan } from '@/components/SitePlan';
+import {
+    atAGlance,
+    cannotRun,
+    databaseNotes,
+    findings,
+    keysToAdd,
+    listed,
+    lookedFor,
+    notLaravel,
+    type Detection,
+} from '@/lib/findings';
+import { roomiest } from '@/lib/serverRoom';
 import { checkUserName, suggestUser, SiteUser } from '@/components/SiteUser';
-import { Alert, ChevronRight } from '@/components/icons';
+import { Alert, ChevronRight, Key } from '@/components/icons';
+import { plural } from '@/lib/format';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -47,7 +70,8 @@ interface SiteForm extends SiteSettingsValue {
     domain: string;
     repository: string;
     branch: string;
-    runtime: Runtime;
+    /** Empty until Sokmo or a person knows it. */
+    runtime: Runtime | null;
     binary_name: string;
     /** Only for PHP. Empty: the suggested one. */
     php_version: string | null;
@@ -76,6 +100,7 @@ function check(data: SiteForm, server: ServerOption | undefined, reserved: strin
                 : undefined,
         repository: checkRequired(data.repository, 'a GitHub repository'),
         branch: checkRequired(data.branch, 'the branch to deploy, like main'),
+        runtime: data.runtime ? undefined : 'Choose what this app is built with.',
         binary_name:
             data.runtime === 'php'
                 ? undefined
@@ -138,45 +163,11 @@ const runtimeLabels: Record<Runtime, string> = {
     php: 'Laravel PHP',
 };
 
-/** A quiet line under the findings, with one press to read again. */
-function Reread({ children, retry }: { children: ReactNode; retry: () => void }) {
+function TryAgain({ onClick }: { onClick: () => void }) {
     return (
-        <div className="flex items-center justify-between gap-3 border-t border-line px-4 py-2.5 text-xs text-fg-muted">
-            <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
-            <Button variant="default" size="sm" className="shrink-0" onClick={retry}>
-                Try again
-            </Button>
-        </div>
-    );
-}
-
-/** What Sokmo could not find out, above the fields that take its place. */
-function Said({
-    title,
-    detail,
-    retry,
-    children,
-}: {
-    title: string;
-    detail: string;
-    retry?: () => void;
-    children?: ReactNode;
-}) {
-    return (
-        <div role="status" className="flex items-start justify-between gap-3">
-            <div className="grid min-w-0 gap-0.5">
-                <p className="text-[13px] font-medium text-fg">{title}</p>
-                <p className="prose-width text-xs leading-relaxed [overflow-wrap:anywhere] text-fg-muted">
-                    {detail}
-                    {children}
-                </p>
-            </div>
-            {retry && (
-                <Button variant="default" size="sm" className="shrink-0" onClick={retry}>
-                    Try again
-                </Button>
-            )}
-        </div>
+        <Button variant="default" size="sm" className="shrink-0" onClick={onClick}>
+            Try again
+        </Button>
     );
 }
 
@@ -201,6 +192,7 @@ export default function SitesCreate({
     const preselected: PublicId =
         ready.find((server) => server.id === wanted)?.id ?? (ready.length === 1 ? ready[0].id : '');
     const [changing, setChanging] = useState<{ app?: boolean; program?: boolean }>({});
+    const [detailsOpen, setDetailsOpen] = useState(false);
     const [byHand, setByHand] = useState(false);
     const [runtimeTouched, setRuntimeTouched] = useState(false);
     const [binaryTouched, setBinaryTouched] = useState(false);
@@ -227,7 +219,7 @@ export default function SitesCreate({
         domain: typedDomain,
         repository: '',
         branch: '',
-        runtime: 'rust',
+        runtime: null,
         binary_name: '',
         php_version: null,
         port: '',
@@ -259,7 +251,10 @@ export default function SitesCreate({
         form.data.share_with === null
             ? (form.data.user_name ?? suggestUser(domainFrom(domain), server?.taken_names ?? [], reserved_names))
             : null;
-    const runtime = runtimeTouched ? form.data.runtime : (source.data?.runtime ?? form.data.runtime);
+    const project = source.data?.project;
+    // Cargo.toml alone does not make a Laravel app: then a person says what it is.
+    const read = project && !project.kind.value ? null : (source.data?.runtime ?? null);
+    const runtime = runtimeTouched ? form.data.runtime : read;
     const binary_name = binaryTouched
         ? form.data.binary_name
         : (source.data?.binary ?? binaryFromRepository(repository));
@@ -272,7 +267,6 @@ export default function SitesCreate({
     const draft = form.data.name ?? suggestSiteName(repository.split('/').at(-1) ?? '', taken);
     const name = slugify(draft);
     const nameError = checkSiteName(name, taken);
-    const project = source.data?.project;
     const php_version = runtime === 'php' ? (form.data.php_version ?? project?.php?.suggested ?? null) : null;
     const values = {
         ...form.data,
@@ -285,12 +279,29 @@ export default function SitesCreate({
     };
     // Sokmo knows what this app is, and cannot run it yet.
     const unsupported = runtime === 'php' && !php_sites;
-    const found = source.data ? findings(source.data, !unsupported) : [];
+    const found = source.data ? findings(source.data) : [];
+    const ownRuntime = runtimeTouched && runtime !== read;
+    // A wrong name fails the first deploy, except where Sokmo's own workflow gives a Go program its name.
+    const unsureProgram =
+        found.length > 0 &&
+        runtime !== 'php' &&
+        !binaryTouched &&
+        !changing.program &&
+        (!source.data?.binary || source.data.program?.certainty === 'guessed') &&
+        !(runtime === 'go' && source.data?.workflow === false);
+    const keys = project ? keysToAdd(project) : 0;
+    const database = databaseNotes(project);
+    // A chosen project keeps the suggestion inside it.
+    const suggested = roomiest(
+        form.data.project_id ? ready.filter((one) => one.project_id === form.data.project_id) : ready,
+    );
+    const listedServers = suggested ? [suggested, ...servers.filter((one) => one !== suggested)] : servers;
     const waiting = source.loading && !source.data && !byHand;
     const fields = !waiting && !found.length;
     const hasBranch = branches.data?.branches.includes(branch);
     function choose(repo: Repository) {
         setChanging({});
+        setDetailsOpen(false);
         setByHand(false);
         setRuntimeTouched(false);
         setBinaryTouched(false);
@@ -300,7 +311,7 @@ export default function SitesCreate({
             name: null,
             repository: repo.full_name,
             branch: repo.default_branch,
-            runtime: 'rust',
+            runtime: null,
             binary_name: '',
             php_version: null,
         }));
@@ -318,6 +329,18 @@ export default function SitesCreate({
     const [advancedOpen, setAdvancedOpen] = useState(false);
     // An error inside Advanced keeps it open in the same render, so focus can reach the field.
     const advancedError = hasSettingsError(errors) || !!errors.port || !!errors.health_path;
+    const details = detailsOpen || !!errors.runtime || !!errors.binary_name || !!errors.php_version;
+
+    /** Opens what holds a wrong answer, and leaves it open while a person corrects it. */
+    function showErrors(problems: Record<string, string | undefined>) {
+        if (problems.port || problems.health_path) setAdvancedOpen(true);
+        if (problems.runtime || problems.binary_name || problems.php_version) setDetailsOpen(true);
+        setChanging((now) => ({
+            app: now.app || !!problems.runtime,
+            program: now.program || !!problems.binary_name,
+        }));
+        focusError();
+    }
 
     function changeSettings(next: SiteSettingsValue) {
         const changed = (Object.keys(next) as Array<keyof SiteSettingsValue>).filter(
@@ -351,10 +374,9 @@ export default function SitesCreate({
         const problems = check(values, server, reserved_names);
         if (nameError) problems.name = nameError;
         if (Object.keys(problems).length > 0) {
-            if (problems.port || problems.health_path) setAdvancedOpen(true);
             form.clearErrors();
             form.setError(problems as Record<SiteField, string>);
-            focusError();
+            showErrors(problems);
             return;
         }
         form.transform(({ port, ...rest }) => ({
@@ -368,7 +390,7 @@ export default function SitesCreate({
             ...(port === '' ? {} : { port }),
             php_version: php_version ?? undefined,
         }));
-        form.post('/sites', { onError: focusError });
+        form.post('/sites', { onError: showErrors });
     }
 
     const runtimeField = (
@@ -378,7 +400,7 @@ export default function SitesCreate({
             value={runtime}
             onChange={(value) => {
                 setRuntimeTouched(true);
-                form.setData('runtime', value);
+                set('runtime', value);
             }}
             error={form.errors.runtime}
             options={(php_sites ? (['rust', 'go', 'php'] as const) : (['rust', 'go'] as const)).map((value) => ({
@@ -516,17 +538,24 @@ export default function SitesCreate({
                         </Context>
                     ) : (
                         <>
-                            <Context icon="deploy" title="After creation">
-                                <p>
-                                    Sokmo sets up services, Caddy and the scheduler on{' '}
-                                    {server?.name || 'the selected server'}. The site page then lists what is left: your
-                                    app’s keys, the domain and the first deploy.
-                                </p>
-                                <p>
-                                    Health check · <code>{values.health_path}</code>
-                                </p>
-                            </Context>
-                            {source.data?.workflow === false && runtime !== 'php' && (
+                            {/* On a narrow screen it would stand under the form and only repeat it. */}
+                            <div className="max-xl:hidden">
+                                <SitePlan
+                                    repository={repository}
+                                    branch={hasBranch ? branch : ''}
+                                    known={!!runtime}
+                                    build={source.data?.workflow ?? null}
+                                    server={server?.name}
+                                    domain={values.domain}
+                                    database={
+                                        form.data.database === 'none'
+                                            ? null
+                                            : { on: form.data.database === 'server' ? host?.name : undefined }
+                                    }
+                                    workers={form.data.workers}
+                                />
+                            </div>
+                            {source.data?.workflow === false && runtime && runtime !== 'php' && (
                                 <WorkflowHelp
                                     repository={repository}
                                     branch={branch}
@@ -611,134 +640,220 @@ export default function SitesCreate({
                                 )}
                             </div>
                         </div>
-                        {unsupported && !waiting && (
-                            <div className="flex gap-3 border-t border-line bg-attention-muted px-4 py-3">
-                                <Alert size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-attention-fg" />
-                                <div role="status" className="grid min-w-0 gap-0.5">
-                                    <p className="text-[13px] font-medium text-fg">
-                                        Sokmo can’t run Laravel PHP sites yet
-                                    </p>
-                                    <p className="text-xs leading-relaxed text-fg-2">
-                                        Here is what it reads in your app. Choose another repository to create a site
-                                        today.
-                                    </p>
-                                </div>
-                            </div>
-                        )}
                         <div aria-busy={source.loading || undefined}>
                             {waiting && <FindingsLoading key={branch} byHand={() => setByHand(true)} />}
-                            {found.length > 0 && (
-                                <ul className="grid sm:grid-cols-2">
-                                    {found.map((finding, index) => {
-                                        const whole = wide(found, index);
-                                        if (finding.id === 'app') {
-                                            return (
-                                                <FindingCell
-                                                    key="app"
-                                                    whole={whole}
-                                                    finding={
-                                                        runtimeTouched && runtime !== source.data?.runtime
-                                                            ? { ...finding, value: runtimeLabels[runtime] }
-                                                            : finding
-                                                    }
-                                                    runtime={runtime}
-                                                    chosen={runtimeTouched && runtime !== source.data?.runtime}
-                                                    field={(changing.app || form.errors.runtime) && runtimeField}
-                                                    action={
-                                                        !unsupported && (
+                            {found.length > 0 && project?.kind.value && runtime && (
+                                <>
+                                    <AppPicture
+                                        key={branch}
+                                        runtime={runtime}
+                                        kind={project.kind.value}
+                                        {...atAGlance(project)}
+                                        {...(ownRuntime && { name: runtimeLabels[runtime] })}
+                                    />
+                                    {unsupported && (
+                                        <div className="flex gap-2.5 border-t border-line bg-attention-muted px-4 py-3">
+                                            <Alert
+                                                size={16}
+                                                aria-hidden="true"
+                                                className="mt-0.5 shrink-0 text-attention-fg"
+                                            />
+                                            <div role="status" className="grid min-w-0 gap-0.5">
+                                                <p className="text-[13px] font-medium text-fg">
+                                                    Sokmo can’t run Laravel PHP sites yet
+                                                </p>
+                                                <p className="text-xs leading-relaxed text-fg-2">
+                                                    Choose another repository to create a site today.
+                                                </p>
+                                            </div>
+                                        </div>
+                                    )}
+                                    <ul>
+                                        {!unsupported && (
+                                            <>
+                                                {unsureProgram && (
+                                                    <Need
+                                                        action={
                                                             <Button
                                                                 size="sm"
-                                                                variant="invisible"
-                                                                aria-label={changing.app ? undefined : 'Change the app'}
-                                                                onClick={() =>
-                                                                    setChanging((now) => ({ ...now, app: !now.app }))
-                                                                }
+                                                                variant="default"
+                                                                aria-label="Change the program"
+                                                                onClick={() => {
+                                                                    setDetailsOpen(true);
+                                                                    setChanging((now) => ({ ...now, program: true }));
+                                                                }}
                                                             >
-                                                                {changing.app ? 'Done' : 'Change'}
+                                                                Change
                                                             </Button>
-                                                        )
-                                                    }
-                                                />
-                                            );
+                                                        }
+                                                    >
+                                                        The program is probably called{' '}
+                                                        <span className="font-medium text-fg">{binary_name}</span>. Your
+                                                        build has to make a file with that name.
+                                                    </Need>
+                                                )}
+                                                {database.now && <Need>{database.now}</Need>}
+                                                {cannotRun(project) && <Need>{cannotRun(project)}</Need>}
+                                            </>
+                                        )}
+                                        {project.unread.length > 0 && (
+                                            <Need action={<TryAgain onClick={source.retry} />}>
+                                                {listed(project.unread)} could not be read, so something may be missing
+                                                here.
+                                            </Need>
+                                        )}
+                                        {source.data?.workflow === null && !unsupported && (
+                                            <Need action={<TryAgain onClick={source.retry} />}>
+                                                Couldn’t check the build workflow.
+                                            </Need>
+                                        )}
+                                    </ul>
+                                    <CardFoot
+                                        action={
+                                            <Button
+                                                size="sm"
+                                                variant="invisible"
+                                                className="-mr-2"
+                                                aria-expanded={details}
+                                                aria-controls={details ? 'found-details' : undefined}
+                                                onClick={() => setDetailsOpen(!details)}
+                                            >
+                                                {details ? 'Hide details' : 'See details'}
+                                            </Button>
                                         }
-                                        if (finding.id === 'program') {
-                                            const own = binaryTouched && binary_name !== source.data?.binary;
-                                            const open =
-                                                changing.program || !!form.errors.binary_name || !source.data?.binary;
-                                            return (
-                                                <FindingCell
-                                                    key="program"
-                                                    whole={whole}
-                                                    finding={own ? { ...finding, value: binary_name } : finding}
-                                                    chosen={own}
-                                                    field={open && binaryField(true)}
-                                                    action={
-                                                        source.data?.binary && (
-                                                            <Button
-                                                                size="sm"
-                                                                variant="invisible"
-                                                                aria-label={open ? undefined : 'Change the program'}
-                                                                onClick={() =>
-                                                                    setChanging((now) => ({
-                                                                        ...now,
-                                                                        program: !now.program,
-                                                                    }))
-                                                                }
-                                                            >
-                                                                {open ? 'Done' : 'Change'}
-                                                            </Button>
-                                                        )
-                                                    }
-                                                />
-                                            );
-                                        }
-                                        if (finding.id === 'language' && php_sites && project?.php) {
-                                            const php = project.php;
-                                            return (
-                                                <FindingCell
-                                                    key="language"
-                                                    whole={whole}
-                                                    finding={finding}
-                                                    chosen={!!form.data.php_version && php_version !== php.suggested}
-                                                    field={
-                                                        <PhpVersionPicker
-                                                            php={php}
-                                                            value={php_version}
-                                                            onChange={(version) => set('php_version', version)}
+                                    >
+                                        {keys > 0 && !unsupported && (
+                                            <>
+                                                <Key size={14} aria-hidden="true" />
+                                                {plural(keys, 'key')} to add after you create the site
+                                            </>
+                                        )}
+                                    </CardFoot>
+                                    {details && (
+                                        <ul
+                                            id="found-details"
+                                            className="grid motion-safe:animate-fade-in sm:grid-cols-2"
+                                        >
+                                            {found.map((finding, index) => {
+                                                const whole = wide(found, index);
+                                                if (finding.id === 'app') {
+                                                    return (
+                                                        <FindingCell
+                                                            key="app"
+                                                            whole={whole}
+                                                            finding={
+                                                                ownRuntime
+                                                                    ? { ...finding, value: runtimeLabels[runtime] }
+                                                                    : finding
+                                                            }
+                                                            runtime={runtime}
+                                                            chosen={ownRuntime}
+                                                            field={
+                                                                (changing.app || form.errors.runtime) && runtimeField
+                                                            }
+                                                            action={
+                                                                !unsupported && (
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="invisible"
+                                                                        aria-label={
+                                                                            changing.app ? undefined : 'Change the app'
+                                                                        }
+                                                                        onClick={() =>
+                                                                            setChanging((now) => ({
+                                                                                ...now,
+                                                                                app: !now.app,
+                                                                            }))
+                                                                        }
+                                                                    >
+                                                                        {changing.app ? 'Done' : 'Change'}
+                                                                    </Button>
+                                                                )
+                                                            }
                                                         />
-                                                    }
-                                                />
-                                            );
-                                        }
-                                        return <FindingCell key={finding.id} finding={finding} whole={whole} />;
-                                    })}
-                                </ul>
-                            )}
-                            {found.length > 0 && !!project?.unread.length && (
-                                <Reread retry={source.retry}>
-                                    {listed(project.unread)} could not be read, so something may be missing here.
-                                </Reread>
-                            )}
-                            {source.data?.workflow === null && project && (
-                                <Reread retry={source.retry}>Couldn’t check the build workflow.</Reread>
+                                                    );
+                                                }
+                                                if (finding.id === 'program') {
+                                                    const own = binaryTouched && binary_name !== source.data?.binary;
+                                                    const open = changing.program || !!form.errors.binary_name;
+                                                    return (
+                                                        <FindingCell
+                                                            key="program"
+                                                            whole={whole}
+                                                            finding={{
+                                                                ...finding,
+                                                                value: binary_name,
+                                                                // Without a name in its files it is the repository's.
+                                                                certainty: source.data?.binary
+                                                                    ? finding.certainty
+                                                                    : 'guessed',
+                                                            }}
+                                                            chosen={own}
+                                                            field={open && binaryField(true)}
+                                                            action={
+                                                                <Button
+                                                                    size="sm"
+                                                                    variant="invisible"
+                                                                    aria-label={open ? undefined : 'Change the program'}
+                                                                    onClick={() =>
+                                                                        setChanging((now) => ({
+                                                                            ...now,
+                                                                            program: !now.program,
+                                                                        }))
+                                                                    }
+                                                                >
+                                                                    {open ? 'Done' : 'Change'}
+                                                                </Button>
+                                                            }
+                                                        />
+                                                    );
+                                                }
+                                                if (finding.id === 'language' && project.php) {
+                                                    return (
+                                                        <FindingCell
+                                                            key="language"
+                                                            whole={whole}
+                                                            finding={finding}
+                                                            chosen={
+                                                                !!form.data.php_version &&
+                                                                php_version !== project.php.suggested
+                                                            }
+                                                            field={
+                                                                <PhpVersions
+                                                                    php={project.php}
+                                                                    value={php_version}
+                                                                    onChange={
+                                                                        php_sites
+                                                                            ? (version) => set('php_version', version)
+                                                                            : undefined
+                                                                    }
+                                                                />
+                                                            }
+                                                        />
+                                                    );
+                                                }
+                                                return <FindingCell key={finding.id} finding={finding} whole={whole} />;
+                                            })}
+                                        </ul>
+                                    )}
+                                </>
                             )}
                             {fields && (
                                 <div className="grid gap-4 border-t border-line px-4 pt-4 pb-5">
-                                    {project ? (
-                                        <Said
-                                            {...notLaravel(project)}
-                                            retry={project.unread.length ? source.retry : undefined}
-                                        >
-                                            {project.lacking.length > 0 && ' If it is one, say which below.'}
-                                        </Said>
-                                    ) : source.loading ? (
+                                    {source.loading ? (
                                         <p className="text-xs text-fg-muted">Sokmo still reads the repository.</p>
                                     ) : (
-                                        <Said
-                                            title="Couldn’t read the repository"
-                                            detail="Fill in these two yourself, or try again."
-                                            retry={source.retry}
-                                        />
+                                        <div role="status" className="grid gap-2.5">
+                                            <div className="flex min-h-7 items-center justify-between gap-3">
+                                                <p className="text-[13px] font-medium text-fg">
+                                                    {project ? notLaravel(project) : 'Couldn’t read the repository'}
+                                                </p>
+                                                {lookedFor(project).some((one) => one.state === 'unread') && (
+                                                    <TryAgain onClick={source.retry} />
+                                                )}
+                                            </div>
+                                            <LookedFor project={project} />
+                                        </div>
                                     )}
                                     {runtimeField}
                                     {binaryField(false)}
@@ -751,6 +866,68 @@ export default function SitesCreate({
                             <CardHeader id="site-details-title" title="Site details" icon="site" />
                             <div className="flex flex-col">
                                 <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
+                                    <Field
+                                        label="Server"
+                                        error={form.errors.server_id}
+                                        hint={
+                                            ready.length === 0
+                                                ? 'None of your servers is ready yet. Open Servers to finish setup.'
+                                                : undefined
+                                        }
+                                    >
+                                        {({ id, describedBy, invalid }) => (
+                                            <Picker
+                                                label="Server"
+                                                id={id}
+                                                describedBy={describedBy}
+                                                invalid={invalid}
+                                                value={form.data.server_id}
+                                                placeholder="Pick a ready server"
+                                                searchPlaceholder="Find a server"
+                                                note={
+                                                    has_database_servers &&
+                                                    'Servers that only run databases can’t host sites, so they are not listed.'
+                                                }
+                                                options={listedServers.map((server) => ({
+                                                    value: server.id,
+                                                    label: server.name,
+                                                    hint:
+                                                        [
+                                                            // First, because a long project name is cut off.
+                                                            isReady(server)
+                                                                ? server.sites !== undefined &&
+                                                                  plural(server.sites, 'site')
+                                                                : (serverState[server.status ?? ''] ?? server.status),
+                                                            showProject &&
+                                                                projects.find((p) => p.id === server.project_id)?.name,
+                                                        ]
+                                                            .filter(Boolean)
+                                                            .join(' · ') || undefined,
+                                                    detail: isReady(server) && server.sites !== undefined && (
+                                                        <span className="grid gap-1">
+                                                            {server === suggested && (
+                                                                <span className="text-[11.5px] leading-4 text-accent-fg">
+                                                                    Suggested: most free memory
+                                                                </span>
+                                                            )}
+                                                            <ServerRoom server={server} />
+                                                        </span>
+                                                    ),
+                                                    disabled: !isReady(server),
+                                                }))}
+                                                onChange={(next) => {
+                                                    const address = ready.find((s) => s.id === next)?.ip_address;
+                                                    if (ip && address && domain === temporaryAddress(ip))
+                                                        set('domain', temporaryAddress(address));
+                                                    form.setData((data) => ({ ...data, ...defaults(next) }));
+                                                    form.clearErrors('database', 'database_server_id');
+                                                    set('server_id', next);
+                                                    set('share_with', null);
+                                                    form.clearErrors('name', 'share_with', 'user_name');
+                                                }}
+                                            />
+                                        )}
+                                    </Field>
                                     <div className="grid gap-2.5">
                                         <Field label="Web address" error={form.errors.domain}>
                                             {({ id, describedBy, invalid }) => (
@@ -786,52 +963,6 @@ export default function SitesCreate({
                                             fill={(value) => set('domain', value)}
                                         />
                                     </div>
-                                    <Field
-                                        label="Server"
-                                        error={form.errors.server_id}
-                                        hint={
-                                            ready.length === 0
-                                                ? 'None of your servers is ready yet. Open Servers to finish setup.'
-                                                : undefined
-                                        }
-                                    >
-                                        {({ id, describedBy, invalid }) => (
-                                            <Picker
-                                                label="Server"
-                                                id={id}
-                                                describedBy={describedBy}
-                                                invalid={invalid}
-                                                value={form.data.server_id}
-                                                placeholder="Pick a ready server"
-                                                searchPlaceholder="Find a server"
-                                                options={servers.map((server) => ({
-                                                    value: server.id,
-                                                    label: server.name,
-                                                    hint:
-                                                        [
-                                                            showProject &&
-                                                                projects.find((p) => p.id === server.project_id)?.name,
-                                                            !isReady(server) &&
-                                                                (serverState[server.status ?? ''] ?? server.status),
-                                                        ]
-                                                            .filter(Boolean)
-                                                            .join(' · ') || undefined,
-                                                    disabled: !isReady(server),
-                                                }))}
-                                                onChange={(next) => {
-                                                    const address = ready.find((s) => s.id === next)?.ip_address;
-                                                    if (ip && address && domain === temporaryAddress(ip))
-                                                        set('domain', temporaryAddress(address));
-                                                    form.setData((data) => ({ ...data, ...defaults(next) }));
-                                                    form.clearErrors('database', 'database_server_id');
-                                                    set('server_id', next);
-                                                    set('share_with', null);
-                                                    form.clearErrors('name', 'share_with', 'user_name');
-                                                }}
-                                            />
-                                        )}
-                                    </Field>
-
                                     {showProject && server && (
                                         <Field label="Project" error={errors.project_id}>
                                             {({ id, describedBy, invalid }) => (
@@ -885,9 +1016,9 @@ export default function SitesCreate({
                                             }
                                         >
                                             <legend className="mb-2 text-[12.5px] font-medium text-fg">Database</legend>
-                                            {databaseNote(project) && (
+                                            {database.field && (
                                                 <p className="prose-width text-xs leading-relaxed text-fg-muted">
-                                                    {databaseNote(project)}
+                                                    {database.field}
                                                 </p>
                                             )}
                                             <div className="flex flex-col gap-2 sm:flex-row">

@@ -28,12 +28,12 @@ use crate::http::handlers::site_backups::SiteBackups;
 use crate::http::handlers::site_domains::SiteDomains;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
-use crate::http::resources::{ProjectRef, PulseCheck, SiteDetail};
+use crate::http::resources::{METRICS_FRESH_SECONDS, ProjectRef, PulseCheck, SiteDetail};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
-    Runtime, Server, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy, SiteStatus, StorageConnection,
-    Team, Trigger, User, short_sha,
+    Runtime, Server, ServerMetric, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy, SiteStatus,
+    StorageConnection, Team, Trigger, User, short_sha,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -142,6 +142,40 @@ struct ServerOption {
     name: String,
     /// `provisioning`, `ready` or `failed`: a site on a server that is not ready waits for it...
     status: ServerStatus,
+    sites: usize,
+    unreachable: bool,
+    /// When the newest reading was taken, also an old one.
+    read_at: Option<Timestamp>,
+    /// Only from a fresh reading: an old one says nothing about the room there is now.
+    room: Option<Room>,
+}
+
+#[derive(Serialize)]
+struct Room {
+    memory: Option<Free>,
+    disk: Option<Free>,
+}
+
+#[derive(Serialize)]
+struct Free {
+    free_bytes: i64,
+    used_percent: i16,
+}
+
+impl Room {
+    fn of(metric: &ServerMetric) -> Self {
+        let free = |bytes: Option<i64>, percent: Option<i16>| {
+            let (free_bytes, used_percent) = bytes.zip(percent)?;
+            Some(Free {
+                free_bytes,
+                used_percent,
+            })
+        };
+        Self {
+            memory: free(metric.mem_available_bytes, metric.mem_used_percent),
+            disk: free(metric.disk_free_bytes(), metric.disk_used_percent()),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -359,6 +393,7 @@ pub async fn index(
 pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     user.authorize(SitePolicy::create, ()).await?;
 
+    let now = laravel::now().timestamp();
     let mut servers = Vec::new();
     let mut has_database_servers = false;
     let mut database_servers = Vec::new();
@@ -371,6 +406,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .with(Server::project)
         .order_by(Server::name)
         .with(Server::sites.query(|sites| sites.order_by(Site::domain)))
+        .with(Server::latest_metric)
         .get()
         .await?
     {
@@ -395,7 +431,15 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
                 user: site.unix_user(),
             })
             .collect();
+        let unreachable = server.unreachable_since().is_some();
+        let reading = server.latest_metric.as_ref();
+        let fresh =
+            reading.filter(|metric| !unreachable && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
         servers.push(ServerOption {
+            sites: sites.len(),
+            unreachable,
+            read_at: reading.map(|metric| metric.captured_at),
+            room: fresh.map(Room::of),
             project_id: server.project.public_id,
             role: server.role,
             private_ip_address: server.private_ip_address,

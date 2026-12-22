@@ -78,7 +78,8 @@ export function TextArea({ className, ...rest }: TextAreaProps) {
 interface ChoiceProps<T extends string> {
     legend: ReactNode;
     name: string;
-    value: T;
+    /** Null: nothing is chosen yet. */
+    value: T | null;
     options: Array<{
         value: T;
         label: ReactNode;

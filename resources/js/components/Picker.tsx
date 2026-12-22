@@ -32,6 +32,8 @@ interface PickerProps {
     searchable?: boolean;
     /** In place of the options while they load, or when they did not. */
     status?: ReactNode;
+    /** A quiet line under the last option, such as what is not in the list. */
+    note?: ReactNode;
     /** The pointer or the focus reached the button, or it opens: a good time to load the options. */
     onNear?: () => void;
     /** `field` stands in a form, as tall as an input. `bar` stands beside buttons, as tall as they are. */
@@ -61,6 +63,7 @@ export function Picker({
     text,
     searchable = options.length > FEW,
     status,
+    note,
     onNear,
     size = 'field',
     id,
@@ -151,6 +154,7 @@ export function Picker({
                     searchable={searchable}
                     sheet={open === 'sheet'}
                     status={status}
+                    note={note}
                     find={(query) =>
                         searchRows(options, query, (option) => [
                             option.label,

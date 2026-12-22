@@ -7,14 +7,20 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
-Choose a repository and **Create a site** says what the app is, under "What we found": Laravel for Rust, Laravel for Go or
-Laravel PHP with its version, the program, the version of the build, Inertia, Livewire or Blade with React, Vue or Svelte,
-the package manager and Node, the database, the queue, scheduler, Horizon, Octane and Reverb, and the names in
-`.env.example` that only you can fill in. Each says which file it comes from, and a guess is called a guess. You can change
-the app and the program there; another branch is read again and keeps what you typed. A repository without Laravel gets a
-clear answer with what is missing, and when GitHub is slow or a file cannot be read you fill in the form yourself. Sokmo
-reads only a short list of files, never an `.env`, and runs nothing. For a Laravel PHP app it also suggests one PHP
-version with the reason, and says that it cannot run such a site yet.
+Choose a repository and **Create a site** shows what the app is: the logo and version of Laravel for Rust, Laravel for Go
+or Laravel PHP, and a mark for each thing it uses, such as React, npm, PostgreSQL, the queue and the scheduler. A guess has
+a dashed edge and the word "guess". **See details** opens the full list, with the file each answer comes from, the program,
+Node, and the names in `.env.example` that only you can fill in. Above the form stands only what needs you: a guess to
+check, a database that Sokmo does not set up, something it cannot run yet, or a file it could not read. A repository without
+Laravel shows which files Sokmo looked for and what is missing, and asks you what the app is built with. Sokmo reads only a
+short list of files, never an `.env`, and runs nothing. For a Laravel PHP app it also suggests one PHP version, names the
+package that holds a newer one back, and says that it cannot run such a site yet.
+
+The list of servers on that page shows the free memory and disk of each one and how many sites it has. Sokmo suggests
+the server with the most free memory when at least two have a fresh reading and room left, and one has more than the
+others. An old reading is not shown as if it were new, and database servers, which cannot host a site, are named as left
+out. The server now comes before the web address, because the DNS record depends on it. Beside the form, a small picture
+of what Sokmo will make fills in while you choose.
 
 The menu is shorter and has no headings, only a thin line between its groups. What Sokmo works with outside your servers
 has one page, **Connections**: GitHub, storage, AI clients and DigitalOcean, each with its state. What needs you comes

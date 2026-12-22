@@ -6,7 +6,7 @@ import Show from '@/pages/Sites/Show';
 import { DatabasePanel } from '@/pages/Sites/Database';
 import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile } from './SiteSource';
 import type { Detection } from '@/lib/findings';
-import { phpOptions } from './RepositoryFindings';
+import { PhpVersions } from './RepositoryFindings';
 
 const state = vi.hoisted(() => ({
     url: '/sites/create',
@@ -134,7 +134,7 @@ it('selects the repo default and only ready server, hiding detected fields and a
     state.selected = true;
     const html = render(<Create {...naming} github_connected servers={[server, { ...second, status: 'failed' }]} />);
     expect(html).toMatch(
-        /Site details.*?>Web address<\/label>.*?Use a temporary address.*?>Server<\/label>.*?name="name"[^>]*value="shop"/s,
+        /Site details.*?>Server<\/label>.*?>Web address<\/label>.*?Use a temporary address.*?name="name"[^>]*value="shop"/s,
     );
     expect(html).toMatch(/role="combobox"[^>]*title="trunk"/);
     expect(html).toMatch(/role="combobox"[^>]*title="web"/);
@@ -144,9 +144,15 @@ it('selects the repo default and only ready server, hiding detected fields and a
     expect(html).toMatch(/<details[^>]*>.*?Advanced.*?>Port<.*?placeholder="auto".*?Health path.*?value="\/up"/s);
     expect(html).toContain('This repo needs a build workflow');
     expect(html).toContain('https://github.com/acme/shop/new/trunk?filename=.github/workflows/sokmo.yml');
-    expect(html).toMatch(/What we found.*?acme\/shop.*?Laravel for Go 0\.5\.0.*?No build workflow yet.*?Site details/s);
-    expect(html).toMatch(/>api<.*?>Guess<.*?>cmd</s);
-    expect(html).toContain('.env.example names MySQL. Sokmo sets up PostgreSQL.');
+    expect(html).toMatch(
+        /What we found.*?acme\/shop.*?Laravel for Go 0\.5<.*?pnpm.*?MySQL.*?guess.*?>See details<.*?Site details/s,
+    );
+    expect(html).toContain('Your app probably uses MySQL. Sokmo sets up PostgreSQL.');
+    expect(html).toContain('To keep MySQL, choose None');
+    // Files and healthy answers wait in the details, and Sokmo's workflow names this program itself.
+    for (const quiet of ['go.mod', 'Go 1.27.1', 'No build workflow yet', 'probably called']) {
+        expect(html.split('<aside')[0]).not.toContain(quiet);
+    }
     expect(html).toContain('It builds with npm and your app uses pnpm');
     expect(html).toMatch(/sticky.*?>Cancel<.*?>Create site</s);
 });
@@ -193,8 +199,9 @@ it('knows a Laravel PHP app and offers no site that Sokmo cannot run', () => {
     state.selected = true;
     state.detection = phpApp;
     const html = render(<Create {...naming} github_connected servers={[server]} />);
-    expect(html).toContain('Laravel 13.4.1');
-    expect(html).toContain('PHP 8.5');
+    expect(html).toContain('Laravel 13.4<');
+    expect(html).toContain('What Sokmo runs');
+    expect(html).not.toContain('PHP 8.5');
     expect(html).toContain('Sokmo can’t run Laravel PHP sites yet');
     for (const absent of ['Create site', 'Web address', 'PHP version', 'needs a build workflow']) {
         expect(html).not.toContain(absent);
@@ -204,15 +211,20 @@ it('offers the PHP versions once such sites can be created', () => {
     state.selected = true;
     state.detection = phpApp;
     const html = render(<Create {...naming} php_sites github_connected servers={[server]} />);
-    expect(html).toMatch(/aria-label="PHP version[^"]*"|title="PHP 8\.5/);
     expect(html).toContain('Create site');
     expect(html).not.toContain('Binary name');
-    expect(phpOptions(phpApp.project!.php!).map(({ value, hint, disabled }) => [value, hint, disabled])).toEqual([
-        ['8.6', 'Your app does not accept it', true],
-        ['8.5', 'Suggested', false],
-        ['8.4', undefined, false],
-        ['8.3', 'No longer supported', true],
+    const php = phpApp.project!.php!;
+    const choices = render(<PhpVersions php={php} value="8.5" onChange={() => {}} />);
+    // One it does not accept, the suggested one, a plain one, and one that PHP stopped.
+    expect([...choices.matchAll(/<input[^>]*>/g)].map(([input]) => input.includes('disabled'))).toEqual([
+        true,
+        false,
+        false,
+        true,
     ]);
+    expect(choices).toMatch(/8\.6.*does not fit.*8\.5.*suggested.*8\.3.*no longer supported/s);
+    // Without a site to create there is nothing to choose.
+    expect(render(<PhpVersions php={php} value="8.5" />)).not.toContain('<input');
 });
 it('says what is missing in another app and lets a person fill in the form', () => {
     state.selected = true;
@@ -220,7 +232,7 @@ it('says what is missing in another app and lets a person fill in the form', () 
         runtime: null,
         binary: null,
         go_command: null,
-        workflow: null,
+        workflow: false,
         project: {
             ...goApp.project!,
             kind: missing,
@@ -229,9 +241,14 @@ it('says what is missing in another app and lets a person fill in the form', () 
     };
     const view = () => render(<Create {...naming} github_connected servers={[server]} />);
     expect(view()).toContain('This does not look like a Laravel app');
-    expect(view()).toContain('composer.json does not have laravel/framework');
+    expect(view()).toContain('No laravel/framework in it');
     expect(view()).toContain('Binary name');
-    state.detection = { ...state.detection, project: null };
+    expect(view()).not.toMatch(/checked="" value="(rust|go)"/);
+    expect(view()).not.toContain('needs a build workflow');
+    // A Cargo.toml without Laravel is no reason to choose Rust.
+    state.detection = { ...state.detection, runtime: 'rust' };
+    expect(view()).not.toMatch(/checked="" value="rust"/);
+    state.detection = { ...state.detection, runtime: null, project: null };
     expect(view()).toContain('Couldn’t read the repository');
     expect(view()).toMatch(/Binary name.*?Create site/s);
 });

@@ -286,6 +286,17 @@ export interface ServerOption {
     name: string;
     /** Only a ready server can take a site; the form shows the others disabled. */
     status?: ServerStatus | null;
+    sites?: number;
+    unreachable?: boolean;
+    /** When the newest reading was taken, also an old one. */
+    read_at?: string | null;
+    /** What is free, only from a fresh reading. */
+    room?: { memory: FreeSpace | null; disk: FreeSpace | null } | null;
+}
+
+export interface FreeSpace {
+    free_bytes: number;
+    used_percent: number;
 }
 
 export interface SiteDetail {
