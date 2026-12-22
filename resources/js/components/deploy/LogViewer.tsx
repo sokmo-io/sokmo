@@ -78,8 +78,9 @@ const MIN_FOLD = 3;
 /** Above this many rows only the visible window is drawn, at a fixed row height. */
 const VIRTUAL_AFTER = 2000;
 // Virtual rows must match the line-number link's touch target after rotation too.
+const TOUCH_ROWS = '(width < 1024px), (any-pointer: coarse)';
 function watchRowHeight(update: () => void) {
-    const media = window.matchMedia('(width < 1024px)');
+    const media = window.matchMedia(TOUCH_ROWS);
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
 }
@@ -268,7 +269,7 @@ function LineRow({
                 // Off-screen rows skip layout and paint, so a long log scrolls smoothly even unvirtualised.
                 'relative grid scroll-mt-12 gap-x-3 pr-4 pl-3 [contain-intrinsic-size:auto_22px] [content-visibility:auto]',
                 gridColumns(showTime),
-                fixedHeight && 'h-[22px] max-lg:h-11 overflow-hidden',
+                fixedHeight && 'h-[22px] max-lg:h-11 pointer-coarse:h-11 overflow-hidden',
                 kindRow[line.kind],
                 selected ? selectedRow : line.kind === 'err' && errorTint,
             )}
@@ -277,7 +278,7 @@ function LineRow({
                 href={`#L${n}`}
                 onClick={(event) => onGutter(event, n)}
                 aria-label={`Line ${n}`}
-                className="tap-compact nums rounded-sm text-right text-code-muted/80 select-none hover:text-code-fg hover:underline"
+                className="tap-compact nums rounded-sm text-right after:h-full! text-code-muted/80 select-none hover:text-code-fg hover:underline"
             >
                 {n}
             </a>
@@ -331,7 +332,7 @@ function FoldRow({
             className={cn(
                 'relative grid gap-x-3 pr-4 pl-3 [contain-intrinsic-size:auto_22px] [content-visibility:auto]',
                 gridColumns(showTime),
-                fixedHeight && 'h-[22px] max-lg:h-11 overflow-hidden',
+                fixedHeight && 'h-[22px] max-lg:h-11 pointer-coarse:h-11 overflow-hidden',
                 kindRow[first.kind],
                 first.kind === 'err' && errorTint,
             )}
@@ -340,7 +341,7 @@ function FoldRow({
                 href={lineHash({ from, to })}
                 onClick={(event) => onGutter(event, from, to)}
                 aria-label={`Lines ${from} to ${to}`}
-                className="tap-compact nums rounded-sm text-right text-code-muted/80 select-none hover:text-code-fg hover:underline"
+                className="tap-compact nums rounded-sm text-right after:h-full! text-code-muted/80 select-none hover:text-code-fg hover:underline"
             >
                 {from}
             </a>
@@ -409,7 +410,7 @@ type Level = 'all' | 'warn' | 'err';
 const toggleChoices = ['on', 'off'] as const;
 
 const toolButton =
-    'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-code-muted transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:size-9';
+    'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-code-muted transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-code-line aria-pressed:text-code-fg max-lg:size-11 pointer-coarse:size-11';
 
 export interface LogViewerProps {
     lines: LogLine[];
@@ -432,7 +433,7 @@ export function LogViewer({
 }: LogViewerProps) {
     const rowHeight = useSyncExternalStore(
         watchRowHeight,
-        () => (window.matchMedia('(width < 1024px)').matches ? 44 : 22),
+        () => (window.matchMedia(TOUCH_ROWS).matches ? 44 : 22),
         () => 22,
     );
     const [query, setQuery] = useState('');
@@ -860,7 +861,7 @@ export function LogViewer({
         <div
             ref={root}
             className={cn(
-                'relative flex min-w-0 flex-col overflow-hidden rounded-lg bg-code max-lg:[--touch-gutter:32px]',
+                'relative flex min-w-0 flex-col overflow-hidden rounded-lg bg-code max-lg:[--touch-gutter:44px] pointer-coarse:[--touch-gutter:44px]',
                 className,
             )}
         >

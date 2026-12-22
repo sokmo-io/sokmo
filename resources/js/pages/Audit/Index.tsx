@@ -606,7 +606,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                                     <section key={day.key} aria-labelledby={`day-${day.key}`} className="flex flex-col">
                                         <h2
                                             id={`day-${day.key}`}
-                                            className="sticky top-[52px] max-lg:top-[var(--header-height)] z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
+                                            className="sticky top-[52px] max-lg:top-[var(--stuck-top)] max-lg:[@media(height<30rem)]:static z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
                                         >
                                             <span className="lbl">{day.label}</span>
                                             <span className="lbl num tracking-normal normal-case">

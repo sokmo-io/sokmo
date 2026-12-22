@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Every page fits a 320 px phone and a page zoomed to 400% without scrolling sideways. Buttons and links are easy to hit
+with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
+a phone on its side keeps more room for the page.
+
 Connecting an MCP client ends on a clear page. After Allow, Sokmo shows the app, the workspace and the access it got, then
 takes you back to the app. The Agents page follows it without a reload: waiting for the app, connected with a few questions
 to try first, or not finished in time with the way to start again.

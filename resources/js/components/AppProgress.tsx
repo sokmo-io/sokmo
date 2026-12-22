@@ -57,7 +57,7 @@ export function AppProgress({ app }: { app: ConnectedApp }) {
             <div className="flex flex-col items-start gap-2">
                 <p className="flex items-baseline gap-1.5 text-attention-fg">
                     <StatusMark tone="warn" className="translate-y-px" />
-                    <span className="min-w-0 wrap-anywhere">
+                    <span className="prose-width min-w-0 wrap-anywhere">
                         <bdi>{app.name}</bdi> did not collect its key in time, so it has no access. Start again from the
                         app.
                     </span>

@@ -124,7 +124,13 @@ function EnvironmentValue({ siteId, entry, canManage }: { siteId: string; entry:
                         {secret ? 'Secret' : 'Config'}
                         {secret && <span className="sr-only">: can be replaced, not read</span>}
                     </span>
-                    <span className="relative min-h-5 min-w-0 flex-1 font-mono text-[11px] leading-5">
+                    <span
+                        className={cn(
+                            'relative min-h-5 min-w-0 flex-1 font-mono text-[11px] leading-5',
+                            // Hidden, the dots let a tap through to the row.
+                            !shown && 'pointer-events-none',
+                        )}
+                    >
                         <span
                             aria-hidden={shown}
                             className={cn(
@@ -394,7 +400,7 @@ export function EnvironmentPanel({ site, keys, can_manage, remoteDatabase, stora
     return (
         <>
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                <p className="max-w-[70ch] text-[12.5px] text-fg-muted">
+                <p className="prose-width text-[12.5px] text-fg-muted">
                     Config values can be shown, and each look goes in the Diary. Secret values are never shown again.
                     The app reads changes when it restarts.
                     {canManage && (
