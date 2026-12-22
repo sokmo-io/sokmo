@@ -3,6 +3,7 @@ import { Link, usePage } from '@inertiajs/react';
 import { cn } from '@/lib/cn';
 import { SignOut, ThemePicker } from './AccountMenu';
 import { isCurrent, mainTabs, useHints, useMainMenu } from './AppSidebar';
+import { ShowFirstRun } from './FirstRun';
 import { Icon } from './Icon';
 import { Menu } from './icons';
 import { MobileMenu, useMobileMenu } from './MobileMenu';
@@ -97,6 +98,7 @@ export function MobileNavigation() {
                         </div>
                     ))}
                 </nav>
+                <ShowFirstRun onShown={close} className="border-t border-line px-2 pt-3" />
                 <div className="border-t border-line pt-1 text-sm">
                     <div className="px-2 py-3">
                         <ThemePicker />

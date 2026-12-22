@@ -1,0 +1,299 @@
+//! The way from an empty team to a first live deploy, for the checklist on the overview and the
+//! empty pages. Every step is read from the team's records, so nothing here is ever out of date.
+
+use laravel::db;
+use laravel::str::Uuid;
+use serde::Serialize;
+
+use crate::models::{DeploymentStatus, DropletState, Membership, ServerStatus, SetupStatus, TeamRole, User};
+use crate::support::status::FleetCounts;
+
+/// How many people a member without the right role is told to ask.
+const MANAGERS_NAMED: i64 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKey {
+    Security,
+    Server,
+    Github,
+    Site,
+    Deploy,
+    Notifications,
+    Storage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    /// Someone can do it now.
+    Todo,
+    /// An earlier step comes first.
+    Blocked,
+    /// Sokmo is working on it.
+    Running,
+    Failed,
+    Done,
+}
+
+#[derive(Serialize)]
+pub struct Step {
+    key: StepKey,
+    state: StepState,
+    optional: bool,
+    /// The person's role lets them do it.
+    allowed: bool,
+    /// Begun, and waiting for a person to finish it.
+    started: bool,
+    /// Where to do it or watch it. Left out when the person can do neither there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    href: Option<String>,
+    /// The server or site it is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct FirstRun {
+    /// The person put the checklist away. The empty pages still name the next step.
+    hidden: bool,
+    /// The one step to do now, or `None` while Sokmo works.
+    next: Option<StepKey>,
+    steps: Vec<Step>,
+    /// Owners and admins, for a member who may not do every step.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    managers: Vec<String>,
+}
+
+#[derive(db::FromRow)]
+struct Progress {
+    github_registered: bool,
+    github_installed: bool,
+    has_channel: bool,
+    /// Whether a connected bucket passed its last test. Null without a bucket.
+    storage_works: Option<bool>,
+    site_id: Option<Uuid>,
+    site_name: Option<String>,
+    setup_status: Option<SetupStatus>,
+    deployment_id: Option<Uuid>,
+    deployment_status: Option<DeploymentStatus>,
+    server_id: Option<Uuid>,
+    server_name: Option<String>,
+    server_status: Option<ServerStatus>,
+    server_unreachable: Option<bool>,
+    server_reported: Option<bool>,
+    droplet_state: Option<DropletState>,
+}
+
+impl FirstRun {
+    /// `None` once a deploy of the team is live.
+    pub async fn for_member(user: &User, membership: &Membership) -> laravel::Result<Option<Self>> {
+        let team_id = user.current_team_id;
+        // The page counts the sites anyway, so most teams need no query here.
+        if FleetCounts::for_team(team_id).await?.sites_up > 0 {
+            return Ok(None);
+        }
+        let Some(progress) = Progress::for_team(team_id).await? else {
+            return Ok(None);
+        };
+        let managers = if membership.role.can_manage() {
+            Vec::new()
+        } else {
+            managers(team_id).await?
+        };
+        let steps = progress.steps(user, membership.role);
+
+        Ok(Some(Self {
+            hidden: membership.first_run_hidden_at.is_some(),
+            next: steps
+                .iter()
+                .find(|step| !step.optional && matches!(step.state, StepState::Todo | StepState::Failed))
+                .map(|step| step.key),
+            steps,
+            managers,
+        }))
+    }
+}
+
+async fn managers(team_id: u64) -> laravel::Result<Vec<String>> {
+    let team_id = i64::try_from(team_id)?;
+    db::query!(
+        "SELECT users.name FROM team_user JOIN users ON users.id = team_user.user_id
+         WHERE team_user.team_id = {team_id} AND team_user.role IN ('owner', 'admin')
+         ORDER BY team_user.role = 'owner' DESC, users.name LIMIT {MANAGERS_NAMED}"
+    )
+    .select_as()
+    .await
+}
+
+impl Progress {
+    /// Follows the site that is furthest along, and its server. Without a site, the server that is.
+    async fn for_team(team_id: u64) -> laravel::Result<Option<Self>> {
+        let team_id = i64::try_from(team_id)?;
+        db::query!(
+            "SELECT
+                github.id IS NOT NULL AS github_registered,
+                github.installation_id IS NOT NULL AS github_installed,
+                EXISTS (SELECT 1 FROM notification_channels WHERE team_id = {team_id}) AS has_channel,
+                (SELECT bool_or(test_error IS NULL) FROM storage_connections WHERE team_id = {team_id}) AS storage_works,
+                site.public_id AS site_id, site.name AS site_name, site.setup_status,
+                site.deployment_id, site.deployment_status,
+                server.public_id AS server_id, server.name AS server_name, server.status AS server_status,
+                server.metrics_failed_at IS NOT NULL AND server.metrics_failures >= 2 AS server_unreachable,
+                server.reported AS server_reported, server.droplet_state
+            FROM (SELECT 1) AS team
+            LEFT JOIN github_apps AS github ON github.team_id = {team_id}
+            LEFT JOIN LATERAL (
+                SELECT sites.public_id, sites.name, sites.setup_status, sites.server_id,
+                    latest.public_id AS deployment_id, latest.status AS deployment_status
+                FROM sites
+                LEFT JOIN LATERAL (
+                    SELECT public_id, status FROM deployments WHERE site_id = sites.id ORDER BY id DESC LIMIT 1
+                ) AS latest ON true
+                WHERE sites.team_id = {team_id} AND sites.removing_at IS NULL
+                ORDER BY COALESCE(latest.status IN ('queued', 'running'), false) DESC,
+                    sites.setup_status = 'ok' DESC, sites.id DESC
+                LIMIT 1
+            ) AS site ON true
+            LEFT JOIN LATERAL (
+                SELECT servers.*, droplets.state AS droplet_state, connect_tokens.report IS NOT NULL AS reported
+                FROM servers
+                LEFT JOIN droplets ON droplets.server_id = servers.id
+                LEFT JOIN connect_tokens ON connect_tokens.server_id = servers.id
+                WHERE servers.team_id = {team_id} AND servers.role <> 'database'
+                ORDER BY COALESCE(servers.id = site.server_id, false) DESC, servers.status = 'ready' DESC,
+                    servers.status = 'provisioning' DESC, servers.id DESC
+                LIMIT 1
+            ) AS server ON true
+            WHERE NOT EXISTS (
+                SELECT 1 FROM sites WHERE team_id = {team_id} AND (status = 'up' OR EXISTS (
+                    SELECT 1 FROM deployments WHERE site_id = sites.id AND deployments.status = 'succeeded'
+                ))
+            )
+            LIMIT 1"
+        )
+        .select_one_as()
+        .await
+    }
+
+    fn steps(self, user: &User, role: TeamRole) -> Vec<Step> {
+        let manage = role.can_manage();
+        let (server, server_started) = self.server();
+        let done_when = |done| if done { StepState::Done } else { StepState::Todo };
+        let github = done_when(self.github_installed);
+        let site = self.site(server, github);
+        let deploy = self.deploy(site, github);
+
+        let step = |key, state, allowed: bool, href: &str| Step {
+            key,
+            state,
+            optional: false,
+            allowed,
+            started: false,
+            href: allowed.then(|| href.to_owned()),
+            id: None,
+            name: None,
+        };
+        let optional = |key, state, href| Step {
+            optional: true,
+            ..step(key, state, true, href)
+        };
+        let storage = match self.storage_works {
+            None => StepState::Todo,
+            Some(true) => StepState::Done,
+            Some(false) => StepState::Failed,
+        };
+        let page = |path: &str, id: Option<Uuid>| id.map(|id| format!("/{path}/{id}"));
+
+        let mut steps = vec![
+            step(
+                StepKey::Security,
+                done_when(user.has_two_factor()),
+                true,
+                "/settings/security",
+            ),
+            Step {
+                started: server_started,
+                id: self.server_id,
+                name: self.server_name,
+                ..step(StepKey::Server, server, manage, "/servers/create")
+            },
+            Step {
+                started: self.github_registered && !self.github_installed,
+                ..step(StepKey::Github, github, manage, "/github")
+            },
+            Step {
+                id: self.site_id,
+                name: self.site_name.clone(),
+                ..step(StepKey::Site, site, manage, "/sites/create")
+            },
+            Step {
+                id: self.site_id,
+                name: self.site_name,
+                ..step(StepKey::Deploy, deploy, role.can_deploy(), "/deployments")
+            },
+        ];
+        if manage {
+            steps.extend([
+                optional(StepKey::Notifications, done_when(self.has_channel), "/notifications"),
+                optional(StepKey::Storage, storage, "/storage"),
+            ]);
+        }
+        // Everyone in the team may look at what exists.
+        let site_page = page("sites", self.site_id);
+        let deploy_page = match deploy {
+            StepState::Running | StepState::Failed => page("deployments", self.deployment_id),
+            _ => site_page.clone(),
+        };
+        for (key, href) in [
+            (StepKey::Server, page("servers", self.server_id)),
+            (StepKey::Site, site_page),
+            (StepKey::Deploy, deploy_page),
+        ] {
+            if let (Some(step), Some(href)) = (steps.iter_mut().find(|step| step.key == key), href) {
+                step.href = Some(href);
+            }
+        }
+        steps
+    }
+
+    /// The state, and whether it waits for a person to finish connecting it.
+    fn server(&self) -> (StepState, bool) {
+        let Some(status) = self.server_status else {
+            return (StepState::Todo, false);
+        };
+        match status {
+            ServerStatus::Ready if self.server_unreachable == Some(true) => (StepState::Failed, false),
+            ServerStatus::Ready => (StepState::Done, false),
+            ServerStatus::Provisioning => (StepState::Running, false),
+            ServerStatus::Failed => (StepState::Failed, false),
+            ServerStatus::Waiting => match self.droplet_state {
+                Some(DropletState::Failed) => (StepState::Failed, false),
+                Some(_) if self.server_reported != Some(true) => (StepState::Running, false),
+                _ => (StepState::Todo, true),
+            },
+        }
+    }
+
+    fn site(&self, server: StepState, github: StepState) -> StepState {
+        let server_coming = matches!(server, StepState::Done | StepState::Running);
+        match self.setup_status {
+            Some(SetupStatus::Ok) => StepState::Done,
+            Some(SetupStatus::Failed) => StepState::Failed,
+            Some(SetupStatus::Pending | SetupStatus::Running) if server_coming => StepState::Running,
+            None if server_coming && github == StepState::Done => StepState::Todo,
+            _ => StepState::Blocked,
+        }
+    }
+
+    fn deploy(&self, site: StepState, github: StepState) -> StepState {
+        match self.deployment_status {
+            Some(DeploymentStatus::Queued | DeploymentStatus::Running) => StepState::Running,
+            Some(DeploymentStatus::Failed | DeploymentStatus::RolledBack) => StepState::Failed,
+            _ if site == StepState::Done && github == StepState::Done => StepState::Todo,
+            _ => StepState::Blocked,
+        }
+    }
+}

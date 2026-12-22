@@ -74,6 +74,31 @@ export interface PaletteIndex {
     servers: PaletteServer[];
 }
 
+export type FirstRunKey = 'security' | 'server' | 'github' | 'site' | 'deploy' | 'notifications' | 'storage';
+
+export interface FirstRunStep {
+    key: FirstRunKey;
+    state: 'todo' | 'blocked' | 'running' | 'failed' | 'done';
+    optional: boolean;
+    /** The person's role lets them do it. */
+    allowed: boolean;
+    /** Begun, and waiting for a person to finish it. */
+    started: boolean;
+    /** Where to do it or watch it; left out when the person can do neither. */
+    href?: string;
+    /** The server or site it is about. */
+    id?: PublicId;
+    name?: string;
+}
+
+export interface FirstRun {
+    hidden: boolean;
+    next: FirstRunKey | null;
+    steps: FirstRunStep[];
+    /** Owners and admins, for someone whose role does not cover every step. */
+    managers?: string[];
+}
+
 /** Props the backend shares with every page (HandleInertiaRequests::share). */
 export interface Project {
     id: PublicId;
@@ -81,6 +106,8 @@ export interface Project {
 }
 
 export interface SharedProps {
+    /** The way to a first live deploy, or null once a deploy is live. */
+    first_run?: FirstRun | null;
     projects?: Project[];
     current_project?: PublicId | null;
     panel_version?: string;

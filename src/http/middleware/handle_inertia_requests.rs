@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::actions::panel_updates;
 use crate::http::resources::release_sha;
 use crate::models::{PanelUpdate, Project, Runtime, Server, ServerStatus, Site, SiteStatus, Team, TeamRole, User};
+use crate::support::first_run::FirstRun;
 use crate::support::status::{FleetCounts, Overall};
 
 pub struct HandleInertiaRequests;
@@ -42,6 +43,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             });
         };
         let team_id = team.model.id;
+        let member = user.clone();
         let projects = Project::for_team(team_id).order_by(Project::name).get().await?;
         let current_project = projects
             .iter()
@@ -81,6 +83,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 let overall = counts.overall(team_id).await?;
                 Ok::<_, laravel::Error>(Fleet { overall, counts })
             }),
+            first_run => inertia::lazy(async move || FirstRun::for_member(&member, &team.join).await),
             palette => inertia::lazy(async move || Palette::for_team(team_id).await),
         })
     }

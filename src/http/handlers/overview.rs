@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::http::daily;
 use crate::http::resources::{DiaryEntry, ServerCard};
-use crate::models::{AuditLog, Deployment, DeploymentStatus, GitHubApp, HealthCheck, Site, Team, User};
+use crate::models::{AuditLog, Deployment, DeploymentStatus, HealthCheck, Site, Team, User};
 use crate::support::status::FleetCounts;
 
 const DIARY_LENGTH: u64 = 15;
@@ -22,8 +22,6 @@ struct Summary {
     rollbacks_today: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_check_seconds: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    github_connected: Option<bool>,
 }
 
 #[laravel::auth::page(home)]
@@ -85,14 +83,7 @@ async fn summary(user: &User, counts: &FleetCounts, now: &ZonedDateTime) -> lara
             .count(),
     )?;
 
-    let github_connected = if sites_total == 0 {
-        Some(GitHubApp::connected(user.current_team_id).await?)
-    } else {
-        None
-    };
-
     Ok(Summary {
-        github_connected,
         sites_up: counts.sites_up,
         sites_total,
         servers_total,

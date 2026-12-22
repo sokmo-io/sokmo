@@ -83,6 +83,8 @@ pub struct Membership {
     pub role: TeamRole,
     /// Written at most every few minutes, see `http::middleware::require_team`.
     pub last_active_at: Option<Timestamp>,
+    /// When the person put the first-run checklist away.
+    pub first_run_hidden_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

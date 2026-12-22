@@ -13,6 +13,7 @@ import { Dialog } from '@/components/Dialog';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { NextStep } from '@/components/FirstRun';
 import { Icon } from '@/components/Icon';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
@@ -302,6 +303,7 @@ export default function NotificationsIndex({
                     </Card>
                 )}
 
+                <NextStep after="notifications" />
                 {!can_manage && (
                     <Banner tone="info" title="Read only">
                         You can see where alerts go. Only team owners and admins can add, change or test channels.
@@ -1122,8 +1124,10 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                                     </svg>
                                 )}
                             </span>
-                            Failed only
-                            <span className={cn('num', failedCount > 0 ? 'text-danger-fg' : 'text-fg-subtle')}>
+                            <span className="trim-text">Failed only</span>
+                            <span
+                                className={cn('trim-text num', failedCount > 0 ? 'text-danger-fg' : 'text-fg-subtle')}
+                            >
                                 {failedCount}
                             </span>
                         </button>

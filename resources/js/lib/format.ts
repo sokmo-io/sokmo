@@ -86,6 +86,7 @@ export function formatChange(value: Maybe<number>, unit: string, decimals = 0): 
 
 const pluralRules = new Intl.PluralRules('en');
 const listFormat = new Intl.ListFormat('en');
+const choiceFormat = new Intl.ListFormat('en', { type: 'disjunction' });
 
 /** Sorts names: "site 9" comes before "site 10", and case does not matter. */
 export const compareText = new Intl.Collator('en', { numeric: true, sensitivity: 'base' }).compare;
@@ -93,6 +94,11 @@ export const compareText = new Intl.Collator('en', { numeric: true, sensitivity:
 /** "memory", "memory and disk", "CPU load, memory, and disk". */
 export function formatList(names: string[]): string {
     return listFormat.format(names);
+}
+
+/** "Dana", "Dana or Alex", "Dana, Alex, or Robin". */
+export function formatChoice(names: string[]): string {
+    return choiceFormat.format(names);
 }
 
 /** The word that goes with a count: "site" or "sites", "is" or "are". */
