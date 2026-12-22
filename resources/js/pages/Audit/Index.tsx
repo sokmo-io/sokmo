@@ -225,7 +225,7 @@ function readableTarget(target: string | null | undefined): string {
 function sentence(entry: AuditEntry): string {
     if (entry.action === 'login' && entry.meta?.method === 'passkey') return 'signed in with a passkey.';
     if (entry.action === 'oauth.grant') {
-        return `connected ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
+        return `allowed ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
     }
     if (entry.action === 'oauth.refresh_reuse') {
         return `blocked a reused refresh token for ${entry.target} and disconnected the app.`;

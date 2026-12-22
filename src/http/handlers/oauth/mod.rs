@@ -1,3 +1,4 @@
+pub mod allowed;
 pub mod authorizations;
 
 use laravel::http::{Next, middleware};
@@ -16,6 +17,15 @@ const SCOPES: [&str; 3] = ["read", "deploy", "admin"];
 #[middleware]
 pub async fn no_store(request: Request, next: Next) -> Response {
     next.run(request).await.with_header("cache-control", "no-store")
+}
+
+/// For the pages where a person decides: no other site may frame them or learn their address.
+#[middleware]
+pub async fn no_framing(request: Request, next: Next) -> Response {
+    next.run(request)
+        .await
+        .with_header("x-frame-options", "DENY")
+        .with_header("referrer-policy", "no-referrer")
 }
 
 #[middleware]
