@@ -87,3 +87,9 @@ it('counts the time of the running step, without telling a screen reader every s
     expect(time().textContent).toBe('1:07');
     expect(time().closest('[aria-live]')?.getAttribute('aria-live')).toBe('off');
 });
+
+it('colours the output, and copies as what the server printed', () => {
+    show({ output: '[info] Installing\nSetting up curl (8.5.0) ...\n' });
+    expect(box().textContent).toBe('[info] Installing\nSetting up curl (8.5.0) ...');
+    expect(box().querySelector('.text-info-fg')?.textContent).toBe('[info]');
+});

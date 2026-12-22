@@ -9,7 +9,7 @@ refuses an agent version without one.
 
 While Sokmo sets up a server, the running step shows what the server prints, at the newest line, and counts its time.
 Scroll up to read and it holds still; one press goes back to the newest line. A finished step folds its output away, and
-a failed one stays open.
+a failed one stays open. The output has the colours of the deploy log, and among what apt prints the packages stand out.
 
 Every choice from a list, such as a project, server, site, branch or time zone, opens the same way. On a phone it is a
 sheet that rises from the bottom, with rows for a finger; on a wider screen it is a menu under its button. A list with

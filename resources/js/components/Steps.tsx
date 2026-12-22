@@ -8,6 +8,7 @@ import { stepStatusLabel } from '@/lib/status';
 import type { StepStatus } from '@/types/models';
 
 import { Elapsed } from './deploy/Elapsed';
+import { OutputText } from './deploy/OutputText';
 import { NewPill } from './NewPill';
 import { ReleaseMark } from './Release';
 
@@ -328,7 +329,7 @@ function StepOutput({ output, state }: { output: string; state: StepState }) {
                     }}
                     className="mt-1.5 max-h-72 overflow-auto overscroll-contain rounded-md bg-code px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]"
                 >
-                    {output}
+                    {open ? <OutputText text={text} /> : text}
                 </pre>
                 {live && held !== null && lines > held && (
                     <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
