@@ -22,6 +22,12 @@ interface DialogProps {
     className?: string;
 }
 
+/** Whether something between the finger and the sheet is scrolled down. A pull scrolls that first. */
+function scrolled(from: Element, sheet: Element): boolean {
+    for (let at: Element | null = from; at && at !== sheet; at = at.parentElement) if (at.scrollTop > 0) return true;
+    return sheet.scrollTop > 0;
+}
+
 /**
  * A modal on the native <dialog> element. showModal() makes the rest of the
  * page inert, so focus stays inside; Escape closes it; focus goes back to
@@ -129,7 +135,7 @@ export function Dialog({
                 const touch = event.touches[0];
                 swipe.current =
                     event.touches.length === 1 &&
-                    event.currentTarget.scrollTop <= 0 &&
+                    !(event.target instanceof Element && scrolled(event.target, event.currentTarget)) &&
                     !locked &&
                     window.matchMedia('(width < 1024px)').matches
                         ? { x: touch.clientX, y: touch.clientY, at: event.timeStamp, dy: 0, dragging: false }

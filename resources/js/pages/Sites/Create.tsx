@@ -20,7 +20,7 @@ import { ChevronRight } from '@/components/icons';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
-import { Choice, Field, Select, TextInput } from '@/components/Field';
+import { Choice, Field, TextInput } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import {
     hasSettingsError,
@@ -34,6 +34,7 @@ import { useQueryParam } from '@/hooks/useQueryParam';
 import { checkDomain, checkPath, checkPort, checkRequired, compact, domainFrom, type Errors } from '@/lib/validate';
 import type { PublicId, ServerOption } from '@/types/models';
 import type { SiteCreatePageProps } from '@/types/pages';
+import { named, Picker } from '@/components/Picker';
 
 type SiteRuntime = 'rust' | 'go';
 
@@ -471,13 +472,29 @@ export default function SitesCreate({
                                 }
                             >
                                 {({ id, describedBy, invalid }) => (
-                                    <Select
+                                    <Picker
+                                        label="Server"
                                         id={id}
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
+                                        describedBy={describedBy}
+                                        invalid={invalid}
                                         value={form.data.server_id}
-                                        onChange={(event) => {
-                                            const next = event.target.value;
+                                        placeholder="Pick a ready server"
+                                        searchPlaceholder="Find a server"
+                                        options={servers.map((server) => ({
+                                            value: server.id,
+                                            label: server.name,
+                                            hint:
+                                                [
+                                                    showProject &&
+                                                        projects.find((p) => p.id === server.project_id)?.name,
+                                                    !isReady(server) &&
+                                                        (serverState[server.status ?? ''] ?? server.status),
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(' · ') || undefined,
+                                            disabled: !isReady(server),
+                                        }))}
+                                        onChange={(next) => {
                                             const address = ready.find((s) => s.id === next)?.ip_address;
                                             if (ip && address && domain === temporaryAddress(ip))
                                                 set('domain', temporaryAddress(address));
@@ -487,45 +504,26 @@ export default function SitesCreate({
                                             set('share_with', null);
                                             form.clearErrors('name', 'share_with', 'user_name');
                                         }}
-                                        required
-                                    >
-                                        {form.data.server_id === '' && (
-                                            <option value="" disabled>
-                                                Pick a ready server
-                                            </option>
-                                        )}
-                                        {servers.map((server) => (
-                                            <option key={server.id} value={server.id} disabled={!isReady(server)}>
-                                                {showProject &&
-                                                    `${projects.find((p) => p.id === server.project_id)?.name} · `}
-                                                {isReady(server)
-                                                    ? server.name
-                                                    : `${server.name} (${serverState[server.status ?? ''] ?? server.status})`}
-                                            </option>
-                                        ))}
-                                    </Select>
+                                    />
                                 )}
                             </Field>
 
                             {showProject && server && (
                                 <Field label="Project" error={errors.project_id}>
                                     {({ id, describedBy, invalid }) => (
-                                        <Select
+                                        <Picker
+                                            label="Project"
                                             id={id}
-                                            aria-describedby={describedBy}
-                                            aria-invalid={invalid}
+                                            describedBy={describedBy}
+                                            invalid={invalid}
                                             value={project_id}
-                                            onChange={(event) => {
+                                            searchPlaceholder="Find a project"
+                                            options={named(projects)}
+                                            onChange={(project) => {
                                                 form.clearErrors('project_id');
-                                                form.setData('project_id', event.target.value);
+                                                form.setData('project_id', project);
                                             }}
-                                        >
-                                            {projects.map((project) => (
-                                                <option key={project.id} value={project.id}>
-                                                    {project.name}
-                                                </option>
-                                            ))}
-                                        </Select>
+                                        />
                                     )}
                                 </Field>
                             )}
@@ -548,29 +546,27 @@ export default function SitesCreate({
                             )}
                             <Field label="Branch" error={errors.branch}>
                                 {({ id, invalid, describedBy }) => (
-                                    <Select
+                                    <Picker
+                                        label="Branch"
                                         id={id}
-                                        aria-invalid={invalid}
-                                        aria-describedby={describedBy}
+                                        describedBy={describedBy}
+                                        invalid={invalid}
                                         disabled={!branches.data?.branches.length}
                                         value={hasBranch ? branch : ''}
-                                        onChange={(e) => set('branch', e.target.value)}
-                                    >
-                                        {!hasBranch && (
-                                            <option disabled value="">
-                                                {branches.loading
-                                                    ? 'Loading branches…'
-                                                    : branches.data?.branches.length
-                                                      ? 'Choose a branch'
-                                                      : 'No branches'}
-                                            </option>
-                                        )}
-                                        {branches.data?.branches.map((name) => (
-                                            <option key={name} value={name}>
-                                                {name}
-                                            </option>
-                                        ))}
-                                    </Select>
+                                        placeholder={
+                                            branches.loading
+                                                ? 'Loading branches…'
+                                                : branches.data?.branches.length
+                                                  ? 'Choose a branch'
+                                                  : 'No branches'
+                                        }
+                                        searchPlaceholder="Find a branch"
+                                        options={(branches.data?.branches ?? []).map((name) => ({
+                                            value: name,
+                                            label: name,
+                                        }))}
+                                        onChange={(name) => set('branch', name)}
+                                    />
                                 )}
                             </Field>
                             {branches.error && <GitHubError status={branches.error} retry={branches.retry} />}
@@ -733,18 +729,14 @@ export default function SitesCreate({
                                     {form.data.database === 'server' && (
                                         <>
                                             {database_servers.length ? (
-                                                <Select
-                                                    aria-label="Database server"
+                                                <Picker
+                                                    label="Database server"
                                                     name="database_server_id"
                                                     value={form.data.database_server_id ?? ''}
-                                                    onChange={(event) => set('database_server_id', event.target.value)}
-                                                >
-                                                    {database_servers.map((db) => (
-                                                        <option key={db.id} value={db.id}>
-                                                            {db.name}
-                                                        </option>
-                                                    ))}
-                                                </Select>
+                                                    searchPlaceholder="Find a server"
+                                                    options={named(database_servers)}
+                                                    onChange={(server) => set('database_server_id', server)}
+                                                />
                                             ) : null}
                                             <p className="text-ui text-fg-muted">
                                                 {!host

@@ -17,6 +17,7 @@ import Notifications from '@/pages/Notifications/Index';
 import { DeployDialog, previewDeploy } from './deploy/DeployDialog';
 import { RepositoryPicker } from './SiteSource';
 import type { SiteShowPageProps } from '@/types/pages';
+import { pick } from './pickerTesting';
 
 const startPoll = vi.hoisted(() => vi.fn());
 const page = vi.hoisted(() => ({
@@ -165,16 +166,13 @@ it('limits a new token to the chosen sites and shows what each token reaches', (
 
     click('New token');
     const submit = () => act(() => document.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
-    const set = (element: HTMLInputElement | HTMLSelectElement, value: string) =>
+    const set = (element: HTMLInputElement, value: string) =>
         act(() => {
-            const prototype = element instanceof HTMLSelectElement ? HTMLSelectElement : HTMLInputElement;
-            Object.getOwnPropertyDescriptor(prototype.prototype, 'value')!.set!.call(element, value);
-            element.dispatchEvent(
-                new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }),
-            );
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value);
+            element.dispatchEvent(new Event('input', { bubbles: true }));
         });
     set(document.querySelector<HTMLInputElement>('form input')!, 'laptop');
-    set(document.querySelector<HTMLSelectElement>('option[value=chosen]')!.closest('select')!, 'chosen');
+    pick('Sites', 'Only chosen sites');
     submit();
     expect(document.body.textContent).toContain('Choose at least one site.');
     expect(post).not.toHaveBeenCalled();

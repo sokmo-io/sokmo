@@ -7,9 +7,10 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
-import { Field, Select } from '@/components/Field';
+import { Field } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
 import type { SshAccess, SshKeyOption } from '@/types/pages';
+import { Picker } from '@/components/Picker';
 
 /** The site's developer SSH access: who may log in as its Unix user, and how. */
 export function SshAccessCard({
@@ -118,19 +119,20 @@ export function SshAccessCard({
                         <form noValidate ref={formRef} onSubmit={grant} className="flex flex-wrap items-end gap-2">
                             <Field label="Grant a key" error={form.errors.ssh_key} className="min-w-0 w-full">
                                 {({ id, describedBy, invalid }) => (
-                                    <Select
+                                    <Picker
+                                        label="Grant a key"
                                         id={id}
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
+                                        describedBy={describedBy}
+                                        invalid={invalid}
                                         value={form.data.ssh_key}
-                                        onChange={(event) => form.setData('ssh_key', event.target.value)}
-                                    >
-                                        {access.available.map((key) => (
-                                            <option key={key.id} value={key.id}>
-                                                {key.name} ({key.owner}) {key.fingerprint}
-                                            </option>
-                                        ))}
-                                    </Select>
+                                        searchPlaceholder="Find a key"
+                                        options={access.available.map((key) => ({
+                                            value: key.id,
+                                            label: `${key.name} (${key.owner})`,
+                                            hint: key.fingerprint,
+                                        }))}
+                                        onChange={(key) => form.setData('ssh_key', key)}
+                                    />
                                 )}
                             </Field>
                             <ActionBar

@@ -6,8 +6,9 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
-import { Field, Select, TextInput } from '@/components/Field';
+import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { Picker } from '@/components/Picker';
 import { workflowFile } from '@/components/SiteSource';
 import { panelJson } from '@/lib/panelHttp';
 import { checkPath } from '@/lib/validate';
@@ -128,22 +129,20 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
                                 onChange={({ target }) => form.setData('branch', target.value)}
                             />
                         ) : (
-                            <Select
+                            <Picker
+                                label="Branch"
                                 id={id}
-                                data-autofocus
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
-                                aria-busy={!data}
+                                autoFocus
+                                describedBy={describedBy}
+                                invalid={invalid}
                                 value={form.data.branch}
-                                onChange={({ target }) => {
+                                searchPlaceholder="Find a branch"
+                                options={(branches ?? [form.data.branch]).map((name) => ({ value: name, label: name }))}
+                                onChange={(name) => {
                                     form.clearErrors('branch');
-                                    form.setData('branch', target.value);
+                                    form.setData('branch', name);
                                 }}
-                            >
-                                {(branches ?? [form.data.branch]).map((branch) => (
-                                    <option key={branch}>{branch}</option>
-                                ))}
-                            </Select>
+                            />
                         )
                     }
                 </Field>

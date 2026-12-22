@@ -10,6 +10,7 @@ import StatusPagesIndex from '@/pages/StatusPages/Index';
 import ShowStatusPage from '@/pages/StatusPages/Show';
 import { defaultLook } from '@/lib/statusPages';
 import type { DnsTarget, SiteIncident, StatusPageDetail, StatusPageDomain, StatusPageImage } from '@/types/models';
+import { choices, pick, picker } from './pickerTesting';
 
 const page = vi.hoisted(() => ({
     url: '/status-pages',
@@ -111,13 +112,6 @@ const text = () => document.body.textContent;
 
 function button(label: string) {
     return Array.from(document.querySelectorAll('button')).find((item) => item.textContent?.trim().startsWith(label));
-}
-
-function choose(select: HTMLSelectElement, value: string) {
-    act(() => {
-        select.value = value;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
 }
 
 const names = () =>
@@ -247,7 +241,7 @@ it('opens the words for visitors when somebody comes from a site that is down', 
     at('?tell=shop');
     show('none', []);
     expect(dialog()).toContain('Open an incident');
-    expect(document.querySelector<HTMLSelectElement>('dialog select')!.value).toBe('shop');
+    expect(picker('Site').textContent).toBe('Shop');
 
     at('?tell=shop');
     show('viewer', [outage], false);
@@ -256,9 +250,8 @@ it('opens the words for visitors when somebody comes from a site that is down', 
 
 it('adds, orders and removes sites, and previews what the form holds', async () => {
     edit();
-    const add = () => document.querySelector<HTMLSelectElement>('select[aria-label="Add a site"]')!;
-    choose(add(), 'site:wiki');
-    choose(add(), 'site:blog');
+    pick('Add a site', 'wiki.example.org');
+    pick('Add a site', 'blog.example.com');
     expect(text()).toContain('Every site of this team is on the page.');
     expect(names()).toEqual(['Shop', 'wiki', 'blog']);
 
@@ -469,13 +462,13 @@ it('offers the states that fit the incident, and changes only to incidents opene
             <ShowStatusPage page={acme} incidents={[outage, byHand]} new_sites={[]} can_manage={false} can_deploy />,
         ),
     );
-    const states = () => Array.from(document.querySelectorAll('dialog option'), (option) => option.textContent);
+    const states = () => choices('State');
     act(() => button('Add a note to Shop is down')!.click());
     expect(states()).toEqual(['Investigating', 'Identified', 'Monitoring']);
     act(() => button('Cancel')!.click());
     act(() => button('Add a note to Slow payments')!.click());
     expect(states()).toEqual(['Investigating', 'Identified', 'Monitoring', 'Resolved']);
-    expect(document.querySelector<HTMLSelectElement>('dialog select')!.value).toBe('identified');
+    expect(picker('State').textContent).toBe('Identified');
 
     expect(document.querySelector('[aria-label="More actions for Shop is down"]')).toBeNull();
     expect(document.querySelector('[aria-label="More actions for Slow payments"]')).not.toBeNull();

@@ -53,12 +53,15 @@ Use a second database for it: the check without `--fleet` counts on the small te
 | `past-edge` | A box runs past the edge of the screen. **Fails the run.** |
 | `outside` | Text or a mark ends outside the card it belongs to. **Fails the run.** |
 | `collide` | Two pieces of text lie on each other. **Fails the run.** |
-| `squeezed` | A few words, such as "3 down", have no room and break into two lines. **Fails the run.** |
+| `squeezed` | A few words, such as "3 down", have no room and break into two lines, or a button is under 22 px tall. **Fails the run.** |
 | `broken` | The page did not open. **Fails the run.** |
+| `cut-tails` | A box cuts the lower part off letters such as g, j and p. **Fails the run.** |
 | `clipped`, `short` | Text is cut off, or ends in an ellipsis with no title to read the rest |
 | `long-line` | Running text has more than about 90 characters on a line |
 | `overlap`, `covered` | Two controls lie on each other, or something covers a control |
-| `off-centre`, `uneven` | The words or icon of a button do not sit in its middle, or two buttons side by side differ in height |
+| `uneven` | Two controls side by side (buttons, fields, pickers, joined rows) differ in height, or do not share one middle. **Fails the run.** |
+| `off-centre` | The words or icon of a button do not sit in its middle |
+| `title-gone` | A sheet or dialog is open with its title scrolled away. **Fails the run.** |
 | `off-screen`, `bars` | A menu or dialog leaves the screen, or fixed bars take over 40% of its height |
 | `target` | A finger has less than 44 px to hit, counted by where a tap really lands |
 | `small-text` | A field has text under 16 px, so Safari zooms in |
@@ -71,6 +74,9 @@ six digits of a sign-in code, which share the width of a phone.
 
 - Below 1024 px, and on any screen that can be touched, controls are 44 px. A small control keeps its look and gets an
   invisible box around it: add `tap-compact`. The rules are at the end of `resources/css/app.css`.
+- Controls side by side have one height: 32 px, and 36 px on a touch screen. A search in such a row sits in a
+  `bar-field`. A field in a form is 44 px on a touch screen, and so is the button that belongs to it (`beside-field`).
+- A choice from a list is a `Picker`, never a `<select>`: a sheet with a search on a phone, a menu on a wider screen.
 - `pointer-coarse:` in this project means *any* pointer is a finger, so it also covers a laptop with a touch screen.
 - In a row, the name may shrink and end in an ellipsis, with a title. The state and the numbers never shrink or wrap:
   `shrink-0 whitespace-nowrap`. When both do not fit beside a chart or marks, put those on their own line.

@@ -7,6 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Every choice from a list, such as a project, server, site, branch or time zone, opens the same way. On a phone it is a
+sheet that rises from the bottom, with rows for a finger; on a wider screen it is a menu under its button. A list with
+more than seven choices has a search that also finds a site by its domain and a server by its project. The filter by
+project now goes from one project to another in one step. Buttons, filters and fields that stand side by side have the
+same height on every page, and on phones the buttons of a dialog are as tall as they were meant to be.
+
 Change a site after you made it, in its Settings. **Domains** is one list: the main domain and the others, which redirect
 to it or show the same site. Each says what a visitor meets now: waiting for DNS, with the record to copy; certificate on
 its way; live; or what is wrong. Make main moves the site to another of its domains. Sokmo changes over only when the new

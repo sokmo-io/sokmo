@@ -123,7 +123,7 @@ export default function Overview({
                     <>
                         <ProjectFilter project={project} className="self-auto" />
                         {!checklist && total > 0 && manage && (
-                            <Button href={inProject('/sites/create')} icon={Plus} className="max-lg:h-11">
+                            <Button href={inProject('/sites/create')} icon={Plus}>
                                 New site
                             </Button>
                         )}

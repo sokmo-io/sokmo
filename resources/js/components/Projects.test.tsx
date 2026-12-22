@@ -14,6 +14,7 @@ import type { ProjectShowPageProps } from '@/types/pages';
 import { MobileNavigation } from './MobileNavigation';
 import { MoveToProject } from './MoveToProject';
 import { ProjectFilter } from './ProjectFilter';
+import { choices, pick, picker } from './pickerTesting';
 
 const props = vi.hoisted(() => ({
     team: { id: 'a', name: 'Team' },
@@ -116,12 +117,6 @@ const text = () => document.body.textContent ?? '';
 const button = (label: string) =>
     Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === label);
 const click = (label: string) => act(() => button(label)!.click());
-function choose(select: HTMLSelectElement, value: string) {
-    act(() => {
-        select.value = value;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-}
 const site = (id: number, project_id = '1'): SiteRow => ({
     id: `s${id}`,
     name: `site-${id}`,
@@ -139,22 +134,22 @@ it('filters by a project through the address and keeps the other filters', () =>
     window.history.replaceState(null, '', '/sites?q=shop&server=web-1');
     const get = vi.spyOn(router, 'get').mockImplementation(() => {});
     act(() => root.render(<ProjectFilter />));
-    const select = document.querySelector('select')!;
-    expect(Array.from(select.options, (o) => o.text)).toEqual(['All projects', 'Shop', 'Blog']);
-    choose(select, '2');
+    expect(picker('Project').textContent).toBe('All projects');
+    expect(choices('Project')).toEqual(['All projects', 'Shop', 'Blog']);
+    pick('Project', 'Blog');
     expect(get.mock.lastCall?.[0]).toBe('/sites?q=shop&project=2');
 
     window.history.replaceState(null, '', '/sites?q=shop&project=2');
     act(() => root.render(<ProjectFilter project={{ id: '2', name: 'Blog' }} />));
-    expect(text()).toBe('Project:Blog, remove this filter');
-    act(() => document.querySelector('button')!.click());
+    expect(picker('Project').textContent).toBe('Blog');
+    pick('Project', 'All projects');
     expect(get.mock.lastCall?.[0]).toBe('/sites?q=shop');
 });
 
 it('starts a new server in the project of the address', () => {
     window.history.replaceState(null, '', '/servers/create?project=2');
     act(() => root.render(add));
-    expect(document.querySelector<HTMLSelectElement>('[name="project_id"]')?.value).toBe('2');
+    expect(document.querySelector<HTMLInputElement>('[name="project_id"]')?.value).toBe('2');
 });
 
 it('shows nothing about projects to a small team', () => {
@@ -209,7 +204,7 @@ it('selects sites and moves them together', async () => {
     click('Move…');
     expect(document.querySelector('dialog')?.textContent).toContain('Move 2 sites');
     expect(button('Move 2 sites')?.disabled).toBe(true);
-    choose(document.querySelector('dialog select')!, '1');
+    pick('Project', 'Shop');
     click('Move 2 sites');
     expect(put.mock.lastCall?.[0]).toBe('/site-projects');
     expect(put.mock.lastCall?.[1]).toEqual({ sites: ['s0', 's1'], project_id: '1' });
@@ -232,8 +227,7 @@ it('adds the linked servers a refused move names, for a second press', async () 
             <MoveToProject open onClose={() => {}} kind="server" items={[{ id: 'w1', name: 'web-1' }]} from="1" />,
         ),
     );
-    const places = document.querySelector('select')!;
-    expect(Array.from(places.options, (o) => o.text)).toEqual(['Blog', 'New project…']);
+    expect(choices('Project')).toEqual(['Blog', 'New project…']);
     click('Move server');
     expect(put.mock.lastCall?.[1]).toEqual({ servers: ['w1'], project_id: '2' });
     const answer = put.mock.lastCall?.[2];

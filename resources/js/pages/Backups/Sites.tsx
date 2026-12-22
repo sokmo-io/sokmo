@@ -31,6 +31,7 @@ import type {
     PublicId,
     StorageOption,
 } from '@/types/models';
+import { Picker } from '@/components/Picker';
 
 /** Worst first, which is also the order of the list. */
 const states: BackupCoverage[] = ['problem', 'unplanned', 'pending', 'good'];
@@ -237,7 +238,7 @@ export function SitesView({
                     <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
                         {many && (
                             <>
-                                <label className="relative flex min-w-0 flex-[1_1_160px]">
+                                <label className="bar-field relative flex min-w-0 flex-[1_1_160px]">
                                     <span className="sr-only">Search sites</span>
                                     <Search
                                         size={14}
@@ -276,7 +277,7 @@ export function SitesView({
                                                 aria-pressed={chosenState === value}
                                                 onClick={() => setState(value)}
                                                 className={cn(
-                                                    'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-8',
+                                                    'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
                                                     chosenState === value
                                                         ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
                                                         : 'text-fg-muted hover:bg-hover hover:text-fg',
@@ -301,45 +302,32 @@ export function SitesView({
                                         ))}
                                 </div>
                                 {projects.length > 1 && (
-                                    <label className="flex shrink-0 items-center max-sm:flex-[1_1_120px]">
-                                        <span className="sr-only">Project</span>
-                                        <select
-                                            value={project}
-                                            onChange={(event) => setProject(event.target.value)}
-                                            className={cn(
-                                                control,
-                                                'w-auto max-w-40 pr-8 text-[12px] max-sm:w-full max-sm:max-w-none',
-                                            )}
-                                        >
-                                            <option value="">All projects</option>
-                                            {projects.map(([id, name]) => (
-                                                <option key={id} value={id}>
-                                                    {name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
+                                    <Picker
+                                        label="Project"
+                                        size="bar"
+                                        value={project}
+                                        searchPlaceholder="Find a project"
+                                        options={[
+                                            { value: '', label: 'All projects' },
+                                            ...projects.map(([value, label]) => ({ value, label })),
+                                        ]}
+                                        onChange={setProject}
+                                        className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
+                                    />
                                 )}
                                 {servers.length > 1 && (
-                                    <label className="flex shrink-0 items-center max-sm:flex-[1_1_120px]">
-                                        <span className="sr-only">Server</span>
-                                        <select
-                                            value={server}
-                                            onChange={(event) => setServer(event.target.value)}
-                                            className={cn(
-                                                control,
-                                                'w-auto max-w-40 pr-8 text-[12px] max-sm:w-full max-sm:max-w-none',
-                                                server && 'font-mono',
-                                            )}
-                                        >
-                                            <option value="">All servers</option>
-                                            {servers.map((name) => (
-                                                <option key={name} value={name}>
-                                                    {name}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </label>
+                                    <Picker
+                                        label="Server"
+                                        size="bar"
+                                        value={server}
+                                        searchPlaceholder="Find a server"
+                                        options={[
+                                            { value: '', label: 'All servers' },
+                                            ...servers.map((name) => ({ value: name, label: name })),
+                                        ]}
+                                        onChange={setServer}
+                                        className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
+                                    />
                                 )}
                             </>
                         )}

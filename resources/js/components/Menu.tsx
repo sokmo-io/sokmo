@@ -21,6 +21,8 @@ interface MenuProps {
     /** The trigger's content; a ⋯ icon by default. */
     trigger?: ReactNode;
     align?: 'start' | 'end';
+    /** As tall as the buttons beside it. */
+    size?: 'sm' | 'md';
     className?: string;
 }
 
@@ -29,7 +31,7 @@ interface MenuProps {
  * Space or ↓ opens it on the first item, ↑ ↓ Home End move, Esc and a click
  * outside close it and focus goes back to the trigger.
  */
-export function Menu({ label, items, trigger, align = 'end', className }: MenuProps) {
+export function Menu({ label, items, trigger, align = 'end', size = 'sm', className }: MenuProps) {
     const [open, setOpen] = useState(false);
     const [active, setActive] = useState(0);
     const buttonRef = useRef<HTMLButtonElement>(null);
@@ -153,7 +155,12 @@ export function Menu({ label, items, trigger, align = 'end', className }: MenuPr
                         setOpen(true);
                     }
                 }}
-                className="ui-press inline-flex h-[26px] min-w-[26px] items-center justify-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle px-1.5 text-[12px] font-medium text-fg-2 hover:border-line-strong hover:bg-raised hover:text-fg aria-expanded:border-line-strong aria-expanded:text-fg light:bg-panel pointer-coarse:h-10 pointer-coarse:min-w-10"
+                className={cn(
+                    'ui-press inline-flex items-center justify-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle px-1.5 text-[12px] font-medium text-fg-2 hover:border-line-strong hover:bg-raised hover:text-fg aria-expanded:border-line-strong aria-expanded:text-fg light:bg-panel',
+                    size === 'sm'
+                        ? 'h-[26px] min-w-[26px] pointer-coarse:h-8 pointer-coarse:min-w-8'
+                        : 'h-8 min-w-8 pointer-coarse:h-9 pointer-coarse:min-w-9',
+                )}
             >
                 {trigger ?? <MoreHorizontal size={14} aria-hidden="true" />}
             </button>

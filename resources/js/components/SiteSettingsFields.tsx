@@ -380,7 +380,13 @@ export function ChipsField({
                     spellCheck={false}
                     className={cn(control, 'w-auto min-w-0 flex-[1_1_200px] font-mono sm:text-ui')}
                 />
-                <Button variant="default" icon={Plus} onClick={add} disabled={disabled || full}>
+                <Button
+                    variant="default"
+                    icon={Plus}
+                    onClick={add}
+                    disabled={disabled || full}
+                    className="beside-field"
+                >
                     {addLabel}
                 </Button>
             </div>

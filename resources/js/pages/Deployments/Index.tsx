@@ -10,7 +10,6 @@ import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Elapsed } from '@/components/deploy/Elapsed';
 import { FailedBuilds } from '@/components/deploy/FailedBuilds';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
-import { control } from '@/components/Field';
 import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
 import { ProjectFilter } from '@/components/ProjectFilter';
@@ -34,6 +33,7 @@ import { loadsSearchIndex, useSearchIndex } from '@/lib/searchIndex';
 import { byWhom, deploymentLook } from '@/lib/status';
 import type { FailedBuild, ListedDeployment } from '@/types/models';
 import type { DeploymentResult, DeploymentsIndexPageProps, SiteOption } from '@/types/pages';
+import { Picker } from '@/components/Picker';
 
 type Filters = DeploymentsIndexPageProps['filters'];
 
@@ -168,31 +168,28 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
             />
 
             <div role="search" aria-label="Filter deploys" className="flex flex-wrap items-center gap-2">
-                <ProjectFilter project={project} className="self-center" />
+                <ProjectFilter project={project} className="self-center max-sm:w-full max-sm:max-w-none" />
                 {many_sites && (
                     <SitePicker
                         site={target ?? null}
                         among={({ id, project_id }) => !project || project_id === project.id || id === filters.site}
                         onPick={(site) => filter({ ...shown, site })}
-                        className="w-full sm:w-64"
+                        className="max-w-64 max-sm:w-full max-sm:max-w-none"
                     />
                 )}
                 {sites.length > 1 && (
-                    <label className="flex min-w-0 max-sm:w-full">
-                        <span className="sr-only">Site</span>
-                        <select
-                            value={shown.site ?? ''}
-                            onChange={(event) => filter({ ...shown, site: event.target.value || null })}
-                            className={cn(control, 'pr-8 sm:w-auto sm:max-w-64 max-sm:min-h-11')}
-                        >
-                            <option value="">All sites</option>
-                            {sites.map((site) => (
-                                <option key={site.id} value={site.id}>
-                                    {siteOption(site, sites)}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
+                    <Picker
+                        label="Site"
+                        size="bar"
+                        value={shown.site ?? ''}
+                        searchPlaceholder="Find a site"
+                        options={[
+                            { value: '', label: 'All sites' },
+                            ...sites.map((site) => ({ value: site.id, label: siteOption(site, sites) })),
+                        ]}
+                        onChange={(site) => filter({ ...shown, site: site || null })}
+                        className="max-w-64 max-sm:w-full max-sm:max-w-none"
+                    />
                 )}
                 <Segmented
                     label="Result"

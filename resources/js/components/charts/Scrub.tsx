@@ -74,7 +74,7 @@ export function RangeControl<T extends string>({
                     {...item(option)}
                     aria-pressed={option === value}
                     onClick={() => onChange(option)}
-                    className="trim-text min-h-6 rounded px-2 text-fg-muted hover:text-fg aria-pressed:bg-hover aria-pressed:font-medium aria-pressed:text-fg max-lg:min-w-11! pointer-coarse:h-8 pointer-coarse:min-w-11!"
+                    className="trim-text h-6 rounded px-2 text-fg-muted hover:text-fg aria-pressed:bg-hover aria-pressed:font-medium aria-pressed:text-fg max-lg:min-w-11! pointer-coarse:h-8 pointer-coarse:min-w-11!"
                 >
                     {option}
                 </button>

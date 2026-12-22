@@ -9,7 +9,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
-import { Field, Select } from '@/components/Field';
+import { Field } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -18,6 +18,7 @@ import { formatBytes } from '@/lib/format';
 import { backupCoverage, coverageLabel } from '@/lib/status';
 import type { StorageOption } from '@/types/models';
 import type { SiteBackups } from '@/types/pages';
+import { named, Picker } from '@/components/Picker';
 
 const reload = ['backups'];
 
@@ -281,19 +282,15 @@ function StartDialog({
                     error={errors.storage}
                 >
                     {({ id, describedBy, invalid }) => (
-                        <Select
+                        <Picker
+                            label="Storage connection"
                             id={id}
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid}
-                            value={chosen?.id}
-                            onChange={(event) => form.setData('storage', event.target.value)}
-                        >
-                            {storage.map((option) => (
-                                <option key={option.id} value={option.id}>
-                                    {option.name}
-                                </option>
-                            ))}
-                        </Select>
+                            describedBy={describedBy}
+                            invalid={invalid}
+                            value={chosen?.id ?? ''}
+                            options={named(storage)}
+                            onChange={(id) => form.setData('storage', id)}
+                        />
                     )}
                 </Field>
                 <FormAlert messages={[errors.backup]} />
