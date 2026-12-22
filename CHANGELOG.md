@@ -138,8 +138,8 @@ longer goes unnoticed: the site and Deploys show it, with the commit that is sti
 good build comes after it. The page of a deploy shows its steps once, and on a phone they fold into one line, so the log
 is near the top. Search (`⌘K`) can restart the web server, the worker, or everything of a site.
 
-Every page below another one has a Back button above its title, and in the top bar on a phone. It names where it goes and
-returns to the page you came from, with its filters and scroll position; after a direct visit it goes one level up.
+Every page below another one has a Back button at the start of the top bar, where it takes no room from the page and stays in
+reach. It says where it goes when the path beside it does not, and returns to the page you came from, with its filters and scroll position; after a direct visit it goes one level up.
 
 Give a status page your own domain, such as status.example.com, under Details in its editor. The panel shows the one DNS
 record to add, ready to copy, says what it sees now (not found yet, points somewhere else, behind a proxy, ready) and
