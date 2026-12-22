@@ -89,6 +89,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
                         .equals("release_sha", "2f8e6c1")
                         .has("response_ms")
                         .has("note")
+                        .equals("deployed_at", "2026-12-19T09:00:00Z")
                         .has_count("pulse", 24)
                         .scope("pulse.23", |check| {
                             check
@@ -129,6 +130,7 @@ async fn the_shop_card_says_it_was_rolled_back(app: Application) -> laravel::Res
             "servers.0.sites.2.note",
             "e19c3f4 failed its health check; rolled back to b7e21d0",
         )
+        .missing("servers.0.sites.2.deployed_at")
         .equals("servers.1.name", "sg-prod-2")
         .equals("servers.1.status", "provisioning")
         .has_count("servers.1.sites", 0);

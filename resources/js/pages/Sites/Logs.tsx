@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/Button';
 import { LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
+import { plural } from '@/lib/format';
 import type { LogKind, LogLine } from '@/types/models';
 
 const sources = { web: 'Web', worker: 'Worker', scheduler: 'Scheduler' };
@@ -193,9 +194,7 @@ function JournalView({ siteId, name, source, live }: LogsProps & { source: Sourc
                         className="w-full border border-code-line"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
-                        <span className="nums">
-                            {lines.length} {lines.length === 1 ? 'line' : 'lines'}
-                        </span>
+                        <span className="nums">{plural(lines.length, 'line')}</span>
                         {more && lines.length < maxLines && (
                             <Button
                                 size="sm"

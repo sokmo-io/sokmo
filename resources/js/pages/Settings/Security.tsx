@@ -13,10 +13,11 @@ import { Banner, FormAlert } from '@/components/FormAlert';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Check, Shield } from '@/components/icons';
 import { StatusChip } from '@/components/SettingsNav';
+import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
-import { formatDay } from '@/lib/format';
+import { plural } from '@/lib/format';
 import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 
 /** Few enough recovery codes left that it is time to make new ones. */
@@ -97,7 +98,7 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
                         <Banner tone="warning">
                             {left === 0
                                 ? 'No recovery codes left. Keep a spare passkey to avoid losing access.'
-                                : `Only ${left === 1 ? '1 code' : `${left} codes`} left. Keep a spare passkey for backup.`}
+                                : `Only ${plural(left, 'code')} left. Keep a spare passkey for backup.`}
                         </Banner>
                     )}
                 </div>
@@ -343,7 +344,10 @@ function Enabled({ state, hasPasskey }: { state: TwoFactorState; hasPasskey: boo
                     <p className="min-w-0 flex-[1_1_260px] text-[12.5px]">
                         You can use an authenticator code after your password.
                         {state.confirmed_at && (
-                            <span className="text-fg-muted"> Turned on {formatDay(state.confirmed_at)}.</span>
+                            <span className="text-fg-muted">
+                                {' '}
+                                Turned on <Time at={state.confirmed_at} mode="day" />.
+                            </span>
                         )}
                     </p>
                 </div>

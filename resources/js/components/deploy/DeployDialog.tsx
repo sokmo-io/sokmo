@@ -4,8 +4,8 @@ import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
-import { formatDateTime } from '@/lib/format';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { Time } from '@/components/Time';
 import { panelConnected, panelUnavailable } from '@/lib/panelConnection';
 
 interface Plan {
@@ -118,13 +118,13 @@ export function DeployDialog() {
                     </div>
                     {plan.rolled_back_at ? (
                         <Banner tone="warning">
-                            This commit failed its health check on {formatDateTime(plan.rolled_back_at)} and was rolled
-                            back
+                            This commit failed its health check on <Time at={plan.rolled_back_at} mode="datetime" /> and
+                            was rolled back
                         </Banner>
                     ) : (
                         plan.failed_at && (
                             <Banner tone="warning">
-                                This commit failed to deploy on {formatDateTime(plan.failed_at)}.
+                                This commit failed to deploy on <Time at={plan.failed_at} mode="datetime" />.
                             </Banner>
                         )
                     )}

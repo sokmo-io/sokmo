@@ -1,7 +1,7 @@
 import { useRef, type PointerEvent, type ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
-import { formatClock } from '@/lib/format';
+import { calendarDay, formatClock, formatNumber } from '@/lib/format';
 
 import { Tooltip } from '../Tooltip';
 
@@ -13,7 +13,7 @@ export interface LinePoint {
     status?: string;
     missing?: string;
     deploy?: string;
-    /** ISO time or label, for the readout. */
+    /** An ISO time or a calendar day, for the readout. */
     t?: string | null;
     /** A band around the line (e.g. p50 to p95). */
     lo?: number | null;
@@ -51,9 +51,14 @@ interface LineChartProps {
     padTop?: number;
 }
 
+/** A point in a path, to a tenth of a pixel. */
+function at([x, y]: number[]): string {
+    return `${Math.round(x * 10) / 10} ${Math.round(y * 10) / 10}`;
+}
+
 function smooth(pts: Array<[number, number]>): string {
     if (pts.length === 0) return '';
-    let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    let d = `M${at(pts[0])}`;
     for (let i = 0; i < pts.length - 1; i++) {
         const p0 = pts[i - 1] ?? pts[i];
         const p1 = pts[i];
@@ -61,7 +66,7 @@ function smooth(pts: Array<[number, number]>): string {
         const p3 = pts[i + 2] ?? p2;
         const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
         const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
-        d += `C${c1[0].toFixed(1)} ${c1[1].toFixed(1)} ${c2[0].toFixed(1)} ${c2[1].toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+        d += `C${at(c1)} ${at(c2)} ${at(p2)}`;
     }
     return d;
 }
@@ -84,7 +89,7 @@ function runs(values: Array<number | null | undefined>, x: (i: number) => number
 
 export function readoutTime(t: string | null | undefined): string {
     if (!t) return '';
-    return /^\d{4}-\d{2}-\d{2}T/.test(t) ? formatClock(t) : t;
+    return /^\d{4}-\d{2}-\d{2}$/.test(t) ? calendarDay(t) : formatClock(t);
 }
 
 export function LineChart({
@@ -95,7 +100,7 @@ export function LineChart({
     threshold,
     yMin,
     yMax,
-    format = (v) => String(Math.round(v)),
+    format = formatNumber,
     overlay,
     grid = false,
     dot = true,
@@ -157,10 +162,7 @@ export function LineChart({
                 bottom.push([x(i), y(p.lo)]);
             }
         });
-        bandPath = `${smooth(top)}L${bottom
-            .reverse()
-            .map(([a, b]) => `${a.toFixed(1)} ${b.toFixed(1)}`)
-            .join('L')}Z`;
+        bandPath = `${smooth(top)}L${bottom.reverse().map(at).join('L')}Z`;
     }
 
     const colour = stroke[tone];

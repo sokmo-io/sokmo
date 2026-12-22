@@ -36,7 +36,7 @@ export function SshKeyFields({ form }: { form: KeyForm }) {
                         aria-invalid={invalid}
                         value={form.data.public_key}
                         onChange={(event) => form.setData('public_key', event.target.value)}
-                        placeholder="ssh-ed25519 AAAA... you@laptop"
+                        placeholder="ssh-ed25519 AAAA… you@laptop"
                         spellCheck={false}
                         required
                     />

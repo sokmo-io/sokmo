@@ -14,7 +14,7 @@ import { Bars, Heatmap, LineChart } from '@/components/charts';
 import { DeploymentDiagnosis } from '@/components/deploy/DeploymentDiagnosis';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { RuntimeChip } from '@/components/icons/Chips';
-import { Kpi } from '@/components/Kpi';
+import { Kpi, latencyTile } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
@@ -32,7 +32,16 @@ import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useHotkey } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useUrlState } from '@/hooks/useUrlState';
-import { formatDuration, plural, shortSha } from '@/lib/format';
+import {
+    formatDuration,
+    formatLatency,
+    formatNumber,
+    formatPercent,
+    formatTime,
+    percentDigits,
+    plural,
+    shortSha,
+} from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { DatabasePanel } from '@/pages/Sites/Database';
@@ -604,11 +613,13 @@ export default function SitesShow({
                                     <h2 id="uptime-title" className="text-title">
                                         Uptime
                                     </h2>
-                                    <span className="text-[12px] text-fg-muted">{uptime_days.length} days (UTC)</span>
+                                    <span className="text-[12px] text-fg-muted">
+                                        {plural(uptime_days.length, 'day')} (UTC)
+                                    </span>
                                 </div>
                                 <Heatmap
                                     days={uptime_days}
-                                    label={`Daily uptime for the last ${uptime_days.length} days (UTC)`}
+                                    label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
                                 />
                             </Card>
                         )}
@@ -1304,12 +1315,12 @@ function HealthStrip({ pulse, path, tall = false }: { pulse: ChartCheck[]; path:
                     )}
                     {p50 !== null && (
                         <span>
-                            p50 <b className="font-medium text-fg">{Math.round(p50)} ms</b>
+                            p50 <b className="font-medium text-fg">{formatLatency(p50)}</b>
                         </span>
                     )}
                     {p95 !== null && (
                         <span>
-                            p95 <b className="font-medium text-fg">{Math.round(p95)} ms</b>
+                            p95 <b className="font-medium text-fg">{formatLatency(p95)}</b>
                         </span>
                     )}
                 </span>
@@ -1323,47 +1334,31 @@ function HealthStrip({ pulse, path, tall = false }: { pulse: ChartCheck[]; path:
                     className="mt-3.5"
                     height={tall ? 82 : 44}
                     gap={3}
-                    label={`Health checks: ${good} of ${checks.length} answered ok; p95 ${p95 === null ? 'n/a' : `${Math.round(p95)} ms`}`}
-                    format={(v) => `${Math.round(v)} ms`}
+                    label={`Health checks: ${good} of ${checks.length} answered ok; p95 ${p95 === null ? 'not known' : formatLatency(p95)}`}
+                    format={formatLatency}
                     data={checks.map((check) => ({
                         label: String(check.status_code),
-                        detail: `${path} · ${check.status_code || 'No answer'} · ${formatClockSafe(check.checked_at)}`,
+                        detail: `${path} · ${check.status_code || 'No answer'} · ${formatTime(check.checked_at)}`,
                         deploy: check.deploy,
                         parts: [
                             {
                                 value: check.response_ms ?? 0,
                                 tone: ok(check) ? 'ok' : 'bad',
                                 name: ok(check) ? 'OK' : 'Failed',
-                                display: check.response_ms == null ? '—' : undefined,
+                                display: check.response_ms == null ? 'time not known' : undefined,
                             },
                         ],
                         fullHeight: !ok(check),
                     }))}
                     axis={[
-                        checks[0]?.checked_at ? formatClockSafe(checks[0].checked_at) : '',
+                        formatTime(checks[0]?.checked_at),
                         checks.some((c) => c.deploy) ? 'Ticks mark deploys' : '',
-                        formatClockSafe(checks.at(-1)?.checked_at),
+                        formatTime(checks.at(-1)?.checked_at),
                     ]}
                 />
             )}
         </Card>
     );
-}
-
-function formatClockSafe(at: string | null | undefined): string {
-    if (!at) return '';
-    const date = new Date(at);
-    return Number.isNaN(date.getTime())
-        ? ''
-        : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-}
-
-function ageParts(at: string): { value: number; unit: string } {
-    const minutes = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 60000));
-    if (minutes < 60) return { value: minutes, unit: 'min ago' };
-    const hours = Math.round(minutes / 60);
-    if (hours < 48) return { value: hours, unit: hours === 1 ? 'hour ago' : 'hours ago' };
-    return { value: Math.round(hours / 24), unit: 'days ago' };
 }
 
 function SiteKpis({
@@ -1383,7 +1378,6 @@ function SiteKpis({
     const good = pulse.filter(ok).length;
     const share = pulse.length ? (good / pulse.length) * 100 : null;
     const latestLook = latest ? deploymentLook(latest) : null;
-    const age = latest ? ageParts(latest.created_at) : null;
     return (
         <section aria-label="Site numbers" className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4">
             {p95 !== null ? (
@@ -1391,12 +1385,11 @@ function SiteKpis({
                     label="p95 /up"
                     icon="clock"
                     tone={p95 >= 500 ? 'warn' : 'ok'}
-                    value={Math.round(p95)}
-                    unit="ms"
-                    foot={p50 !== null ? `p50 ${Math.round(p50)} ms · last ${pulse.length}` : undefined}
+                    {...latencyTile(p95)}
+                    foot={p50 !== null ? `p50 ${formatLatency(p50)} · last ${formatNumber(pulse.length)}` : undefined}
                 />
             ) : (
-                <Kpi label="p95 /up" icon="clock" tone="neutral" value="n/a" foot="no answers yet" />
+                <Kpi label="p95 /up" icon="clock" tone="neutral" value={null} foot="no answers yet" />
             )}
             {share !== null ? (
                 <Kpi
@@ -1404,14 +1397,15 @@ function SiteKpis({
                     icon="health"
                     tone={share >= 99.9 ? 'ok' : share >= 99 ? 'warn' : 'bad'}
                     value={share}
-                    decimals={share === 100 ? 0 : 2}
+                    format={(value) => percentDigits(value, 1)}
+                    exact={formatPercent(share, 2)}
                     unit="%"
-                    foot={`${pulse.length - good} failed · last ${pulse.length}`}
+                    foot={`${formatNumber(pulse.length - good)} failed · last ${formatNumber(pulse.length)}`}
                 />
             ) : (
-                <Kpi label="Checks ok" icon="health" tone="neutral" value="n/a" foot="no checks yet" />
+                <Kpi label="Checks ok" icon="health" tone="neutral" value={null} foot="no checks yet" />
             )}
-            {latest && age && latestLook ? (
+            {latest && latestLook ? (
                 <Kpi
                     label="Last deploy"
                     icon="deploy"
@@ -1422,8 +1416,7 @@ function SiteKpis({
                               ? 'neutral'
                               : latestLook.tone
                     }
-                    value={age.value}
-                    unit={age.unit}
+                    value={<Time at={latest.created_at} />}
                     foot={
                         <>
                             <span
@@ -1477,7 +1470,7 @@ function DeployDurations({ deployments }: { deployments: DeploymentRow[] }) {
                 gap={4}
                 barMax={18}
                 label={`Deploy time of the last ${timed.length} deploys, ${formatDuration(avg)} on average`}
-                format={(v) => formatDuration(v)}
+                format={formatDuration}
                 data={timed.map((d) => ({
                     label: shortSha(d.sha),
                     detail: `${shortSha(d.sha)} · ${deploymentLook(d).label}`,
@@ -1506,7 +1499,7 @@ function ResponseCard({ pulse, path }: { pulse: ChartCheck[]; path: string }) {
         const slice = goodTimes(pulse.slice(Math.max(0, i - window + 1), i + 1));
         return {
             v: ok(check) ? (check.response_ms ?? null) : null,
-            missing: check.response_ms == null ? 'No latency' : check.response_ms + ' ms',
+            missing: check.response_ms == null ? 'No latency' : formatLatency(check.response_ms),
             deploy: check.deploy,
             status: check.status_code ? `HTTP ${check.status_code}${ok(check) ? '' : ' · Failed'}` : 'No answer',
             t: check.checked_at,
@@ -1523,12 +1516,12 @@ function ResponseCard({ pulse, path }: { pulse: ChartCheck[]; path: string }) {
                 <LineChart
                     label={`Response time of the last ${pulse.length} checks; latest ${last?.status ?? 'unknown'}`}
                     points={points}
-                    format={(v) => `${Math.round(v)} ms`}
+                    format={formatLatency}
                     height={96}
                     grid
                     yMin={0}
                     padTop={12}
-                    axis={[formatClockSafe(pulse[0]?.checked_at), formatClockSafe(pulse.at(-1)?.checked_at)]}
+                    axis={[formatTime(pulse[0]?.checked_at), formatTime(pulse.at(-1)?.checked_at)]}
                 />
             </div>
         </Card>

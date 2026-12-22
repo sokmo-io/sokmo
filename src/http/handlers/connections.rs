@@ -425,9 +425,9 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
             assert!(output.contains("Ubuntu 24.04 or 26.04"));
             assert_eq!(result.status.success(), passed, "{output} {:?}", result.stderr);
             if ram >= 900 {
-                assert!(output.contains(&format!("[ok] {ram} MB RAM")));
+                assert!(output.contains(&format!("[ok] {ram} MiB RAM")));
             } else {
-                assert!(output.contains("[fail] Needs at least 1 GB of RAM (found 899 MB)"));
+                assert!(output.contains("[fail] Needs at least 1 GB of RAM (found 899 MiB)"));
             }
             assert_eq!(
                 fs::read_to_string(root.join("requests"))

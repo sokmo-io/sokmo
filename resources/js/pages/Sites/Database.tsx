@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { formatBytes } from '@/components/Meters';
+import { bytesColumn, exactBytes, formatBytes, formatNumber } from '@/lib/format';
 import type { SiteDatabase, SshAccess, SiteShowPageProps } from '@/types/pages';
 
 export function DatabasePanel({
@@ -29,6 +29,7 @@ export function DatabasePanel({
     }
     useEffect(() => load(false), [siteId, host?.network]);
     const facts = database?.facts;
+    const sizes = bytesColumn(facts?.largest.map((table) => table.bytes) ?? []);
     const name = host?.database ?? database?.name;
     const role = host?.database ?? database?.role;
     return (
@@ -62,13 +63,15 @@ export function DatabasePanel({
                         {[
                             ['Database', database.name],
                             ['Role', database.role],
-                            ['Size', formatBytes(facts.bytes)],
-                            ['Active connections', facts.connections],
-                            ['Tables', facts.tables],
-                        ].map(([label, value]) => (
+                            ['Size', formatBytes(facts.bytes), exactBytes(facts.bytes)],
+                            ['Active connections', formatNumber(facts.connections)],
+                            ['Tables', formatNumber(facts.tables)],
+                        ].map(([label, value, exact]) => (
                             <div key={label} className="flex flex-wrap justify-between gap-2 py-2">
                                 <dt className="text-fg-muted">{label}</dt>
-                                <dd className="font-mono [overflow-wrap:anywhere]">{value}</dd>
+                                <dd title={exact} className="font-mono [overflow-wrap:anywhere]">
+                                    {value}
+                                </dd>
                             </div>
                         ))}
                     </dl>
@@ -82,13 +85,18 @@ export function DatabasePanel({
             </Card>
             {facts && (
                 <Card as="section">
-                    <CardHeader title="Largest tables" description="Including indexes" />
+                    <CardHeader title="Largest tables" description={`Size in ${sizes.unit}, including indexes`} />
                     {facts.largest.length ? (
                         <ul className="mx-4 mb-3 divide-y divide-line">
                             {facts.largest.map((table) => (
                                 <li key={table.name} className="flex justify-between gap-3 py-2">
                                     <code className="[overflow-wrap:anywhere]">{table.name}</code>
-                                    <span className="shrink-0 text-fg-muted">{formatBytes(table.bytes)}</span>
+                                    <span
+                                        title={exactBytes(table.bytes)}
+                                        className="num shrink-0 text-right text-fg-muted"
+                                    >
+                                        {sizes.format(table.bytes)}
+                                    </span>
                                 </li>
                             ))}
                         </ul>

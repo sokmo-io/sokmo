@@ -15,7 +15,7 @@ import { openPalette } from '@/components/CommandPalette';
 import { FittedDiaryList } from '@/components/DiaryList';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Check, Plus } from '@/components/icons';
-import { Kpi } from '@/components/Kpi';
+import { Kpi, latencyTile } from '@/components/Kpi';
 import { meterTone } from '@/components/Meters';
 import {
     siteRank,
@@ -26,13 +26,26 @@ import {
     SiteHealthRows,
     serverGrid,
 } from '@/components/ServerRack';
+import { Time } from '@/components/Time';
 import { Topology, type TopologyLink } from '@/components/Topology';
 import { useFleetCounts, type FleetCounts } from '@/hooks/useFleetCounts';
 import { useListNav } from '@/hooks/useHotkeys';
-import { useNow } from '@/hooks/useNow';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { cn } from '@/lib/cn';
-import { plural, shortSha } from '@/lib/format';
+import {
+    calendarDay,
+    dayHeading,
+    formatChange,
+    formatCompact,
+    formatLatency,
+    formatNumber,
+    formatPercent,
+    latencyFigure,
+    percentDigits,
+    plural,
+    pluralWord,
+    shortSha,
+} from '@/lib/format';
 import { fleetLooks, provisionLabels, tidyNote, type Tone } from '@/lib/status';
 import type { OverviewSummary, RecentCheck, ServerSummary, SiteUnit } from '@/types/models';
 import type { DeployDay, OverviewPageProps } from '@/types/pages';
@@ -69,7 +82,7 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
                 title: `${downSites[0].name} is down.`,
                 lead:
                     others > 0
-                        ? `It is failing its health check; the other ${plural(others, 'site')} ${others === 1 ? 'is' : 'are'} fine. If a deploy caused it, Sokmo rolls it back by itself.`
+                        ? `It is failing its health check; the other ${plural(others, 'site')} ${pluralWord(others, 'is', 'are')} fine. If a deploy caused it, Sokmo rolls it back by itself.`
                         : 'It is failing its health check. If a deploy caused it, Sokmo rolls it back by itself.',
                 tone: 'bad',
             };
@@ -80,8 +93,8 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
                     down === total
                         ? total === 1
                             ? 'Your site is down.'
-                            : `All ${total} sites are down.`
-                        : `${down} of ${total} sites are down.`,
+                            : `All ${plural(total, 'site')} are down.`
+                        : `${formatNumber(down)} of ${plural(total, 'site')} ${pluralWord(down, 'is', 'are')} down.`,
                 lead: 'They are failing their health checks. A deploy that caused it is rolled back by itself.',
                 tone: 'bad',
             };
@@ -91,10 +104,10 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
                 title:
                     fleet.serversFailed === 1
                         ? 'A server’s setup failed.'
-                        : `${fleet.serversFailed} servers failed to set up.`,
+                        : `${plural(fleet.serversFailed, 'server')} failed to set up.`,
                 lead:
                     total > 0 && up === total
-                        ? `Your ${plural(total, 'site')} ${total === 1 ? 'is' : 'are'} up. The failed step is below.`
+                        ? `Your ${plural(total, 'site')} ${pluralWord(total, 'is', 'are')} up. The failed step is below.`
                         : 'The failed step is below.',
                 tone: 'bad',
             };
@@ -111,7 +124,7 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
         return {
             title:
                 deploying > 1
-                    ? `${deploying} sites are deploying.`
+                    ? `${plural(deploying, 'site')} are deploying.`
                     : first
                       ? `${first.name} is deploying${sha ? ` ${shortSha(sha)}` : ''}.`
                       : 'A deploy is running.',
@@ -148,11 +161,11 @@ function headline(fleet: FleetCounts, summary: OverviewSummary, sites: Located[]
             waiting === 0
                 ? total === 1
                     ? 'Your site is up.'
-                    : `All ${total} sites are up.`
-                : `${up} of ${total} sites are up.`,
+                    : `All ${plural(total, 'site')} are up.`
+                : `${formatNumber(up)} of ${plural(total, 'site')} ${pluralWord(up, 'is', 'are')} up.`,
         lead:
             waiting > 0
-                ? `${plural(waiting, 'site')} ${waiting === 1 ? 'is' : 'are'} waiting for a first deploy; the rest answer their health checks.`
+                ? `${plural(waiting, 'site')} ${pluralWord(waiting, 'is', 'are')} waiting for a first deploy; the rest answer their health checks.`
                 : summary.rollbacks_today > 0
                   ? `${plural(summary.rollbacks_today, 'rollback')} today; every site is serving a release that passed its check.`
                   : 'Every site answers its health check.',
@@ -171,6 +184,8 @@ interface Attention {
     domain?: string;
     /** What shows it: the failing answer, the release, the step. */
     evidence: string;
+    /** When the evidence happened. */
+    at?: string | null;
     /** Where it lives, e.g. the server. */
     place?: string;
     progress?: { done: number; failed: boolean };
@@ -188,7 +203,7 @@ function siteEvidence(site: SiteUnit): string {
     if (site.status === 'deploying') {
         return sha ? `shipping ${sha}` : 'shipping a new release';
     }
-    return [sha, site.response_ms !== null && site.response_ms !== undefined ? `${site.response_ms} ms` : '']
+    return [sha, typeof site.response_ms === 'number' ? formatLatency(site.response_ms) : '']
         .filter(Boolean)
         .join(' · ');
 }
@@ -211,6 +226,7 @@ function attentionItems(sites: Located[], servers: ServerSummary[]): Attention[]
                 name: site.name,
                 domain: site.domain,
                 evidence: siteEvidence(site),
+                at: site.note ? site.deployed_at : null,
                 place: server.name,
                 mono: true,
             });
@@ -252,10 +268,10 @@ function attentionItems(sites: Located[], servers: ServerSummary[]): Attention[]
         }
         const notes: string[] = [];
         if (meterTone(server.disk_used_percent) === 'bad') {
-            notes.push(`Disk ${Math.round(server.disk_used_percent ?? 0)}% used`);
+            notes.push(`Disk ${formatPercent(server.disk_used_percent)} used`);
         }
         if (meterTone(server.mem_used_percent) === 'bad') {
-            notes.push(`memory ${Math.round(server.mem_used_percent ?? 0)}% used`);
+            notes.push(`memory ${formatPercent(server.mem_used_percent)} used`);
         }
         if (server.reboot_required) {
             notes.push('a reboot is needed for updates');
@@ -358,13 +374,14 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
     const cells = byId.map(({ site, server }) => siteCell(site, server.name));
     const count = (state: CellState) => cells.filter((c) => c.state === state).length;
 
-    // "Updated Ns ago" ticks between polls.
-    const loadedAt = useMemo(() => Date.now(), [summary]);
-    const now = useNow(1000);
-    const checkedSeconds =
-        summary.last_check_seconds === null || summary.last_check_seconds === undefined
-            ? null
-            : summary.last_check_seconds + Math.max(0, Math.round((now - loadedAt) / 1000));
+    // The backend sends an age, so a wrong clock on this computer can't bend it.
+    const checkedAt = useMemo(
+        () =>
+            typeof summary.last_check_seconds === 'number'
+                ? new Date(Date.now() - summary.last_check_seconds * 1000).toISOString()
+                : null,
+        [summary],
+    );
 
     // J and K run down the "needs a look" rows and the server cards.
     const lookRows = attention.slice(0, 12);
@@ -375,20 +392,14 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
 
     const scope = summary.servers_total > 0 && (
         <>
-            <span className="num text-fg-2">{summary.sites_total}</span> {summary.sites_total === 1 ? 'site' : 'sites'}{' '}
-            on <span className="num text-fg-2">{summary.servers_total}</span>{' '}
-            {summary.servers_total === 1 ? 'server' : 'servers'}
+            <span className="num text-fg-2">{formatNumber(summary.sites_total)}</span>{' '}
+            {pluralWord(summary.sites_total, 'site')} on{' '}
+            <span className="num text-fg-2">{formatNumber(summary.servers_total)}</span>{' '}
+            {pluralWord(summary.servers_total, 'server')}
             {deploy && summary.sites_total > 0 && (
                 <>
                     {' '}
-                    ·{' '}
-                    {checkedSeconds === null ? (
-                        'not checked yet'
-                    ) : (
-                        <>
-                            checked <span className="num text-fg-2">{ago(checkedSeconds)}</span> ago
-                        </>
-                    )}
+                    · <Time at={checkedAt} prefix="checked " fallback="not checked yet" />
                 </>
             )}
         </>
@@ -438,7 +449,7 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                     meta={
                         top ? (
                             <>
-                                {top.domain ?? top.name} · {top.evidence}
+                                {top.domain ?? top.name} · {top.evidence} {top.at && <Time at={top.at} />}
                                 {attention.length > 1 && ` · ${plural(attention.length - 1, 'more thing')} below`}
                             </>
                         ) : undefined
@@ -527,11 +538,15 @@ export default function Overview({ summary, servers, diary, deploys_per_day }: O
                         </div>
                         <NeedsALook
                             summary={
-                                count('off')
-                                    ? plural(count('off'), 'site') + ' awaiting a first deploy'
-                                    : checkedSeconds === null
-                                      ? 'Waiting for the first health check'
-                                      : plural(cells.length, 'site') + ' · last check ' + ago(checkedSeconds) + ' ago'
+                                count('off') ? (
+                                    plural(count('off'), 'site') + ' awaiting a first deploy'
+                                ) : checkedAt ? (
+                                    <>
+                                        {plural(cells.length, 'site')} · <Time at={checkedAt} prefix="last check " />
+                                    </>
+                                ) : (
+                                    'Waiting for the first health check'
+                                )
                             }
                             items={attention}
                             slow={slow}
@@ -629,12 +644,6 @@ function databaseLinks(database: ServerSummary, sites: Located[]): TopologyLink[
     });
 }
 
-function ago(seconds: number): string {
-    if (seconds < 60) return `${seconds}s`;
-    if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
-    return `${Math.floor(seconds / 3600)}h`;
-}
-
 // ---------------------------------------------------------------- KPIs
 
 function Kpis({
@@ -669,15 +678,21 @@ function Kpis({
                 icon="site"
                 tone="ok"
                 value={up}
-                unit={`/${total}`}
-                foot={slow > 0 ? `${slow} slow · ≥ ${SLOW_MS} ms` : up === total ? 'all healthy' : 'passing checks'}
+                unit={`/${formatNumber(total)}`}
+                foot={
+                    slow > 0
+                        ? `${formatNumber(slow)} slow · ≥ ${formatLatency(SLOW_MS)}`
+                        : up === total
+                          ? 'all healthy'
+                          : 'passing checks'
+                }
             />
             <Kpi
                 label="Down"
                 icon="alert"
                 tone="bad"
                 value={fleet.down}
-                unit={fleet.down === 1 ? 'site' : 'sites'}
+                unit={pluralWord(fleet.down, 'site')}
                 alarm={fleet.down > 0}
                 foot={
                     fleet.down === 0
@@ -716,12 +731,11 @@ function Kpis({
                 }
                 icon="clock"
                 tone="neutral"
-                value={med !== null ? Math.round(med) : 'n/a'}
-                unit={med !== null ? 'ms' : undefined}
+                {...latencyTile(med)}
                 foot={
                     p95 !== null ? (
                         <Tip text={p95Tip}>
-                            <span>p95 {Math.round(p95)} ms</span>
+                            <span>p95 {formatLatency(p95)}</span>
                         </Tip>
                     ) : (
                         'no answers yet'
@@ -734,12 +748,13 @@ function Kpis({
                     icon="health"
                     tone={okShare >= 99.9 ? 'ok' : okShare >= 99 ? 'warn' : 'bad'}
                     value={okShare}
-                    decimals={okShare === 100 ? 0 : 2}
+                    format={(value) => percentDigits(value, 1)}
+                    exact={formatPercent(okShare, 2)}
                     unit="%"
-                    foot={`${okChecks} of ${checks.length} checks`}
+                    foot={`${formatNumber(okChecks)} of ${plural(checks.length, 'check')}`}
                 />
             ) : (
-                <Kpi label="Checks ok" icon="health" tone="neutral" value="n/a" foot="no checks yet" />
+                <Kpi label="Checks ok" icon="health" tone="neutral" value={null} foot="no checks yet" />
             )}
             <p className="touch-only col-span-full text-xs text-fg-muted">
                 {medianTip}. p95 · {p95Tip}.
@@ -751,7 +766,7 @@ function Kpis({
 // ---------------------------------------------------------------- health card parts
 
 function ByServer({ servers }: { servers: ServerSummary[] }) {
-    const most = Math.max(1, ...servers.map((s) => s.sites?.length ?? 0));
+    const most = Math.max(1, ...servers.map((s) => (s.sites ?? []).length));
     const tones: Array<[CellState, string]> = [
         ['ok', 'bg-cell-ok'],
         ['warn', 'bg-cell-warn'],
@@ -844,7 +859,7 @@ function NeedsALook({
     onHover,
     rowProps,
 }: {
-    summary: string;
+    summary: ReactNode;
     items: Attention[];
     slow: Located[];
     onHover: (id: string | null) => void;
@@ -862,7 +877,7 @@ function NeedsALook({
             href: `/sites/${site.id}`,
             name: site.name,
             domain: site.domain,
-            evidence: `${site.response_ms} ms`,
+            evidence: formatLatency(site.response_ms),
             brief: true,
             place: server.name,
             siteId: site.id,
@@ -947,7 +962,7 @@ function NeedsALook({
                                                 className="mt-0.5 line-clamp-2 font-mono text-[11px] leading-[1.45] text-fg-muted [overflow-wrap:anywhere]"
                                                 title={item.evidence}
                                             >
-                                                {item.evidence}
+                                                {item.evidence} <Time at={item.at} />
                                             </p>
                                         )}
                                     </div>
@@ -996,26 +1011,27 @@ function MetricCard({
     value: ReactNode;
     unit?: string;
     note?: string;
-    change?: string | null;
+    change?: { value: number; unit: string; decimals?: number } | null;
     /** Lower is better (response time, errors): a drop is green. */
     goodWhenDown?: boolean;
     actions?: ReactNode;
     children: ReactNode;
 }) {
-    const bad = change ? (goodWhenDown ? !change.startsWith('−') && change !== '0' : change.startsWith('−')) : false;
+    const changed = change ? formatChange(change.value, change.unit, change.decimals) : null;
+    const better = change ? change.value < 0 === Boolean(goodWhenDown) : false;
     return (
         <div className="ui-lift min-w-0 rounded-lg border border-line bg-panel pt-[13px] hover:border-line-strong">
             <p className="flex items-center px-3.5 text-[12px] text-fg-2">
                 {title}
                 {actions && <span className="ml-auto">{actions}</span>}
-                {change && (
+                {changed && (
                     <span
                         className={cn(
                             'num ml-auto text-[11px] font-medium',
-                            bad ? 'text-danger-fg' : 'text-success-fg',
+                            changed === '0' ? 'text-fg-subtle' : better ? 'text-success-fg' : 'text-danger-fg',
                         )}
                     >
-                        {change}
+                        {changed}
                     </span>
                 )}
             </p>
@@ -1027,12 +1043,6 @@ function MetricCard({
             <div className="mt-2">{children}</div>
         </div>
     );
-}
-
-function signed(n: number, unit: string, digits = 0): string {
-    const v = Number(n.toFixed(digits));
-    if (v === 0) return '0';
-    return `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(digits)}${unit}`;
 }
 
 const deployRanges = ['7d', '14d'] as const;
@@ -1049,15 +1059,15 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
     const p50 = lastWith('p50') as number | null;
     const p95 = lastWith('p95') as number | null;
     const err = lastWith('errorRate') as number | null;
-    const peakErr = Math.max(0, ...slots.map((s) => s.errorRate ?? 0));
-    const ms = (v: number) => `${Math.round(v)} ms`;
-    const pct = (v: number) => `${v.toFixed(1)} %`;
+    const peakErr = Math.max(0, ...slots.map((s) => s.errorRate).filter((v) => v !== null));
+    const pct = (v: number) => formatPercent(v, 1);
     const dayTotal = days.reduce((s, d) => s + d.succeeded + d.failed, 0);
     const dayFailed = days.reduce((s, d) => s + d.failed, 0);
 
     const cards: ReactNode[] = [];
     if (hasChecks && p50 !== null) {
         const d = delta(firstWith('p50') as number | null, p50);
+        const p50Figure = latencyFigure(p50);
         cards.push(
             <MetricCard
                 key="p50"
@@ -1066,16 +1076,20 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                         <span>Median /up</span>
                     </Tip>
                 }
-                value={Math.round(p50)}
-                unit="ms"
-                note={slots.at(-1)?.p50 == null ? 'Last passing round' : `all sites · last ${slots.length} checks`}
-                change={d === null ? null : signed(d, ' ms')}
+                value={p50Figure.format(p50Figure.value)}
+                unit={p50Figure.unit}
+                note={
+                    slots.at(-1)?.p50 == null
+                        ? 'Last passing round'
+                        : `all sites · last ${plural(slots.length, 'check')}`
+                }
+                change={d === null ? null : { value: d, unit: 'ms' }}
                 goodWhenDown
             >
                 <LineChart
-                    label={`Median response time of the last ${slots.length} checks, last measured ${ms(p50)}`}
+                    label={`Median response time of the last ${plural(slots.length, 'check')}, last measured ${formatLatency(p50)}`}
                     points={slots.map((s) => ({ v: s.p50, t: s.t, status: s.status }))}
-                    format={ms}
+                    format={formatLatency}
                     grid
                     yMin={0}
                     height={60}
@@ -1086,8 +1100,9 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
     }
     if (hasChecks && p95 !== null) {
         const d = delta(firstWith('p95') as number | null, p95);
+        const p95Figure = latencyFigure(p95);
         // The slow line is drawn only when the trace comes near it; otherwise it would flatten the line.
-        const peak95 = Math.max(0, ...slots.map((s) => s.p95 ?? 0));
+        const peak95 = Math.max(0, ...slots.map((s) => s.p95).filter((v) => v !== null));
         const showSlow = peak95 >= SLOW_MS * 0.5;
         cards.push(
             <MetricCard
@@ -1097,22 +1112,22 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                         <span>p95 /up</span>
                     </Tip>
                 }
-                value={Math.round(p95)}
-                unit="ms"
+                value={p95Figure.format(p95Figure.value)}
+                unit={p95Figure.unit}
                 note={
                     slots.at(-1)?.p95 == null
                         ? 'Last passing round'
                         : showSlow
-                          ? `line = ${SLOW_MS} ms slow`
-                          : `band = p50 to p95 · slow is ${SLOW_MS} ms`
+                          ? `line = ${formatLatency(SLOW_MS)} slow`
+                          : `band = p50 to p95 · slow is ${formatLatency(SLOW_MS)}`
                 }
-                change={d === null ? null : signed(d, ' ms')}
+                change={d === null ? null : { value: d, unit: 'ms' }}
                 goodWhenDown
             >
                 <LineChart
-                    label={`95th percentile response time of the last checks, last measured ${ms(p95)}; slow is ${SLOW_MS} ms`}
+                    label={`95th percentile response time of the last checks, last measured ${formatLatency(p95)}; slow is ${formatLatency(SLOW_MS)}`}
                     points={slots.map((s) => ({ v: s.p95, t: s.t, status: s.status, lo: s.p50, hi: s.p95 }))}
-                    format={ms}
+                    format={formatLatency}
                     threshold={showSlow ? { value: SLOW_MS, tone: 'warn' } : undefined}
                     grid
                     yMin={0}
@@ -1127,10 +1142,14 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
             <MetricCard
                 key="err"
                 title="Failed checks"
-                value={err.toFixed(err === 0 ? 0 : 1)}
+                value={percentDigits(err, 1)}
                 unit="%"
-                note={`peak ${peakErr.toFixed(1)} % · failed or unreachable`}
-                change={signed(err - ((firstWith('errorRate') as number | null) ?? err), ' pt', 1)}
+                note={`peak ${pct(peakErr)} · failed or unreachable`}
+                change={{
+                    value: err - ((firstWith('errorRate') as number | null) ?? err),
+                    unit: 'pt',
+                    decimals: 1,
+                }}
                 goodWhenDown
             >
                 <LineChart
@@ -1155,17 +1174,17 @@ function Metrics({ sites, days, summary }: { sites: SiteUnit[]; days: DeployDay[
                 actions={
                     <RangeControl label="Deploy history" options={deployRanges} value={range} onChange={setRange} />
                 }
-                value={summary.deploys_today}
+                value={formatCompact(summary.deploys_today)}
                 unit="today"
-                note={`${dayTotal} in ${days.length} days · ${dayFailed} failed`}
+                note={`${formatNumber(dayTotal)} in ${plural(days.length, 'day')} · ${formatNumber(dayFailed)} failed`}
             >
                 <div className="px-3.5 pb-3">
                     <Bars
-                        label={`Deploys per day for ${days.length} days: ${dayTotal} in all, ${dayFailed} failed or rolled back`}
+                        label={`Deploys per day for ${plural(days.length, 'day')}: ${formatNumber(dayTotal)} in all, ${formatNumber(dayFailed)} failed or rolled back`}
                         height={48}
                         data={days.map((d) => ({
-                            label: d.date.slice(5),
-                            detail: d.date,
+                            label: calendarDay(d.date),
+                            detail: dayHeading(`${d.date}T12:00:00`),
                             parts: [
                                 { value: d.succeeded, tone: 'ok' as const, name: 'shipped' },
                                 { value: d.failed, tone: 'bad' as const, name: 'failed' },

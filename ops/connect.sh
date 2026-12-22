@@ -151,9 +151,9 @@ main() {
     disk=$(df -Pm / | awk 'NR==2 {print $2}')
     free=$(df -Pm / | awk 'NR==2 {print $4}')
     if [ "$ram" -ge 900 ]; then
-        printf '[ok] %s MB RAM\n' "$ram"
+        printf '[ok] %s MiB RAM\n' "$ram"
     else
-        printf '[fail] Needs at least 1 GB of RAM (found %s MB)\n' "$ram"
+        printf '[fail] Needs at least 1 GB of RAM (found %s MiB)\n' "$ram"
         passed=false
     fi
     enough=false

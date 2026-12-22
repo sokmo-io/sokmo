@@ -453,7 +453,7 @@ impl Report {
                 .map(|(_, _, hint)| hint.to_owned()),
         );
         if self.ram_mb < 900 {
-            failures.push(format!("Needs at least 1 GB of RAM (found {} MB)", self.ram_mb));
+            failures.push(format!("Needs at least 1 GB of RAM (found {} MiB)", self.ram_mb));
         }
         if !self.mirrors && self.failed_mirrors.is_empty() {
             failures.push("Check the Ubuntu mirrors configured for apt.".to_owned());
@@ -709,7 +709,7 @@ mod tests {
         report.ram_mb = 900;
         assert!(report.failures().is_empty());
         report.ram_mb = 899;
-        assert_eq!(report.failures(), ["Needs at least 1 GB of RAM (found 899 MB)"]);
+        assert_eq!(report.failures(), ["Needs at least 1 GB of RAM (found 899 MiB)"]);
         report.free_mb = 2047;
         report.root_login = false;
         report.installed = false;

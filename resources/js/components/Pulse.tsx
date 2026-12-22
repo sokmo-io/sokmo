@@ -1,7 +1,8 @@
+import { Time } from '@/components/Time';
 import { Tip } from '@/components/Tip';
 import { medianTip, p95Tip, passed } from '@/lib/health';
 import { cn } from '@/lib/cn';
-import { timeAgo } from '@/lib/format';
+import { formatLatency, formatTime, plural } from '@/lib/format';
 import type { HealthCheck } from '@/types/models';
 
 /** One check: a list row may send it without its time. */
@@ -26,7 +27,7 @@ function healthOf(check: PulseCheck): Health {
 
 /** " in 41 ms", or nothing when the time is unknown. */
 function answerTime(check: PulseCheck): string {
-    return typeof check.response_ms === 'number' ? ` in ${check.response_ms} ms` : '';
+    return typeof check.response_ms === 'number' ? ` in ${formatLatency(check.response_ms)}` : '';
 }
 
 function quantile(values: number[], q: number): number | null {
@@ -90,7 +91,7 @@ export function Pulse({ checks, slots = 60, variant = 'full', height: compactHei
             ? 'No health checks yet.'
             : `${passing.length} of ${recent.length} recent health checks passed` +
               (failing > 0 ? `, ${failing} failed` : '') +
-              (p50 !== null ? `, typical response ${p50} ms` : '') +
+              (p50 !== null ? `, typical response ${formatLatency(p50)}` : '') +
               (last ? `, last answer ${last.status_code}${answerTime(last)}` : '') +
               '.';
 
@@ -118,7 +119,7 @@ export function Pulse({ checks, slots = 60, variant = 'full', height: compactHei
                 return (
                     <span
                         key={`${check.checked_at ?? ''}-${index}`}
-                        title={`${check.status_code}${answerTime(check)}${check.checked_at ? `, ${timeAgo(check.checked_at)}` : ''}`}
+                        title={`${check.status_code}${answerTime(check)}${check.checked_at ? `, ${formatTime(check.checked_at)}` : ''}`}
                         className={cn(
                             'min-w-0 flex-1',
                             compact ? 'rounded-[1.5px]' : 'rounded-[2px]',
@@ -154,14 +155,14 @@ export function Pulse({ checks, slots = 60, variant = 'full', height: compactHei
                 {p50 !== null && (
                     <Tip text={medianTip}>
                         <span>
-                            p50 <b className="font-medium text-fg">{p50}</b> ms
+                            p50 <b className="font-medium text-fg">{formatLatency(p50)}</b>
                         </span>
                     </Tip>
                 )}
                 {p95 !== null && (
                     <Tip text={p95Tip}>
                         <span>
-                            p95 <b className="font-medium text-fg">{p95}</b> ms
+                            p95 <b className="font-medium text-fg">{formatLatency(p95)}</b>
                         </span>
                     </Tip>
                 )}
@@ -172,7 +173,7 @@ export function Pulse({ checks, slots = 60, variant = 'full', height: compactHei
                             {last.status_code}
                         </b>
                         {answerTime(last)}
-                        {last.checked_at && <span className="font-sans"> · {timeAgo(last.checked_at)}</span>}
+                        {last.checked_at && <Time at={last.checked_at} prefix=" · " className="font-sans" />}
                     </span>
                 )}
                 {recent.length === 0 && (
@@ -187,9 +188,11 @@ export function Pulse({ checks, slots = 60, variant = 'full', height: compactHei
             )}
             <div aria-hidden="true" className="flex justify-between font-mono text-[10.5px] text-fg-subtle">
                 <span>
-                    {recent.length < slots ? `${recent.length} of ${slots} checks so far` : `${slots} checks ago`}
+                    {recent.length < slots
+                        ? `${recent.length} of ${plural(slots, 'check')} so far`
+                        : `${plural(slots, 'check')} ago`}
                 </span>
-                <span>bar = response, top {top} ms</span>
+                <span>bar = response, top {formatLatency(top)}</span>
                 <span>now</span>
             </div>
         </figure>

@@ -10,6 +10,7 @@ import { Dialog } from '@/components/Dialog';
 import { SshKeyFields } from '@/components/SshKeyFields';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Time } from '@/components/Time';
+import { plural, pluralWord } from '@/lib/format';
 import type { SettingsSshKeysPageProps, SshKeyRow } from '@/types/pages';
 
 export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
@@ -64,9 +65,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                                             {key.fingerprint}
                                         </div>
                                     </div>
-                                    <span className="text-[12px] text-fg-muted">
-                                        {key.sites === 1 ? '1 site' : `${key.sites} sites`}
-                                    </span>
+                                    <span className="text-[12px] text-fg-muted">{plural(key.sites, 'site')}</span>
                                     <Time
                                         at={key.created_at}
                                         mode="date"
@@ -117,7 +116,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                     title={`Remove ${removing?.name ?? 'this key'}?`}
                     description={
                         removing && removing.sites > 0
-                            ? `It stops working on ${removing.sites === 1 ? 'the 1 site' : `all ${removing.sites} sites`} it can log in to at once, and open sessions there are closed.`
+                            ? `It stops working on ${pluralWord(removing.sites, 'the', 'all')} ${plural(removing.sites, 'site')} it can log in to at once, and open sessions there are closed.`
                             : 'No site uses it yet.'
                     }
                 >

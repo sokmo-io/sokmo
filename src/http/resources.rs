@@ -241,6 +241,9 @@ pub struct SiteCard {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_ms: Option<i32>,
     pub note: String,
+    /// When the deploy in `note` shipped; the page says how long ago that is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deployed_at: Option<Timestamp>,
     /// The last [`PULSE_STRIP_LENGTH`] health checks, oldest first.
     pub pulse: Vec<PulseCheck>,
 }
@@ -493,6 +496,11 @@ impl From<&Site> for SiteCard {
             release_sha: release_sha(site),
             response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
             note: note(site),
+            deployed_at: site
+                .latest_deployment
+                .as_ref()
+                .filter(|deployment| deployment.status == DeploymentStatus::Succeeded)
+                .map(|deployment| deployment.created_at),
             pulse: pulse_strip(site),
         }
     }
@@ -530,7 +538,7 @@ fn note(site: &Site) -> String {
             None => format!("{sha} failed its health check and was rolled back"),
         },
         DeploymentStatus::Failed => format!("Deploy of {sha} failed"),
-        DeploymentStatus::Succeeded => format!("Deployed {sha} {}", deployment.created_at.compact_for_humans()),
+        DeploymentStatus::Succeeded => format!("Deployed {sha}"),
     }
 }
 

@@ -32,7 +32,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { useTheme } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
 import { trapTab } from '@/lib/focus';
-import { shortSha } from '@/lib/format';
+import { plural, shortSha } from '@/lib/format';
 import { lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
 import type { PublicId, Runtime } from '@/types/models';
 import type { PaletteServer, PaletteSite } from '@/types/shared';
@@ -1109,7 +1109,7 @@ export function CommandPalette() {
                             </>
                         )}
                         <span className="ml-auto" role="status">
-                            {results.flat.length === 1 ? '1 result' : `${results.flat.length} results`}
+                            {plural(results.flat.length, 'result')}
                         </span>
                     </div>
                 </div>

@@ -4,6 +4,7 @@ import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Minus, Plus, X } from '@/components/icons';
 
 import { cn } from '@/lib/cn';
+import { pluralWord } from '@/lib/format';
 import { domainFrom } from '@/lib/validate';
 
 import { Button } from './Button';
@@ -476,7 +477,7 @@ export function Stepper({ label, value, min, max, onChange, hint, error, disable
                     className="num flex min-w-12 items-center justify-center gap-1 bg-sunken px-2 text-[12.5px] font-medium"
                 >
                     {value}
-                    <span className="sr-only pointer-coarse:not-sr-only"> {value === 1 ? unit[0] : unit[1]}</span>
+                    <span className="sr-only pointer-coarse:not-sr-only"> {pluralWord(value, ...unit)}</span>
                 </output>
                 <Tip text={`More ${unit[1]}`}>
                     <button

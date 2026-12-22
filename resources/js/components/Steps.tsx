@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { cn } from '@/lib/cn';
-import { formatDuration } from '@/lib/format';
+import { formatDuration, plural } from '@/lib/format';
 import { stepStatusLabel } from '@/lib/status';
 import type { StepStatus } from '@/types/models';
 
@@ -252,7 +252,7 @@ export function StepChecklist({
                     <span />
                     <span>One clock, from the first step</span>
                     <span className="num flex justify-between border-t border-line pt-1 font-mono">
-                        <span>0 s</span>
+                        <span>{formatDuration(0)}</span>
                         <span>{formatDuration(total / 2)}</span>
                         <span>{formatDuration(total)}</span>
                     </span>
@@ -281,7 +281,7 @@ function StepOutput({ output, open }: { output: string; open: boolean }) {
                 </svg>
                 <span className="group-open:hidden">Show output</span>
                 <span className="hidden group-open:inline">Hide output</span>
-                <span className="font-normal text-fg-subtle">({lines === 1 ? '1 line' : `${lines} lines`})</span>
+                <span className="font-normal text-fg-subtle">({plural(lines, 'line')})</span>
             </summary>
             <pre
                 tabIndex={0}

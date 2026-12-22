@@ -329,7 +329,7 @@ it('counts down unused commands and renews the expired draft at its original URL
     const draft = { ...server, sites: [], ip_address: '' };
     const row = (command_expires_at: string) => <ServerCard server={{ ...draft, command_expires_at }} />;
     const active = renderToStaticMarkup(row('2026-12-19T12:01:29Z'));
-    expect(active).toContain('Waiting for the command · expires in 2 min');
+    expect(active).toContain('Waiting for the command · expires in 2\u00a0min');
     expect(active).not.toContain('Get a new command');
 
     const expired = row('2000-01-01T00:00:00Z');
@@ -542,7 +542,7 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
         expect(reload).toHaveBeenCalledWith({ only: ['database_sizes'] });
 
         act(() => root.render(<Show {...props} database_sizes={{ shop_2: 1048576 }} />));
-        expect(container.textContent).toContain('1.0 MB');
+        expect(container.textContent).toContain('1\u00a0MB');
         act(() => root.render(<Show {...props} database_sizes={{}} />));
         expect(container.textContent).toContain('Size unavailable');
         expect(reload).toHaveBeenCalledTimes(1);

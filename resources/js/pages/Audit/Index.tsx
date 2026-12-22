@@ -11,11 +11,12 @@ import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
 import { PageHeader } from '@/components/PageHeader';
 import { Time } from '@/components/Time';
+import { Unknown } from '@/components/Unknown';
 import { useNewIds } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { cn } from '@/lib/cn';
-import { dayHeading, dayKey } from '@/lib/format';
+import { calendarDay, dayHeading, dayKey, formatNumber, plural, pluralWord } from '@/lib/format';
 import { type Tone } from '@/lib/status';
 import type { AuditEntry } from '@/types/models';
 import type { AuditIndexPageProps } from '@/types/pages';
@@ -304,7 +305,7 @@ const DAYS = 14;
 /** Entries per day for the last 14 days, ending today: ok in the cell green, failed or denied in red. */
 function activityDays(days: AuditIndexPageProps['activity']) {
     const data: BarDatum[] = days.map(({ date, total, bad }) => ({
-        label: date.slice(5),
+        label: calendarDay(date),
         detail: dayHeading(`${date}T12:00:00`),
         parts: [
             { value: total - bad, tone: 'ok', name: 'done' },
@@ -453,11 +454,14 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                                 description={`per day, last ${DAYS} days`}
                                 actions={
                                     <span className="num text-[11.5px] text-fg-muted">
-                                        <b className="font-medium text-fg">{activity.total}</b> entries
+                                        <b className="font-medium text-fg">{formatNumber(activity.total)}</b>{' '}
+                                        {pluralWord(activity.total, 'entry', 'entries')}
                                         {activity.bad > 0 && (
                                             <>
                                                 {' · '}
-                                                <span className="text-danger-fg">{activity.bad} failed or denied</span>
+                                                <span className="text-danger-fg">
+                                                    {formatNumber(activity.bad)} failed or denied
+                                                </span>
                                             </>
                                         )}
                                     </span>
@@ -465,7 +469,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                             />
                             <div className="px-4 pt-1 pb-3.5">
                                 <Bars
-                                    label={`Diary entries per day for the last ${DAYS} days: ${activity.total} in all, ${activity.bad} failed or denied`}
+                                    label={`Diary entries per day for the last ${DAYS} days: ${formatNumber(activity.total)} in all, ${formatNumber(activity.bad)} failed or denied`}
                                     height={44}
                                     data={activity.data}
                                     axis={[activity.data[0]?.detail ?? '', 'today']}
@@ -509,7 +513,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                             />
                         </div>
                         <p role="status" className="sr-only">
-                            {loading ? 'Loading entries…' : `${entries.length} entries shown.`}
+                            {loading ? 'Loading entries…' : `${plural(entries.length, 'entry', 'entries')} shown.`}
                         </p>
 
                         {entries.length === 0 ? (
@@ -537,7 +541,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                                         >
                                             <span className="lbl">{day.label}</span>
                                             <span className="lbl num tracking-normal normal-case">
-                                                {day.rows.length}
+                                                {formatNumber(day.rows.length)}
                                             </span>
                                         </h2>
                                         <ol className="flex flex-col">
@@ -560,7 +564,9 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                                         <Button variant="default" size="sm" onClick={loadOlder} disabled={loading}>
                                             Load older
                                         </Button>
-                                        <span className="num text-[11px] text-fg-subtle">{entries.length} shown</span>
+                                        <span className="num text-[11px] text-fg-subtle">
+                                            {formatNumber(entries.length)} shown
+                                        </span>
                                     </div>
                                 )}
                             </Card>
@@ -729,8 +735,10 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
             label: 'Scope',
             value: (
                 <span>
-                    needed <strong className="font-mono font-medium text-fg">{meta.required_scope ?? '?'}</strong>, held{' '}
-                    <strong className="font-mono font-medium text-danger-fg">{meta.held_scope ?? '?'}</strong>
+                    needed{' '}
+                    <strong className="font-mono font-medium text-fg">{meta.required_scope ?? <Unknown />}</strong>,
+                    held{' '}
+                    <strong className="font-mono font-medium text-danger-fg">{meta.held_scope ?? <Unknown />}</strong>
                 </span>
             ),
         });
