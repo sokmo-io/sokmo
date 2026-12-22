@@ -13,10 +13,10 @@ const BAR = (WIDTH - GAP * (SLOTS - 1)) / SLOTS;
 type Health = 'ok' | 'client' | 'fail';
 
 const tone: Record<Health | 'none', string> = {
-    ok: 'var(--color-cell-ok)',
+    ok: 'var(--color-cell-quiet)',
     client: 'var(--color-cell-warn)',
     fail: 'var(--color-cell-bad)',
-    none: 'var(--color-cell-off)',
+    none: 'var(--color-line-strong)',
 };
 
 const hundredths = (value: number) => Math.round(value * 100) / 100;

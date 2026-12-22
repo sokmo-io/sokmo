@@ -40,6 +40,41 @@ function usage(label: string, percent: number | null | undefined) {
         : `${resource} usage not measured`;
 }
 
+/** The bar alone. A missing value is a hatched track. */
+export function MeterBar({
+    label,
+    percent,
+    className,
+}: {
+    label: string;
+    percent: number | null | undefined;
+    className?: string;
+}) {
+    const has = typeof percent === 'number';
+    const value = has ? Math.round(percent) : 0;
+    return (
+        <span
+            role={has ? 'meter' : undefined}
+            aria-label={has ? `${label} ${formatPercent(percent)} used` : `${label} not measured`}
+            aria-valuenow={has ? value : undefined}
+            aria-valuemin={has ? 0 : undefined}
+            aria-valuemax={has ? 100 : undefined}
+            className={cn(
+                'block h-1 overflow-hidden rounded-[2px]',
+                has ? 'bg-line' : 'bg-[repeating-linear-gradient(-45deg,var(--color-line)_0_2px,transparent_2px_5px)]',
+                className,
+            )}
+        >
+            {has && (
+                <i
+                    className={cn('ui-meter block h-full rounded-[2px]', fill[meterTone(value)])}
+                    style={{ ['--v' as string]: `${clamp(value)}%` }}
+                />
+            )}
+        </span>
+    );
+}
+
 interface MiniMeterProps {
     href?: string;
     label: string;
@@ -75,26 +110,7 @@ export function MiniMeter({ href, label, icon, percent, amount, className }: Min
                 {icon && <Icon name={icon} size={14} className="text-fg-2" />}
                 {label}
             </span>
-            <span
-                role={has ? 'meter' : undefined}
-                aria-label={has ? `${label} ${formatPercent(percent)} used` : `${label} not measured`}
-                aria-valuenow={has ? value : undefined}
-                aria-valuemin={has ? 0 : undefined}
-                aria-valuemax={has ? 100 : undefined}
-                className={cn(
-                    'h-1 overflow-hidden rounded-[2px] @max-[17rem]:order-last @max-[17rem]:col-span-full',
-                    has
-                        ? 'bg-line'
-                        : 'bg-[repeating-linear-gradient(-45deg,var(--color-line)_0_2px,transparent_2px_5px)]',
-                )}
-            >
-                {has && (
-                    <i
-                        className={cn('ui-meter block h-full rounded-[2px]', fill[tone])}
-                        style={{ ['--v' as string]: `${clamp(value)}%` }}
-                    />
-                )}
-            </span>
+            <MeterBar label={label} percent={percent} className="@max-[17rem]:order-last @max-[17rem]:col-span-full" />
             <span className="w-[96px] text-right whitespace-nowrap text-fg-subtle">{has && amount}</span>
             <span
                 aria-hidden="true"

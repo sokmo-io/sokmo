@@ -1770,7 +1770,7 @@ function DeployDurations({ deployments }: { deployments: DeploymentRow[] }) {
                             value: d.duration_ms ?? 0,
                             tone:
                                 d.status === 'succeeded'
-                                    ? ('ok' as const)
+                                    ? ('neutral' as const)
                                     : d.status === 'running'
                                       ? ('info' as const)
                                       : ('bad' as const),

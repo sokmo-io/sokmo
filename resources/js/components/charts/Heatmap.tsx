@@ -1,3 +1,4 @@
+import type { CellState } from './CellGrid';
 import { useScrub } from './Scrub';
 
 import { cn } from '@/lib/cn';
@@ -5,8 +6,8 @@ import { calendarDay, formatPercent } from '@/lib/format';
 
 /*
  * A calendar heatmap of daily uptime: one square per day in week columns,
- * oldest on the left. 100 % is the muted healthy green; below 99.9 % amber;
- * below 99 % red; a day without checks is graphite. Hover names the day.
+ * oldest on the left. 100 % is the quiet green; below 99.9 % amber with a bar;
+ * below 99 % red with a diamond; a day without checks is hollow. Hover names the day.
  */
 
 export interface DayUptime {
@@ -16,11 +17,10 @@ export interface DayUptime {
     percent: number | null;
 }
 
-function tone(percent: number | null): string {
-    if (percent === null) return 'var(--color-cell-off)';
-    if (percent >= 99.9) return 'var(--color-cell-ok)';
-    if (percent >= 99) return 'var(--color-cell-warn)';
-    return 'var(--color-cell-bad)';
+function stateOf(percent: number | null): CellState | undefined {
+    if (percent === null) return 'off';
+    if (percent >= 99.9) return undefined;
+    return percent >= 99 ? 'warn' : 'bad';
 }
 
 /** "19 Dec · 99.93%", the UTC day the checks were counted on. */
@@ -42,11 +42,11 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
                         <i
                             key={day.date}
                             onPointerEnter={() => setHover(i - offset)}
+                            data-state={stateOf(day.percent)}
                             className={cn(
-                                'block size-[11px] rounded-[2px]',
+                                'ui-cell size-[11px] rounded-[2px]',
                                 hover === i - offset && 'outline-2 outline-fg',
                             )}
-                            style={{ background: tone(day.percent) }}
                         />
                     ) : (
                         <i key={`pad${i}`} />

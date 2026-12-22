@@ -233,16 +233,6 @@ export interface ProvisionStep {
     output?: string | null;
 }
 
-export interface OverviewSummary {
-    sites_up: number;
-    sites_total: number;
-    servers_total: number;
-    servers_provisioning: number;
-    deploys_today: number;
-    rollbacks_today: number;
-    last_check_seconds?: number;
-}
-
 export type DiaryMeta = string | Record<string, string | number | boolean | null>;
 
 export interface DiaryEntry extends TargetRef {
@@ -268,6 +258,8 @@ export interface SiteRow {
     server_id: PublicId;
     status: SiteStatus;
     down_since?: Timestamp | null;
+    /** It went down soon after its last deploy began. */
+    after_deploy?: boolean;
     setup_failed?: boolean;
     release_sha?: string | null;
     /** The serving release’s commit message. */

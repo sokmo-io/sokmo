@@ -134,11 +134,11 @@ async fn the_overview_has_deploys_per_day_for_the_last_14_days(app: Application)
 
     let mut expected: Vec<Value> = dates(14)
         .into_iter()
-        .map(|date| json!({ "date": date, "succeeded": 0, "failed": 0 }))
+        .map(|date| json!({ "date": date, "succeeded": 0, "went_back": 0, "failed": 0 }))
         .collect();
-    expected[0] = json!({ "date": "2026-12-07", "succeeded": 0, "failed": 1 });
-    expected[10] = json!({ "date": "2026-12-17", "succeeded": 1, "failed": 0 });
-    expected[13] = json!({ "date": "2026-12-20", "succeeded": 2, "failed": 2 });
+    expected[0] = json!({ "date": "2026-12-07", "succeeded": 0, "went_back": 1, "failed": 0 });
+    expected[10] = json!({ "date": "2026-12-17", "succeeded": 1, "went_back": 0, "failed": 0 });
+    expected[13] = json!({ "date": "2026-12-20", "succeeded": 2, "went_back": 1, "failed": 1 });
 
     let response = app.get("/").acting_as(&user).await;
     response.assert_ok();
@@ -187,12 +187,10 @@ async fn today_and_daily_charts_share_the_viewers_midnight(app: Application) -> 
         let overview = get("/").await;
         let diary = get("/audit").await;
         let agents = get("/agents").await;
-        assert_eq!(prop(&overview, "summary.deploys_today"), 1);
-        assert_eq!(prop(&overview, "summary.rollbacks_today"), 1);
         for (i, date) in [(12, yesterday), (13, today)] {
             assert_eq!(
                 prop(&overview, "deploys_per_day")[i],
-                json!({"date":date, "failed":1, "succeeded":0})
+                json!({"date":date, "failed":0, "went_back":1, "succeeded":0})
             );
             assert_eq!(prop(&diary, "activity")[i], json!({"date":date, "total":1, "bad":0}));
             assert_eq!(
@@ -222,10 +220,8 @@ async fn missing_unknown_and_oversized_zones_use_utc(app: Application) -> larave
             request = request.header("cookie", format!("sokmo_timezone={zone}"));
         }
         let response = request.await;
-        assert_eq!(prop(&response, "summary.deploys_today"), 0);
-        assert_eq!(prop(&response, "summary.rollbacks_today"), 0);
         assert_eq!(prop(&response, "deploys_per_day.13.date"), "2026-12-20");
-        assert_eq!(prop(&response, "deploys_per_day.12.failed"), 1);
+        assert_eq!(prop(&response, "deploys_per_day.12.went_back"), 1);
     }
     Ok(())
 }
@@ -253,9 +249,8 @@ async fn short_and_long_days_each_get_one_bucket(app: Application) -> laravel::R
         let days = prop(&response, "deploys_per_day");
         assert_eq!(days.as_array().map(Vec::len), Some(14));
         assert_eq!(days[11]["succeeded"], 1);
-        assert_eq!(days[12], json!({"date":date, "succeeded":2, "failed":0}));
+        assert_eq!(days[12], json!({"date":date, "succeeded":2, "went_back":0, "failed":0}));
         assert_eq!(days[13]["succeeded"], 1);
-        assert_eq!(prop(&response, "summary.deploys_today"), 1);
     }
     Ok(())
 }
@@ -270,7 +265,7 @@ async fn a_team_without_deploys_gets_14_empty_days(app: Application) -> laravel:
 
     let expected: Vec<Value> = dates(14)
         .into_iter()
-        .map(|date| json!({ "date": date, "succeeded": 0, "failed": 0 }))
+        .map(|date| json!({ "date": date, "succeeded": 0, "went_back": 0, "failed": 0 }))
         .collect();
     assert_eq!(days, Value::Array(expected));
     assert_eq!(days[0]["date"], "2026-12-07");
@@ -705,9 +700,10 @@ async fn the_charts_run_as_many_queries_for_30_rows_as_for_3(app: Application) -
     ];
 
     assert!(few.iter().all(|count| *count > 0), "{few:?}");
-    assert_eq!(
-        few, many,
-        "queries for /, the site page, /agents and /servers with 3 rows, then 30"
+    // The overview and the servers page leave out the measured cards once there are many servers.
+    assert!(
+        many.iter().zip(&few).all(|(many, few)| many <= few),
+        "queries for /, the site page, /agents and /servers with 3 rows: {few:?}, then 30: {many:?}"
     );
 
     let tokens = prop(&app.get("/agents").acting_as(&user).await, "tokens");

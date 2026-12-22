@@ -60,17 +60,16 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
         .equals("projects.0.name", "Default")
         .equals("fleet.overall", "recovered")
         .equals("fleet.counts", fleet_counts())
-        .equals("counts", fleet_counts())
-        .scope("summary", |summary| {
-            summary
-                .equals("sites_up", 3)
-                .equals("sites_total", 3)
-                .equals("servers_total", 2)
-                .equals("servers_provisioning", 1)
-                .equals("deploys_today", 4)
-                .equals("rollbacks_today", 1)
-                .equals("last_check_seconds", 60)
-        })
+        .equals(
+            "summary",
+            json!({
+                "sites": { "down": 0, "slow": 0, "deploying": 0, "waiting": 0, "up": 3 },
+                "servers": { "total": 2, "waiting": 0, "unreachable": 0, "failed": 0 },
+                "last_check_seconds": 60,
+            }),
+        )
+        .equals("went_back.site", "shop")
+        .has_count("troubles", 0)
         .has_count("servers", 2)
         .first("servers", |server| {
             server
@@ -96,16 +95,13 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
                 .has("server_id")
                 .equals("name", "admin")
                 .equals("domain", "admin.example.com")
-                .equals("runtime", "rust")
                 .equals("status", "up")
-                .equals("release_sha", "2f8e6c1")
                 .has("response_ms")
-                .has("note")
-                .equals("deployed_at", "2026-12-19T09:00:00Z")
-                .equals("checked_at", "2026-12-19T11:59:00Z")
+                .has("pulse")
+                .etc()
         })
-        .has_count("check_rounds", 24)
-        .has_count("diary", 15)
+        .has_count("answer_times.points", 30)
+        .has_count("diary", 5)
         .first("diary", |entry| {
             entry
                 .has("id")

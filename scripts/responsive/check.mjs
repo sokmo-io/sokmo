@@ -128,16 +128,29 @@ async function browser(session) {
     socket.onmessage = ({ data }) => {
         const message = JSON.parse(data);
         if (message.id) {
-            const { done, fail } = waiting.get(message.id);
+            const call = waiting.get(message.id);
             waiting.delete(message.id);
-            if (message.error) fail(new Error(message.error.message));
-            else done(message.result);
+            if (message.error) call?.fail(new Error(message.error.message));
+            else call?.done(message.result);
         } else if (message.sessionId === target) listeners.get(message.method)?.(message.params);
     };
+    // Without these a browser that dies or hangs ends the check with no result, or never.
+    const giveUp = (reason) => {
+        for (const { fail } of waiting.values()) fail(new Error(reason));
+        waiting.clear();
+    };
+    socket.onclose = () => giveUp('The browser closed in the middle of the check. Run it again.');
     const send = (method, params = {}) =>
         new Promise((done, fail) => {
-            waiting.set(++last, { done, fail });
-            socket.send(JSON.stringify({ id: last, method, params, sessionId: target }));
+            const id = ++last;
+            const late = setTimeout(() => giveUp(`The browser did not answer ${method} for a minute.`), 60_000);
+            const settle = (then) => (value) => {
+                clearTimeout(late);
+                then(value);
+            };
+            waiting.set(id, { done: settle(done), fail: settle(fail) });
+            if (socket.readyState !== WebSocket.OPEN) return giveUp('The browser is gone.');
+            socket.send(JSON.stringify({ id, method, params, sessionId: target }));
         });
     const { targetInfos } = await send('Target.getTargets');
     const tab = targetInfos.find((info) => info.type === 'page');

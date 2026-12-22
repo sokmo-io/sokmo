@@ -31,18 +31,13 @@ export function worseTone(a: Tone, b: Tone): Tone {
     return rank[a] <= rank[b] ? a : b;
 }
 
-/**
- * The frame always uses the whole team. A filtered overview gets its own counts and status.
- */
-export function useFleetCounts(scope: 'team' | 'overview' = 'team'): FleetCounts {
-    const props = usePage().props as {
+/** The counts of the whole team. */
+export function useFleetCounts(): FleetCounts {
+    const { fleet } = usePage().props as {
         fleet?: { overall?: FleetOverall; counts?: FleetCountsProp | null };
-        counts?: FleetCountsProp | null;
-        project_overall?: FleetOverall | null;
     };
-    const own = scope === 'overview' ? props : null;
-    const sent = own?.counts ?? props.fleet?.counts ?? null;
-    const overall = own?.project_overall ?? props.fleet?.overall ?? 'ok';
+    const sent = fleet?.counts ?? null;
+    const overall = fleet?.overall ?? 'ok';
 
     return useMemo(() => {
         const [up, down] = [sent?.sites_up ?? 0, sent?.sites_down ?? 0];

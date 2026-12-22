@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 
 import { useListMotion } from '@/hooks/useListMotion';
 import { cn } from '@/lib/cn';
@@ -155,42 +155,5 @@ export function DiaryList({
                 );
             })}
         </ol>
-    );
-}
-
-/**
- * The feed beside a taller card: on wide screens it takes the height that card gives the row and shows
- * the entries that fit whole. Stacked on smaller screens it shows `stacked` entries.
- */
-export function FittedDiaryList({ entries, stacked }: { entries: DiaryEntry[]; stacked: number }) {
-    const box = useRef<HTMLDivElement>(null);
-    const [shown, setShown] = useState(stacked);
-
-    useLayoutEffect(() => {
-        const element = box.current;
-        const wide = window.matchMedia?.('(min-width: 80rem)');
-        if (!element || !wide || typeof ResizeObserver === 'undefined') {
-            return;
-        }
-        const measure = () => {
-            // Offsets, because rows on their way to a new place have a transform.
-            const rows = [...element.querySelectorAll<HTMLElement>('[data-item]')];
-            const fits = rows.filter((row) => row.offsetTop + row.offsetHeight <= element.clientHeight);
-            setShown(wide.matches ? fits.length : stacked);
-        };
-        measure();
-        const observer = new ResizeObserver(measure);
-        observer.observe(element);
-        return () => observer.disconnect();
-    }, [entries, stacked]);
-
-    return (
-        <div ref={box} className="relative min-h-0 xl:min-h-[190px] xl:flex-1">
-            <DiaryList
-                entries={entries}
-                shown={shown}
-                className="px-2 pb-2 max-xl:[&>.invisible]:hidden xl:absolute xl:inset-0 xl:overflow-hidden"
-            />
-        </div>
     );
 }

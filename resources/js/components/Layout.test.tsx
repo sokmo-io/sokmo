@@ -6,7 +6,7 @@ import { ActionBar } from './ActionBar';
 import { Button } from './Button';
 import { ProviderChip, RuntimeChip } from './icons/Chips';
 import { CameFrom, PageHeader } from './PageHeader';
-import { ServerCard, SiteHealthRows } from './ServerRack';
+import { ServerCard } from './ServerRack';
 import About from '@/pages/Settings/About';
 import { SettingsBackLink } from '@/layouts/SettingsLayout';
 import { AuthFrame } from './AuthFrame';
@@ -88,26 +88,6 @@ it('shows Back on a page below another one, also after a direct visit, and never
     const below = render(<PageHeader title="Shop" crumbs={[{ label: 'Sites', href: '/sites' }, { label: 'Shop' }]} />);
     expect(below).toMatch(/href="\/sites" aria-label="Back to Sites".*?<h1/s);
     expect(render(<PageHeader title="Sites" />)).not.toContain('Back to');
-});
-
-it('links a small fleet by name and domain with its host, latency and state', () => {
-    const html = render(
-        <SiteHealthRows
-            cells={[
-                {
-                    id: 1,
-                    href: '/sites/1',
-                    name: 'Store',
-                    domain: 'shop.test',
-                    place: 'web-01',
-                    state: 'ok',
-                    stateLabel: 'Healthy',
-                    detail: '41 ms',
-                },
-            ]}
-        />,
-    );
-    expect(html).toMatch(/href="\/sites\/1".*?Store.*?shop.test.*?web-01.*?41 ms.*?Healthy/s);
 });
 
 it('keeps the settings breadcrumb separate from the filtered app page behind the back arrow', () => {
