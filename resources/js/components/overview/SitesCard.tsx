@@ -2,7 +2,8 @@ import { Link } from '@inertiajs/react';
 
 import { Card, CardHeader } from '@/components/Card';
 import { Pulse } from '@/components/Pulse';
-import { cellTone, siteCellState, StateWord } from '@/components/ServerRack';
+import { StateWord } from '@/components/ServerRack';
+import { cellLabel, cellTone, siteCellState } from '@/lib/siteState';
 import { SiteMark } from '@/components/SiteMark';
 import { Time } from '@/components/Time';
 import { useInProject } from '@/hooks/useInProject';
@@ -56,7 +57,11 @@ export function SitesCard({
                             {!up && (
                                 <StateWord
                                     tone={cellTone[state]}
-                                    label={state === 'warn' ? 'Slow' : lookFor(siteStatus, site.status).label}
+                                    label={
+                                        state === 'warn' || state === 'failed'
+                                            ? cellLabel[state]
+                                            : lookFor(siteStatus, site.status).label
+                                    }
                                 />
                             )}
                             {site.pulse && (

@@ -22,6 +22,8 @@ const DIARY_LENGTH: u64 = 5;
 const MEASURED_SERVERS: usize = 3;
 /// How long the page says that a deploy went back.
 const WENT_BACK_HOURS: i64 = 24;
+/// A deploy ends long before this. It lets the index on the start find the few of the last day.
+const LONGEST_DEPLOY_HOURS: i64 = 24;
 
 #[derive(Serialize)]
 struct Summary {
@@ -58,7 +60,7 @@ pub async fn show(
             .order_by(AuditLog::id.desc())
             .limit(DIARY_LENGTH)
             .get(),
-        daily::deploys_per_day(team_id, project_id, &now),
+        daily::deploys_per_day(team_id, project_id, None, &now),
     )?;
     let measured = (1..=MEASURED_SERVERS).contains(&fleet.servers.total);
     let (diary, sites, servers, went_back) = task::try_join!(
@@ -97,7 +99,9 @@ pub async fn show(
             troubles => fleet.troubles,
             troubles_total => fleet.troubles_total,
             map => fleet.map,
-            answer_times => inertia::lazy(async move || AnswerTimes::of(team_id, project_id).await),
+            // A few servers have their levels beside their names.
+            usage => if measured { Vec::new() } else { fleet.usage },
+            answer_times => inertia::lazy(async move || AnswerTimes::of(team_id, project_id, None).await),
         },
     ))
 }
@@ -125,11 +129,15 @@ async fn listed(team_id: u64, ids: &[u64]) -> laravel::Result<Vec<SiteRow>> {
 /// The newest one whose site had no deploy since.
 async fn went_back(team_id: u64, project_id: Option<u64>) -> laravel::Result<Option<WentBack>> {
     let since = laravel::now().minus(WENT_BACK_HOURS.hours()).timestamp();
+    let created_since = laravel::now()
+        .minus((WENT_BACK_HOURS + LONGEST_DEPLOY_HOURS).hours())
+        .timestamp();
     let (team_id, project) = (i64::try_from(team_id)?, project_id.map(i64::try_from).transpose()?);
     db::query!(
         "SELECT d.public_id AS deployment_id, s.name AS site, d.finished_at AS at
          FROM deployments d JOIN sites s ON s.id = d.site_id
-         WHERE d.team_id = {team_id} AND d.status = 'rolled_back' AND d.finished_at >= {since}
+         WHERE d.team_id = {team_id} AND d.created_at >= {created_since}
+            AND d.status = 'rolled_back' AND d.finished_at >= {since}
             AND ({project}::bigint IS NULL OR s.project_id = {project})
             AND NOT EXISTS (SELECT 1 FROM deployments later WHERE later.site_id = s.id AND later.id > d.id)
          ORDER BY d.finished_at DESC LIMIT 1"

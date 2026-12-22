@@ -61,5 +61,5 @@ pub async fn update(
     .await?;
 
     inertia::flash("success", "Alert limits saved.")?;
-    Ok(redirect!(servers::show, &server))
+    Ok(redirect!(servers::show, &server, "settings"))
 }

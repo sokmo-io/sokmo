@@ -57,9 +57,10 @@ it.each([true, false])('keeps identity, theme, version and sign out in the accou
     expect(html).toMatch(/Dark tone.*?Dimmed.*?Dark.*?Black/s);
 });
 
-it.each(['Rust', 'PHP', 'Go', 'Ubuntu', 'PostgreSQL', 'Caddy'])('uses a hidden monochrome mark beside %s', (name) => {
+it.each(['Rust', 'PHP', 'Go', 'Ubuntu', 'PostgreSQL', 'Caddy'])('uses a hidden mark beside %s', (name) => {
     const html = render(<RuntimeChip runtime={name.toLowerCase()} />);
-    expect(html).toContain('fill="currentColor"');
+    // Two products have a logo of more than one colour.
+    expect(html.includes('fill="currentColor"')).toBe(!['PostgreSQL', 'Caddy'].includes(name));
     expect(html).toContain('aria-hidden="true"');
     expect(html).toContain('</svg>' + name);
 });

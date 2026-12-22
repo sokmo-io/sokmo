@@ -202,6 +202,8 @@ pub struct Reboot {
     pub security_updates_pending: Option<i32>,
     pub services_need_restart: Option<i32>,
     pub uptime_seconds: i64,
+    /// Missing from agents that do not say it yet.
+    pub os_version: Option<String>,
 }
 
 /// The keys of one file system: total, used, free, used percent, inodes used percent.
@@ -268,6 +270,16 @@ impl Memory {
     }
 }
 
+/// `26.04` of `26.04` or `Ubuntu 26.04.1 LTS`.
+pub fn ubuntu_release(text: &str) -> Option<String> {
+    text.split_whitespace().find_map(|word| {
+        let mut parts = word.split('.');
+        let (year, month) = (parts.next()?, parts.next()?);
+        let two = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
+        (two(year) && two(month)).then(|| format!("{year}.{month}"))
+    })
+}
+
 impl Reboot {
     pub fn parse(stdout: &str) -> Result<Self, ReportError> {
         let report = Report::parse(stdout)?;
@@ -280,6 +292,10 @@ impl Reboot {
             security_updates_pending: report.maybe_count("security_updates_pending")?,
             services_need_restart: report.maybe_count("services_need_restart")?,
             uptime_seconds: report.count("uptime_seconds")?,
+            os_version: report
+                .values
+                .get("os_version")
+                .and_then(|version| ubuntu_release(version)),
         })
     }
 }

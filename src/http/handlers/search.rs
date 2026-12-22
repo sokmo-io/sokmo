@@ -5,8 +5,9 @@ use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::http::resources::release_sha;
+use crate::http::server_marks::ServerMarks;
 use crate::models::{
-    Deployment, DeploymentStatus, Project, Runtime, Server, ServerStatus, Site, SiteStatus, Team, User,
+    Deployment, DeploymentStatus, Project, Runtime, Server, ServerRole, ServerStatus, Site, SiteStatus, Team, User,
 };
 
 /// Every site and server of the team, by name, for the search (Cmd+K) and the fields that pick a
@@ -41,8 +42,13 @@ struct FoundServer {
     project_id: Option<Uuid>,
     id: Uuid,
     name: String,
+    role: ServerRole,
     status: ServerStatus,
     unreachable: bool,
+    open_alerts: Vec<&'static str>,
+    /// The menu that switches servers shows each in the state of its own page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    marks: Option<ServerMarks>,
     ip_address: String,
     ssh_port: i32,
 }
@@ -82,13 +88,19 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .collect();
     let servers = Server::query()
         .filter(Server::team_id.eq(team.id))
+        .with(Server::latest_metric)
         .order_by(Server::name)
         .get()
-        .await?
+        .await?;
+    let mut marks = Box::pin(ServerMarks::load(team.id, &servers)).await?;
+    let servers = servers
         .into_iter()
         .map(|server| FoundServer {
             project_id: projects.get(&server.project_id).copied(),
             unreachable: server.unreachable_since().is_some(),
+            open_alerts: server.metric_alerts.open(),
+            marks: marks.remove(&server.public_id),
+            role: server.role,
             id: server.public_id,
             name: server.name,
             status: server.status,

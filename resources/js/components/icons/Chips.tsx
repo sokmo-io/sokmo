@@ -4,13 +4,11 @@ import {
     SiContabo,
     SiHostinger,
     SiOvh,
-    SiCaddy,
     SiDigitalocean,
     SiGo,
     SiGooglecloud,
     SiHetzner,
     SiPhp,
-    SiPostgresql,
     SiRust,
     SiUbuntu,
     SiUpcloud,
@@ -18,10 +16,11 @@ import {
 } from '@icons-pack/react-simple-icons';
 import { cn } from '@/lib/cn';
 import { Cloud, Server, Terminal } from './index';
+import { CaddyLogo, PostgresqlLogo } from './Logos';
 
 interface Brand {
     name: string;
-    mark: typeof SiRust | typeof Server;
+    mark: typeof SiRust | typeof Server | typeof CaddyLogo;
 }
 const providers: Record<string, Brand> = {
     digitalocean: { name: 'DigitalOcean', mark: SiDigitalocean },
@@ -44,8 +43,8 @@ const software: Record<string, Brand> = {
     go: { name: 'Go', mark: SiGo },
     php: { name: 'PHP', mark: SiPhp },
     ubuntu: { name: 'Ubuntu', mark: SiUbuntu },
-    postgresql: { name: 'PostgreSQL', mark: SiPostgresql },
-    caddy: { name: 'Caddy', mark: SiCaddy },
+    postgresql: { name: 'PostgreSQL', mark: PostgresqlLogo },
+    caddy: { name: 'Caddy', mark: CaddyLogo },
 };
 
 function brand(brands: Record<string, Brand>, id: string, fallback: typeof Server) {
@@ -56,9 +55,10 @@ function brand(brands: Record<string, Brand>, id: string, fallback: typeof Serve
 /**
  * Runtime marks in their own colours, tuned per theme to keep at least 3:1 against the canvas.
  * Go: Go blue (#00ADD8) from the Go brand guide, deepened on light. Rust: the logo is officially
- * black, so this uses the rust orange from rust-lang.org, lifted on dark.
+ * black, so this uses the rust orange from rust-lang.org, lifted on dark. PHP: its own violet.
  */
 const runtimeTints: Record<string, string> = {
+    php: 'text-[#7467c9] dark:text-[#8d83e8]',
     rust: 'text-[#c0401f] dark:text-[#ee7d57]',
     go: 'text-[#007d9c] dark:text-[#00add8]',
 };
@@ -121,12 +121,22 @@ export function RuntimeChip({
 /** A product's mark alone, for lists that print the name themselves. Decorative. */
 export function BrandMark({ name, size = 16, className }: { name: string; size?: number; className?: string }) {
     const Mark = brand(software, name, Terminal).mark;
-    return <Mark aria-hidden="true" focusable="false" size={size} className={cn('shrink-0', className)} />;
+    return (
+        <Mark
+            aria-hidden="true"
+            focusable="false"
+            size={size}
+            className={cn('shrink-0', name === 'ubuntu' && 'text-[#e95420]', className)}
+        />
+    );
 }
 
 export function runtimeName(runtime: string) {
     return brand(software, runtime, Terminal).name;
 }
+
+/** The colour of a runtime, for a drawing that has its mark as the legend. */
+export const runtimeTint = (runtime: string) => runtimeTints[runtime.toLowerCase()] ?? 'text-fg-muted';
 
 /** A runtime's mark in its own colour, without its name. Decorative. */
 export function RuntimeMark({ runtime, size = 16 }: { runtime: string; size?: number }) {

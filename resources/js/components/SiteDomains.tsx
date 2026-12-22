@@ -575,7 +575,9 @@ function MakeMain({
                 }}
             >
                 {domains.needs_agent && (
-                    <Banner tone="warning">Switch the server to the Sokmo agent first, on the server’s page.</Banner>
+                    <Banner tone="warning">
+                        Switch the server to the Sokmo agent first, under Access on its page.
+                    </Banner>
                 )}
                 <Choice<DomainRole>
                     legend={<span className="[overflow-wrap:anywhere]">What happens to {from}</span>}

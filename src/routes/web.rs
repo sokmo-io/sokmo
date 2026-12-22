@@ -149,7 +149,7 @@ pub fn routes(route: &mut Router) {
         route.post("/servers/{server}/connect", connections::update);
         route.post("/servers/{server}/connect/confirm", connections::confirmations::store);
         route.post("/servers", servers::store);
-        route.get("/servers/{server}", servers::show);
+        route.get("/servers/{server}/{tab?}", servers::show);
         route.put("/servers/{server}", servers::update);
         route.put("/servers/{server}/metric-limits", server_metric_limits::update);
         route.post("/servers/{server}/agent", server_agents::store);

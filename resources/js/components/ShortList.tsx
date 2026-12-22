@@ -88,7 +88,7 @@ export function ShortList<T>({
                 </p>
             )}
             {shown.length < found.length && (
-                <div className="border-t border-line px-4 py-2">
+                <div className="border-t border-line px-[5px] py-2">
                     <Button size="sm" variant="invisible" onClick={showAll}>
                         Show all {plural(rows.length, noun)}
                     </Button>

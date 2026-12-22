@@ -55,10 +55,10 @@ INSERT INTO plan VALUES
  (20,'sandbox-1','app_database','custom','2 GB · 1 vCPU','Default',6);
 
 INSERT INTO servers(team_id, name, ip_address, private_ip_address, provider, size_label, status, provision_step, role, ssh_user,
-  agent_phase, agent_version, host_key, host_key_fingerprint, host_key_trusted_at, reached_at, next_metrics_at,
+  agent_phase, agent_version, os_version, host_key, host_key_fingerprint, host_key_trusted_at, reached_at, next_metrics_at,
   metrics_failures, metrics_failed_at, metrics_error, metric_alerts, project_id, created_at, updated_at)
 SELECT team, p.name, '203.0.113.' || (10 + p.pos), '10.10.0.' || (10 + p.pos), p.provider, p.size, 'ready', 8, p.role, 'sokmo',
-  'verified', '0.13.0', 'ssh-ed25519 AAAAexample' || p.pos, 'SHA256:example' || p.pos, n, n, n + interval '10 years',
+  'verified', '0.13.0', CASE WHEN p.pos % 3 = 0 THEN '26.04' ELSE '24.04' END, 'ssh-ed25519 AAAAexample' || p.pos, 'SHA256:example' || p.pos, n, n, n + interval '10 years',
   CASE WHEN p.pos = 11 THEN 6 ELSE 0 END, CASE WHEN p.pos = 11 THEN n - interval '31 minutes' END,
   CASE WHEN p.pos = 11 THEN 'Connection timed out after 10 seconds.' END,
   CASE WHEN p.pos IN (12, 6) THEN jsonb_build_object('disk', jsonb_build_object('limit', null, 'last', n || 'Z', 'since', (n - interval '3 hours') || 'Z', 'open', true)) ELSE '{}' END::jsonb,
@@ -71,10 +71,15 @@ INSERT INTO server_metrics(server_id, captured_at, root_total_bytes, root_used_b
   mem_total_bytes, mem_used_bytes, mem_available_bytes, mem_used_percent, swap_total_bytes, swap_used_bytes, swap_used_percent, load_1m, load_5m, load_15m, cpus,
   reboot_required, kernel_running, updates_pending, security_updates_pending, services_need_restart, uptime_seconds)
 SELECT s.id, n - (g * 5 || ' minutes')::interval, 160e9, 160e9 * d / 100, 160e9 * (100 - d) / 100, d, 12, true,
-  8e9, 8e9 * m / 100, 8e9 * (100 - m) / 100, m, 2e9, 0, 0, l, l, l, 4, p.pos IN (2, 9, 13), '6.8.0-48-generic', p.pos, p.pos % 3, 0, 86400 * 40
+  ram, ram * m / 100, ram * (100 - m) / 100, m, 2e9, 0, 0, l, l, l, cores, p.pos IN (2, 9, 13), '6.8.0-48-generic', p.pos, p.pos % 3, 0, 86400 * 40
 FROM t0, generate_series(0, 287) g, plan p JOIN my_servers s ON s.name = p.name,
- LATERAL (SELECT CASE p.pos WHEN 12 THEN 94 WHEN 6 THEN 91 WHEN 13 THEN 83 ELSE 25 + (p.pos * 7) % 40 END AS d,
-   (35 + (p.pos * 11) % 40 + 6 * sin(g / 20.0))::int AS m, (0.4 + (p.pos % 5) * 0.5 + 0.3 * sin(g / 9.0 + p.pos))::numeric(4,2) AS l) v
+ -- Busier by day, and never twice the same.
+ LATERAL (SELECT sin((g + p.pos * 5) / 45.8) AS day, abs(hashint4(g * 31 + p.pos) % 1000) / 1000.0 AS noise) hour,
+ -- Linux keeps a little of the memory for itself.
+ LATERAL (SELECT split_part(p.size, ' ', 1)::int * 1024 ^ 3 * 0.97 AS ram, substring(p.size FROM '(\d+) vCPU')::int AS cores) size,
+ LATERAL (SELECT CASE p.pos WHEN 12 THEN 94 WHEN 6 THEN 91 WHEN 13 THEN 83 ELSE 25 + (p.pos * 7) % 40 - g * (p.pos % 4) / 200 END AS d,
+   (35 + (p.pos * 11) % 40 + 4 * day + 2 * noise)::int AS m,
+   ((0.5 + (p.pos % 5) * 0.4 + 0.3 * day + 0.3 * noise + CASE WHEN noise > 0.98 THEN 0.6 ELSE 0 END) * cores / 4)::numeric(4,2) AS l) v
 WHERE NOT (p.pos = 11 AND g < 7);
 
 -- Sites: k counts within the family of names
@@ -159,10 +164,14 @@ SELECT team, r.site_id, r.id, 'push', 'GitHub', 'succeeded', r.created_at, r.cre
 -- 60 deploys of the last two days: 3 running, 2 queued, 5 failed, 5 rolled back
 CREATE TEMP TABLE recent ON COMMIT DROP AS
 SELECT row_number() OVER () AS r, s.id AS site_id, s.current_release_id AS rel, s.name, s.status AS st FROM (SELECT * FROM my_sites WHERE status IN ('up','down') ORDER BY (status = 'down') DESC, md5(name) LIMIT 60) s;
+-- What failed, went back or is on its way is newer than the release that runs.
+INSERT INTO releases(site_id, sha, message, artifact_size_bytes, path, created_at, updated_at)
+SELECT d.site_id, md5(d.name || 'new') || substr(md5(d.name), 1, 8), 'Show the delivery date at checkout', 9e6, '/home/site/' || d.name || '/releases/' || md5(d.name || 'new'), n - (d.r * 45 || ' minutes')::interval, n
+FROM recent d, t0 WHERE d.r <= 5 OR d.r BETWEEN 7 AND 16;
 INSERT INTO deployments(team_id, site_id, release_id, previous_release_id, trigger, actor, status, started_at, finished_at, created_at, updated_at, restored_healthy)
-SELECT team, d.site_id, d.rel, (SELECT id FROM my_releases WHERE site_id = d.site_id AND kept_position = 2), (ARRAY['push','manual','mcp'])[1 + d.r % 3], (ARRAY['GitHub','Mei Tan','Claude Code'])[1 + d.r % 3], x.status,
+SELECT team, d.site_id, coalesce(new.id, d.rel), CASE WHEN new.id IS NULL THEN (SELECT id FROM my_releases WHERE site_id = d.site_id AND kept_position = 2) ELSE d.rel END, (ARRAY['push','manual','mcp'])[1 + d.r % 3], (ARRAY['GitHub','Mei Tan','Claude Code'])[1 + d.r % 3], x.status,
   CASE WHEN x.status <> 'queued' THEN x.at END, CASE WHEN x.status NOT IN ('queued','running') THEN x.at + (20 + d.r || ' seconds')::interval END, x.at, n, CASE WHEN x.status = 'rolled_back' THEN true END
-FROM recent d, t0, LATERAL (SELECT CASE WHEN d.r BETWEEN 7 AND 9 THEN 'running' WHEN d.r BETWEEN 10 AND 11 THEN 'queued' WHEN d.r <= 5 THEN 'failed' WHEN d.r BETWEEN 12 AND 16 THEN 'rolled_back' ELSE 'succeeded' END AS status,
+FROM recent d LEFT JOIN my_releases new ON new.site_id = d.site_id AND new.kept_position IS NULL, t0, LATERAL (SELECT CASE WHEN d.r BETWEEN 7 AND 9 THEN 'running' WHEN d.r BETWEEN 10 AND 11 THEN 'queued' WHEN d.r <= 5 THEN 'failed' WHEN d.r BETWEEN 12 AND 16 THEN 'rolled_back' ELSE 'succeeded' END AS status,
    CASE WHEN d.r BETWEEN 7 AND 11 THEN n - (d.r || ' seconds')::interval ELSE n - (d.r * 45 || ' minutes')::interval END AS at) x ORDER BY x.at;
 UPDATE sites SET status = 'deploying' WHERE id IN (SELECT site_id FROM recent WHERE r BETWEEN 7 AND 9);
 INSERT INTO deployment_steps(deployment_id, position, key, label, command, status, output, duration_ms, created_at, updated_at, started_at, finished_at)

@@ -7,6 +7,34 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A server now has pages, each with an address of its own: **Overview**, **Sites** (with more than five), **Access**,
+**Updates** and **Settings**. On a wide screen they are a menu beside the main menu, under the name and state of the
+server, with a number only where something needs a look; the main menu folds to its icons there and opens again on the
+other pages if you had it open. On a phone or tablet they are tabs.
+
+The overview starts with one sentence about the server and the one thing to do: which site is down, slow or failed its
+last deploy, that no reading came for a while, or that all is well. Under it stands what the server is: Ubuntu, web
+server, agent, cores, memory and disk, provider, uptime, and its price where Sokmo made it. Load, CPU, memory and disk
+are four lines on one time: point at one and the others show the same moment. Beside them stands what the server
+carries: sites by language, databases, how many are backed up, and queue workers. Then every site as a mark, with the
+names of those that need a look, how fast they answer, and the deploys of the last 14 days. The overview of the team
+also shows the use of its servers, answer times and deploys. When the disk fills steadily, the page says around which day it is full; without at least
+three days of steady growth it does not guess. The words beside the name, such as "Works, 1 site is slow", are the same on every page, and the
+list of servers, the search and the switcher show the same state: a server with a site that is down is never green there.
+SSH access and the host key are under Access, which starts with the command to log in yourself; restarts under Updates; the provider, the project, the alert
+limits, the setup steps and Remove under Settings. While a server is being set up nothing changes. Old links still lead
+to the right place.
+
+Updates has one list of what needs a restart: the server, PostgreSQL, PHP sites, services, and Rust and Go sites. Its
+number counts only what a person must do. What Sokmo cannot do itself yet, such as a restart of the server, says so and
+gives the command first. A site whose last deploy failed has its own mark, a cross, in the squares and lists. The warning
+that servers may ban the panel's own address is now shown once, in Settings under About, to the owner of the panel.
+Memory is shown in GB, as servers are sold.
+
+Pages stay fast when there is a lot of history. With 400 sites, a million deploys and 390,000 backups, the overview used to
+wait 144 ms for the database and now waits 21 ms, the list of sites 707 ms and now 54 ms, and the backups 581 ms and now
+44 ms.
+
 The menu is shorter and has no headings, only a thin line between its groups. What Sokmo works with outside your servers
 has one page, **Connections**: GitHub, storage, AI clients and DigitalOcean, each with its state. What needs you comes
 first and says what is wrong, and what is not connected has a Connect button. GitHub, storage and AI clients open from

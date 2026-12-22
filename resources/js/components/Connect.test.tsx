@@ -215,7 +215,7 @@ it('offers SSH recovery and the first site on the same server page', () => {
     expect(failure).toContain('Retry');
     const ready = view({ status: 'ready', provision_step: 8 });
     expect(ready).toContain('Ready for your first site');
-    expect(ready).toContain('Add a site on web');
+    expect(ready).toContain('href="/sites/create?server=one"');
     expect(ready).toContain('/sites/create?server=one');
 });
 
@@ -226,6 +226,8 @@ it('remembers the metrics range across servers', () => {
     const series = ['09:00', '11:30', '12:00'].map((time) => ({
         captured_at: `2026-12-21T${time}:00Z`,
         cpu_percent: 20,
+        cpus: 2,
+        load_1m: 0.4,
         mem_used_percent: 40,
     }));
     const health = (id: string) => (
@@ -240,6 +242,7 @@ it('remembers the metrics range across servers', () => {
     );
     try {
         act(() => root.render(health('one')));
+        expect(document.body.textContent).toContain('Load0.40');
         expect(document.body.textContent).toContain('Alert at 80%');
         expect(document.body.textContent).toContain('Alert at 94%');
         expect(document.body.textContent).not.toContain('Alert at 0%');
@@ -260,7 +263,7 @@ it('asks for the seven days of a server when they are chosen and says since when
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
     const root = createRoot(document.body.appendChild(document.createElement('div')));
-    const latest = { captured_at: '2026-12-21T12:00:00Z', cpu_percent: 20 };
+    const latest = { captured_at: '2026-12-21T12:00:00Z', mem_used_percent: 20 };
     const from = '2026-12-14T13:00:00Z';
     const week = {
         from,
@@ -270,10 +273,10 @@ it('asks for the seven days of a server when they are chosen and says since when
             i < 140 || i === 150
                 ? null
                 : {
-                      cpu_percent: [20, i === 145 ? 97 : 30] as [number, number],
+                      cpu_percent: null,
                       load_1m: null,
                       disk_used_percent: null,
-                      mem_used_percent: null,
+                      mem_used_percent: [20, i === 145 ? 97 : 30] as [number, number],
                   },
         ),
     };
@@ -297,10 +300,10 @@ it('asks for the seven days of a server when they are chosen and says since when
         expect(reload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ only: ['metrics_week'] }));
         expect(document.body.textContent).toContain('Loading…');
         show(week);
-        expect(document.body.textContent).toContain('Last 7 days');
-        expect(document.body.textContent).toContain('Readings since ');
+        expect(document.body.textContent).not.toContain('Loading…');
+        expect(document.body.textContent).toContain('first reading ');
         // The highest reading of an hour, not only its average.
-        expect(document.body.textContent).toContain('peak 97%');
+        expect(document.body.textContent).toContain('Peak 97%');
         expect(document.body.textContent).toContain('Not enough history for a trend yet.');
     } finally {
         act(() => root.unmount());
@@ -311,14 +314,14 @@ it('asks for the seven days of a server when they are chosen and says since when
     }
 });
 
-it('places maintenance after metrics and offers a configuration dialog', () => {
+it('keeps the restarts after the readings and offers a configuration dialog', () => {
     const html = view({ status: 'ready', ssh_user: 'sokmo', postgres_restart_pending: true });
     expect(html).toMatch(
-        /Health.*?Server maintenance.*?Automatic reboots.*?>Off<.*?aria-haspopup="dialog".*?>Turn on<.*?Restart PostgreSQL/s,
+        /CPU, memory and disk.*?Updates and restarts.*?PostgreSQL.*?to use its new settings.*?Restart PostgreSQL.*?Automatic restarts.*?>Off<.*?aria-haspopup="dialog".*?>Turn on</s,
     );
 });
 
-it('turns automatic reboots off at once and offers Undo in the toast', async () => {
+it('turns automatic restarts off at once and offers Undo in the toast', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     const root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -338,8 +341,8 @@ it('turns automatic reboots off at once and offers Undo in the toast', async () 
         );
         const visit = post.mock.calls[0][2] as { onStart: () => void; onFinish: () => void };
         act(() => visit.onStart());
-        expect(getToasts()).toMatchObject([{ kind: 'loading', message: 'Turning automatic reboots off…' }]);
-        notifyFlash({ success: 'Automatic reboots disabled.' });
+        expect(getToasts()).toMatchObject([{ kind: 'loading', message: 'Turning automatic restarts off…' }]);
+        notifyFlash({ success: 'Automatic restarts are off.' });
         act(() => visit.onFinish());
         await vi.waitFor(() => expect(getToasts()[0].kind).toBe('success'));
         const { id, action } = getToasts()[0];
@@ -602,6 +605,7 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
         sites: [],
         steps: [],
         can_manage: true,
+        contents: { databases: 1, others: [{ id: 'app', name: 'app-1' }], workers: 0, workers_failed: 0, backed_up: 0 },
     };
     try {
         act(() => root.render(<Show {...props} />));
@@ -609,14 +613,14 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
         expect(container.textContent).toContain('shop_2');
         expect(container.querySelector('a[href="/servers/app"]')?.textContent).toBe('app-1');
         expect(container.textContent).toContain('Private network');
-        expect(container.textContent).toContain('Loading size…');
+        expect(container.textContent).toContain('Loading sizes…');
         expect(container.textContent).not.toContain('Add a site');
         expect(reload).toHaveBeenCalledWith({ only: ['database_sizes'] });
 
         act(() => root.render(<Show {...props} database_sizes={{ shop_2: 1048576 }} />));
         expect(container.textContent).toContain('1\u00a0MB');
         act(() => root.render(<Show {...props} database_sizes={{}} />));
-        expect(container.textContent).toContain('Size unavailable');
+        expect(container.textContent).toContain('Sizes unavailable');
         expect(reload).toHaveBeenCalledTimes(1);
     } finally {
         act(() => root.unmount());
@@ -646,14 +650,16 @@ it('shows when SSH failed and links to removal on an unreachable server', () => 
     };
     const card = renderToStaticMarkup(<ServerCard server={{ ...offline, sites: [] }} />);
     const page = view(offline);
+    expect(card).toContain('Unreachable since');
+    expect(page).toContain('web does not answer');
     for (const html of [card, page]) {
-        expect(html).toContain('Unreachable since');
         expect(html).toContain(offline.unreachable_since);
         expect(html).toContain(offline.metrics_error);
     }
     expect(card).not.toContain('Ready');
     expect(page).not.toContain('Ready for your first site');
-    expect(page).toContain('href="#remove-server"');
+    // Removing it is no answer to a server that is quiet for a while: that stays in the settings.
+    expect(page).not.toContain('Remove server…');
     expect(page).toContain('id="remove-server"');
 });
 
@@ -672,12 +678,11 @@ it.each([390, 1440])('shows open alerts without fresh readings and lets only man
     try {
         act(() => root.render(<Show {...props} can_manage={false} />));
         expect(document.body.textContent).toContain('CPU load and disk need a look');
-        expect(document.body.textContent).not.toContain('Alert limits');
+        expect(document.body.textContent).not.toContain('When Sokmo alerts you');
         act(() => root.render(<Show {...props} can_manage />));
         const disk = document.querySelector<HTMLInputElement>('input[name="disk"]')!;
         expect(disk.value).toBe('85');
         act(() => {
-            disk.closest('details')!.open = true;
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(disk, '0');
             disk.dispatchEvent(new Event('input', { bubbles: true }));
         });

@@ -1,0 +1,39 @@
+import type { SiteUnit } from '@/types/models';
+
+import { SLOW_MS, type Tone } from './status';
+
+/** `failed` is a site that works, on an older release: its last deploy failed. */
+export type SiteCellState = 'ok' | 'warn' | 'failed' | 'bad' | 'info' | 'off';
+
+/** The one state a site is shown and counted in, the worst that is true. */
+export function siteCellState(site: Pick<SiteUnit, 'status' | 'response_ms' | 'deploy_failed'>): SiteCellState {
+    if (site.status === 'down') return 'bad';
+    if (site.status === 'deploying') return 'info';
+    if (site.status === 'up' && typeof site.response_ms === 'number' && site.response_ms >= SLOW_MS) return 'warn';
+    if (site.deploy_failed) return 'failed';
+    return site.status === 'waiting' ? 'off' : 'ok';
+}
+
+const order: SiteCellState[] = ['bad', 'warn', 'failed', 'info', 'off', 'ok'];
+
+/** Problems first: down, slow, a failed deploy, then what is under way, and what works last. */
+export const siteRank = (site: SiteUnit) => order.indexOf(siteCellState(site));
+
+export const cellLabel: Record<SiteCellState, string> = {
+    ok: 'Healthy',
+    warn: 'Slow',
+    failed: 'Deploy failed',
+    info: 'Deploying',
+    bad: 'Down',
+    off: 'No data',
+};
+
+/** The tone of each cell state, for dots and words beside a cell. */
+export const cellTone: Record<SiteCellState, Tone> = {
+    ok: 'ok',
+    warn: 'warn',
+    failed: 'warn',
+    info: 'info',
+    bad: 'bad',
+    off: 'neutral',
+};

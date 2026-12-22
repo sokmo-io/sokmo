@@ -61,7 +61,8 @@ select sites.id, replace(slug, '-', '_') || '_production', replace(slug, '-', '_
 from sites join long_server on long_server.id = sites.server_id;
 
 insert into health_checks (site_id, status_code, response_ms, checked_at)
-select sites.id, case when sites.status = 'down' and n < 6 then 503 else 200 end, 80 + (sites.id * n) % 1900,
+select sites.id, case when sites.status = 'down' and n < 6 then 503 else 200 end,
+    case when sites.status = 'down' and n < 6 then null else 80 + (sites.id * n) % 1900 end,
     now() at time zone 'utc' - n * interval '1 minute'
 from sites, generate_series(1, 60) n where not exists (select from health_checks h where h.site_id = sites.id);
 
@@ -85,20 +86,24 @@ select sites.id, md5(sites.id || '-' || n) || substr(md5(n::text), 1, 8),
     'fix(checkout): keep the customer''s delivery address and discount code when the payment provider sends them back to an expired session (#' || 4100 + n || ')',
     128400000, '/home/acme/releases/' || n, now() at time zone 'utc' - n * interval '7 hours', now() at time zone 'utc'
 from sites join long_server on long_server.id = sites.server_id, generate_series(1, 6) n
-where sites.name = 'customer-support-portal-staging' or n = 1;
-
-update sites set current_release_id = (select id from releases where site_id = sites.id order by created_at desc limit 1)
-where server_id in (select id from long_server);
+where sites.name = 'customer-support-portal-staging' or n < 3;
 
 insert into deployments (team_id, site_id, release_id, trigger, actor, status, cause, findings, started_at, finished_at, created_at, updated_at)
 select sites.team_id, sites.id, releases.id,
     case when releases.id % 3 = 0 then 'mcp' when releases.id % 3 = 1 then 'push' else 'manual' end,
     case when releases.id % 3 = 0 then 'Claude Code on the build machine' when releases.id % 3 = 1 then 'GitHub'
         else 'Alexandra Featherstone-Richardson' end,
-    case when releases.id % 5 = 0 then 'failed' when releases.id % 7 = 0 then 'rolled_back' else 'succeeded' end,
+    case when releases.nth = 2 then 'succeeded' when releases.id % 5 = 0 then 'failed' when releases.id % 7 = 0 then 'rolled_back' else 'succeeded' end,
     null, null,
     releases.created_at, releases.created_at + interval '3 minutes 42 seconds', releases.created_at, releases.created_at
-from releases join sites on sites.id = releases.site_id join long_server on long_server.id = sites.server_id;
+from (select *, row_number() over (partition by site_id order by created_at desc) as nth from releases) releases
+join sites on sites.id = releases.site_id join long_server on long_server.id = sites.server_id
+order by releases.created_at;
+
+-- The newest that worked: a deploy that went back went back to it.
+update sites set current_release_id = (select release_id from deployments
+    where site_id = sites.id and status = 'succeeded' order by created_at desc limit 1)
+where server_id in (select id from long_server);
 
 insert into deployment_steps (deployment_id, position, key, label, command, status, output, duration_ms, created_at, updated_at)
 select d.id, steps.position, steps.key, steps.label, steps.command, steps.status, steps.output || E'\n'
@@ -111,12 +116,18 @@ insert into server_metrics (server_id, captured_at, root_total_bytes, root_used_
     root_inodes_used_percent, home_same_fs, mem_total_bytes, mem_used_bytes, mem_available_bytes, mem_used_percent,
     swap_total_bytes, swap_used_bytes, swap_used_percent, load_1m, load_5m, load_15m, cpus, reboot_required,
     reboot_required_packages, kernel_running, updates_pending, security_updates_pending, services_need_restart, uptime_seconds)
-select servers.id, now() at time zone 'utc' - n * interval '5 minutes', 515396075520, 401234567890, 114161507630, 78, 12, true,
-    34359738368, 25769803776, 8589934592, 75, 4294967296, 1073741824, 25, 9.4 + n % 5, 8.7, 7.9, 16, true,
-    E'linux-image-6.17.0-35-generic\nlibssl3t64\nsystemd', '6.17.0-35-generic', 143, 27, 12, 7776000
-from servers, generate_series(0, 287) n where servers.status = 'ready';
+select servers.id, now() at time zone 'utc' - n * interval '5 minutes', size.disk, size.disk * 0.78, size.disk * 0.22, 78, 12, true,
+    size.ram, size.ram * 0.75, size.ram * 0.25, 75, 4294967296, 1073741824, 25,
+    (9.4 + n % 5) * size.cores / 16, 8.7 * size.cores / 16, 7.9 * size.cores / 16, size.cores, true,
+    'linux-image-6.17.0-35-generic,libssl3t64,systemd', '6.17.0-35-generic', 143, 27, 12, 7776000
+from servers cross join generate_series(0, 287) n
+cross join lateral (select split_part(size_label, ' ', 1)::int * 1024 ^ 3 * 0.97 as ram,
+    substring(size_label from '(\d+) vCPU')::int as cores,
+    case name when 'sg-prod-1' then 53687091200 else 515396075520 end as disk) size
+where servers.status = 'ready';
 
-update servers set ssh_user = 'sokmo', agent_version = '0.13.0' where id in (select id from long_server);
+update servers set ssh_user = 'sokmo', agent_version = '0.13.0', host_key = 'ssh-ed25519 AAAAexample',
+    host_key_fingerprint = 'SHA256:q1Zx7vR0c3mYt5Kp9LwEo2NfGh8JbUiSdAa4Xy6TzQs', host_key_trusted_at = now() at time zone 'utc' where id in (select id from long_server);
 insert into server_updates (server_id, report, answered_at, created_at, updated_at)
 select s.id, jsonb_build_object('now', clock.now,
     'sources', jsonb_build_array(
