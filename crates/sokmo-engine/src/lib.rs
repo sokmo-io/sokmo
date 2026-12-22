@@ -53,6 +53,7 @@ pub mod diagnosis;
 pub mod error;
 pub mod health;
 pub mod job;
+pub mod known;
 pub mod laravel_php;
 pub mod php;
 pub mod provision;
@@ -61,6 +62,7 @@ pub mod shell;
 pub mod site;
 pub mod step;
 pub mod target;
+pub mod updates;
 
 pub use deploy::{
     DeployOptions, DeployOutcome, DeployPlan, LiveRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,

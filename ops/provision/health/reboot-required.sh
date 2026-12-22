@@ -44,6 +44,8 @@ if [[ -f $flag ]]; then
     fi
 fi
 
+# The panel shows this count only for agents before 0.13.0: it does not see security fixes for PHP and
+# PostgreSQL, which are not from Ubuntu.
 # update-notifier's apt-check prints "<updates>;<security updates>" on stderr,
 # from the package lists apt last downloaded (no network, no lock).
 updates=-1 security=-1

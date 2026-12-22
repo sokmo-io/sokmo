@@ -440,9 +440,9 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
     // A new field must be a number or a fixed word too, or be added here with a reason.
     let JobStatus {
         id: _, // checked: a UUID in one spelling
-        kind: JobKind::MeasureDump | JobKind::BackUp | JobKind::InstallPhp | JobKind::RemovePhp,
-        state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped,
-        step: JobStep::Starting | JobStep::Dumping | JobStep::Installing | JobStep::Removing,
+        kind: JobKind::MeasureDump | JobKind::BackUp | JobKind::InstallPhp | JobKind::RemovePhp | JobKind::Unknown,
+        state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped | JobState::Unknown,
+        step: JobStep::Starting | JobStep::Dumping | JobStep::Installing | JobStep::Removing | JobStep::Unknown,
         started_at: 0..=u64::MAX,
         updated_at: 0..=u64::MAX,
         finished_at: None | Some(0..=u64::MAX),

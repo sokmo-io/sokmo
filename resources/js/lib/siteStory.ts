@@ -1,0 +1,325 @@
+/*
+ * What a page says when something is wrong with a site, in one order: how the site is now, why, and one next step.
+ * A step is only there if it can work now and this person may take it.
+ */
+
+import { shortSha } from '@/lib/format';
+import { isHostKeyMismatch } from '@/lib/hostKey';
+import { stepName } from '@/lib/status';
+import type {
+    Daemon,
+    DeploymentCause,
+    DeploymentDetail,
+    DeploymentRow,
+    DeploymentStep,
+    FailedBuild,
+    LogLine,
+    SiteDetail,
+} from '@/types/models';
+
+export type StoryStep =
+    | { kind: 'rollback'; sha: string }
+    | { kind: 'restart-web' }
+    | { kind: 'deploy-log'; deployment: string; running?: boolean }
+    | { kind: 'app-log' }
+    | { kind: 'server'; server: string }
+    | { kind: 'host-key'; server: string }
+    | { kind: 'build'; url: string; sha: string }
+    | { kind: 'environment'; key: string }
+    | { kind: 'redeploy' }
+    | { kind: 'github' }
+    | { kind: 'log-line'; line: number };
+
+export interface SiteStory {
+    tone: 'bad' | 'warn';
+    /** How the site is now. */
+    title: string;
+    /** Why, in sentences. Only what the panel knows, never a guess. */
+    facts: string[];
+    /** What to do next: the page's one primary button. */
+    step: StoryStep | null;
+    more: StoryStep[];
+}
+
+const siteDown = (site: SiteDetail) => site.status === 'down' && !site.release_unknown;
+
+/** The first thing to know, also when the news is about a deploy or a build. */
+export function siteState(site: SiteDetail, down = siteDown(site)): string {
+    if (down) return 'This site is down.';
+    if (site.release_unknown) return 'The live release is unknown.';
+    if (!site.release_sha) return 'Nothing is live yet.';
+    const sha = shortSha(site.release_sha);
+    return site.status === 'up' ? `The site is up on ${sha}.` : `${sha} is live.`;
+}
+
+const failedStep = (steps: DeploymentStep[]) => steps.find((step) => step.status === 'failed');
+
+/** "a1b2c3d failed at “Run migrations”" */
+function failedAt(sha: string, steps: DeploymentStep[]): string {
+    const step = failedStep(steps);
+    return step ? `${shortSha(sha)} failed at “${stepName(step)}”` : `The deploy of ${shortSha(sha)} failed`;
+}
+
+/** What a deploy that did not work left behind. */
+function outcome(
+    deployment: Pick<DeploymentRow, 'sha' | 'status' | 'cause' | 'restored_healthy'>,
+    steps: DeploymentStep[],
+    restored?: string | null,
+): string {
+    const failed = failedAt(deployment.sha, steps);
+    const before = restored ? shortSha(restored) : 'the release before it';
+    if (deployment.restored_healthy === false) {
+        return `${failed}. Sokmo put ${before} back, but that failed its check too.`;
+    }
+    if (deployment.status === 'rolled_back' || deployment.restored_healthy) {
+        return `${failed}, so Sokmo put ${before} back.`;
+    }
+    if (deployment.cause === 'server') return `${failed}. The server has a problem, so Sokmo did not roll back.`;
+    return `${failed}.`;
+}
+
+const findings = (deployment: Pick<DeploymentRow, 'findings'>) =>
+    (deployment.findings ?? []).map(({ message, action }) => `${message}. ${action}`);
+
+const NO_WAY_BACK = 'There is no earlier healthy release to go back to.';
+const MAYBE_SERVER = 'The server may be the problem.';
+
+function buildSentence({ sha, reason }: FailedBuild): string {
+    switch (reason) {
+        case 'timed_out':
+            return `The build of ${sha} took too long on GitHub and was stopped, so it was not deployed.`;
+        case 'not_started':
+            return `GitHub could not start the build of ${sha}, so it was not deployed. Check the workflow file.`;
+        default:
+            return `The build of ${sha} failed on GitHub, so it was not deployed.`;
+    }
+}
+
+const stopped = (daemon: Daemon) =>
+    Boolean(daemon.stopped_at) || ['failed', 'inactive'].includes(daemon.status.toLowerCase());
+
+/** The banner of a site's page, or null when there is nothing to say. */
+export function siteStory({
+    site,
+    latest,
+    steps,
+    daemons,
+    failedBuild,
+    rollbackSha,
+    canDeploy,
+    canRestart,
+    toldDown = false,
+}: {
+    site: SiteDetail;
+    latest?: DeploymentRow;
+    /** The steps of `latest`. */
+    steps: DeploymentStep[];
+    daemons: Daemon[];
+    failedBuild?: FailedBuild | null;
+    /** The healthy release that a rollback would restore, if there is one. */
+    rollbackSha?: string | null;
+    canDeploy: boolean;
+    canRestart: boolean;
+    /** The team was told that the site is down, and it did not come back since. */
+    toldDown?: boolean;
+}): SiteStory | null {
+    const down = siteDown(site) || (toldDown && !site.release_unknown);
+    const running = latest?.status === 'running' || latest?.status === 'queued';
+    const broken = latest?.status === 'failed' || latest?.status === 'rolled_back' ? latest : undefined;
+    const log: StoryStep | null = latest
+        ? { kind: 'deploy-log', deployment: latest.id, ...(running && { running }) }
+        : null;
+    const server: StoryStep | null = site.server_id ? { kind: 'server', server: site.server_id } : null;
+    const build: StoryStep | null = failedBuild ? { kind: 'build', url: failedBuild.url, sha: failedBuild.sha } : null;
+    const title = siteState(site, down);
+
+    const story = (tone: SiteStory['tone'], facts: string[], ...steps: Array<StoryStep | null>): SiteStory => {
+        const [step = null, ...more] = steps.filter((entry) => entry !== null);
+        return { tone, title, facts, step, more };
+    };
+
+    if (site.release_unknown) {
+        return story(
+            'warn',
+            [
+                `Sokmo keeps asking the server for a day. To look yourself, check where ${site.base_dir}/current points before you deploy again.`,
+            ],
+            server,
+            broken ? log : null,
+        );
+    }
+
+    if (down) {
+        const alsoBuild = failedBuild ? [buildSentence(failedBuild)] : [];
+        if (site.server_unreachable) {
+            return story(
+                'bad',
+                [`Its server${site.server_name ? `, ${site.server_name},` : ''} does not answer.`],
+                server,
+            );
+        }
+        if (running && latest) {
+            return story('bad', [`A deploy of ${shortSha(latest.sha)} is on its way.`], log);
+        }
+        if (broken && (broken.restored_healthy === false || broken.cause === 'server')) {
+            const known = findings(broken);
+            if (broken.restored_healthy === false && known.length === 0) known.push(MAYBE_SERVER);
+            return story('bad', [outcome(broken, steps, site.release_sha), ...known], server, log);
+        }
+        const web = daemons.find((daemon) => daemon.kind === 'web');
+        const webStopped = web && stopped(web) ? ['The web process does not run.'] : [];
+        // Only a deploy that is live can be why the site is down.
+        if (broken?.status === 'failed' && broken.release_id != null && broken.release_id === site.release_id) {
+            const step = failedStep(steps);
+            return story(
+                'bad',
+                [
+                    `${shortSha(broken.sha)} went live and failed${step ? ` at “${stepName(step)}”` : ''}.`,
+                    ...findings(broken),
+                    ...webStopped,
+                    ...(rollbackSha ? [] : [NO_WAY_BACK]),
+                    ...alsoBuild,
+                ],
+                rollbackSha && canDeploy ? { kind: 'rollback', sha: shortSha(rollbackSha) } : null,
+                log,
+                build,
+            );
+        }
+        return story(
+            'bad',
+            [
+                ...(webStopped.length > 0 ? webStopped : ['Its health check gets no good answer.']),
+                ...(broken ? [`Before that, ${outcome(broken, steps, site.release_sha)}`] : []),
+                ...alsoBuild,
+            ],
+            webStopped.length > 0 && canRestart ? { kind: 'restart-web' } : null,
+            { kind: 'app-log' },
+            build,
+        );
+    }
+
+    if (running) return null;
+    const buildIsNewer = failedBuild && (!broken || Date.parse(failedBuild.failed_at) >= Date.parse(broken.created_at));
+    if (failedBuild && buildIsNewer) {
+        return story('warn', [buildSentence(failedBuild)], build, broken ? log : null);
+    }
+    if (!broken) return null;
+    const facts = [outcome(broken, steps, site.release_sha), ...findings(broken)];
+    if (failedBuild) facts.push(buildSentence(failedBuild));
+    return broken.cause === 'server' ? story('warn', facts, server, log, build) : story('warn', facts, log, build);
+}
+
+/**
+ * The environment key a cause is about, when the text names exactly one and
+ * says it is missing ("ORDER_EXPORT_BUCKET isn't set"). Anything less certain
+ * returns null.
+ */
+export function missingEnvKey(cause: DeploymentCause): string | null {
+    const text = `${cause.summary} ${cause.detail ?? ''}`;
+    if (!/\b(isn[’']t set|is not set|not set|missing|undefined|empty|required)\b/i.test(text)) {
+        return null;
+    }
+    const keys = new Set(text.match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g) ?? []);
+    return keys.size === 1 ? [...keys][0] : null;
+}
+
+/**
+ * The one log line that shows why a deploy failed, as its number: the line with the missing key, else the line the
+ * cause quotes, else the first error. Every link to "the error" on the page goes there.
+ */
+export function errorLine(log: LogLine[], cause?: DeploymentCause | null, stepKey?: string | null): number | null {
+    const at = (index: number) => (index < 0 ? null : (log[index].n ?? index + 1));
+    // A step that went well can print an error too: the step that failed goes first.
+    const find = (test: (line: LogLine) => boolean) => {
+        const own = stepKey ? log.findIndex((line) => line.step_key === stepKey && test(line)) : -1;
+        return own < 0 ? log.findIndex(test) : own;
+    };
+    if (cause) {
+        const key = missingEnvKey(cause);
+        const said = cause.detail?.trim();
+        const exact = find((line) => (key ? line.msg.includes(key) : Boolean(said) && line.msg.trim() === said));
+        if (exact !== -1) return at(exact);
+    }
+    return at(find((line) => line.kind === 'err'));
+}
+
+export interface DeployStory extends SiteStory {
+    /** The words of the failed step itself, shown as it printed them. */
+    said: string | null;
+}
+
+/** The banner of a deploy that failed or was rolled back, or null for any other. */
+export function deployStory({
+    deployment,
+    site,
+    steps,
+    cause,
+    line,
+    newest,
+    rollbackSha,
+    envKeys,
+    canDeploy,
+    canManage,
+}: {
+    deployment: DeploymentDetail;
+    site: SiteDetail;
+    steps: DeploymentStep[];
+    cause?: DeploymentCause | null;
+    /** From `errorLine`. */
+    line: number | null;
+    /** No deploy of this site came after it. */
+    newest: boolean;
+    rollbackSha?: string | null;
+    /** The names that the site's environment has now. */
+    envKeys: string[];
+    canDeploy: boolean;
+    canManage: boolean;
+}): DeployStory | null {
+    if (deployment.status !== 'failed' && deployment.status !== 'rolled_back') return null;
+    const down = siteDown(site);
+    const restored = deployment.status === 'rolled_back' || deployment.restored_healthy != null;
+    const said = `${cause?.summary ?? ''} ${cause?.detail ?? ''}`;
+    const key = cause ? missingEnvKey(cause) : null;
+    const facts = [outcome(deployment, steps, restored ? deployment.previous_sha : null), ...findings(deployment)];
+    const wanted: Array<StoryStep | null | false | undefined> = [];
+
+    if (!newest) {
+        facts.push('A newer deploy came after this one.');
+    } else {
+        if (down && deployment.restored_healthy === false && !deployment.findings?.length) facts.push(MAYBE_SERVER);
+        const hostKey = isHostKeyMismatch(said);
+        const keyIsSet = key !== null && envKeys.includes(key);
+        if (key) {
+            facts.push(
+                keyIsSet
+                    ? `${key} was not set then. It is in the environment now.`
+                    : `${key} is not in this site’s environment.`,
+            );
+        }
+        const rollback = down && deployment.release_id === site.release_id;
+        if (rollback && !rollbackSha) facts.push(NO_WAY_BACK);
+        const onServer =
+            deployment.cause === 'server' ||
+            (down && (deployment.restored_healthy === false || site.server_unreachable));
+        wanted.push(
+            hostKey && site.server_id ? { kind: 'host-key', server: site.server_id } : null,
+            onServer && !hostKey && site.server_id ? { kind: 'server', server: site.server_id } : null,
+            rollback && !onServer && rollbackSha && canDeploy ? { kind: 'rollback', sha: shortSha(rollbackSha) } : null,
+            key !== null && !keyIsSet && canManage && { kind: 'environment', key },
+            keyIsSet && canDeploy && { kind: 'redeploy' },
+            key === null && canManage && /github app/i.test(said) && { kind: 'github' },
+        );
+    }
+    if (line !== null) wanted.push({ kind: 'log-line', line });
+
+    const [step = null, ...more] = wanted.filter((entry): entry is StoryStep => Boolean(entry));
+    return {
+        // A deploy that failed long ago, or that hurt nobody, is no alarm.
+        tone: down && newest ? 'bad' : 'warn',
+        title: siteState(site),
+        facts,
+        said: key || deployment.findings?.length ? null : cause?.detail?.trim() || null,
+        step,
+        more,
+    };
+}

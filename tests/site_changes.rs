@@ -64,7 +64,7 @@ struct Shop {
 
 /// A live site on a server with the agent. `answers` are what its addresses say, in order.
 async fn shop(app: &Application, answers: Vec<FakeHealth>) -> laravel::Result<Shop> {
-    Box::pin(shop_with_agent(app, answers, "0.14.0")).await
+    Box::pin(shop_with_agent(app, answers, "0.13.0")).await
 }
 
 async fn shop_with_agent(app: &Application, answers: Vec<FakeHealth>, agent: &str) -> laravel::Result<Shop> {
@@ -629,11 +629,11 @@ async fn a_deploy_that_started_first_wins(app: Application) -> laravel::Result<(
 #[laravel::test]
 async fn a_server_without_the_agent_or_with_an_old_one_keeps_the_domain(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
-    let mut shop = shop_with_agent(&app, up(), "0.13.0").await?;
+    let mut shop = shop_with_agent(&app, up(), "0.12.0").await?;
     shop.with_names(&[NEW], &[]).await?;
     shop.make_main(&app, NEW, "redirect", true).await.assert_redirect();
     let change = shop.run(&app).await?;
-    assert!(change.error.unwrap().contains("sokmo-agent 0.14.0 or later"));
+    assert!(change.error.unwrap().contains("sokmo-agent 0.13.0 or later"));
     assert!(!shop.runner.keys().contains(&"site.apply".into()));
     assert_eq!(shop.fresh().await?.domain, OLD);
 

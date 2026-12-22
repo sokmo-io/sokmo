@@ -9,10 +9,8 @@ import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 're
 
 import { ConfirmButton, RestartPostgresButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
-import { Banner as AlertBanner } from '@/components/Banner';
-import { OutageBanner } from '@/components/notifications/Outages';
+import { Reaction, Who } from '@/components/notifications/Outages';
 import { Bars, Heatmap, LineChart } from '@/components/charts';
-import { DeploymentDiagnosis } from '@/components/deploy/DeploymentDiagnosis';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { RuntimeChip } from '@/components/icons/Chips';
 import { Kpi, latencyTile } from '@/components/Kpi';
@@ -31,6 +29,7 @@ import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { SiteDomainsCard } from '@/components/SiteDomains';
 import { SiteRunsCard } from '@/components/SiteRuns';
 import { SiteNameField, WorkerFields, type WorkerSettingsValue } from '@/components/SiteSettingsFields';
+import { SiteStoryBanner } from '@/components/SiteStoryBanner';
 import { StatusMark } from '@/components/StatusLed';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useHotkey } from '@/hooks/useHotkeys';
@@ -51,6 +50,7 @@ import {
     shortSha,
 } from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
+import { siteStory } from '@/lib/siteStory';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { BackupsPanel } from '@/pages/Sites/Backups';
 import { DatabasePanel } from '@/pages/Sites/Database';
@@ -116,6 +116,26 @@ const actionErrorKeys = ['deploy', 'sha', 'release_id'] as const;
 
 const restartable = (kind: Daemon['kind']): kind is RestartableDaemon => kind === 'web' || kind === 'worker';
 
+type RestartTarget = RestartableDaemon | 'all';
+const restartWords: Record<RestartTarget, { question: string; what: string; effect: string }> = {
+    web: {
+        question: 'Restart the web server?',
+        what: 'the web server',
+        effect: 'Requests that arrive in the second it takes may fail.',
+    },
+    worker: {
+        question: 'Restart the queue worker?',
+        what: 'the queue worker',
+        effect: 'A job that is running now stops and goes back on the queue.',
+    },
+    all: {
+        question: 'Restart everything of this site?',
+        what: 'the web server and the queue worker',
+        effect: 'Requests that arrive in the second it takes may fail, and a job that is running now goes back on the queue. The scheduler starts fresh every minute by itself.',
+    },
+};
+const isRestartTarget = (value: string): value is RestartTarget => Object.hasOwn(restartWords, value);
+
 /** Inline code in running text. */
 const code = 'rounded-sm bg-hover px-1 py-px font-mono text-meta text-fg';
 
@@ -143,6 +163,7 @@ export default function SitesShow({
     storage_connections = [],
     backups,
     outage,
+    failed_build,
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
     const canRemove = ssh_access?.agent || site.server_unreachable;
@@ -155,7 +176,7 @@ export default function SitesShow({
     const [actionErrors, setActionErrors] = useState<Record<string, string | undefined>>({});
     const [settingUp, setSettingUp] = useState(false);
     const [setupError, setSetupError] = useState<string | null>(null);
-    const [restarting, setRestarting] = useState<RestartableDaemon | null>(null);
+    const [restarting, setRestarting] = useState<RestartTarget | null>(null);
     const [restartError, setRestartError] = useState<string | null>(null);
     const deploying =
         site.status === 'deploying' || deployments.some((d) => d.status === 'running' || d.status === 'queued');
@@ -181,6 +202,8 @@ export default function SitesShow({
         'database_choice',
         'releases_kept',
         'rollback_target',
+        'outage',
+        'failed_build',
         'fleet',
     ]);
 
@@ -200,10 +223,11 @@ export default function SitesShow({
         );
     }
 
-    function restart(daemon: RestartableDaemon) {
+    function restart(daemon: RestartTarget) {
         router.post(
             `/sites/${site.id}/restart`,
-            { daemon },
+            // Without a name, both restart.
+            daemon === 'all' ? {} : { daemon },
             {
                 preserveScroll: true,
                 onStart: () => {
@@ -212,7 +236,10 @@ export default function SitesShow({
                 },
                 onError: (errors) =>
                     setRestartError(errors.daemon ?? Object.values(errors)[0] ?? 'Couldn’t restart it.'),
-                onFinish: () => setRestarting(null),
+                onFinish: () => {
+                    setRestarting(null);
+                    setRestartAsk(null);
+                },
             },
         );
     }
@@ -243,11 +270,15 @@ export default function SitesShow({
     useLivePoll(
         !working && openTab === 'overview',
         60_000,
-        ['pulse', 'uptime_days', 'site', 'outage', 'fleet'],
+        ['pulse', 'uptime_days', 'site', 'outage', 'failed_build', 'fleet'],
         'pause',
     );
     const [logSource, setLogSource] = useUrlState('source', 'web');
-    const [restartSignal, setRestartSignal] = useState(0);
+    /** The restart that ⌘K or the banner asks about. The buttons under Processes have their own dialogs. */
+    const [restartAsk, setRestartAsk] = useState<RestartTarget | null>(null);
+    const lastAsk = useRef<RestartTarget>('web');
+    if (restartAsk) lastAsk.current = restartAsk;
+    const canRestart = canDeploy && setupStatus === 'ok' && !environmentPending;
     const emptyDeploys = (
         <EmptyState
             art="deploys"
@@ -272,7 +303,7 @@ export default function SitesShow({
     const latest = deployments[0];
     const checks = markDeploys(pulse, deployments);
 
-    // ⌘K hands over here: `?confirm=rollback`, `?confirm=restart-worker` open the confirm,
+    // ⌘K hands over here: `?confirm=rollback`, `?confirm=restart-web`, `-worker` or `-all` open the confirm,
     // `?open=latest` goes on to the last deploy. The parameter is dropped once used.
     useEffect(() => {
         const url = new URL(window.location.href);
@@ -289,9 +320,10 @@ export default function SitesShow({
         } else if (confirm === 'rollback' && canDeploy && !deploying) {
             if (!rollback_target) setActionErrors({ release_id: 'No previous healthy release is available.' });
             setRollback(rollback_target);
-        } else if (confirm === 'restart-worker' && canDeploy) {
+        } else if (confirm?.startsWith('restart-') && canDeploy) {
             setTab('overview');
-            setRestartSignal((n) => n + 1);
+            const target = confirm.slice('restart-'.length);
+            if (canRestart && isRestartTarget(target)) setRestartAsk(target);
         }
         // Read once, when the page opens.
     }, []);
@@ -335,6 +367,17 @@ export default function SitesShow({
         );
     }
 
+    const story = siteStory({
+        site,
+        latest,
+        steps: latest_steps,
+        daemons,
+        failedBuild: failed_build,
+        rollbackSha: rollback_target?.sha,
+        canDeploy: canDeploy && !environmentPending,
+        canRestart,
+        toldDown: Boolean(outage),
+    });
     const lastCheck = pulse[pulse.length - 1];
     const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);
 
@@ -457,6 +500,8 @@ export default function SitesShow({
                                     </Button>
                                 </span>
                                 <Button
+                                    // One primary button a page: the banner's step comes first.
+                                    variant={story?.step && openTab === 'overview' ? 'default' : 'primary'}
                                     icon="rocket"
                                     title={withShortcut('Deploy now', 'd')}
                                     aria-keyshortcuts={ariaKeys('d')}
@@ -474,7 +519,29 @@ export default function SitesShow({
                 }
             />
 
-            {outage && <OutageBanner outage={outage} canReact={can_deploy === true} />}
+            {story && (
+                <SiteStoryBanner
+                    story={story}
+                    siteId={site.id}
+                    thin={openTab !== 'overview'}
+                    // #224, part 2: `said` takes the last line of the app's own log here, once the deploy engine keeps it.
+                    onRollback={() => setRollback(rollback_target)}
+                    onRestartWeb={() => setRestartAsk('web')}
+                    onAppLog={() => {
+                        setLogSource('web');
+                        setTab('logs');
+                    }}
+                    meta={
+                        outage && (
+                            <>
+                                Went down <Time at={outage.since} />. <Who outage={outage} />
+                            </>
+                        )
+                    }
+                >
+                    {outage && can_deploy && <Reaction outage={outage} quiet />}
+                </SiteStoryBanner>
+            )}
 
             {site.removal_error && (
                 <Banner
@@ -505,50 +572,6 @@ export default function SitesShow({
             )}
 
             <FormAlert title="Couldn’t do that" messages={actionMessages} />
-
-            {site.release_unknown && (
-                <Banner tone="warning" title="Live release unknown">
-                    Sokmo keeps asking the server for a day. To look yourself, check where{' '}
-                    <code>{site.base_dir}/current</code> points before you deploy again.
-                </Banner>
-            )}
-
-            {latest &&
-                latest.restored_healthy == null &&
-                latest.cause == null &&
-                (latest.status === 'rolled_back' || latest.status === 'failed') && (
-                    <AlertBanner
-                        tone={latest.status === 'failed' ? 'bad' : 'warn'}
-                        title={
-                            latest.status === 'failed'
-                                ? `Deploy of ${shortSha(latest.sha)} failed.`
-                                : `${shortSha(latest.sha)} was rolled back.`
-                        }
-                        meta={
-                            <>
-                                {byWhom(latest.trigger, latest.actor)} · <Time at={latest.created_at} />
-                                {site.release_sha &&
-                                    site.status === 'up' &&
-                                    ` · ${shortSha(site.release_sha)} is serving`}
-                            </>
-                        }
-                        actions={
-                            <Button size="sm" variant="default" href={`/deployments/${latest.id}`} icon="logs">
-                                See the deploy log
-                            </Button>
-                        }
-                    >
-                        <span className="text-fg-2">
-                            {latest.status === 'failed'
-                                ? 'Check the deploy log to see which step failed.'
-                                : 'It failed its health check after the switch, so Sokmo put the last good release back.'}
-                        </span>
-                    </AlertBanner>
-                )}
-
-            {latest && latest_steps.length === 0 && (
-                <DeploymentDiagnosis deployment={latest} serverId={site.server_id} showLog />
-            )}
 
             {setupStatus !== 'ok' && (
                 <SetupBanner
@@ -728,14 +751,6 @@ export default function SitesShow({
                                                 </StatusPill>
                                             }
                                         />
-                                        {/* Inset from the card's edges, with room above and below. */}
-                                        <div className="px-4 pt-3 pb-2 empty:hidden">
-                                            <DeploymentDiagnosis
-                                                deployment={latest}
-                                                serverId={site.server_id}
-                                                showLog
-                                            />
-                                        </div>
                                         <StepTimeline steps={latest_steps} deploymentId={latest.id} />
                                     </Card>
                                 )}
@@ -881,9 +896,6 @@ export default function SitesShow({
                                                                 (restarting !== null && restarting !== daemon.kind)
                                                             }
                                                             srLabel={daemon.unit_name}
-                                                            openSignal={
-                                                                daemon.kind === 'worker' ? restartSignal : undefined
-                                                            }
                                                             className="col-start-2 row-start-1 h-[26px] px-2 text-[12px] pointer-coarse:h-9"
                                                         >
                                                             Restart
@@ -934,6 +946,34 @@ export default function SitesShow({
                     </>
                 )}
             </div>
+
+            <Dialog
+                open={restartAsk !== null}
+                locked={restarting !== null}
+                onClose={() => setRestartAsk(null)}
+                title={restartWords[lastAsk.current].question}
+                description={site.domain}
+            >
+                <p className="text-ui">
+                    Sokmo restarts {restartWords[lastAsk.current].what}, so it reads the shared .env again.{' '}
+                    {restartWords[lastAsk.current].effect}
+                </p>
+                <ActionBar cancel={() => setRestartAsk(null)} busy={restarting !== null} focusCancel>
+                    <Button
+                        variant="destructive"
+                        icon="restart"
+                        loading={restarting !== null}
+                        loadingText="Restarting…"
+                        onClick={() => {
+                            // Its result, and any error, show under Processes.
+                            setTab('overview');
+                            restart(lastAsk.current);
+                        }}
+                    >
+                        Restart
+                    </Button>
+                </ActionBar>
+            </Dialog>
 
             <Dialog
                 open={Boolean(rollback)}

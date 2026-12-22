@@ -511,6 +511,8 @@ async fn a_dead_link_shows_the_same_page_whatever_the_reason(app: Application) -
 
 #[laravel::test]
 async fn invitation_requests_are_limited(app: Application) -> laravel::Result<()> {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     let mut last = 0;
     for n in 0..40 {
         last = app

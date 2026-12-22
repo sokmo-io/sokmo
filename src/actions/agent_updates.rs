@@ -76,9 +76,9 @@ pub async fn keep_current_now(
     reconcile(connection, server, minimum).await
 }
 
-/// Call this before anything of a site goes to its server. Agents before 0.13.0 cannot set up or
-/// deploy Laravel PHP, and those before 0.14.0 cannot redirect other domains. Other sites need
-/// nothing here, and no command runs for them.
+/// Call this before anything of a site goes to its server. Agents before 0.13.0 cannot set up
+/// or deploy Laravel PHP, and cannot redirect other domains. Other sites need nothing here, and no
+/// command runs for them.
 pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site) -> Result<(), String> {
     // A server still on root renders the files with the panel's own templates.
     let (what, minimum) = if !site.redirects.is_empty() && connection.agent() {

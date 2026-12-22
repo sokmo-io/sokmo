@@ -533,7 +533,7 @@ pub const ENVIRONMENT_AGENT: (u64, u64, u64) = (0, 10, 0);
 pub const PHP_AGENT: (u64, u64, u64) = (0, 13, 0);
 
 /// Redirect other domains of a site to its main one.
-pub const REDIRECTS_AGENT: (u64, u64, u64) = (0, 14, 0);
+pub const REDIRECTS_AGENT: (u64, u64, u64) = (0, 13, 0);
 
 /// In place of a release's folder: the one that is live.
 pub const CURRENT: &str = "current";

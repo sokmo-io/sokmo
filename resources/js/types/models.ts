@@ -100,8 +100,54 @@ export interface ServerSummary {
     agent_version?: string | null;
     /** The agent is out of date or its settings are not applied; the server page says why. */
     agent_needs_attention?: boolean;
+    /** Missing when nothing waits, or when the server does not answer. */
+    updates?: UpdatesNote | null;
     /** Where the server runs; `custom` is the owner's own machine. */
     provider: ServerProvider;
+}
+
+export type UpdatesNote = 'waiting' | 'old_files' | 'unknown';
+
+export interface UpdateSource {
+    kind: 'ubuntu' | 'php' | 'postgresql' | 'sokmo' | 'other';
+    /** Its host. */
+    name: string;
+    /** The last time it was read without an error. */
+    read_at: Timestamp | null;
+    problem: 'busy' | 'signature' | 'expired' | 'unreachable' | 'missing' | 'unreadable' | null;
+    /** That time is recent enough. */
+    current: boolean;
+}
+
+export interface WaitingUpdate {
+    kind: 'php' | 'postgresql' | 'ubuntu_security' | 'kernel' | 'other' | 'unknown';
+    program?: string | null;
+    release?: string | null;
+    packages: number;
+}
+
+/** Something that started before an update and still uses the files from then. */
+export interface OldFiles {
+    kind: 'php_site' | 'site' | 'postgresql' | 'service' | 'server' | 'unknown';
+    /** The site's name, or the systemd unit. */
+    name: string;
+    site_id?: PublicId;
+    /** The site runs the older PHP. */
+    php: boolean;
+}
+
+export interface ServerUpdates {
+    state: 'unknown' | 'behind' | 'up_to_date';
+    reason?: 'silent' | 'agent' | 'no_answer' | 'source' | 'plan' | 'newer';
+    /** The oldest of the last good looks at its sources. */
+    looked_at?: Timestamp;
+    /** Only the ones with a problem. */
+    sources: UpdateSource[];
+    waiting: WaitingUpdate[];
+    old_files: OldFiles[];
+    skipped: number;
+    /** The first agent that can say what waits. */
+    agent_needed: string;
 }
 
 export interface FoundRootKey {
@@ -358,6 +404,19 @@ export interface ListedDeployment {
     started_at: Timestamp | null;
     duration_ms: number | null;
     created_at: Timestamp;
+}
+
+/** A build that failed on GitHub, so nothing was deployed. */
+export interface FailedBuild {
+    site: { id: PublicId; name: string };
+    sha: string;
+    message: string;
+    reason: 'failed' | 'timed_out' | 'not_started';
+    /** The run on github.com. */
+    url: string;
+    failed_at: Timestamp;
+    live_sha: string | null;
+    live_unknown: boolean;
 }
 
 export interface DeploymentDetail extends DeploymentRow {
