@@ -250,6 +250,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .assert_ok()
         .assert_inertia()
         .component("Sites/Create")
+        .equals("php_sites", false)
         .has_count("servers", 2)
         .first("servers", |server| {
             server
@@ -260,6 +261,10 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("role", "app_database")
                 .equals("private_ip_address", serde_json::Value::Null)
                 .has("ip_address")
+                .equals("sites", 3)
+                .equals("unreachable", false)
+                .equals("read_at", serde_json::Value::Null)
+                .equals("room", serde_json::Value::Null)
                 .has("taken_names")
                 .has("taken_slugs")
                 .has("site_users")

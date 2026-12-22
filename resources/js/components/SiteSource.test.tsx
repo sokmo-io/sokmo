@@ -4,15 +4,67 @@ import { SshAccessCard } from './SshAccessCard';
 import Create from '@/pages/Sites/Create';
 import Show from '@/pages/Sites/Show';
 import { DatabasePanel } from '@/pages/Sites/Database';
-import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile, type Detection } from './SiteSource';
+import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile } from './SiteSource';
+import type { Detection } from '@/lib/findings';
+import { PhpVersions } from './RepositoryFindings';
 
 const state = vi.hoisted(() => ({
     url: '/sites/create',
     selected: false,
     repository: 'acme/shop',
     name: null as string | null,
-    detection: { runtime: 'go', binary: 'api', go_command: 'api', workflow: false } as Detection,
+    detection: {} as Detection | undefined,
 }));
+
+const said = (value: string, file: string) => ({ value, certainty: 'found' as const, file });
+const missing = { value: null, certainty: 'not_found' as const, file: null };
+const goApp: Detection = {
+    runtime: 'go',
+    binary: 'api',
+    go_command: 'api',
+    workflow: false,
+    program: { value: 'api', certainty: 'guessed', file: 'cmd' },
+    project: {
+        kind: { value: 'laravel_go', certainty: 'found', file: 'go.mod' },
+        lacking: [],
+        looks_like: null,
+        laravel: said('0.5.0', 'go.mod'),
+        language: said('1.27.1', 'go.mod'),
+        php: null,
+        frontend: missing,
+        package_manager: { value: 'pnpm', certainty: 'found', file: 'pnpm-lock.yaml' },
+        node: missing,
+        database: { value: 'mysql', certainty: 'guessed', file: '.env.example' },
+        running: [],
+        environment: null,
+        unread: [],
+    },
+};
+const phpApp: Detection = {
+    runtime: 'php',
+    binary: null,
+    go_command: null,
+    workflow: false,
+    project: {
+        ...goApp.project!,
+        kind: { value: 'laravel_php', certainty: 'found', file: 'composer.json' },
+        laravel: said('13.4.1', 'composer.lock'),
+        language: missing,
+        php: {
+            asked: said('^8.3', 'composer.json'),
+            choices: [
+                { version: '8.6', state: 'new', allowed: false },
+                { version: '8.5', state: 'suggested', allowed: true },
+                { version: '8.4', state: 'supported', allowed: true },
+                { version: '8.3', state: 'ended', allowed: true },
+            ],
+            suggested: '8.5',
+            reason: 'newest',
+            package: null,
+            missing_extensions: [],
+        },
+    },
+};
 
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
@@ -41,7 +93,7 @@ beforeEach(() => {
     state.selected = false;
     state.name = null;
     state.repository = 'acme/shop';
-    state.detection = { runtime: 'go', binary: 'api', go_command: 'api', workflow: false };
+    state.detection = goApp;
 });
 it('explains why database servers are missing from the picker', () => {
     state.url += '?server=db';
@@ -82,7 +134,7 @@ it('selects the repo default and only ready server, hiding detected fields and a
     state.selected = true;
     const html = render(<Create {...naming} github_connected servers={[server, { ...second, status: 'failed' }]} />);
     expect(html).toMatch(
-        /Site details.*?>Web address<\/label>.*?Use a temporary address.*?>Server<\/label>.*?name="name"[^>]*value="shop"/s,
+        /Site details.*?>Server<\/label>.*?>Web address<\/label>.*?Use a temporary address.*?name="name"[^>]*value="shop"/s,
     );
     expect(html).toMatch(/role="combobox"[^>]*title="trunk"/);
     expect(html).toMatch(/role="combobox"[^>]*title="web"/);
@@ -92,7 +144,16 @@ it('selects the repo default and only ready server, hiding detected fields and a
     expect(html).toMatch(/<details[^>]*>.*?Advanced.*?>Port<.*?placeholder="auto".*?Health path.*?value="\/up"/s);
     expect(html).toContain('This repo needs a build workflow');
     expect(html).toContain('https://github.com/acme/shop/new/trunk?filename=.github/workflows/sokmo.yml');
-    expect(html).toMatch(/<aside.*?Deployment source.*?acme\/shop.*?trunk.*?Build workflow missing.*?After creation/s);
+    expect(html).toMatch(
+        /What we found.*?acme\/shop.*?Laravel for Go 0\.5<.*?pnpm.*?MySQL.*?guess.*?>See details<.*?Site details/s,
+    );
+    expect(html).toContain('Your app probably uses MySQL. Sokmo sets up PostgreSQL.');
+    expect(html).toContain('To keep MySQL, choose None');
+    // Files and healthy answers wait in the details, and Sokmo's workflow names this program itself.
+    for (const quiet of ['go.mod', 'Go 1.27.1', 'No build workflow yet', 'probably called']) {
+        expect(html.split('<aside')[0]).not.toContain(quiet);
+    }
+    expect(html).toContain('It builds with npm and your app uses pnpm');
     expect(html).toMatch(/sticky.*?>Cancel<.*?>Create site</s);
 });
 it('previews the slug and skips workspace names and retained server folders', () => {
@@ -133,6 +194,63 @@ it('offers editable fallbacks, respects a server link and avoids guessing betwee
     expect(html).toContain('Binary name');
     expect(html).toContain('value="shop"');
     expect(html).not.toContain('needs a build workflow');
+});
+it('knows a Laravel PHP app and offers no site that Sokmo cannot run', () => {
+    state.selected = true;
+    state.detection = phpApp;
+    const html = render(<Create {...naming} github_connected servers={[server]} />);
+    expect(html).toContain('Laravel 13.4<');
+    expect(html).toContain('What Sokmo runs');
+    expect(html).not.toContain('PHP 8.5');
+    expect(html).toContain('Sokmo can’t run Laravel PHP sites yet');
+    for (const absent of ['Create site', 'Web address', 'PHP version', 'needs a build workflow']) {
+        expect(html).not.toContain(absent);
+    }
+});
+it('offers the PHP versions once such sites can be created', () => {
+    state.selected = true;
+    state.detection = phpApp;
+    const html = render(<Create {...naming} php_sites github_connected servers={[server]} />);
+    expect(html).toContain('Create site');
+    expect(html).not.toContain('Binary name');
+    const php = phpApp.project!.php!;
+    const choices = render(<PhpVersions php={php} value="8.5" onChange={() => {}} />);
+    // One it does not accept, the suggested one, a plain one, and one that PHP stopped.
+    expect([...choices.matchAll(/<input[^>]*>/g)].map(([input]) => input.includes('disabled'))).toEqual([
+        true,
+        false,
+        false,
+        true,
+    ]);
+    expect(choices).toMatch(/8\.6.*does not fit.*8\.5.*suggested.*8\.3.*no longer supported/s);
+    // Without a site to create there is nothing to choose.
+    expect(render(<PhpVersions php={php} value="8.5" />)).not.toContain('<input');
+});
+it('says what is missing in another app and lets a person fill in the form', () => {
+    state.selected = true;
+    state.detection = {
+        runtime: null,
+        binary: null,
+        go_command: null,
+        workflow: false,
+        project: {
+            ...goApp.project!,
+            kind: missing,
+            lacking: [{ file: 'composer.json', needs: 'laravel/framework' }],
+        },
+    };
+    const view = () => render(<Create {...naming} github_connected servers={[server]} />);
+    expect(view()).toContain('This does not look like a Laravel app');
+    expect(view()).toContain('No laravel/framework in it');
+    expect(view()).toContain('Binary name');
+    expect(view()).not.toMatch(/checked="" value="(rust|go)"/);
+    expect(view()).not.toContain('needs a build workflow');
+    // A Cargo.toml without Laravel is no reason to choose Rust.
+    state.detection = { ...state.detection, runtime: 'rust' };
+    expect(view()).not.toMatch(/checked="" value="rust"/);
+    state.detection = { ...state.detection, runtime: null, project: null };
+    expect(view()).toContain('Couldn’t read the repository');
+    expect(view()).toMatch(/Binary name.*?Create site/s);
 });
 it('fills both release templates and respects Go command paths and binary overrides', () => {
     const input = { repository: 'acme/shop', branch: 'release/web', binary_name: 'shop' };

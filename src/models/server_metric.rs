@@ -73,6 +73,15 @@ impl ServerMetric {
         }
     }
 
+    /// Free bytes of the disk that [`Self::disk_used_percent`] describes.
+    pub fn disk_free_bytes(&self) -> Option<i64> {
+        if self.home_used_percent > self.root_used_percent {
+            self.home_free_bytes
+        } else {
+            self.root_free_bytes
+        }
+    }
+
     /// Used and total bytes of the disk that [`Self::disk_used_percent`] describes.
     pub fn disk_bytes(&self) -> Option<(i64, i64)> {
         if self.home_used_percent > self.root_used_percent {

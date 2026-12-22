@@ -1,0 +1,345 @@
+import type { Runtime } from '@/types/models';
+
+export type Certainty = 'found' | 'guessed' | 'not_found';
+
+/** One thing about an app, and the file in its repository that says it. */
+export interface Answer<T> {
+    value: T | null;
+    certainty: Certainty;
+    file: string | null;
+}
+
+export type AppKind = 'laravel_rust' | 'laravel_go' | 'laravel_php';
+export type AppDatabase = 'postgresql' | 'mysql' | 'mariadb' | 'sqlite' | 'sqlserver';
+export type AppFeature = 'queue' | 'scheduler' | 'horizon' | 'octane' | 'reverb';
+export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
+
+export interface PhpChoice {
+    version: string;
+    state: 'new' | 'suggested' | 'supported' | 'security_only' | 'ended';
+    allowed: boolean;
+    /** The package that does not accept it. Empty when the app itself does not. */
+    blocked_by?: string | null;
+}
+
+export interface PhpFindings {
+    asked: Answer<string>;
+    choices: PhpChoice[];
+    suggested: string | null;
+    reason: 'newest' | 'app' | 'package' | 'only' | 'unknown';
+    package: string | null;
+    missing_extensions: string[];
+}
+
+/** What Sokmo read in a repository (`services/recognise`). */
+export interface Project {
+    kind: Answer<AppKind>;
+    lacking: { file: string; needs: string }[];
+    looks_like: string | null;
+    laravel: Answer<string>;
+    language: Answer<string>;
+    php: PhpFindings | null;
+    frontend: Answer<{ pages: 'inertia' | 'livewire' | 'views'; library: 'react' | 'vue' | 'svelte' | null }>;
+    package_manager: Answer<PackageManager>;
+    node: Answer<string>;
+    database: Answer<AppDatabase>;
+    running: { feature: AppFeature; certainty: Certainty; file: string; supported: boolean }[];
+    environment: { file: string; names: number; asked: string[]; more: number } | null;
+    unread: string[];
+}
+
+export interface Detection {
+    runtime: Runtime | null;
+    binary: string | null;
+    go_command: string | null;
+    workflow: boolean | null;
+    workflow_file?: string | null;
+    program?: Answer<string>;
+    /** Missing when the repository could not be read. */
+    project?: Project | null;
+}
+
+export interface Finding {
+    id: 'app' | 'language' | 'program' | 'build' | 'pages' | 'assets' | 'database' | 'background' | 'keys';
+    label: string;
+    value: string;
+    certainty: Certainty | 'suggested';
+    file?: string | null;
+    note?: string;
+    /** In place of "Not found" or "Guess". */
+    word?: string;
+}
+
+export const databaseNames: Record<AppDatabase, string> = {
+    postgresql: 'PostgreSQL',
+    mysql: 'MySQL',
+    mariadb: 'MariaDB',
+    sqlite: 'SQLite',
+    sqlserver: 'SQL Server',
+};
+
+const languages: Record<AppKind, string> = { laravel_rust: 'Rust', laravel_go: 'Go', laravel_php: 'PHP' };
+const libraries = { react: 'React', vue: 'Vue', svelte: 'Svelte' };
+const managers: Record<PackageManager, string> = { npm: 'npm', pnpm: 'pnpm', yarn: 'Yarn', bun: 'Bun' };
+const features: Record<AppFeature, string> = {
+    queue: 'Queue worker',
+    scheduler: 'Scheduler',
+    horizon: 'Horizon',
+    octane: 'Octane',
+    reverb: 'Reverb',
+};
+
+export function listed(names: string[]) {
+    return names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+export function appName(kind: AppKind) {
+    return kind === 'laravel_php' ? 'Laravel' : `Laravel for ${languages[kind]}`;
+}
+
+/** Why this PHP version is the suggested one, or why there is none. */
+export function phpReason(php: PhpFindings): string {
+    const asked = php.asked.value ? `PHP ${php.asked.value}` : 'another PHP version';
+    if (!php.suggested) {
+        const newest = php.choices[0]?.version;
+        const oldest = php.choices.at(-1)?.version;
+        const wants = php.reason === 'package' && php.package ? `The package ${php.package}` : 'Your app';
+        return `${wants} accepts none of the versions Sokmo installs, ${oldest} to ${newest}.`;
+    }
+    switch (php.reason) {
+        case 'newest':
+            return 'The newest that Laravel and its usual extensions fully support.';
+        case 'app':
+            return `The newest your app accepts. It asks for ${asked}.`;
+        case 'package':
+            return 'The newest that every package of your app accepts.';
+        case 'only':
+            return `Your app asks for ${asked}. It is new, so some extensions may not work yet.`;
+        case 'unknown':
+            return 'The one for new sites. Your app does not say which versions it accepts.';
+    }
+}
+
+function language(project: Project, kind: AppKind): Finding {
+    if (project.php) {
+        const { suggested, missing_extensions: missing } = project.php;
+        const extensions = missing.length ? ` Sokmo does not install ${listed(missing)}, which your app needs.` : '';
+        return {
+            id: 'language',
+            label: 'PHP',
+            value: suggested ? `PHP ${suggested}` : 'No version fits',
+            certainty: suggested ? 'suggested' : 'not_found',
+            word: suggested ? undefined : 'Check composer.json',
+            file: project.php.asked.file,
+            note: [phpReason(project.php), ...phpBlocked(project.php)].join(' ') + extensions,
+        };
+    }
+    const { value, file } = project.language;
+    const name = languages[kind];
+    return {
+        id: 'language',
+        label: name,
+        value: value ? `${name} ${value}` : `The newest ${name}`,
+        certainty: value ? 'found' : 'not_found',
+        file,
+        word: value ? undefined : 'No version set',
+        note: value ? undefined : `Each build uses the newest ${name} of that day. That is fine for most apps.`,
+    };
+}
+
+/** How many names the card shows before it counts the rest. */
+const KEYS = 4;
+
+/** What Sokmo says about the app, one line for each thing, in the order a person asks. */
+export function findings(detection: Detection): Finding[] {
+    const project = detection.project;
+    const kind = project?.kind.value;
+    if (!project || !kind) return [];
+    const lines: Finding[] = [
+        {
+            id: 'app',
+            label: 'App',
+            value: [appName(kind), project.laravel.value].filter(Boolean).join(' '),
+            certainty: project.laravel.certainty === 'guessed' ? 'guessed' : 'found',
+            file: project.laravel.file ?? project.kind.file,
+        },
+    ];
+    if (kind !== 'laravel_php') {
+        const program = detection.program;
+        lines.push({
+            id: 'program',
+            label: 'Program',
+            value: detection.binary ?? '',
+            certainty: detection.binary ? (program?.certainty ?? 'found') : 'not_found',
+            // The folder of the workflows is the same for every repository.
+            file: program?.file?.replace('.github/workflows/', ''),
+        });
+    }
+    lines.push(language(project, kind));
+    if (kind !== 'laravel_php' && detection.workflow !== null) {
+        lines.push({
+            id: 'build',
+            label: 'Build',
+            value: detection.workflow ? 'GitHub Actions' : 'No build workflow yet',
+            certainty: detection.workflow ? 'found' : 'not_found',
+            file: detection.workflow_file,
+            word: detection.workflow ? undefined : 'Needed for the first deploy',
+        });
+    }
+    const page = project.frontend.value;
+    if (page) {
+        const views = kind === 'laravel_php' ? 'Blade' : 'HTML templates';
+        const pages = { inertia: 'Inertia', livewire: 'Livewire', views }[page.pages];
+        lines.push({
+            id: 'pages',
+            label: 'Pages',
+            value: page.library ? `${pages} with ${libraries[page.library]}` : pages,
+            certainty: project.frontend.certainty,
+            file: project.frontend.file,
+        });
+    }
+    const manager = project.package_manager;
+    if (manager.value) {
+        const node = project.node.value && `Node ${project.node.value}`;
+        const inline = node && node.length <= 16;
+        lines.push({
+            id: 'assets',
+            label: 'Assets',
+            value: managers[manager.value] + (inline ? ` · ${node}` : ''),
+            certainty: manager.certainty,
+            file: manager.file,
+            note: node && !inline ? node : undefined,
+        });
+    }
+    const database = project.database;
+    if (database.value) {
+        lines.push({
+            id: 'database',
+            label: 'Database',
+            value: databaseNames[database.value],
+            certainty: database.certainty,
+            file: database.file,
+        });
+    }
+    if (project.running.length) {
+        const files = new Set(project.running.map((one) => one.file));
+        lines.push({
+            id: 'background',
+            label: 'Background',
+            value: project.running.map((one) => features[one.feature]).join(' · '),
+            certainty: project.running.some((one) => one.certainty === 'guessed') ? 'guessed' : 'found',
+            file: files.size === 1 ? [...files][0] : null,
+        });
+    }
+    if (project.environment?.asked.length) {
+        const { asked, file } = project.environment;
+        const more = asked.length - KEYS + project.environment.more;
+        lines.push({
+            id: 'keys',
+            label: 'Your keys',
+            value: asked.slice(0, KEYS).join(', ') + (more > 0 ? ` and ${more} more` : ''),
+            certainty: 'found',
+            file,
+            note: 'Only you know these.',
+        });
+    }
+    return lines;
+}
+
+/** One thing the app is made of, with a mark of its own (`PartMark`). */
+export interface Part {
+    id: 'inertia' | 'livewire' | 'react' | 'vue' | 'svelte' | PackageManager | AppDatabase | AppFeature;
+    guess: boolean;
+}
+
+/** The app at a glance: its name with the version, and what it is made of. What is missing stays away. */
+export function atAGlance(project: Project): { name: string; parts: Part[] } {
+    const kind = project.kind.value;
+    if (!kind) return { name: '', parts: [] };
+    const { laravel, frontend, package_manager, database, running } = project;
+    const release = laravel.certainty === 'found' && laravel.value;
+    const part = (id: Part['id'] | null | undefined, certainty: Certainty): Part[] =>
+        id ? [{ id, guess: certainty === 'guessed' }] : [];
+    const pages = frontend.value?.pages;
+    return {
+        name: [appName(kind), release && (/^\d+\.\d+/.exec(release)?.[0] ?? release)].filter(Boolean).join(' '),
+        parts: [
+            ...part(pages === 'livewire' ? 'livewire' : null, frontend.certainty),
+            ...part(frontend.value?.library ?? (pages === 'inertia' ? 'inertia' : null), frontend.certainty),
+            ...part(package_manager.value, package_manager.certainty),
+            ...part(database.value, database.certainty),
+            // The others have a line of their own, unless Sokmo cannot run the app at all.
+            ...running
+                .filter((one) => one.supported || kind === 'laravel_php')
+                .flatMap((one) => part(one.feature, one.certainty)),
+        ],
+    };
+}
+
+/** What Sokmo looked for in a repository without a Laravel app, and what it met there. */
+export function lookedFor(project: Project | null | undefined) {
+    return (
+        [
+            ['rust', 'Cargo.toml'],
+            ['go', 'go.mod'],
+            ['php', 'composer.json'],
+        ] as const
+    ).map(([runtime, file]) => {
+        const needs = project?.lacking.find((one) => one.file === file)?.needs;
+        const unread = !project || project.unread.includes(file);
+        return {
+            runtime,
+            file,
+            state: needs ? ('lacking' as const) : unread ? ('unread' as const) : ('missing' as const),
+            text: needs ? `No ${needs} in it` : unread ? 'Could not be read' : 'Not there',
+        };
+    });
+}
+
+/** Which PHP versions a package holds back, one line for each package. */
+export function phpBlocked(php: PhpFindings): string[] {
+    const held = new Map<string, string[]>();
+    for (const { version, blocked_by } of php.choices)
+        if (blocked_by) held.set(blocked_by, [...(held.get(blocked_by) ?? []), version]);
+    return [...held].map(([name, versions]) => `${name} does not accept ${listed(versions)}.`);
+}
+
+/** "Sokmo cannot run Reverb yet." */
+export function cannotRun(project: Project): string | undefined {
+    const others = project.running.filter((one) => !one.supported).map((one) => features[one.feature]);
+    return others.length ? `Sokmo cannot run ${listed(others)} yet.` : undefined;
+}
+
+/** How many names in `.env.example` only a person can fill in. */
+export function keysToAdd(project: Project): number {
+    return project.environment ? project.environment.asked.length + project.environment.more : 0;
+}
+
+/**
+ * When the app expects another database than the one Sokmo sets up: what to know at once, and what to
+ * do at the Database field. SQLite in `.env.example` is only what every new Laravel app starts with.
+ */
+export function databaseNotes(project: Project | null | undefined): { now?: string; field?: string } {
+    const { value, certainty } = project?.database ?? {};
+    if (!value || value === 'postgresql') return {};
+    const name = databaseNames[value];
+    const expects = certainty === 'found' ? `Your app is built for ${name}` : `Your app probably uses ${name}`;
+    if (value === 'sqlite') {
+        const text = `${expects}. Sokmo sets up PostgreSQL, which your app has to support.`;
+        return certainty === 'found' ? { now: text } : { field: text };
+    }
+    return {
+        now: `${expects}. Sokmo sets up PostgreSQL.`,
+        field: `To keep ${name}, choose None and enter your own server later.`,
+    };
+}
+
+/** Why a repository has no picture of its app. `lookedFor` shows the files. */
+export function notLaravel(project: Project): string {
+    const files = lookedFor(project);
+    if (files.some((one) => one.state === 'unread')) return 'Sokmo could not tell what this app is';
+    if (files.some((one) => one.state === 'lacking')) return 'This does not look like a Laravel app';
+    return project.looks_like
+        ? `This looks like ${project.looks_like}, not a Laravel app`
+        : 'No Laravel app at the top of this branch';
+}

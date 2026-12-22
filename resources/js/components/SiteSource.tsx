@@ -8,7 +8,9 @@ import { TextInput } from '@/components/Field';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
+import type { PackageManager } from '@/lib/findings';
 import { checkDomain } from '@/lib/validate';
+import type { Runtime } from '@/types/models';
 import rust from '../../../ops/github-actions/deploy-rust.yml?raw';
 import go from '../../../ops/github-actions/deploy-go.yml?raw';
 
@@ -22,13 +24,6 @@ export interface Repository {
 interface Catalog {
     repositories: Repository[];
     settings_url: string;
-}
-
-export interface Detection {
-    runtime: 'go' | 'rust' | null;
-    binary: string | null;
-    go_command: string | null;
-    workflow: boolean | null;
 }
 
 export interface Answer {
@@ -317,9 +312,11 @@ export function RecordToAdd(answer: Pick<Answer, 'record_type' | 'name' | 'value
 interface Build {
     repository: string;
     branch: string;
-    runtime: 'rust' | 'go';
+    runtime: Runtime;
     binary_name: string;
     command?: string | null;
+    /** What the app installs its packages with. The file uses npm. */
+    packages?: PackageManager | null;
 }
 
 export function workflowFile({ runtime, branch, binary_name, command }: Build) {
@@ -351,6 +348,12 @@ export function WorkflowHelp(props: Build) {
                             Copy this file and commit it to{' '}
                             <code className="text-fg [overflow-wrap:anywhere]">{props.branch}</code> on GitHub.
                         </p>
+                        {props.packages && props.packages !== 'npm' && (
+                            <p>
+                                It builds with npm and your app uses {props.packages}: change the npm lines before you
+                                commit.
+                            </p>
+                        )}
                         <ActionBar>
                             <CopyButton value={file} />
                             <Button external newTab href={url}>

@@ -1,7 +1,9 @@
 /*
  * What check.mjs opens. `path` is a real address of the demo panel. `component` and `props` change
  * the page data on its way to the browser, for pages that need a setup the demo data does not have
- * (another person's sign-in, GitHub, a bucket). `open` names buttons that open a dialog without
+ * (another person's sign-in, GitHub, a bucket). `answers` are what the page gets when it asks an address
+ * with that text in it, and `press` are buttons to press before the page is measured. `seen` are fields that have to be on the
+ * screen without scrolling where it is at least 800 px tall. `open` names buttons that open a dialog without
  * saying so in aria-haspopup; the ones that do are found and opened by themselves.
  */
 const soon = new Date(Date.now() + 9e6).toISOString();
@@ -56,6 +58,114 @@ const backupRows = [
     room_needed: 98_734_003_200,
     ...row,
 }));
+
+const repository = 'acme-logistics-europe/customer-support-and-warehouse-synchronisation';
+const found = (value, file) => ({ value, certainty: 'found', file });
+const guessed = (value, file) => ({ value, certainty: 'guessed', file });
+const missing = { value: null, certainty: 'not_found', file: null };
+const app = {
+    lacking: [],
+    looks_like: null,
+    php: null,
+    frontend: found({ pages: 'inertia', library: 'react' }, 'package.json'),
+    package_manager: guessed('pnpm', 'pnpm-lock.yaml'),
+    node: found('^22.18.0 || ^24.11.0 || >=26.0.0', 'package.json'),
+    database: guessed('mariadb', '.env.example'),
+    running: ['queue', 'scheduler', 'reverb'].map((feature) => ({
+        feature,
+        certainty: 'found',
+        file: 'src/console/mod.rs',
+        supported: feature !== 'reverb',
+    })),
+    environment: {
+        file: '.env.example',
+        names: 70,
+        asked: Array.from({ length: 12 }, (_, n) => `WAREHOUSE_SYNCHRONISATION_PARTNER_${n}_CLIENT_SECRET`),
+        more: 9,
+    },
+    unread: ['composer.lock', 'package.json'],
+};
+
+/** The create page after a repository was chosen, with what Sokmo read in it. */
+const chosen = (name, project, rest, { press = [], seen } = {}) => ({
+    name: `site-create-${name}`,
+    path: '/sites/create',
+    press: [repository, ...press],
+    seen,
+    props: { github_connected: true },
+    answers: {
+        'create/repositories': {
+            repositories: [{ full_name: repository, private: true, pushed_at: before, default_branch: 'main' }],
+            settings_url: 'https://github.com/settings/installations/1',
+        },
+        'create/branches': { branches: ['main', 'feature/the-checkout-page-with-every-payment-method-in-it'] },
+        'create/source': { binary: null, go_command: null, workflow: false, program: missing, project, ...rest },
+    },
+});
+const rust = {
+    ...app,
+    kind: found('laravel_rust', 'Cargo.toml'),
+    laravel: found('0.4.0', 'Cargo.lock'),
+    language: missing,
+};
+const program = 'customer-support-and-warehouse-synchronisation-service-europe';
+const unsure = { runtime: 'rust', binary: program, program: guessed(program, 'Cargo.toml') };
+const repositories = [
+    chosen(
+        'ordinary',
+        {
+            ...rust,
+            package_manager: found('npm', 'package-lock.json'),
+            database: found('postgresql', 'Cargo.toml'),
+            running: app.running.slice(0, 2),
+            environment: { file: '.env.example', names: 20, asked: ['MAPS_KEY', 'PAYMENT_SECRET'], more: 0 },
+            unread: [],
+        },
+        { runtime: 'rust', binary: 'shop', program: found('shop', 'Cargo.toml') },
+        { seen: ['Web address', 'Server'] },
+    ),
+    chosen('unsure', rust, unsure),
+    chosen('details', rust, unsure, { press: ['See details'] }),
+    chosen('servers', rust, unsure, { press: ['Pick a ready server'] }),
+    chosen(
+        'php',
+        {
+            ...app,
+            kind: found('laravel_php', 'composer.json'),
+            laravel: guessed('^13.0', 'composer.json'),
+            language: missing,
+            php: {
+                asked: found('^8.2 || ^8.3 || ^8.4', 'composer.json'),
+                choices: [
+                    { version: '8.6', state: 'new', allowed: false, blocked_by: null },
+                    { version: '8.5', state: 'suggested', allowed: false, blocked_by: 'acme/stock' },
+                    { version: '8.4', state: 'supported', allowed: true },
+                    { version: '8.3', state: 'security_only', allowed: true },
+                ],
+                suggested: '8.4',
+                reason: 'package',
+                package: 'acme-logistics-europe/warehouse-stock-synchronisation',
+                missing_extensions: ['imagick', 'rdkafka'],
+            },
+        },
+        { runtime: 'php' },
+        { press: ['See details'] },
+    ),
+    chosen(
+        'other',
+        {
+            ...app,
+            kind: missing,
+            looks_like: 'PHP',
+            lacking: [
+                { file: 'composer.json', needs: 'laravel/framework' },
+                { file: 'Cargo.toml', needs: 'laravel-rust' },
+            ],
+            unread: [],
+        },
+        { runtime: null },
+    ),
+];
 
 const restore = (more) => ({
     id: 'a',
@@ -251,6 +361,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         { name: 'sites-project', path: `/sites?project=${longProject}` },
         { name: 'sites-none', path: '/sites?q=nothing-has-this-name' },
         { name: 'site-create', path: '/sites/create' },
+        ...repositories,
         ...tabs.map((tab) => ({ name: `site-${tab}`, path: `/sites/${longSite}?tab=${tab}`, open: ['Delete site'] })),
         { name: 'shop-overview', path: `/sites/${shop}` },
         { name: 'environment', path: `/sites/${longSite}/environment`, open: ['Add key', 'Add variable'] },
@@ -598,6 +709,7 @@ export function fleetPages({ server, project, site }) {
         { name: 'project', path: `/projects/${project}` },
         { name: 'site', path: `/sites/${site}` },
         { name: 'site-create', path: '/sites/create' },
+        ...repositories,
         { name: 'deployments', path: '/deployments' },
         { name: 'backups', path: '/backups' },
         { name: 'diary', path: '/audit' },

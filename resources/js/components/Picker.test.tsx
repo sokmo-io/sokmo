@@ -167,3 +167,10 @@ it('is a sheet on a phone, and brings up no keyboard before the search is touche
     expect(chosen.mock.calls).toEqual([['s3']]);
     expect(document.querySelector('dialog[open]')).toBeNull();
 });
+
+it('says under the last option what is not in the list, and never offers it', () => {
+    act(() => root.render(<Picker label="Site" value="" options={few} note="Two are hidden." onChange={chosen} />));
+    open();
+    expect(list()!.lastElementChild!.textContent).toBe('Two are hidden.');
+    expect(list()!.querySelectorAll('[role="option"]')).toHaveLength(few.length);
+});

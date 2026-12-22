@@ -7,6 +7,21 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Choose a repository and **Create a site** shows what the app is: the logo and version of Laravel for Rust, Laravel for Go
+or Laravel PHP, and a mark for each thing it uses, such as React, npm, PostgreSQL, the queue and the scheduler. A guess has
+a dashed edge and the word "guess". **See details** opens the full list, with the file each answer comes from, the program,
+Node, and the names in `.env.example` that only you can fill in. Above the form stands only what needs you: a guess to
+check, a database that Sokmo does not set up, something it cannot run yet, or a file it could not read. A repository without
+Laravel shows which files Sokmo looked for and what is missing, and asks you what the app is built with. Sokmo reads only a
+short list of files, never an `.env`, and runs nothing. For a Laravel PHP app it also suggests one PHP version, names the
+package that holds a newer one back, and says that it cannot run such a site yet.
+
+The list of servers on that page shows the free memory and disk of each one and how many sites it has. Sokmo suggests
+the server with the most free memory when at least two have a fresh reading and room left, and one has more than the
+others. An old reading is not shown as if it were new, and database servers, which cannot host a site, are named as left
+out. The server now comes before the web address, because the DNS record depends on it. Beside the form, a small picture
+of what Sokmo will make fills in while you choose.
+
 Restore a backup from the panel. On a site's **Backups** tab, choose **Restore**. The server makes a new database beside the
 one the site uses, with live output, and checks it: the file is whole, every table is there and every row is counted. The
 site notices nothing. Then you see both databases side by side, and whether every table is there, and may switch. Sokmo first says what will be missing, how
@@ -121,7 +136,7 @@ the keyboard focus goes to the setup. Overview says in words what an app may do,
 The first day is easier. Until the first deploy, a site's page shows a short list of what is left (setup, environment, domain,
 first deploy) instead of empty tiles, and there is no deploy button before the setup is done. The setup card says what it
 really waits for: the queue, the server, or you. A message says "Started" for work that only began, and where to follow it;
-"Done" now means done. Create a site begins with the web address, with the temporary address and the DNS record right below.
+"Done" now means done. Create a site asks for the web address first, with the temporary address and the DNS record right below.
 When the panel has no HTTPS address yet, Add a server says so as soon as it opens, with the setting, the file and the
 commands. In empty lists the next step is a normal button.
 

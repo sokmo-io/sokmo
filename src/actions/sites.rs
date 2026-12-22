@@ -21,6 +21,10 @@ use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
 use crate::support::site_name;
 
+/// Whether the panel can create Laravel PHP sites. Until it can set one up from the first step to
+/// the first deploy, the create page recognises such an app and says so (decision 0026).
+pub const PHP_SITES: bool = false;
+
 /// Restarts one of the site's systemd units and returns its state afterwards, as `systemctl
 /// is-active` prints it. The unit's daemon row keeps that state.
 pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> laravel::Result<String> {
@@ -174,6 +178,7 @@ pub struct NewSite {
     pub repository: String,
     #[validate(required, max_length(200), regex(r"\A[A-Za-z0-9._/-]+\z").message("Enter a branch name, like main."))]
     pub branch: String,
+    // PHP follows with `PHP_SITES`.
     #[validate(one_of([Runtime::Rust, Runtime::Go]))]
     pub runtime: Runtime,
     #[validate(required, max_length(64), regex(r"\A[A-Za-z0-9_][A-Za-z0-9_-]*\z").message("Use letters, digits, dashes and underscores. Start with a letter, digit or underscore."))]
