@@ -7,8 +7,9 @@ use crate::config::sokmo::Sokmo;
 use crate::models::User;
 
 /// Where an owner or admin without two-factor sign-in may still go: the page that turns it on,
-/// its form posts, the dialog those ask for, and the way out.
-const ALLOWED: [&str; 5] = [
+/// its form posts, the dialog those ask for, an invitation to another team, and the way out.
+const ALLOWED: [&str; 6] = [
+    "/invitation",
     "/settings/security",
     "/settings/two-factor",
     "/confirm",

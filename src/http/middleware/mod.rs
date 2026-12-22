@@ -1,10 +1,12 @@
 mod confirmed_recently;
 mod handle_inertia_requests;
+mod team_required;
 mod trusted_device;
 mod two_factor_required;
 
 pub use confirmed_recently::require_confirmation;
 pub use handle_inertia_requests::HandleInertiaRequests;
+pub use team_required::require_team;
 pub use trusted_device::check_trusted_device;
 pub use two_factor_required::require_two_factor;
 

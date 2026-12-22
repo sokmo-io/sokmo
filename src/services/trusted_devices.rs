@@ -106,7 +106,8 @@ pub async fn sign_in(auth: &Auth<User>, request: &Request, user: &User, remember
     confirmation::record(session);
 
     let response = Redirect::intended(overview::show, ()).into_response();
-    if !remember {
+    // A device must not sign in someone who is in no team, so it is not remembered either.
+    if !remember || !user.teams().exists().await? {
         return Ok(without_cookie(response));
     }
 
@@ -159,8 +160,10 @@ pub async fn session_is_valid(request: &Request, user: &User) -> laravel::Result
         return Ok(false);
     };
     if !user.teams().exists().await? {
+        // Carry on as a plain session, so the page can say they are in no team.
         forget_devices(user.id).await?;
-        return Ok(false);
+        session.forget(DEVICE);
+        return Ok(true);
     }
 
     if !device.token_confirmed
@@ -269,6 +272,11 @@ async fn redeem(id: Uuid, secret: &str, ip: &str) -> laravel::Result<Resumed> {
         device.delete().await?;
         return Ok(Resumed::No);
     }
+    // First, so a reused token adds nothing to the Diary of a team they left.
+    if !user.teams().exists().await? {
+        forget_devices(user.id).await?;
+        return Ok(Resumed::No);
+    }
 
     let presented = hash(secret);
     let is_current = matches(&device.token_hash, &presented);
@@ -298,11 +306,6 @@ async fn redeem(id: Uuid, secret: &str, ip: &str) -> laravel::Result<Resumed> {
         device.delete().await?;
         return Ok(Resumed::No);
     }
-    if !user.teams().exists().await? {
-        forget_devices(user.id).await?;
-        return Ok(Resumed::No);
-    }
-
     let cookie = if is_previous && in_grace {
         None
     } else {

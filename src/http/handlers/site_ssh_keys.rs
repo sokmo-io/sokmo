@@ -1,5 +1,6 @@
 //! A site's developer SSH access: which keys may log in as the site's Unix user.
 
+use laravel::db;
 use laravel::inertia;
 use laravel::model::create;
 use laravel::prelude::*;
@@ -8,7 +9,7 @@ use serde_json::json;
 
 use crate::actions::site_keys;
 use crate::http::handlers::sites;
-use crate::models::{AuditLog, Site, SiteSshKey, SshKey, SshKeyPolicy, User};
+use crate::models::{AuditLog, Site, SiteSshKey, SshKey, SshKeyPolicy, Team, User};
 use crate::services::remote::Remote;
 
 #[laravel::input]
@@ -33,27 +34,36 @@ pub async fn store(
     let Some(key) = SshKey::query().filter(SshKey::public_id.eq(public_id)).first().await? else {
         invalid!(ssh_key => "Choose one of the team's keys.");
     };
-    // Only keys of people in the site's team.
-    let owner = User::find_or_fail(key.user_id).await?;
-    if owner.teams().joined().find(site.team_id).await?.is_none() {
-        invalid!(ssh_key => "Choose one of the team's keys.");
-    }
-    if SiteSshKey::query()
-        .filter(SiteSshKey::site_id.eq(site.id) & SiteSshKey::ssh_key_id.eq(key.id))
-        .exists()
-        .await?
-    {
-        invalid!(ssh_key => "That key can already log in to this site.");
-    }
-
-    let grant = create!(SiteSshKey {
-        site_id: site.id,
-        ssh_key_id: key.id,
-        granted_by_id: Some(user.id),
-    })
+    let (grant, mut site) = Box::pin(db::transaction(async |_| {
+        let mut site = Site::query()
+            .filter(Site::id.eq(site.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        // Removing a member holds the team too, so a key cannot slip in behind it.
+        Team::lock(site.team_id).await?;
+        // Only keys of people in the site's team.
+        let owner = User::find_or_fail(key.user_id).await?;
+        if owner.teams().joined().find(site.team_id).await?.is_none() {
+            invalid!(ssh_key => "Choose one of the team's keys.");
+        }
+        if SiteSshKey::query()
+            .filter(SiteSshKey::site_id.eq(site.id) & SiteSshKey::ssh_key_id.eq(key.id))
+            .exists()
+            .await?
+        {
+            invalid!(ssh_key => "That key can already log in to this site.");
+        }
+        let grant = create!(SiteSshKey {
+            site_id: site.id,
+            ssh_key_id: key.id,
+            granted_by_id: Some(user.id),
+        })
+        .await?;
+        site_keys::changed(&mut site).await?;
+        Ok((grant, site))
+    }))
     .await?;
-    let mut site = site;
-    site_keys::changed(&mut site).await?;
     if let Err(error) = site_keys::sync(&*remote, &site).await {
         // Take the grant back. The server may have the key already (a command that timed out
         // after writing), so the list without it is sent too, now or by the next reconcile.

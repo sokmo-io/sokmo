@@ -403,23 +403,36 @@ async fn changing_two_factor_forgets_every_device_but_not_this_session(app: Appl
     Ok(())
 }
 
+/// A sign-in with "Stay signed in" by someone who is out of their only team a moment later.
+async fn remembered_then_out(app: &Application) -> laravel::Result<TestResponse> {
+    let (user, team) = support::member(TeamRole::Viewer).await?;
+    let signed_in = sign_in(app, &user, true).await;
+    user.teams().detach(team.id).await?;
+    Ok(signed_in)
+}
+
 #[laravel::test]
 async fn leaving_every_team_forgets_the_devices(app: Application) -> laravel::Result<()> {
-    for has_session in [true, false] {
-        let (user, team) = support::member(TeamRole::Viewer).await?;
-        let signed_in = sign_in(&app, &user, true).await;
-        user.teams().detach(team.id).await?;
-        let response = if has_session {
-            carry_on(&app, &signed_in).await
-        } else {
-            reopen(&app, &device_cookie(&signed_in)).await
-        };
-        response
+    let (user, team) = support::member(TeamRole::Viewer).await?;
+    let signed_in = sign_in(&app, &user, true).await;
+    let cookie = device_cookie(&signed_in);
+    user.teams().detach(team.id).await?;
+
+    // The session goes on, to the page that says they are in no team.
+    let page = carry_on(&app, &signed_in).await;
+    page.assert_redirect_to("/no-team").assert_authenticated_as(&user);
+    assert!(devices(&user).await?.is_empty());
+    carry_on(&app, &page).await.assert_redirect_to("/no-team");
+
+    // The device alone no longer starts one, whether or not it was used since.
+    for cookie in [cookie, device_cookie(&remembered_then_out(&app).await?)] {
+        reopen(&app, &cookie)
+            .await
             .assert_redirect_to("/login")
             .assert_guest()
             .assert_cookie_expired(COOKIE);
-        assert!(devices(&user).await?.is_empty());
     }
+    assert!(RememberedDevice::query().get().await?.is_empty());
     Ok(())
 }
 

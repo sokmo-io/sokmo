@@ -19,9 +19,11 @@ import { useQueryParam } from '@/hooks/useQueryParam';
 import { cn } from '@/lib/cn';
 import { calendarDay, dayHeading, dayKey, formatNumber, plural, pluralWord } from '@/lib/format';
 import { ariaKeys } from '@/lib/hotkeys';
+import { aRole } from '@/lib/roles';
 import { type Tone } from '@/lib/status';
 import type { AuditEntry } from '@/types/models';
 import type { AuditIndexPageProps } from '@/types/pages';
+import type { TeamRole } from '@/types/shared';
 
 /*
  * The diary in the Overview's voice: "Codex tried to restart shop-worker.
@@ -141,6 +143,9 @@ const verbs: Record<string, Verb> = {
     'project.deleted': verb('deleted the project', 'delete the project'),
     'server.moved': verb('moved the server', 'move the server'),
     'team.create': verb('created the team', 'create the team'),
+    'team.invite.cancel': verb('cancelled an invitation', 'cancel an invitation'),
+    'team.remove': verb('removed', 'remove', ' from the team'),
+    'team.leave': verb('left the team', 'leave the team'),
     'profile.update': verb('changed their name', 'change their name'),
     'password.update': verb('changed their password', 'change their password'),
     'site.setup': verb('set up', 'set up'),
@@ -162,6 +167,7 @@ const verbs: Record<string, Verb> = {
     'oauth.revoke': verb('disconnected', 'disconnect'),
     'token.create': verb('made the access token', 'make the access token'),
     'token.revoke': verb('revoked the access token', 'revoke the access token'),
+    list_members: verb('listed the team members', 'list the team members'),
     list_sites: verb('listed the sites', 'list the sites'),
     list_servers: verb('listed the servers', 'list the servers'),
     'team.switch': verb('switched to the team', 'switch to the team'),
@@ -226,6 +232,14 @@ function sentence(entry: AuditEntry): string {
     }
     if (entry.action === 'device.reuse') {
         return `signed out ${entry.target}, because an old copy of its sign-in was used.`;
+    }
+    const invited = entry.meta?.email ?? 'someone';
+    const asRole = entry.meta?.role ? ` as ${aRole(entry.meta.role as TeamRole)}` : '';
+    if (entry.action === 'team.invite') return `invited ${invited}${asRole}.`;
+    if (entry.action === 'team.invite.cancel' && entry.meta?.email) return `cancelled the invitation of ${invited}.`;
+    if (entry.action === 'team.join') return `joined the team${asRole}.`;
+    if (entry.action === 'team.role') {
+        return `changed the role of ${entry.target} from ${entry.meta?.previous_role} to ${entry.meta?.role}.`;
     }
     const known = verbs[entry.action];
     const target = untargeted.has(entry.action) ? '' : readableTarget(entry.target);
