@@ -1,7 +1,6 @@
 import { Link, usePage } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
-import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import type { IconName } from '@/lib/status';
 
@@ -10,12 +9,11 @@ import { Icon } from './Icon';
 import { Check, ChevronDown } from './icons';
 import { MobileMenu, useMobileMenu } from './MobileMenu';
 
-export interface SettingsPage {
+interface SettingsPage {
     label: string;
     href: string;
     icon: IconName;
     keywords: string;
-    requiresManage?: boolean;
 }
 
 const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
@@ -41,31 +39,8 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         label: 'Workspace',
         pages: [
             { label: 'Team', href: '/settings/team', icon: 'team', keywords: 'members roles' },
-            {
-                label: 'Notifications',
-                href: '/settings/notifications',
-                icon: 'bell',
-                keywords: 'alerts email slack discord webhook notify',
-            },
-            {
-                label: 'Storage',
-                href: '/settings/storage',
-                icon: 'backup',
-                keywords: 's3 bucket object storage backups files endpoint access key',
-            },
-            {
-                label: 'GitHub',
-                href: '/settings/github',
-                icon: 'github',
-                keywords: 'github app webhook repositories install',
-                requiresManage: true,
-            },
-            { label: 'Agents', href: '/agents', icon: 'agent', keywords: 'tokens mcp' },
+            { label: 'About', href: '/settings/about', icon: 'book', keywords: 'panel version credits licenses' },
         ],
-    },
-    {
-        label: 'Panel',
-        pages: [{ label: 'About', href: '/settings/about', icon: 'book', keywords: 'panel version credits licenses' }],
     },
 ];
 
@@ -76,22 +51,7 @@ export function settingsPage(url: string) {
     return settingsPages.find((page) => page.href === path);
 }
 
-function useSettingsGroups() {
-    const { manage } = usePermissions();
-    return settingsGroups
-        .map(({ label, pages }) => ({
-            label,
-            pages: pages.filter((page) => manage || !page.requiresManage),
-        }))
-        .filter((group) => group.pages.length > 0);
-}
-
-export function useSettingsPages() {
-    return useSettingsGroups().flatMap((group) => group.pages);
-}
-
 export function SettingsNav() {
-    const groups = useSettingsGroups();
     const active = settingsPage(usePage().url);
     const { trigger, open, close } = useMobileMenu();
     return (
@@ -111,7 +71,7 @@ export function SettingsNav() {
                 <ChevronDown />
             </Button>
             <MobileMenu open={open} onClose={close} title="Settings">
-                {groups.map(({ label, pages }) => (
+                {settingsGroups.map(({ label, pages }) => (
                     <div key={label}>
                         <h3 id={`picker-${label}`} className="lbl mx-2 mb-1.5">
                             {label}
@@ -136,7 +96,7 @@ export function SettingsNav() {
                 ))}
             </MobileMenu>
             <div className="hidden flex-col gap-5 px-1 pt-2 pb-1 lg:flex">
-                {groups.map(({ label, pages }) => (
+                {settingsGroups.map(({ label, pages }) => (
                     <div key={label}>
                         <h2 id={`settings-${label}`} className="lbl mx-2 mb-1.5">
                             {label}

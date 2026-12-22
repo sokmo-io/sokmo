@@ -367,8 +367,8 @@ export function ToastViewport() {
     }, [items, top, stackHeight]);
 
     useHotkey('g n', () => list.current?.querySelector<HTMLElement>(`[data-toast="${front?.id}"] button`)?.focus(), {
-        description: 'Notifications',
-        group: 'Go to',
+        description: 'Message in the corner',
+        group: 'General',
     });
 
     function leave(id: number) {
@@ -386,7 +386,7 @@ export function ToastViewport() {
 
     const away = top ? 1 : -1;
     return (
-        <section aria-label="Notifications">
+        <section aria-label="Messages">
             <p role="status" className="sr-only">
                 {spoken.status}
             </p>

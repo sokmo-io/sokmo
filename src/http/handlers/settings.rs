@@ -10,6 +10,15 @@ pub async fn index() -> Redirect {
     redirect!(show)
 }
 
+/// Storage, GitHub and Notifications were under `/settings` once: old links keep their query.
+pub async fn moved(request: Request) -> Redirect {
+    let path = request.path().trim_start_matches("/settings");
+    Redirect::to(match request.uri().query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    })
+}
+
 pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     Team::current(&user).await?;
     let ssh_key_count = SshKey::query().filter(SshKey::user_id.eq(user.id)).count().await?;

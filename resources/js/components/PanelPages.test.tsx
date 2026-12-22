@@ -13,13 +13,13 @@ import AgentsIndex from '@/pages/Agents/Index';
 import Audit from '@/pages/Audit/Index';
 import ErrorPage from '@/pages/Error';
 import Authorize from '@/pages/OAuth/Authorize';
-import Notifications from '@/pages/Settings/Notifications';
+import Notifications from '@/pages/Notifications/Index';
 import { DeployDialog, previewDeploy } from './deploy/DeployDialog';
 import { RepositoryPicker } from './SiteSource';
 
 const startPoll = vi.hoisted(() => vi.fn());
 const page = vi.hoisted(() => ({
-    url: '/settings/notifications',
+    url: '/notifications',
     flash: {} as { secret?: string; token?: string },
     props: {
         auth: { user: { name: 'Ada' } },
@@ -47,7 +47,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
     page.flash = {};
-    page.url = '/settings/notifications';
+    page.url = '/notifications';
     localStorage.clear();
     history.replaceState(null, '', '/');
 });

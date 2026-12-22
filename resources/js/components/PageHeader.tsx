@@ -17,6 +17,9 @@ export const ListOrigin = createContext<{
     workspace: string | null;
 } | null>(null);
 
+/** The site, deploy or form that sent you to a page of the main menu, so you can finish there. */
+export const ReturnLink = createContext<{ href: string; label: string; scroll: number } | null>(null);
+
 export interface Crumb {
     label: string;
     href?: string;
@@ -120,8 +123,8 @@ function Crumbs({
 export function PageHeader({
     title,
     truncateTitle,
-    crumbs,
-    backLink,
+    crumbs: ownCrumbs,
+    backLink: ownBackLink,
     description,
     actions,
     badge,
@@ -130,6 +133,10 @@ export function PageHeader({
 }: PageHeaderProps) {
     const slot = useTopbarSlot();
     const mobileSlot = useContext(MobileBackSlot);
+    const from = useContext(ReturnLink);
+    const crumbs: Crumb[] | undefined =
+        ownCrumbs ?? (from && typeof title === 'string' ? [from, { label: title }] : undefined);
+    const backLink = ownBackLink ?? (ownCrumbs ? undefined : (from ?? undefined));
     const switcher = crumbs?.at(-1)?.switcher;
     const compact = typeof title === 'string' && !badge;
     const long = typeof title === 'string' && title.length > 32;

@@ -346,7 +346,7 @@ function missingEnvKey(cause: DeploymentCause): string | null {
     return keys.size === 1 ? [...keys][0] : null;
 }
 
-/** The cause is that the team has no GitHub App, so the fix lives in Settings → GitHub. */
+/** The cause is that the team has no GitHub App, so the fix lives on the GitHub page. */
 function mentionsGitHubApp(cause: DeploymentCause): boolean {
     return /github app/i.test(`${cause.summary} ${cause.detail ?? ''}`);
 }
@@ -597,7 +597,7 @@ export default function DeploymentsShow({ deployment, site, steps, log, cause, c
                                 </Button>
                             )}
                             {manage && why && !envKey && mentionsGitHubApp(why) && (
-                                <Button href="/settings/github" icon="github" variant="default">
+                                <Button href="/github" icon="github" variant="default">
                                     Set up GitHub
                                 </Button>
                             )}

@@ -15,7 +15,7 @@ import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { Menu, type MenuItem } from '@/components/Menu';
-import { SettingsLayout } from '@/layouts/SettingsLayout';
+import { PageHeader } from '@/components/PageHeader';
 import { Spinner } from '@/components/Spinner';
 import { Time } from '@/components/Time';
 import { StatusChip, type ChipTone } from '@/components/SettingsNav';
@@ -34,9 +34,9 @@ import type {
     NotificationChannel,
     NotificationDelivery,
 } from '@/types/models';
-import type { SettingsNotificationsPageProps } from '@/types/pages';
+import type { NotificationsIndexPageProps } from '@/types/pages';
 
-const BASE = '/settings/notifications';
+const BASE = '/notifications';
 /** How long the page keeps asking for news after a test is sent. */
 const WATCH_MS = 45_000;
 
@@ -140,13 +140,13 @@ function checkField(field: ChannelField, value: string): string | undefined {
     return undefined;
 }
 
-export default function SettingsNotifications({
+export default function NotificationsIndex({
     channels,
     event_types,
     deliveries,
     channel_types,
     can_manage,
-}: SettingsNotificationsPageProps) {
+}: NotificationsIndexPageProps) {
     const { secret: flashedSecret } = useFlash();
     const [secret, setSecret] = useState(flashedSecret);
     useEffect(() => {
@@ -192,7 +192,7 @@ export default function SettingsNotifications({
         setAddSignal((n) => n + 1);
     }
 
-    // `/settings/notifications#add-channel-title` (the ⌘K action) opens the form, on load or on a later visit.
+    // `/notifications#add-channel-title` (the ⌘K action) opens the form, on load or on a later visit.
     useEffect(() => {
         if (!can_manage) {
             return;
@@ -218,12 +218,12 @@ export default function SettingsNotifications({
     }, [can_manage]);
 
     return (
-        <SettingsLayout
-            title="Notifications"
-            description="Choose where the team receives alerts for site and deployment events."
-        >
+        <>
+            <PageHeader
+                title="Notifications"
+                description="Choose where the team receives alerts for site and deployment events."
+            />
             <FormLayout
-                asideAt="2xl"
                 aside={
                     channels.length > 0 && (
                         <Context icon="bell" title="Alert routing">
@@ -359,7 +359,7 @@ export default function SettingsNotifications({
                 {/* Nothing can have been delivered before there is a channel. */}
                 {(channels.length > 0 || deliveries.length > 0) && <Deliveries deliveries={deliveries} label={label} />}
             </FormLayout>
-        </SettingsLayout>
+        </>
     );
 }
 

@@ -45,12 +45,12 @@ pub enum EventType {
     DiskLow,
     /// A deploy or rollback an AI agent started through MCP, whatever its outcome.
     AgentDeploy,
-    /// A message sent from the settings page to check a channel. Nothing subscribes to it.
+    /// A message sent from the Notifications page to check a channel. Nothing subscribes to it.
     Test,
 }
 
 impl EventType {
-    /// The events a channel may subscribe to, in the order the settings page lists them.
+    /// The events a channel may subscribe to, in the order the Notifications page lists them.
     pub const SUBSCRIBABLE: [EventType; 12] = [
         Self::SiteDown,
         Self::SiteRecovered,
@@ -98,7 +98,7 @@ impl EventType {
             Self::ProvisionFailed => "Provisioning a server stopped at a step.",
             Self::DiskLow => "A server is running out of disk space.",
             Self::AgentDeploy => "An AI agent deployed or rolled back a site through MCP.",
-            Self::Test => "A test message from the settings page.",
+            Self::Test => "A test message from the Notifications page.",
         }
     }
 

@@ -307,7 +307,7 @@ export default function SitesCreate({
                 <EmptyState
                     art="sites"
                     title="Deploy from GitHub"
-                    action={<EmptyStateAction href={'/settings/github?' + query}>Connect GitHub</EmptyStateAction>}
+                    action={<EmptyStateAction href={'/github?' + query}>Connect GitHub</EmptyStateAction>}
                 >
                     Give Sokmo access to the repositories you want to deploy.
                 </EmptyState>

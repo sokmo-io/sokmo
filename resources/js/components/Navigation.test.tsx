@@ -2,14 +2,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
 
 import Agents from '@/pages/Agents/Index';
+import GitHub from '@/pages/GitHub/Show';
+import Notifications from '@/pages/Notifications/Index';
 import About from '@/pages/Settings/About';
-import GitHub from '@/pages/Settings/GitHub';
-import Notifications from '@/pages/Settings/Notifications';
 import Profile from '@/pages/Settings/Profile';
 import Security from '@/pages/Settings/Security';
 import SshKeys from '@/pages/Settings/SshKeys';
-import Storage from '@/pages/Settings/Storage';
 import Team from '@/pages/Settings/Team';
+import Storage from '@/pages/Storage/Index';
+import { ReturnLink } from './PageHeader';
 import { SettingsNav } from './SettingsNav';
 import { ServerCard } from './ServerRack';
 
@@ -31,25 +32,17 @@ vi.mock('@inertiajs/react', () => ({
     }),
 }));
 
-it.each(['viewer', 'deployer', 'admin', 'owner'])(
-    'groups the same permitted sections in the desktop menu for a %s on the active team',
-    (role) => {
-        current.role = role;
-        const html = renderToStaticMarkup(<SettingsNav />);
-        const github = role === 'admin' || role === 'owner' ? ['/settings/github'] : [];
-        const groups = [
-            ['Account', ['/settings/profile', '/settings/security', '/settings/ssh-keys']],
-            ['Workspace', ['/settings/team', '/settings/notifications', '/settings/storage', ...github, '/agents']],
-            ['Panel', ['/settings/about']],
-        ];
-        expect(html).toContain('<nav aria-label="Settings"');
-        const menu = Array.from(html.matchAll(/<h2[^>]*>([^<]+)<\/h2><ul[^>]*>(.*?)<\/ul>/gs), ([, label, body]) => [
-            label,
-            Array.from(body.matchAll(/href="([^"]+)"/g), (match) => match[1]),
-        ]);
-        expect(menu).toEqual(groups);
-    },
-);
+it('groups the settings by account and workspace', () => {
+    const html = renderToStaticMarkup(<SettingsNav />);
+    const menu = Array.from(html.matchAll(/<h2[^>]*>([^<]+)<\/h2><ul[^>]*>(.*?)<\/ul>/gs), ([, label, body]) => [
+        label,
+        Array.from(body.matchAll(/href="([^"]+)"/g), (match) => match[1]),
+    ]);
+    expect(menu).toEqual([
+        ['Account', ['/settings/profile', '/settings/security', '/settings/ssh-keys']],
+        ['Workspace', ['/settings/team', '/settings/about']],
+    ]);
+});
 
 it.each([
     ['/settings/profile?from=menu', 'Profile', <Profile two_factor={false} ssh_key_count={0} activity={[]} />],
@@ -60,22 +53,6 @@ it.each([
     ],
     ['/settings/ssh-keys', 'SSH keys', <SshKeys keys={[]} />],
     ['/settings/team', 'Team', <Team members={[]} />],
-    [
-        '/settings/notifications#add-channel-title',
-        'Notifications',
-        <Notifications channels={[]} event_types={[]} deliveries={[]} channel_types={[]} can_manage />,
-    ],
-    ['/settings/storage', 'Storage', <Storage connections={[]} can_manage />],
-    [
-        '/settings/github',
-        'GitHub',
-        <GitHub manifest="{}" register_url="https://example.test/new" webhook_url="/hook" can_manage />,
-    ],
-    [
-        '/agents#make-title',
-        'Agents',
-        <Agents grants={[]} tokens={[]} sites={[]} mcp_url="/mcp" tools={[]} can_manage />,
-    ],
     ['/settings/about', 'About', <About />],
 ] as const)('matches the current section, breadcrumb and page heading at %s', (url, label, component) => {
     current.role = 'owner';
@@ -92,6 +69,27 @@ it.each([
     expect(menu).toContain(`aria-label="Settings section, ${label}"`);
     expect(html).toMatch(
         new RegExp(`<nav aria-label="Breadcrumb".*?>Settings<.*?>${label}</span>.*?<h1[^>]*>${label}</h1>`, 's'),
+    );
+});
+
+it.each([
+    ['Storage', <Storage connections={[]} can_manage />],
+    ['GitHub', <GitHub manifest="{}" register_url="https://example.test/new" webhook_url="/hook" can_manage />],
+    ['Agents', <Agents grants={[]} tokens={[]} sites={[]} mcp_url="/mcp" tools={[]} can_manage />],
+    ['Notifications', <Notifications channels={[]} event_types={[]} deliveries={[]} channel_types={[]} can_manage />],
+] as const)('shows %s as a page of the main menu, with a way back only to unfinished work', (title, component) => {
+    current.role = 'owner';
+    const html = renderToStaticMarkup(component);
+    expect(html).toMatch(new RegExp(`<h1[^>]*>${title}</h1>`));
+    expect(html).not.toContain('aria-label="Settings"');
+    expect(html).not.toContain('aria-label="Breadcrumb"');
+
+    const from = { href: '/sites/shop?tab=environment', label: 'shop', scroll: 0 };
+    expect(renderToStaticMarkup(<ReturnLink.Provider value={from}>{component}</ReturnLink.Provider>)).toMatch(
+        new RegExp(
+            `href="/sites/shop\\?tab=environment" aria-label="Back to shop".*?>shop</a>.*?aria-current="page"[^>]*>${title}<`,
+            's',
+        ),
     );
 });
 

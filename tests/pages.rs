@@ -527,13 +527,34 @@ async fn the_pages_say_what_the_members_role_allows(app: Application) -> laravel
             .equals("can_manage", can_manage)
             .missing("can_deploy");
 
-        let github = app.get("/settings/github").acting_as(&user).await;
+        let github = app.get("/github").acting_as(&user).await;
         if can_manage {
             github.assert_ok().assert_inertia().equals("can_manage", true);
         } else {
             github.assert_forbidden();
         }
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn old_settings_addresses_open_the_moved_pages(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+
+    for (old, new) in [
+        ("/settings/storage", "/storage"),
+        ("/settings/github", "/github"),
+        ("/settings/notifications", "/notifications"),
+        (
+            "/settings/github?new_site=true&domain=shop.example.com",
+            "/github?new_site=true&domain=shop.example.com",
+        ),
+    ] {
+        app.get(old).acting_as(&owner).await.assert_redirect_to(new);
+        app.get(new).acting_as(&owner).await.assert_ok();
+    }
+    app.get("/settings/storage").await.assert_redirect_to("/login");
 
     Ok(())
 }

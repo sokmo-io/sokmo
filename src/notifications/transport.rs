@@ -9,7 +9,7 @@ use crate::notifications::{Channel, ChannelSecrets, Delivery, Message, Notificat
 use crate::services::public_http::{ResolveError, Resolver};
 pub use crate::services::public_http::{is_local_name, is_public_ip};
 
-/// Why an attempt failed, in words safe to show on the settings page: no URLs, tokens or bodies.
+/// Why an attempt failed, in words safe to show on the Notifications page: no URLs, tokens or bodies.
 #[derive(Debug)]
 pub struct Failure {
     pub status: Option<u16>,

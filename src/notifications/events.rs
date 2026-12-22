@@ -339,7 +339,7 @@ pub async fn server_disk_low(server: &Server, used_percent: u8, free_bytes: u64)
     Ok(queued.unwrap_or_default())
 }
 
-/// The message the settings page's "Send test" button sends.
+/// The message the Notifications page's "Send test" button sends.
 pub fn test_message(channel_name: &str) -> Message {
     Message {
         title: "Test notification from Sokmo".to_owned(),
@@ -347,7 +347,7 @@ pub fn test_message(channel_name: &str) -> Message {
             "This is a test from Sokmo for the channel \"{channel_name}\". If you can read it, alerts will reach you here."
         ),
         severity: Severity::Info,
-        url: Some(panel_url("/settings/notifications")),
+        url: Some(panel_url("/notifications")),
         facts: Vec::new(),
     }
 }

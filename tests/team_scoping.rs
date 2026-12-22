@@ -221,7 +221,8 @@ async fn navigation_and_site_actions_follow_the_current_role(app: Application) -
             "/settings/security",
             "/settings/ssh-keys",
             "/settings/team",
-            "/settings/notifications",
+            "/storage",
+            "/notifications",
         ] {
             app.get(page).acting_as(&user).await.assert_ok();
         }
@@ -242,7 +243,7 @@ async fn navigation_and_site_actions_follow_the_current_role(app: Application) -
             .await
             .assert_inertia()
             .equals("can_manage", role.can_manage());
-        for page in ["/settings/github", "/servers/create", "/sites/create"] {
+        for page in ["/github", "/servers/create", "/sites/create"] {
             app.get(page)
                 .acting_as(&user)
                 .await

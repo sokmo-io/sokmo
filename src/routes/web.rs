@@ -77,6 +77,10 @@ pub fn routes(route: &mut Router) {
 
         route.get("/", overview::show);
 
+        for old in ["/settings/storage", "/settings/github", "/settings/notifications"] {
+            route.get(old, settings::moved);
+        }
+
         route.post("/teams", teams::store);
         route.post("/teams/{team}/switch", team_switches::store);
 
@@ -165,35 +169,27 @@ pub fn routes(route: &mut Router) {
         route.get("/settings/ssh-keys", ssh_keys::index);
         route.delete("/settings/ssh-keys/{ssh_key}", ssh_keys::destroy);
 
-        route.get("/settings/storage", storage_connections::index);
+        route.get("/storage", storage_connections::index);
         route
             .middleware(Throttle::per_minute(10).bucket("storage-connections"))
             .group(|route| {
-                route.post("/settings/storage", storage_connections::store);
-                route.put("/settings/storage/{storage_connection}", storage_connections::update);
-                route.post(
-                    "/settings/storage/{storage_connection}/test",
-                    storage_connection_tests::store,
-                );
+                route.post("/storage", storage_connections::store);
+                route.put("/storage/{storage_connection}", storage_connections::update);
+                route.post("/storage/{storage_connection}/test", storage_connection_tests::store);
             });
-        route.delete("/settings/storage/{storage_connection}", storage_connections::destroy);
+        route.delete("/storage/{storage_connection}", storage_connections::destroy);
 
-        route.get("/settings/github", github_settings::show);
+        route.get("/github", github_settings::show);
+        // Existing GitHub Apps have these two addresses saved.
         route.get("/settings/github/callback", github_settings::callback);
         route.get("/settings/github/installed", github_settings::installed);
 
-        route.get("/settings/notifications", notification_settings::show);
-        route.post("/settings/notifications/channels", notification_channels::store);
-        route.patch(
-            "/settings/notifications/channels/{channel}",
-            notification_channels::update,
-        );
-        route.delete(
-            "/settings/notifications/channels/{channel}",
-            notification_channels::destroy,
-        );
+        route.get("/notifications", notification_settings::show);
+        route.post("/notifications/channels", notification_channels::store);
+        route.patch("/notifications/channels/{channel}", notification_channels::update);
+        route.delete("/notifications/channels/{channel}", notification_channels::destroy);
         route.post(
-            "/settings/notifications/channels/{channel}/test",
+            "/notifications/channels/{channel}/test",
             notification_channel_tests::store,
         );
     });

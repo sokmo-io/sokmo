@@ -211,7 +211,7 @@ async fn connecting_github_returns_to_the_original_server_and_domain(app: Applic
     let server = Server::factory().recycle(&team).create().await?;
     let params = format!("server={}&domain=shop.test", server.public_id);
     let first = app
-        .get(format!("/settings/github?new_site=true&{params}"))
+        .get(format!("/github?new_site=true&{params}"))
         .acting_as(&user)
         .await;
     first.assert_ok().assert_session_present("github.new_site");

@@ -1247,7 +1247,7 @@ function SetupChecklist({
             detail: githubUnknown
                 ? 'Register the Sokmo app and install it on your repositories, so pushes start deploys. Skip it if you already did.'
                 : 'Register the Sokmo app and install it on your repositories, so pushes start deploys.',
-            href: '/settings/github',
+            href: '/github',
             action: 'Connect GitHub',
         },
         {

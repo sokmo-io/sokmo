@@ -4,12 +4,12 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import Storage from '@/pages/Settings/Storage';
+import Storage from '@/pages/Storage/Index';
 import type { StorageConnection } from '@/types/models';
 import { AttachStorage } from './AttachStorage';
 
 const page = vi.hoisted(() => ({
-    url: '/settings/storage',
+    url: '/storage',
     flash: {},
     props: {
         auth: { user: { name: 'Ada' } },
@@ -112,10 +112,10 @@ it('says which .env keys it adds and which it replaces', () => {
     expect(text()).not.toContain('Removes');
 });
 
-it('sends a team without a bucket to the storage settings', () => {
+it('sends a team without a bucket to the Storage page', () => {
     act(() =>
         root.render(<AttachStorage siteId="site-1" connections={[]} existing={[]} live={false} healthPath="/up" />),
     );
     act(() => button('Use storage')!.click());
-    expect(document.querySelector('a[href="/settings/storage"]')?.textContent).toContain('Open storage settings');
+    expect(document.querySelector('a[href="/storage"]')?.textContent).toContain('Open Storage');
 });

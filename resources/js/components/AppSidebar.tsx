@@ -1,9 +1,10 @@
 import { Link, usePage } from '@inertiajs/react';
-import { useCallback, useEffect, useState, type FocusEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FocusEvent, type PointerEvent } from 'react';
 
 import { PanelLeftClose, PanelLeftOpen, Search } from '@/components/icons';
 import { AccountMenu } from './AccountMenu';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
+import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { keyCaps, withShortcut } from '@/lib/hotkeys';
@@ -18,10 +19,11 @@ import { Tooltip } from './Tooltip';
 
 /*
  * The panel's navigation, as direction E: the logo, the team, then tiny mono
- * uppercase section labels (Fleet, Record, Panel) over links with 1.5px line
+ * uppercase section labels (Fleet, Connect, Activity) over links with 1.5px line
  * icons, counts and a red badge when something is broken. Drawn full width
  * in the desktop sidebar, and as an icon rail when the
- * desktop sidebar is collapsed. Search lives in the top bar (⌘K).
+ * desktop sidebar is collapsed. The phone's tabs and More, and search (⌘K),
+ * list the same groups in the same order.
  */
 
 type Hint = 'sites' | 'servers';
@@ -32,12 +34,16 @@ interface NavLink {
     icon: IconName;
     /** URL prefixes that mark this link as the current page. */
     match: string[];
-    /** Skip hover prefetch: settings pages make a one-time form state on every load. */
+    /** Skip hover prefetch: the GitHub page makes a new one-time install link on every load. */
     noPrefetch?: boolean;
     /** Which status hint and count this link carries. */
     hint?: Hint;
     /** Its G-then-X shortcut. */
     keys?: string;
+    /** Extra words that find it in search. */
+    keywords?: string;
+    /** Only owners and admins may open it. */
+    requiresManage?: boolean;
 }
 
 interface NavGroup {
@@ -48,7 +54,10 @@ interface NavGroup {
 // There is no deploys list page yet: Deploys opens the diary filtered to deploys,
 // and a single deploy (/deployments/*) lights it up.
 const groups: NavGroup[] = [
-    { label: null, links: [{ label: 'Overview', href: '/', icon: 'overview', match: [], keys: 'g o' }] },
+    {
+        label: null,
+        links: [{ label: 'Overview', href: '/', icon: 'overview', match: [], keys: 'g o', keywords: 'home dashboard' }],
+    },
     {
         label: 'Fleet',
         links: [
@@ -58,22 +67,66 @@ const groups: NavGroup[] = [
         ],
     },
     {
-        label: 'Record',
+        label: 'Connect',
         links: [
-            { label: 'Diary', href: '/audit', icon: 'diary', match: ['/audit'], keys: 'g d' },
-            { label: 'Agents', href: '/agents', icon: 'agent', match: ['/agents'], keys: 'g a' },
+            {
+                label: 'Storage',
+                href: '/storage',
+                icon: 'backup',
+                match: ['/storage'],
+                keys: 'g b',
+                keywords: 's3 bucket object storage backups files endpoint access key',
+            },
+            {
+                label: 'GitHub',
+                href: '/github',
+                icon: 'github',
+                match: ['/github'],
+                noPrefetch: true,
+                keys: 'g h',
+                keywords: 'github app webhook repositories install',
+                requiresManage: true,
+            },
+            {
+                label: 'Agents',
+                href: '/agents',
+                icon: 'agent',
+                match: ['/agents'],
+                keys: 'g a',
+                keywords: 'mcp tokens',
+            },
         ],
     },
     {
-        label: 'Panel',
+        label: 'Activity',
+        links: [
+            {
+                label: 'Diary',
+                href: '/audit',
+                icon: 'diary',
+                match: ['/audit'],
+                keys: 'g d',
+                keywords: 'audit log history activity',
+            },
+            {
+                label: 'Notifications',
+                href: '/notifications',
+                icon: 'bell',
+                match: ['/notifications'],
+                keywords: 'alerts email slack discord telegram webhook notify channels',
+            },
+        ],
+    },
+    {
+        label: null,
         links: [
             {
                 label: 'Settings',
                 href: settingsPages[0].href,
                 icon: 'settings',
                 match: ['/settings'],
-                noPrefetch: true,
                 keys: 'g ,',
+                keywords: settingsPages.map((page) => `${page.label} ${page.keywords}`).join(' '),
             },
         ],
     },
@@ -95,7 +148,17 @@ export function isCurrent(link: NavLink, path: string, query: string): boolean {
     return link.match.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
-export const mainTabs = groups.flatMap((group) => (group.label === null || group.label === 'Fleet' ? group.links : []));
+/** The groups this person may open, for the sidebar, the phone and search. */
+export function useMainMenu(): NavGroup[] {
+    const { manage } = usePermissions();
+    return useMemo(
+        () => groups.map(({ label, links }) => ({ label, links: links.filter((l) => manage || !l.requiresManage) })),
+        [manage],
+    );
+}
+
+/** The phone's tabs: Overview and Fleet. More holds the rest. */
+export const mainTabs = groups.slice(0, 2).flatMap((group) => group.links);
 
 interface StatusHint {
     tone: 'bad' | 'info' | 'neutral';
@@ -216,6 +279,7 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
     const team = page.props.team ?? null;
 
     const shortcut = useShortcutLabel();
+    const menu = useMainMenu();
     const { hints, counts } = useHints();
     const { bind, node: tipNode } = useRailTip(rail);
 
@@ -279,18 +343,16 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
                 aria-label="Main"
                 className="mt-2 min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-3"
             >
-                {groups.map((group, index) => {
+                {menu.map((group, index) => {
                     const headingId = `sidebar-group-${index}`;
                     return (
-                        <div key={group.label ?? 'top'} className={cn(group.label && 'mt-3.5')}>
-                            {group.label &&
-                                (rail ? (
-                                    <div aria-hidden="true" className="mx-auto mb-2 h-px w-5 bg-line" />
-                                ) : (
-                                    <p id={headingId} className="lbl mx-2 mb-1.5">
-                                        {group.label}
-                                    </p>
-                                ))}
+                        <div key={headingId} className={cn(index > 0 && 'mt-3.5')}>
+                            {rail && index > 0 && <div aria-hidden="true" className="mx-auto mb-2 h-px w-5 bg-line" />}
+                            {!rail && group.label && (
+                                <p id={headingId} className="lbl mx-2 mb-1.5">
+                                    {group.label}
+                                </p>
+                            )}
                             <ul
                                 className="flex flex-col gap-px"
                                 aria-labelledby={group.label && !rail ? headingId : undefined}

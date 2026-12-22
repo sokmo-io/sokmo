@@ -9,12 +9,12 @@ import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
-import { SettingsLayout } from '@/layouts/SettingsLayout';
+import { PageHeader } from '@/components/PageHeader';
 import { StatusChip } from '@/components/SettingsNav';
 import { Webhook } from '@/components/icons';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { cn } from '@/lib/cn';
-import type { SettingsGitHubPageProps } from '@/types/pages';
+import type { GitHubShowPageProps } from '@/types/pages';
 
 /** GitHub logins: letters, digits and single hyphens inside, at most 39 characters. */
 const LOGIN = /^[A-Za-z0-9](?:-?[A-Za-z0-9])*$/;
@@ -58,13 +58,7 @@ function summarise(manifest: string): ManifestSummary | null {
     }
 }
 
-export default function SettingsGitHub({
-    app,
-    manifest,
-    register_url,
-    webhook_url,
-    can_manage,
-}: SettingsGitHubPageProps) {
+export default function GitHubShow({ app, manifest, register_url, webhook_url, can_manage }: GitHubShowPageProps) {
     const canManage = can_manage === true;
     const pageErrors = (usePage().props.errors ?? {}) as Record<string, string | undefined>;
     const registerForm = useRef<HTMLFormElement>(null);
@@ -82,12 +76,12 @@ export default function SettingsGitHub({
     const flowErrors = [pageErrors.state, pageErrors.code, pageErrors.installation_id];
 
     return (
-        <SettingsLayout
-            title="GitHub"
-            description="Sokmo deploys when a push to a site's branch finishes its GitHub Actions build. For that it needs its own GitHub App on your account or organization."
-        >
+        <>
+            <PageHeader
+                title="GitHub"
+                description="Sokmo deploys when a push to a site's branch finishes its GitHub Actions build. For that it needs its own GitHub App on your account or organization."
+            />
             <FormLayout
-                asideAt="2xl"
                 aside={
                     canManage && (
                         <Card as="section" aria-labelledby="where-title">
@@ -223,7 +217,7 @@ export default function SettingsGitHub({
                                     </Step>
                                     <Step n={2}>
                                         <strong className="font-semibold">Install.</strong> Pick the repositories Sokmo
-                                        deploys. GitHub sends you back here.
+                                        deploys. GitHub sends you back to Sokmo.
                                     </Step>
                                 </ol>
                                 <p className="text-[12.5px] text-fg-muted">
@@ -319,7 +313,7 @@ export default function SettingsGitHub({
                     )}
                 </Card>
             </FormLayout>
-        </SettingsLayout>
+        </>
     );
 }
 
@@ -357,7 +351,7 @@ function OrganizationForm({ current }: { current: string | null }) {
             return;
         }
         setError(undefined);
-        router.get('/settings/github', login === '' ? {} : { organization: login }, {
+        router.get('/github', login === '' ? {} : { organization: login }, {
             preserveScroll: true,
             onStart: () => setBusy(true),
             onError: focusError,

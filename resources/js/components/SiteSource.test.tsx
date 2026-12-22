@@ -59,7 +59,7 @@ it('keeps the server and domain through Connect GitHub', () => {
     state.url += '?server=two&domain=shop.test';
     const html = render(<Create {...naming} servers={[server, second]} github_connected={false} />);
     expect(html).toContain('Connect GitHub');
-    expect(html).toContain('/settings/github?new_site=true&amp;server=two&amp;domain=shop.test');
+    expect(html).toContain('/github?new_site=true&amp;server=two&amp;domain=shop.test');
     expect(html).not.toContain('Create site');
 });
 it('starts with a searchable picker and labels private repositories and push times', () => {

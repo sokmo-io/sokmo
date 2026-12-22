@@ -80,8 +80,8 @@ export function GitHubError({ status, retry }: { status: number; retry: () => vo
             <Button variant="default" size="sm" onClick={retry}>
                 Try again
             </Button>
-            <Button size="sm" href="/settings/github" variant="invisible">
-                GitHub settings
+            <Button size="sm" href="/github" variant="invisible">
+                GitHub connection
             </Button>
         </div>
     );
