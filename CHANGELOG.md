@@ -14,6 +14,11 @@ Backups page lists the backups of all sites, also of removed ones, with the comm
 schedule and no restore button yet, and the page says "not tested". A storage connection that holds backups cannot be
 removed. Servers need sokmo-agent 0.12.0. See [backups](docs/backups.md).
 
+Pages no longer jump while they load. The panel's fonts are there before the first text, passkey buttons and counting
+numbers keep their place, and waiting lists, tables and the deploy dialog already have the shape of what comes. Quick
+work shows no loading sign at all: a spinner, a placeholder or the bar at the top appears after 300 ms and does not
+flash. On a slow page change the old page stays and dims, and the bar never runs backwards.
+
 Choose what each notification channel hears and when. A channel can take only warnings and problems, keep quiet hours in
 its own time zone, and get a daily summary. What waits during quiet hours arrives as one message; a site or server that is
 down is still reported at once, unless you choose otherwise. Press "I am on it" when something is down. If nobody does,

@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { panelConnected, panelUnavailable } from '@/lib/panelConnection';
 
@@ -108,7 +109,7 @@ export function DeployDialog() {
     return (
         <Dialog
             open={Boolean(target)}
-            description={plan?.site}
+            description={plan?.site ?? (!error && <Skeleton className="w-32" />)}
             locked={busy}
             onClose={close}
             title={plan ? `Deploy ${plan.name}?` : 'Review deploy'}
@@ -155,7 +156,23 @@ export function DeployDialog() {
                     </p>
                 </div>
             ) : (
-                !error && <p role="status">Checking the build…</p>
+                !error && (
+                    <div role="status" className="grid gap-3 text-ui">
+                        <span className="sr-only">Checking the build…</span>
+                        <div className="rounded-md border border-line bg-sunken px-3 py-2.5">
+                            <p>
+                                <Skeleton className="w-3/5" />
+                            </p>
+                            <p className="mt-1 font-mono text-[11.5px]">
+                                <Skeleton className="w-2/5" />
+                            </p>
+                        </div>
+                        <p>
+                            <Skeleton className="w-full" />
+                            <Skeleton className="w-1/3" />
+                        </p>
+                    </div>
+                )
             )}
             <FormAlert messages={[error]} />
             <ActionBar cancel={close} busy={busy} focusCancel>

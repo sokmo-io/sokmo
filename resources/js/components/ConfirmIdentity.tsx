@@ -7,6 +7,7 @@ import { Dialog } from '@/components/Dialog';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Icon, type IconSource } from '@/components/Icon';
 import { Spinner } from '@/components/Spinner';
+import { useShownBusy } from '@/hooks/useShownBusy';
 import { ChevronRight } from '@/components/icons';
 import { answer, confirmWith, currentQuestion, subscribe, type Proof } from '@/lib/confirmIdentity';
 import { getPasskey, passkeyError, usePasskeySupport } from '@/lib/passkeys';
@@ -204,6 +205,7 @@ function OtherWay({
     disabled: boolean;
     children: string;
 }) {
+    const spins = useShownBusy(busy);
     return (
         <button
             type="button"
@@ -212,7 +214,7 @@ function OtherWay({
             aria-busy={busy || undefined}
             className="flex h-9 w-full items-center gap-2.5 rounded-md px-2 text-left text-[12.5px] font-medium text-fg-2 transition-colors duration-[120ms] hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-60 pointer-coarse:h-11"
         >
-            {busy ? <Spinner size={16} /> : <Icon name={icon} size={16} className="text-fg-muted" />}
+            {spins ? <Spinner size={16} /> : <Icon name={icon} size={16} className="text-fg-muted" />}
             <span className="flex-1">{children}</span>
             <ChevronRight size={14} aria-hidden="true" className="text-fg-subtle" />
         </button>

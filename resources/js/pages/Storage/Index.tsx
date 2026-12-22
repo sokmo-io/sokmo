@@ -14,9 +14,9 @@ import { Plus } from '@/components/icons';
 import { Menu } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
 import { StatusChip } from '@/components/SettingsNav';
-import { Spinner } from '@/components/Spinner';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { useShownBusy } from '@/hooks/useShownBusy';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
@@ -124,6 +124,7 @@ function ConnectionRow({
     onEdit: () => void;
 }) {
     const [busy, setBusy] = useState<'test' | 'remove' | null>(null);
+    const testing = useShownBusy(busy === 'test');
     const [removing, setRemoving] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const failed = Boolean(connection.test_error);
@@ -207,20 +208,19 @@ function ConnectionRow({
                 )}
             </div>
 
-            <div aria-live="polite" className="flex flex-col gap-1 sm:pl-10">
-                {busy === 'test' ? (
-                    <p className="flex min-h-[22px] items-center gap-2 text-[12px] text-info-fg">
-                        <Spinner size={14} /> Writing, reading and deleting a small file…
-                    </p>
-                ) : (
-                    <p className="flex min-h-[22px] flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-fg-subtle">
-                        <StatusChip tone={!connection.tested_at ? 'muted' : failed ? 'bad' : 'ok'}>
-                            {!connection.tested_at ? 'not tested' : failed ? 'failed' : 'works'}
-                        </StatusChip>
-                        {connection.tested_at && <Time at={connection.tested_at} />}
-                    </p>
-                )}
-                {failed && busy !== 'test' && (
+            {/* The last answer stays until the new one is there; the button says that a test runs. */}
+            <div
+                aria-live="polite"
+                aria-busy={busy === 'test' || undefined}
+                className={cn('flex flex-col gap-1 transition-opacity duration-150 sm:pl-10', testing && 'opacity-60')}
+            >
+                <p className="flex min-h-[22px] flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-fg-subtle">
+                    <StatusChip tone={!connection.tested_at ? 'muted' : failed ? 'bad' : 'ok'}>
+                        {!connection.tested_at ? 'not tested' : failed ? 'failed' : 'works'}
+                    </StatusChip>
+                    {connection.tested_at && <Time at={connection.tested_at} />}
+                </p>
+                {failed && (
                     <p className="text-[12px] leading-normal text-danger-fg [overflow-wrap:anywhere]">
                         {connection.test_error}
                     </p>

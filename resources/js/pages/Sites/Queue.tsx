@@ -7,13 +7,14 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Banner } from '@/components/FormAlert';
+import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { formatDuration, formatNumber } from '@/lib/format';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useTableSort } from '@/hooks/useTableSort';
 import { cn } from '@/lib/cn';
-import { sortRows } from '@/lib/sort';
+import { sortRows, UNSORTED } from '@/lib/sort';
 import { lookFor, processStatus } from '@/lib/status';
 import type { Daemon, SiteDetail } from '@/types/models';
 import type { QueueStatus } from '@/types/pages';
@@ -89,6 +90,11 @@ const failedColumns: Array<Column<FailedJob>> = [
     { key: 'error', label: 'Error', width: '', className: 'sr-only absolute!' },
 ];
 
+const queueRow = cn(
+    'items-center py-2.5 @max-[36rem]:grid @max-[36rem]:grid-cols-2 @max-[36rem]:gap-y-1.5',
+    columnsFrom['36rem'],
+);
+
 const queueProps = ['queue_status', 'worker_states', 'daemons', 'site', 'can_deploy'];
 
 interface QueueProps {
@@ -138,11 +144,11 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                 </div>
             </Card>
             {error && <Banner tone="danger">{error}</Banner>}
-            {!status ? (
+            {status === undefined ? (
+                <QueuesLoading queues={site.queues?.length ? site.queues : ['default']} />
+            ) : status === null ? (
                 <p role="status" className="text-fg-muted">
-                    {status === undefined
-                        ? 'Reading queues…'
-                        : 'Queue status is unavailable. Check site setup and the server connection.'}
+                    Queue status is unavailable. Check site setup and the server connection.
                 </p>
             ) : status.state === 'unsupported' ? (
                 <Banner tone="info">
@@ -169,13 +175,7 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                                 onSort={setSorting}
                             >
                                 {sortRows(status.queues, queueColumns, sorting).map((row) => (
-                                    <Row
-                                        key={status.queues.indexOf(row)}
-                                        className={cn(
-                                            'items-center py-2.5 @max-[36rem]:grid @max-[36rem]:grid-cols-2 @max-[36rem]:gap-y-1.5',
-                                            columnsFrom['36rem'],
-                                        )}
-                                    >
+                                    <Row key={status.queues.indexOf(row)} className={queueRow}>
                                         <Cell head className="@max-[36rem]:col-span-2">
                                             <code className="[overflow-wrap:anywhere]">{row.queue}</code>
                                         </Cell>
@@ -292,6 +292,46 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                 </>
             )}
         </div>
+    );
+}
+
+/** The two cards as they usually are: a row for each queue the workers take, and no failed jobs. */
+function QueuesLoading({ queues }: { queues: string[] }) {
+    const bar = <Skeleton className="w-6" />;
+    return (
+        <>
+            <p role="status" className="sr-only">
+                Reading queues…
+            </p>
+            <Card as="section">
+                <CardHeader id="queues-title" title="Jobs by queue" />
+                <DataTable
+                    labelledBy="queues-title"
+                    columns={queueColumns}
+                    stack="36rem"
+                    sorting={UNSORTED}
+                    onSort={() => {}}
+                >
+                    {queues.map((queue) => (
+                        <Row key={queue} className={queueRow}>
+                            <Cell head className="@max-[36rem]:col-span-2">
+                                <code className="[overflow-wrap:anywhere]">{queue}</code>
+                            </Cell>
+                            <Count label="Pending" value={bar} />
+                            <Count label="Oldest" value={bar} />
+                            <Count label="Running" value={bar} />
+                            <Count label="Failed" value={bar} />
+                        </Row>
+                    ))}
+                </DataTable>
+            </Card>
+            <Card as="section">
+                <CardHeader title="Failed jobs" />
+                <p className="px-4 pb-4">
+                    <Skeleton className="w-28" />
+                </p>
+            </Card>
+        </>
     );
 }
 

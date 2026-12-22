@@ -28,6 +28,7 @@ import {
     SiteSettingsFields,
     type SiteSettingsValue,
 } from '@/components/SiteSettingsFields';
+import { Skeleton } from '@/components/Skeleton';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { checkDomain, checkPath, checkPort, checkRequired, compact, domainFrom, type Errors } from '@/lib/validate';
@@ -381,7 +382,7 @@ export default function SitesCreate({
                                 <p className="text-fg-muted">{branch}</p>
                             </div>
                             <div role="status">
-                                {source.loading
+                                {source.loading && !source.data
                                     ? 'Checking GitHub Actions…'
                                     : source.data?.workflow === true
                                       ? 'Build workflow found'
@@ -514,10 +515,15 @@ export default function SitesCreate({
                                     </Button>
                                 </p>
                             )}
-                            {source.loading ? (
-                                <p role="status" className="text-xs text-fg-muted">
-                                    Checking the build…
-                                </p>
+                            {source.loading && !source.data && !showFields ? (
+                                <div
+                                    role="status"
+                                    className="flex min-h-[42px] items-center gap-2 rounded-md bg-sunken px-3 text-xs pointer-coarse:min-h-12"
+                                >
+                                    <span className="sr-only">Checking the build…</span>
+                                    <Skeleton className="w-12" />
+                                    <Skeleton className="w-24" />
+                                </div>
                             ) : (
                                 <>
                                     {(source.error || source.data?.workflow === null) && (

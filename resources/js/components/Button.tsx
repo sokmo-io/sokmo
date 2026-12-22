@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react';
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
+import { useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
 
+import { useShownBusy } from '@/hooks/useShownBusy';
 import { cn } from '@/lib/cn';
 
 import { Icon, type IconSource } from './Icon';
@@ -86,22 +87,6 @@ function classesFor(variant: ButtonVariant, size: ButtonSize, icon: boolean, ext
 /** A Primer-style button. Give it `href` to make it an Inertia link. */
 export function Button(props: ButtonProps) {
     return props.href !== undefined ? <LinkButton {...props} /> : <NativeButton {...props} />;
-}
-
-/** Whether to show the work: only after 100 ms, so quick work does not flicker, and then for at least 500 ms. */
-function useShownBusy(loading: boolean): boolean {
-    const [shown, setShown] = useState(loading);
-    const since = useRef(0);
-    useEffect(() => {
-        since.current = Date.now();
-    }, [shown]);
-    useEffect(() => {
-        if (loading === shown) return;
-        const wait = loading ? 100 : Math.max(0, since.current + 500 - Date.now());
-        const timer = window.setTimeout(() => setShown(loading), wait);
-        return () => window.clearTimeout(timer);
-    }, [loading, shown]);
-    return shown;
 }
 
 interface ContentProps {

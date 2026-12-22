@@ -22,6 +22,13 @@ pub fn configure() -> ApplicationBuilder {
                 .routes(routes::status::routes)
                 .health("/up");
         })
+        .with_views(|views, config| {
+            let public = config.app.public_path("");
+            views.minijinja(move |environment| {
+                let public = public.clone();
+                environment.add_function("panel_fonts", move || crate::support::fonts::addresses(&public));
+            });
+        })
         .with_errors(|errors, _| {
             // A failed form is kept in the session; storage keys and API tokens must not be.
             errors.dont_flash(["access_key", "secret_key", "api_token"]);

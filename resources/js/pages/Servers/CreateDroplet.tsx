@@ -13,6 +13,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { RoleChoices } from '@/components/ServerRole';
 import { ServerSource } from '@/components/ServerSource';
 import { Time } from '@/components/Time';
+import { Skeleton } from '@/components/Skeleton';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { Context, FormLayout } from '@/layouts/FormLayout';
@@ -286,61 +287,64 @@ function Order({
                     )}
                 </Field>
                 <RoleChoices value={data.role} onChange={(role) => set('role', role)} error={errors.role} />
-                {catalog ? (
-                    <>
-                        <div className="grid grid-cols-1 gap-5 @lg:grid-cols-2">
-                            <Field label="Region" error={errors.region}>
-                                {({ id, describedBy, invalid }) => (
-                                    <Select
-                                        id={id}
-                                        required
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
-                                        value={region?.slug ?? ''}
-                                        onChange={(event) => set('region', event.target.value)}
-                                    >
-                                        <option value="" disabled>
-                                            Pick a region
-                                        </option>
-                                        {catalog.regions.map((item) => (
-                                            <option key={item.slug} value={item.slug}>
-                                                {item.name}
-                                            </option>
-                                        ))}
-                                    </Select>
-                                )}
-                            </Field>
-                            <Field label="Ubuntu version" error={errors.image}>
-                                {({ id, describedBy, invalid }) => (
-                                    <Select
-                                        id={id}
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
-                                        value={image?.slug ?? ''}
-                                        onChange={(event) => set('image', event.target.value)}
-                                    >
-                                        {catalog.images.map((item) => (
-                                            <option key={item.slug} value={item.slug}>
-                                                {item.name}
-                                            </option>
-                                        ))}
-                                    </Select>
-                                )}
-                            </Field>
-                        </div>
-                        <Sizes
-                            sizes={sizes.filter((item) => item.family === shownFamily)}
-                            families={families}
-                            family={shownFamily}
-                            onFamily={setFamily}
-                            value={size?.slug}
-                            onChange={(slug) => set('size', slug)}
-                            error={errors.size}
-                        />
-                    </>
-                ) : (
-                    <OfferLoading />
+                {!catalog && (
+                    <p role="status" className="sr-only">
+                        Loading regions and sizes from DigitalOcean…
+                    </p>
                 )}
+                <div className="grid grid-cols-1 gap-5 @lg:grid-cols-2">
+                    <Field label="Region" error={errors.region}>
+                        {({ id, describedBy, invalid }) => (
+                            <Select
+                                id={id}
+                                required
+                                disabled={!catalog}
+                                aria-describedby={describedBy}
+                                aria-invalid={invalid}
+                                value={region?.slug ?? ''}
+                                onChange={(event) => set('region', event.target.value)}
+                            >
+                                <option value="" disabled>
+                                    {catalog ? 'Pick a region' : 'Loading…'}
+                                </option>
+                                {catalog?.regions.map((item) => (
+                                    <option key={item.slug} value={item.slug}>
+                                        {item.name}
+                                    </option>
+                                ))}
+                            </Select>
+                        )}
+                    </Field>
+                    <Field label="Ubuntu version" error={errors.image}>
+                        {({ id, describedBy, invalid }) => (
+                            <Select
+                                id={id}
+                                disabled={!catalog}
+                                aria-describedby={describedBy}
+                                aria-invalid={invalid}
+                                value={image?.slug ?? ''}
+                                onChange={(event) => set('image', event.target.value)}
+                            >
+                                {!catalog && <option value="">Loading…</option>}
+                                {catalog?.images.map((item) => (
+                                    <option key={item.slug} value={item.slug}>
+                                        {item.name}
+                                    </option>
+                                ))}
+                            </Select>
+                        )}
+                    </Field>
+                </div>
+                <Sizes
+                    loading={!catalog}
+                    sizes={sizes.filter((item) => item.family === shownFamily)}
+                    families={families}
+                    family={shownFamily}
+                    onFamily={setFamily}
+                    value={size?.slug}
+                    onChange={(slug) => set('size', slug)}
+                    error={errors.size}
+                />
                 {data.role !== 'app' && (
                     <details open={errors.postgres_version ? true : undefined}>
                         <summary className="cursor-pointer py-1 text-ui text-fg-2">Advanced</summary>
@@ -396,6 +400,7 @@ function Order({
 }
 
 function Sizes({
+    loading,
     sizes,
     families,
     family,
@@ -404,6 +409,7 @@ function Sizes({
     onChange,
     error,
 }: {
+    loading: boolean;
     sizes: DropletSize[];
     families: string[];
     family: string;
@@ -418,10 +424,12 @@ function Sizes({
                 {({ id, describedBy }) => (
                     <Select
                         id={id}
+                        disabled={loading}
                         aria-describedby={describedBy}
                         value={family}
                         onChange={(event) => onFamily(event.target.value)}
                     >
+                        {loading && <option value="">Loading…</option>}
                         {families.map((item) => (
                             <option key={item}>{item}</option>
                         ))}
@@ -435,6 +443,15 @@ function Sizes({
                 aria-describedby={error ? 'size-error' : undefined}
                 className="@container max-h-[21.5rem] divide-y divide-line overflow-y-auto overscroll-contain rounded-lg border border-line bg-subtle"
             >
+                {loading &&
+                    // As many as fit in the box.
+                    Array.from({ length: 8 }, (_, row) => (
+                        <div key={row} aria-hidden="true" className="flex min-h-11 items-center gap-3 px-3 text-ui">
+                            <Skeleton className="size-4 rounded-full" />
+                            <Skeleton className="w-40" />
+                            <Skeleton className="ml-auto w-10" />
+                        </div>
+                    ))}
                 {sizes.map((size) => (
                     <label
                         key={size.slug}
@@ -459,22 +476,6 @@ function Sizes({
                 ))}
             </div>
             {error && <ValidationMessage id="size-error">{error}</ValidationMessage>}
-        </div>
-    );
-}
-
-/** The same height as the fields it stands in for. */
-function OfferLoading() {
-    const block = 'animate-pulse rounded-md border border-line bg-subtle motion-reduce:animate-none';
-    return (
-        <div role="status" className="grid gap-5">
-            <span className="text-ui text-fg-muted">Loading regions and sizes from DigitalOcean…</span>
-            <div className="grid grid-cols-1 gap-5 @lg:grid-cols-2">
-                <div className={`${block} h-11`} />
-                <div className={`${block} h-11`} />
-            </div>
-            <div className={`${block} h-11`} />
-            <div className={`${block} h-56`} />
         </div>
     );
 }

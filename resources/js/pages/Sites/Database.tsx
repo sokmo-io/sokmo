@@ -5,6 +5,8 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Cell, DataTable, Row } from '@/components/DataTable';
+import { Skeleton } from '@/components/Skeleton';
+import { Unknown } from '@/components/Unknown';
 import { bytesColumn, exactBytes, formatBytes, formatNumber } from '@/lib/format';
 import type { SiteDatabase, SshAccess, SiteShowPageProps } from '@/types/pages';
 
@@ -29,6 +31,7 @@ export function DatabasePanel({
         });
     }
     useEffect(() => load(false), [siteId, host?.network]);
+    const loading = database === undefined;
     const facts = database?.facts;
     const sizes = bytesColumn(facts?.largest.map((table) => table.bytes) ?? []);
     const name = host?.database ?? database?.name;
@@ -59,44 +62,60 @@ export function DatabasePanel({
                               : 'awaiting setup'}
                     </p>
                 )}
-                {database && facts ? (
-                    <dl className="mx-4 mb-3 divide-y divide-line">
-                        {[
-                            ['Database', database.name],
-                            ['Role', database.role],
-                            ['Size', formatBytes(facts.bytes), exactBytes(facts.bytes)],
-                            ['Active connections', formatNumber(facts.connections)],
-                            ['Tables', formatNumber(facts.tables)],
-                        ].map(([label, value, exact]) => (
-                            <div key={label} className="flex flex-wrap justify-between gap-2 py-2">
-                                <dt className="text-fg-muted">{label}</dt>
-                                <dd title={exact} className="font-mono [overflow-wrap:anywhere]">
-                                    {value}
-                                </dd>
-                            </div>
-                        ))}
-                    </dl>
-                ) : (
-                    <p className="px-4 pb-4 text-fg-muted" role="status">
-                        {database === undefined
-                            ? 'Reading database statistics…'
-                            : 'Database statistics are unavailable. Check site setup and the server connection.'}
+                {loading && (
+                    <p role="status" className="sr-only">
+                        Reading database statistics…
                     </p>
                 )}
+                <dl className="mx-4 mb-3 divide-y divide-line">
+                    {[
+                        ['Database', name],
+                        ['Role', role],
+                        ['Size', facts && formatBytes(facts.bytes), facts && exactBytes(facts.bytes)],
+                        ['Active connections', facts && formatNumber(facts.connections)],
+                        ['Tables', facts && formatNumber(facts.tables)],
+                    ].map(([label, value, exact]) => (
+                        <div key={label} className="flex gap-4 py-2">
+                            <dt className="shrink-0 text-fg-muted">{label}</dt>
+                            <dd title={exact} className="min-w-0 flex-1 text-right font-mono [overflow-wrap:anywhere]">
+                                {value ?? (loading ? <Skeleton className="w-20" /> : <Unknown />)}
+                            </dd>
+                        </div>
+                    ))}
+                </dl>
             </Card>
-            {facts && (
-                <Card as="section">
-                    <CardHeader id="largest-title" title="Largest tables" description="Including indexes" />
-                    {facts.largest.length ? (
+            <Card as="section">
+                <CardHeader id="largest-title" title="Largest tables" description="Including indexes" />
+                {/* The height of five rows, the most there are, so the card below never moves. */}
+                <div className="min-h-[13rem]">
+                    {loading || facts?.largest.length ? (
                         // Only the five largest, so there is nothing to sort.
                         <DataTable
                             labelledBy="largest-title"
                             columns={[
                                 { key: 'name', label: 'Table', width: 'minmax(0, 1fr)' },
-                                { key: 'size', label: `Size, ${sizes.unit}`, width: '6rem', align: 'right' },
+                                {
+                                    key: 'size',
+                                    label: facts ? `Size, ${sizes.unit}` : 'Size',
+                                    width: '6rem',
+                                    align: 'right',
+                                },
                             ]}
                         >
-                            {facts.largest.map((table) => (
+                            {loading &&
+                                Array.from({ length: 5 }, (_, row) => (
+                                    <Row key={row} className="grid [grid-template-columns:var(--columns)] py-2">
+                                        <Cell head>
+                                            <code>
+                                                <Skeleton className="w-36" />
+                                            </code>
+                                        </Cell>
+                                        <Cell className="num text-right">
+                                            <Skeleton className="w-10" />
+                                        </Cell>
+                                    </Row>
+                                ))}
+                            {facts?.largest.map((table) => (
                                 <Row key={table.name} className="grid [grid-template-columns:var(--columns)] py-2">
                                     <Cell head>
                                         <code className="[overflow-wrap:anywhere]">{table.name}</code>
@@ -108,10 +127,14 @@ export function DatabasePanel({
                             ))}
                         </DataTable>
                     ) : (
-                        <p className="px-4 pb-4 text-fg-muted">No tables yet.</p>
+                        <p className="px-4 pb-4 text-fg-muted" role="status">
+                            {facts
+                                ? 'No tables yet.'
+                                : 'Database statistics are unavailable. Check site setup and the server connection.'}
+                        </p>
                     )}
-                </Card>
-            )}
+                </div>
+            </Card>
             <Card as="section" className="lg:col-span-2">
                 <CardHeader title="Connect from your computer" icon="ssh-key" />
                 <div className="flex flex-col gap-2 px-4 pb-4 text-fg-muted">
@@ -128,7 +151,7 @@ export function DatabasePanel({
                                 SSH access in Settings
                             </Link>
                         </p>
-                    ) : name && role ? (
+                    ) : loading || (name && role) ? (
                         <>
                             {host ? (
                                 <p>
@@ -146,7 +169,7 @@ export function DatabasePanel({
                             <ConnectionLine label="SSH tunnel" value={access.database_tunnel} />
                             <ConnectionLine
                                 label="Connection URL"
-                                value={`postgres://${role}@127.0.0.1:5433/${name}`}
+                                value={name && role && `postgres://${role}@127.0.0.1:5433/${name}`}
                             />
                             <p>
                                 Use the password from <code>DATABASE_URL</code> (Secret). Sokmo cannot show it here.
@@ -161,11 +184,18 @@ export function DatabasePanel({
     );
 }
 
-function ConnectionLine({ label, value }: { label: string; value: string }) {
+function ConnectionLine({ label, value }: { label: string; value?: string }) {
     return (
         <div className="flex items-center gap-3 rounded-md bg-subtle px-3 py-2">
-            <code className="min-w-0 flex-1 text-fg [overflow-wrap:anywhere]">{value}</code>
-            <CopyButton size="sm" label={`Copy ${label}`} value={value} />
+            <code className="min-w-0 flex-1 text-fg [overflow-wrap:anywhere]">
+                {value ?? <Skeleton className="w-64" />}
+            </code>
+            <CopyButton
+                size="sm"
+                label={`Copy ${label}`}
+                value={value ?? ''}
+                className={value ? undefined : 'invisible'}
+            />
         </div>
     );
 }
