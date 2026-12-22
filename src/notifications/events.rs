@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use sokmo_engine::ProvisionOutcome;
 
@@ -393,6 +394,108 @@ fn some_of(names: &[String]) -> String {
     match names.len().saturating_sub(SHOWN) {
         0 => shown,
         more => format!("{shown} and {more} more"),
+    }
+}
+
+/// A site in a message about backups.
+pub(crate) struct FailedBackups {
+    pub site: Uuid,
+    pub name: String,
+    pub domain: String,
+    pub reason: Option<String>,
+    pub last_good_at: Option<Timestamp>,
+}
+
+pub(crate) fn backups_failed(team_id: u64, sites: &[FailedBackups]) -> Notice {
+    let (title, text) = match sites {
+        [site] => (
+            format!("Backup of {} failed", site.name),
+            format!(
+                "It failed twice. {} Sokmo tries again at the next planned time.",
+                site.reason.as_deref().unwrap_or("The Backups page says why.")
+            ),
+        ),
+        _ => (
+            format!("Backups of {} sites failed", sites.len()),
+            "They failed twice. Sokmo tries again at the next planned time. The Backups page says why.".to_owned(),
+        ),
+    };
+    about_backups(
+        team_id,
+        EventType::BackupFailed,
+        None,
+        sites,
+        title,
+        text,
+        Severity::Danger,
+    )
+}
+
+pub(crate) fn backups_missing(team_id: u64, sites: &[FailedBackups]) -> Notice {
+    let (title, text) = match sites {
+        [site] => (
+            format!("No good backup of {}", site.name),
+            match site.last_good_at {
+                Some(at) => format!("The last good one is from {}.", at.strftime("%Y-%m-%d %H:%M UTC")),
+                None => "There has been none since backups were turned on.".to_owned(),
+            },
+        ),
+        _ => (
+            format!("No good backup of {} sites", sites.len()),
+            "Their last good backup is older than 2 days, or there is none.".to_owned(),
+        ),
+    };
+    about_backups(
+        team_id,
+        EventType::BackupMissing,
+        None,
+        sites,
+        title,
+        text,
+        Severity::Danger,
+    )
+}
+
+/// The end of either problem. `failed` says that the team heard "Backup failed" about these sites.
+pub(crate) fn backups_recovered(team_id: u64, sites: &[FailedBackups], failed: bool) -> Notice {
+    let title = match sites {
+        [site] => format!("Backups of {} work again", site.name),
+        _ => format!("Backups of {} sites work again", sites.len()),
+    };
+    let (event, also) = if failed {
+        (EventType::BackupFailed, Some(EventType::BackupMissing))
+    } else {
+        (EventType::BackupMissing, None)
+    };
+    let text = "There is a new good backup.".to_owned();
+    about_backups(team_id, event, also, sites, title, text, Severity::Success)
+}
+
+fn about_backups(
+    team_id: u64,
+    event: EventType,
+    also: Option<EventType>,
+    sites: &[FailedBackups],
+    title: String,
+    text: String,
+    severity: Severity,
+) -> Notice {
+    let (label, path) = match sites {
+        [site] => ("Site", format!("/sites/{}?tab=backups", site.site)),
+        _ => ("Sites", "/backups".to_owned()),
+    };
+    let domains: Vec<String> = sites.iter().map(|site| site.domain.clone()).collect();
+    Notice {
+        team_id,
+        event,
+        also,
+        message: Message {
+            title,
+            text,
+            severity,
+            url: Some(panel_url(&path)),
+            facts: vec![Fact::new(label, some_of(&domains))],
+        },
     }
 }
 

@@ -3,6 +3,7 @@
 use laravel::crypt;
 use laravel::db::{self, AssertSqlSafe, seeder};
 
+use crate::actions::backup_keys;
 use crate::models::{Team, User};
 
 const FLEET: &str = include_str!("fleet.sql");
@@ -33,5 +34,7 @@ pub async fn load() -> laravel::Result<()> {
         .replace("{{channel}}", &channel)
         .replace("{{storage}}", &storage);
     db::transaction(async |tx| tx.query(AssertSqlSafe(sql.as_str())).unprepared().await).await?;
+    let team = Team::query().filter(Team::name.eq("Acme")).first_or_fail().await?;
+    backup_keys::download(&owner, &team).await?;
     Ok(())
 }

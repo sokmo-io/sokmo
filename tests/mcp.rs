@@ -1,8 +1,9 @@
 mod support;
 
 use app::models::{
-    AccessToken, AuditLog, DaemonKind, Deployment, DeploymentStatus, DeploymentStep, Membership, Provider, Runtime,
-    Server, ServerMetric, ServerRole, SetupStatus, Site, SiteDatabase, StepStatus, TeamRole, TokenScope, Trigger,
+    AccessToken, AuditLog, BackupEvery, BackupPlan, DaemonKind, Deployment, DeploymentStatus, DeploymentStep,
+    Membership, Provider, Runtime, Server, ServerMetric, ServerRole, SetupStatus, Site, SiteDatabase, StepStatus,
+    TeamRole, TokenScope, Trigger,
 };
 use laravel::model::{create, joined, update};
 use laravel::queue;
@@ -584,6 +585,58 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
     .json();
     assert_eq!(status["result"]["structuredContent"]["database_server"], database.name);
     assert_eq!(status["result"]["structuredContent"]["database_network"], "private");
+    Ok(())
+}
+
+#[laravel::test]
+async fn site_status_says_how_the_backups_are_doing(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let token = AccessToken::issue(&user, "read", TokenScope::Read).await?;
+    let backups = async || {
+        let call = call("site_status", json!({ "site_id": site.id }));
+        let answer = mcp(&app, Some(&token.plain_text), call).await.json();
+        answer["result"]["structuredContent"]["backups"].clone()
+    };
+    assert_eq!(backups().await, Value::Null);
+
+    create!(SiteDatabase {
+        site: &site,
+        name: "shop",
+        username: "shop"
+    })
+    .await?;
+    let old = backups().await;
+    assert!(
+        old["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("Backups need the Sokmo agent on")
+    );
+    update!(Server::query().filter(Server::id.eq(site.server_id)) {
+        ssh_user: "sokmo"
+    })
+    .await?;
+    assert_eq!(backups().await, json!({ "state": "unplanned", "schedule": "off" }));
+
+    let now = laravel::now();
+    create!(BackupPlan {
+        team_id: team.id,
+        site_id: site.id,
+        every: BackupEvery::Daily,
+        keep_days: 14,
+        time_zone: "UTC",
+        next_run_at: Some(now.plus(3.hours()).timestamp()),
+        turned_on_at: Some(now.minus(3.days()).timestamp()),
+    })
+    .await?;
+    let late = backups().await;
+    assert_eq!(
+        (&late["state"], &late["schedule"]),
+        (&json!("problem"), &json!("daily"))
+    );
+    assert_eq!(late["keep_days"], 14);
+    assert!(late["next_run_at"].is_string() && late["last_good_at"].is_null());
     Ok(())
 }
 

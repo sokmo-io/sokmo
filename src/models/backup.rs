@@ -74,6 +74,21 @@ pub struct Backup {
     pub bytes: Option<i64>,
     /// Why it failed or stopped, in words safe to show.
     pub error: Option<String>,
+    #[default]
+    pub trigger: BackupTrigger,
+    /// 2 for the second try of a scheduled backup.
+    #[default]
+    pub attempt: i16,
+    /// How often in a row a deploy stopped this site's backup.
+    #[default]
+    pub deploy_stops: i16,
+    /// Who asked the server to stop it. Saved first, because the panel can hear that it stopped
+    /// before the one who asked does.
+    pub stopping: Option<StopCause>,
+    /// It waits at least until then.
+    pub start_after: Option<Timestamp>,
+    /// When it last passed a restore test.
+    pub restore_tested_at: Option<Timestamp>,
     /// A worker is starting it since then.
     pub claimed_at: Option<Timestamp>,
     pub started_at: Option<Timestamp>,
@@ -97,6 +112,24 @@ pub enum BackupKind {
     Database,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupTrigger {
+    /// A person asked for it. Only a person deletes it.
+    #[default]
+    Manual,
+    Schedule,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum StopCause {
+    /// It runs again after the deploy.
+    Deploy,
+    /// A person, or the removal of the site.
+    Person,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum BackupStatus {
@@ -109,6 +142,8 @@ pub enum BackupStatus {
     Failed,
     /// A deploy, a removal or a person stopped it.
     Stopped,
+    /// It was good and is past its time. Its file is being deleted, and then the row.
+    Expired,
 }
 
 impl BackupStatus {
@@ -120,9 +155,9 @@ impl BackupStatus {
 }
 
 impl Backup {
-    /// The backups that need their storage connection: the good ones, and the ones on their way.
+    /// The backups that need their storage connection: those with a file, and the ones on their way.
     pub fn is_held() -> impl laravel::db::IntoCondition {
-        Self::status.is_in([BackupStatus::Queued, BackupStatus::Running, BackupStatus::Succeeded])
+        !Self::status.is_in([BackupStatus::Failed, BackupStatus::Stopped])
     }
 
     /// A name for the downloaded file that says what is in it.
@@ -145,6 +180,11 @@ impl BackupPolicy {
     /// Every member may see which backups there are.
     pub async fn view_any(user: &User) -> laravel::Result<Access> {
         team_access(user, user.current_team_id, TeamRole::can_view).await
+    }
+
+    /// Who may start a backup may also plan them.
+    pub async fn plan(user: &User) -> laravel::Result<Access> {
+        team_access(user, user.current_team_id, TeamRole::can_deploy).await
     }
 
     /// Who may start one may stop it.

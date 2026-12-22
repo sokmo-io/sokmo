@@ -519,6 +519,9 @@ export interface AuditMeta {
     /** Only the panel’s records went, because the server did not answer. */
     panel_only?: boolean;
     sites?: number;
+    /** A backup schedule. */
+    every?: BackupEvery;
+    keep_days?: number;
     server?: string;
     method?: string;
     redirect_host?: string;
@@ -574,7 +577,8 @@ export interface StorageConnection {
     backups: number;
 }
 
-export type BackupStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped';
+/** "expired": past its time; its file is being deleted. */
+export type BackupStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped' | 'expired';
 
 export interface Backup {
     id: string;
@@ -595,9 +599,86 @@ export interface Backup {
     bucket: string | null;
     object_key: string | null;
     file_name: string;
+    trigger: 'manual' | 'schedule';
+    /** 2 for the second try of a scheduled backup. */
+    attempt: number;
+    /** How often in a row a deploy stopped it. After two it waits for a quiet moment. */
+    deploy_stops: number;
+    /** It waits at least until then. */
+    start_after: Timestamp | null;
     created_at: Timestamp;
     started_at: Timestamp | null;
     finished_at: Timestamp | null;
+}
+
+export type BackupEvery = 'off' | 'daily' | 'six_hours';
+
+/** How a site's backups are doing, by the same rule as the alerts. */
+export type BackupCoverage = 'problem' | 'unplanned' | 'pending' | 'good';
+
+/** A site with a database, on the Backups page. */
+export interface BackupSite {
+    id: PublicId;
+    name: string;
+    domain: string;
+    server_id: PublicId;
+    server: string;
+    project_id: PublicId;
+    project: string;
+    state: BackupCoverage;
+    every: BackupEvery;
+    /** Null when the site never had a schedule. */
+    keep_days: number | null;
+    storage: string | null;
+    next_run_at: Timestamp | null;
+    last_good_at: Timestamp | null;
+    /** The size of the last good one. */
+    bytes: number | null;
+    /** The database's server, while it is not on the Sokmo agent: no backup can run there. */
+    needs_agent: OldServer | null;
+    active: 'queued' | 'running' | null;
+    /** Why the last one failed, while they fail. */
+    reason: string | null;
+}
+
+export interface OldServer {
+    id: PublicId;
+    name: string;
+    /** The switch to the agent is on its way. */
+    switching: boolean;
+}
+
+export interface BackupSummary {
+    sites: number;
+    /** With a good backup from the last 24 hours, whoever started it. */
+    fresh: number;
+    unplanned: number;
+    next_run_at: Timestamp | null;
+    /** What all good backups take. Null where nobody counted. */
+    stored_bytes: number | null;
+}
+
+/** The schedule that new sites get by themselves. */
+export interface NewSitesPlan {
+    every: BackupEvery;
+    keep_days: number;
+    storage: string | null;
+}
+
+/** A site's schedule, also when it is off. */
+export interface BackupPlan {
+    every: BackupEvery;
+    keep_days: number;
+    storage: string | null;
+    storage_name: string | null;
+    time_zone: string;
+    next_run_at: Timestamp | null;
+    turned_on_by: string | null;
+    state: BackupCoverage;
+    /** The last one failed twice. */
+    failing: boolean;
+    /** Nothing is deleted for now, because there is no recent good backup. */
+    keeps_old: boolean;
 }
 
 /** The team's backup key. The private half is only in the file the owner downloads. */

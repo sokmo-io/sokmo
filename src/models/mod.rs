@@ -1,6 +1,7 @@
 mod access_token;
 mod audit_log;
 mod backup;
+mod backup_plan;
 mod connect_token;
 mod daemon;
 mod deployment;
@@ -36,7 +37,10 @@ mod user;
 
 pub use access_token::{AccessToken, AccessTokenPolicy, NewToken, TokenScope};
 pub use audit_log::{ActorType, AuditLog};
-pub use backup::{Backup, BackupKey, BackupKeyPolicy, BackupKind, BackupPolicy, BackupStatus};
+pub use backup::{
+    Backup, BackupKey, BackupKeyPolicy, BackupKind, BackupPolicy, BackupStatus, BackupTrigger, StopCause,
+};
+pub use backup_plan::{BackupDefault, BackupEvery, BackupPlan, KEEP_DAYS, KEEP_DAYS_DEFAULT};
 pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use deployment::{

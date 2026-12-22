@@ -31,7 +31,7 @@ impl FollowBackup {
     }
 
     async fn handle(self, remote: Inject<dyn Remote>, resolver: Inject<Resolver>) -> laravel::Result<()> {
-        for look in 0..LOOKS {
+        for look in 0..backups::looks(self.backup_id, LOOKS).await? {
             if look > 0 {
                 tokio::time::sleep(PAUSE).await;
             }
