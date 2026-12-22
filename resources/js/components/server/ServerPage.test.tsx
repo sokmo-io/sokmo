@@ -222,3 +222,27 @@ it('starts a setup that failed with why, and a retry that waits says for what', 
     expect(retry?.disabled).toBe(true);
     expect(box.querySelector('a[href="#host-key"]')?.textContent).toBe('verify the host key');
 });
+
+it('shows how its sites did lately, and names the slowest only when they have no rows', () => {
+    const lately = {
+        deploys_per_day: [{ date: '2026-12-22', succeeded: 2, went_back: 0, failed: 0 }],
+        answer_times: { typical: 80, points: [] },
+    };
+    const timed = (count: number) =>
+        Array.from({ length: count }, (_, i) => ({ ...site(i + 1), response_ms: i === 2 ? 1800 : 100 + i }));
+    const slowest = (box: Element) => box.querySelector('[aria-labelledby="slowest-title"]');
+
+    const few = page('overview', 0, { ...lately, sites: timed(3) });
+    expect(few.querySelector('[aria-labelledby="deploys-title"]')).not.toBeNull();
+    expect(slowest(few)).toBeNull();
+
+    const many = slowest(page('overview', 0, { ...lately, sites: timed(48) }))!;
+    expect([...many.querySelectorAll('a')].map((link) => link.textContent)).toEqual([
+        'site-3',
+        'site-48',
+        'site-47',
+        'site-46',
+        'site-45',
+    ]);
+    expect(page('overview', 0, { ...lately, sites: [] }).querySelector('[aria-labelledby="deploys-title"]')).toBeNull();
+});

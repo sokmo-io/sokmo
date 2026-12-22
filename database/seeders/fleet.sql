@@ -73,10 +73,13 @@ INSERT INTO server_metrics(server_id, captured_at, root_total_bytes, root_used_b
 SELECT s.id, n - (g * 5 || ' minutes')::interval, 160e9, 160e9 * d / 100, 160e9 * (100 - d) / 100, d, 12, true,
   ram, ram * m / 100, ram * (100 - m) / 100, m, 2e9, 0, 0, l, l, l, cores, p.pos IN (2, 9, 13), '6.8.0-48-generic', p.pos, p.pos % 3, 0, 86400 * 40
 FROM t0, generate_series(0, 287) g, plan p JOIN my_servers s ON s.name = p.name,
+ -- Busier by day, and never twice the same.
+ LATERAL (SELECT sin((g + p.pos * 5) / 45.8) AS day, abs(hashint4(g * 31 + p.pos) % 1000) / 1000.0 AS noise) hour,
  -- Linux keeps a little of the memory for itself.
  LATERAL (SELECT split_part(p.size, ' ', 1)::int * 1024 ^ 3 * 0.97 AS ram, substring(p.size FROM '(\d+) vCPU')::int AS cores) size,
- LATERAL (SELECT CASE p.pos WHEN 12 THEN 94 WHEN 6 THEN 91 WHEN 13 THEN 83 ELSE 25 + (p.pos * 7) % 40 END AS d,
-   (35 + (p.pos * 11) % 40 + 6 * sin(g / 20.0))::int AS m, ((0.4 + (p.pos % 5) * 0.5 + 0.3 * sin(g / 9.0 + p.pos)) * cores / 4)::numeric(4,2) AS l) v
+ LATERAL (SELECT CASE p.pos WHEN 12 THEN 94 WHEN 6 THEN 91 WHEN 13 THEN 83 ELSE 25 + (p.pos * 7) % 40 - g * (p.pos % 4) / 200 END AS d,
+   (35 + (p.pos * 11) % 40 + 4 * day + 2 * noise)::int AS m,
+   ((0.5 + (p.pos % 5) * 0.4 + 0.3 * day + 0.3 * noise + CASE WHEN noise > 0.98 THEN 0.6 ELSE 0 END) * cores / 4)::numeric(4,2) AS l) v
 WHERE NOT (p.pos = 11 AND g < 7);
 
 -- Sites: k counts within the family of names

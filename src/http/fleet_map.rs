@@ -46,6 +46,8 @@ pub struct FleetMap {
     pub troubles_total: usize,
     pub servers: ServerCounts,
     pub map: ServerMap,
+    /// How full each server is that was measured lately.
+    pub usage: Vec<ServerUsage>,
     /// The sites of the short list, by ID.
     pub listed: Vec<u64>,
 }
@@ -189,6 +191,15 @@ pub struct Levels {
     memory: Option<i16>,
     disk: Option<i16>,
     disk_bytes: Option<(i64, i64)>,
+}
+
+#[derive(Serialize)]
+pub struct ServerUsage {
+    id: Uuid,
+    name: String,
+    cpu: Option<f32>,
+    memory: Option<i16>,
+    disk: Option<i16>,
 }
 
 #[derive(Serialize)]
@@ -414,6 +425,19 @@ impl FleetMap {
             troubles,
             troubles_total,
             servers,
+            usage: hosts
+                .iter()
+                .filter_map(|host| {
+                    let metric = host.metric()?;
+                    Some(ServerUsage {
+                        id: host.server.public_id,
+                        name: host.server.name.clone(),
+                        cpu: metric.cpu_percent(),
+                        memory: metric.mem_used_percent,
+                        disk: metric.disk_used_percent(),
+                    })
+                })
+                .collect(),
             map: ServerMap::new(hosts, troubles_total),
         })
     }

@@ -242,8 +242,8 @@ it('remembers the metrics range across servers', () => {
     );
     try {
         act(() => root.render(health('one')));
-        // 80 % of two cores.
-        expect(document.body.textContent).toContain('Alert at 1.6');
+        expect(document.body.textContent).toContain('load 0.40 on\u00a02\u00a0cores');
+        expect(document.body.textContent).toContain('Alert at 80%');
         expect(document.body.textContent).toContain('Alert at 94%');
         expect(document.body.textContent).not.toContain('Alert at 0%');
         act(() => document.querySelector<HTMLButtonElement>('[aria-label="Server history"] button')!.click());
@@ -300,7 +300,7 @@ it('asks for the seven days of a server when they are chosen and says since when
         expect(reload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ only: ['metrics_week'] }));
         expect(document.body.textContent).toContain('Loading…');
         show(week);
-        expect(document.body.textContent).toContain('Last 7 days');
+        expect(document.body.textContent).not.toContain('Loading…');
         expect(document.body.textContent).toContain('Readings since ');
         // The highest reading of an hour, not only its average.
         expect(document.body.textContent).toContain('Highest 97%');
@@ -317,7 +317,7 @@ it('asks for the seven days of a server when they are chosen and says since when
 it('keeps the restarts after the readings and offers a configuration dialog', () => {
     const html = view({ status: 'ready', ssh_user: 'sokmo', postgres_restart_pending: true });
     expect(html).toMatch(
-        /Load, memory and disk.*?Updates and restarts.*?PostgreSQL.*?to use its new settings.*?Restart PostgreSQL.*?Automatic restarts.*?>Off<.*?aria-haspopup="dialog".*?>Turn on</s,
+        /CPU, memory and disk.*?Updates and restarts.*?PostgreSQL.*?to use its new settings.*?Restart PostgreSQL.*?Automatic restarts.*?>Off<.*?aria-haspopup="dialog".*?>Turn on</s,
     );
 });
 
@@ -612,14 +612,14 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
         expect(container.textContent).toContain('shop_2');
         expect(container.querySelector('a[href="/servers/app"]')?.textContent).toBe('app-1');
         expect(container.textContent).toContain('Private network');
-        expect(container.textContent).toContain('Loading size…');
+        expect(container.textContent).toContain('Loading sizes…');
         expect(container.textContent).not.toContain('Add a site');
         expect(reload).toHaveBeenCalledWith({ only: ['database_sizes'] });
 
         act(() => root.render(<Show {...props} database_sizes={{ shop_2: 1048576 }} />));
         expect(container.textContent).toContain('1\u00a0MB');
         act(() => root.render(<Show {...props} database_sizes={{}} />));
-        expect(container.textContent).toContain('Size unavailable');
+        expect(container.textContent).toContain('Sizes unavailable');
         expect(reload).toHaveBeenCalledTimes(1);
     } finally {
         act(() => root.unmount());

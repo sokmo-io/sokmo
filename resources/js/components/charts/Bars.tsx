@@ -26,7 +26,7 @@ const fill: Record<string, string> = {
     bad: 'var(--color-cell-bad)',
     warn: 'var(--color-cell-warn)',
     info: 'var(--color-cell-info)',
-    neutral: 'var(--color-cell-neutral)',
+    neutral: 'color-mix(in srgb, var(--color-accent-fg) 60%, var(--color-panel))',
 };
 
 const total = (bar: BarDatum) => bar.parts.reduce((sum, part) => sum + part.value, 0);
@@ -106,10 +106,7 @@ export function Bars({
     return (
         <div className={cn('relative min-w-0', className)}>
             {scale && (
-                <p
-                    aria-hidden="true"
-                    className="border-b border-line pb-0.5 font-mono text-[10.5px] leading-4 text-fg-muted"
-                >
+                <p aria-hidden="true" className="border-b border-line nums pb-0.5 text-[11px] leading-4 text-fg-muted">
                     {scale(top)}
                 </p>
             )}
@@ -195,7 +192,7 @@ export function Bars({
                         {hd.parts.map((p) => (
                             <span
                                 key={p.name}
-                                className="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] text-fg-muted"
+                                className="mt-0.5 flex items-center gap-1.5 nums text-[11px] text-fg-muted"
                             >
                                 <i className="size-2 rounded-[2px]" style={{ background: fill[p.tone] }} />
                                 {p.name}{' '}
@@ -206,7 +203,7 @@ export function Bars({
                 )}
             </div>
             {axis && (
-                <div className="mt-1.5 flex justify-between font-mono text-[10.5px] text-fg-muted">
+                <div className="nums mt-1.5 flex justify-between text-[11px] text-fg-muted">
                     {axis.map((a, i) => (
                         <span key={i}>{a}</span>
                     ))}

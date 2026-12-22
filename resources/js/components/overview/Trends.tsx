@@ -34,7 +34,7 @@ function Plot({ children }: { children: (height: number) => ReactNode }) {
     );
 }
 
-function Trend({
+export function Trend({
     id,
     title,
     range,
@@ -51,7 +51,7 @@ function Trend({
 }) {
     return (
         <Card as="section" aria-labelledby={id} className="flex flex-col pb-3.5">
-            <CardHeader id={id} title={title} description={range} />
+            <CardHeader id={id} title={title} description={range} beside />
             <p className="flex items-baseline gap-2 px-4 pb-3 text-[12px] text-fg-muted">
                 <span className="display text-[20px] leading-7 text-fg">{figure}</span>
                 {note}
@@ -81,13 +81,14 @@ const POINT = 120_000;
 /** With fewer sites the slowest 5% is not even one answer. */
 const SHARES_FROM = 10;
 
+/** The slowest 5% is worth a band only with enough sites. */
 export function AnswerTimeCard({ times, sites }: { times?: AnswerTimes; sites: number }) {
     const typical = times?.typical ?? null;
     const shares = sites >= SHARES_FROM;
     const points = times?.points ?? [];
     return (
         <Trend
-            id="answer-title"
+            id="answers-title"
             title="Answer time"
             range="last hour"
             figure={typical === null ? (times ? 'None' : ' ') : formatLatency(Math.round(typical))}

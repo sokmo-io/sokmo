@@ -17,6 +17,8 @@ use crate::actions::updates::ServerUpdates;
 use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
 use crate::http::changes::Changes;
+use crate::http::checks::AnswerTimes;
+use crate::http::daily;
 use crate::http::disk::DiskOutlook;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::outages::OutageRow;
@@ -421,6 +423,7 @@ pub async fn show(
     mut server: Server,
     Params(page): Params<ServerPage>,
     config: Section<Sokmo>,
+    request: Request,
 ) -> laravel::Result<Response> {
     user.authorize(ServerPolicy::view, &server).await?;
     // Until the server is set up and its host key is known, there is one page with one thing to do.
@@ -588,6 +591,8 @@ pub async fn show(
     } else {
         None
     };
+    let trends = tab == Some(ServerTab::Overview) && server.role != ServerRole::Database;
+    let (team_id, now) = (server.team_id, daily::local_now(&request));
     head::merge(Head::new().title(match tab {
         Some(ServerTab::Sites) => format!("Sites on {}", server.name),
         Some(ServerTab::Access) => format!("Access to {}", server.name),
@@ -609,6 +614,10 @@ pub async fn show(
                 sites => inertia::lazy(async move || SiteCard::list(sites).await),
             } else {
                 sites => inertia::lazy(async move || SiteState::list(sites).await),
+            }
+            if trends {
+                answer_times => inertia::lazy(async move || AnswerTimes::of(team_id, None, Some(id)).await),
+                deploys_per_day => inertia::lazy(async move || daily::deploys_per_day(team_id, None, Some(id), &now).await),
             }
             databases,
             if let Some(host) = database_server {

@@ -11,6 +11,7 @@ import { Dialog } from '@/components/Dialog';
 import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
 import { NextStep } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { Plus } from '@/components/icons';
 import { ProviderChip, providerName } from '@/components/icons/Chips';
 import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Menu, type MenuItem } from '@/components/Menu';
@@ -38,7 +39,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { useServerSwitcher } from '@/hooks/useServerSwitcher';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
-import { formatBytes, formatDuration, formatServerSize, plural } from '@/lib/format';
+import { formatDuration, formatServerSize, plural } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
 import { partLabel, serverParts, tabHref } from '@/lib/serverParts';
@@ -437,7 +438,6 @@ export default function ServersShow(page: ServerShowPageProps) {
         .filter(Boolean)
         .join(' · ');
     const provider = providerName(server.provider);
-    const diskSize = page.metrics?.latest.root_total_bytes;
     const canAdd = available && canManage && sites.length > 0 && (tab === 'overview' || tab === 'sites');
     // One solid button on a page: the answer has it before the header.
     const headerLeads = tab === 'sites' || (tab === 'overview' && answer.trouble === null);
@@ -468,7 +468,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                 }
                 description={
                     (tab === null || tab === 'overview') && (
-                        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[12px] text-fg-muted">
+                        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ui text-fg-muted">
                             <Ident
                                 kind="ip"
                                 value={server.ip_address}
@@ -477,35 +477,53 @@ export default function ServersShow(page: ServerShowPageProps) {
                                 showCopy
                                 className="text-[12px] text-fg-2"
                             />
-                            {meta && <span className="[overflow-wrap:anywhere]">{meta}</span>}
-                            {tab && diskSize && <span className="max-lg:hidden">{formatBytes(diskSize)} disk</span>}
-                            <RoleChip role={server.role} />
-                            {provider && (
-                                <span className="inline-flex items-center gap-1.5 font-sans">
-                                    <ProviderChip provider={server.provider} />
-                                </span>
-                            )}
-                            {server.created_at && (
-                                <Time
-                                    at={server.created_at}
-                                    mode="date"
-                                    prefix="added "
-                                    focusable
-                                    className="font-sans"
-                                />
-                            )}
-                            {ready && inProject && (
-                                <Link
-                                    href={`/projects/${inProject.id}`}
-                                    className="tap-compact font-sans hover:text-fg hover:underline [overflow-wrap:anywhere]"
-                                >
-                                    Project · {inProject.name}
-                                </Link>
-                            )}
+                            {meta && <span className="nums [overflow-wrap:anywhere]">{meta}</span>}
+                            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                <RoleChip role={server.role} />
+                                {provider && (
+                                    <span className="inline-flex items-center gap-1.5">
+                                        <ProviderChip provider={server.provider} />
+                                    </span>
+                                )}
+                                {!ready && server.created_at && (
+                                    <Time at={server.created_at} mode="date" prefix="added " focusable />
+                                )}
+                                {ready && inProject && (
+                                    <Link
+                                        href={`/projects/${inProject.id}`}
+                                        className="tap-compact hover:text-fg hover:underline [overflow-wrap:anywhere]"
+                                    >
+                                        Project · {inProject.name}
+                                    </Link>
+                                )}
+                            </span>
                         </span>
                     )
                 }
-                menu={menu.length > 0 && <Menu size="md" label={`More actions for ${server.name}`} items={menu} />}
+                menu={
+                    (menu.length > 0 || canAdd) && (
+                        <>
+                            {canAdd && tab === 'overview' && (
+                                <Link
+                                    href={`/sites/create?server=${server.id}`}
+                                    aria-label="Add a site"
+                                    title="Add a site"
+                                    className={cn(
+                                        'ui-press grid h-8 w-8 place-items-center rounded-md border sm:hidden pointer-coarse:h-9 pointer-coarse:w-9',
+                                        headerLeads
+                                            ? 'border-transparent bg-accent text-fg-on-accent'
+                                            : 'border-line-strong/70 bg-subtle text-fg light:bg-panel',
+                                    )}
+                                >
+                                    <Plus size={16} />
+                                </Link>
+                            )}
+                            {menu.length > 0 && (
+                                <Menu size="md" label={`More actions for ${server.name}`} items={menu} />
+                            )}
+                        </>
+                    )
+                }
                 actions={
                     ready ? (
                         canAdd && (
@@ -525,7 +543,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                     )
                 }
                 // There the button stands with the list, so the tabs come right after the name.
-                actionsClassName={tab === 'sites' ? 'max-lg:hidden' : 'max-sm:justify-end!'}
+                actionsClassName={tab === 'sites' ? 'max-lg:hidden' : ready ? 'max-sm:hidden' : 'max-sm:justify-end!'}
             />
 
             {tab && <ServerTabs tab={tab} parts={serverParts(page)} />}

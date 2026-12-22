@@ -58,7 +58,7 @@ pub async fn show(
             .order_by(AuditLog::id.desc())
             .limit(DIARY_LENGTH)
             .get(),
-        daily::deploys_per_day(team_id, project_id, &now),
+        daily::deploys_per_day(team_id, project_id, None, &now),
     )?;
     let measured = (1..=MEASURED_SERVERS).contains(&fleet.servers.total);
     let (diary, sites, servers, went_back) = task::try_join!(
@@ -97,7 +97,9 @@ pub async fn show(
             troubles => fleet.troubles,
             troubles_total => fleet.troubles_total,
             map => fleet.map,
-            answer_times => inertia::lazy(async move || AnswerTimes::of(team_id, project_id).await),
+            // A few servers have their levels beside their names.
+            usage => if measured { Vec::new() } else { fleet.usage },
+            answer_times => inertia::lazy(async move || AnswerTimes::of(team_id, project_id, None).await),
         },
     ))
 }

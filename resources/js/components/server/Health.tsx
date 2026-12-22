@@ -1,12 +1,11 @@
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 
-import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { LineChart, RangeControl, Roll, TableToggle, type LinePoint, type LineTone } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
-import { ChevronRight } from '@/components/icons';
-import { MeterBar, meterTone } from '@/components/Meters';
+import { Icon } from '@/components/Icon';
+import { meterTone } from '@/components/Meters';
 import { Time } from '@/components/Time';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
@@ -18,12 +17,11 @@ import {
     formatLoad,
     formatMemory,
     formatMemoryUse,
-    formatNumber,
     formatPercent,
     formatTime,
     plural,
 } from '@/lib/format';
-import { toneText, type Tone } from '@/lib/status';
+import { toneText, type IconName, type Tone } from '@/lib/status';
 import type { DiskOutlook, MetricsWeek, ServerMetrics } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
@@ -43,18 +41,44 @@ const lineTone: Record<Tone, LineTone> = {
     neutral: 'neutral',
 };
 
-const CHART_H = 120;
+const CHART_H = 88;
 
-const CHART_PAD = 8;
+const CHART_PAD = 6;
+
+/** The line of an alert shows once a reading passed it, or is this close now. Until then it is a word below. */
+const NEAR = 10;
 
 export type ServerRange = (typeof serverRanges)[number];
 
-type Reading = 'cpu_percent' | 'load_1m' | 'mem_used_percent' | 'disk_used_percent';
+type Reading = 'cpu_percent' | 'mem_used_percent' | 'disk_used_percent';
 
 const HOUR = 3_600_000;
 
 /** A reading comes every 5 minutes. One that is late or missing is not a hole. */
 const READING_GAP = 12.5 * 60_000;
+
+/** A day has 288 readings, more than its chart has room for. */
+const STEP = HOUR / 2;
+
+/** The average and the highest of each step, as a week has them of each hour. */
+function inSteps(series: ServerMetrics['series'], start: number, end: number, pick: Reading): LinePoint[] {
+    const steps = Array.from({ length: Math.ceil((end - start) / STEP) }, (): number[] => []);
+    for (const point of series) {
+        const value = point[pick];
+        const step = Math.min(Math.floor((Date.parse(point.captured_at) - start) / STEP), steps.length - 1);
+        if (typeof value === 'number') steps[step]?.push(value);
+    }
+    return steps.map((values, i) => {
+        const average = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+        return {
+            t: new Date(start + i * STEP).toISOString(),
+            v: average,
+            lo: average,
+            hi: values.length ? Math.max(...values) : null,
+            missing: 'no data',
+        };
+    });
+}
 
 /** What all charts of the card share, and the points of one reading. */
 interface History {
@@ -65,12 +89,24 @@ interface History {
     time: (at: string) => string;
     chart: Pick<
         ComponentProps<typeof LineChart>,
-        'from' | 'to' | 'since' | 'every' | 'gap' | 'high' | 'range' | 'table' | 'axis' | 'grid' | 'height' | 'padTop'
+        | 'from'
+        | 'to'
+        | 'since'
+        | 'every'
+        | 'gap'
+        | 'high'
+        | 'range'
+        | 'table'
+        | 'axis'
+        | 'grid'
+        | 'area'
+        | 'height'
+        | 'padTop'
     >;
 }
 
 function historyOf(metrics: ServerMetrics, week: MetricsWeek | undefined, range: ServerRange, table: boolean): History {
-    const shared = { range, table, axis: 'time', grid: true, height: CHART_H, padTop: CHART_PAD } as const;
+    const shared = { range, table, axis: 'time', grid: true, area: true, height: CHART_H, padTop: CHART_PAD } as const;
     if (range === '7d') {
         const start = Date.parse(week?.from ?? metrics.at);
         return {
@@ -95,17 +131,23 @@ function historyOf(metrics: ServerMetrics, week: MetricsWeek | undefined, range:
             },
         };
     }
-    const start = Date.parse(metrics.at) - (range === '1h' ? 1 : 24) * HOUR;
+    const end = Date.parse(metrics.at);
+    const start = end - (range === '1h' ? 1 : 24) * HOUR;
     const series = metrics.series.filter((point) => Date.parse(point.captured_at) >= start);
+    const day = range === '24h';
     return {
         ready: true,
         time: formatTime,
-        points: (pick) => series.map((point) => ({ t: point.captured_at, v: point[pick], missing: 'not measured' })),
+        points: (pick) =>
+            day
+                ? inSteps(series, start, end, pick)
+                : series.map((point) => ({ t: point.captured_at, v: point[pick], missing: 'not measured' })),
         chart: {
             ...shared,
             from: new Date(start).toISOString(),
             to: metrics.at,
             since: metrics.since,
+            ...(day && { every: STEP, high: 'highest' }),
             gap: READING_GAP,
         },
     };
@@ -113,11 +155,14 @@ function historyOf(metrics: ServerMetrics, week: MetricsWeek | undefined, range:
 
 function peakOf(points: LinePoint[]) {
     let peak: { value: number; at: string } | null = null;
+    let least = Infinity;
     for (const point of points) {
         const value = point.hi ?? point.v;
-        if (typeof value === 'number' && (!peak || value > peak.value)) peak = { value, at: point.t! };
+        if (typeof value !== 'number') continue;
+        least = Math.min(least, point.lo ?? value);
+        if (!peak || value > peak.value) peak = { value, at: point.t! };
     }
-    return peak;
+    return peak && { ...peak, steady: peak.value - least <= 1 };
 }
 
 /** Stands in for a chart, as tall as the chart and its times. */
@@ -128,82 +173,130 @@ function NoTrend({ view }: { view: History }) {
           ? 'No readings in this time.'
           : 'Not enough history for a trend yet.';
     return (
-        <p className="flex items-center text-[12px] text-fg-subtle" style={{ height: CHART_H + 18 }}>
+        <p className="flex items-center text-[12px] text-fg-subtle" style={{ height: CHART_H + 20 }}>
             {words}
         </p>
     );
 }
 
-/** One reading over time: its figure now, what the figure means, and the line. */
-function Trend({
-    title,
-    figure,
+/** One level from 0 to 100%: how full it is now, of what, and how it went. */
+function Level({
+    name,
+    icon,
+    percent,
+    amount,
     says,
-    note,
+    notes = [],
     view,
     pick,
     limit,
-    top,
-    format,
-    value,
+    limitsHref,
     tone,
 }: {
-    title: string;
-    figure: string;
-    says: string;
-    note?: string;
+    name: string;
+    icon: IconName;
+    percent: number | null | undefined;
+    amount?: string;
+    /** What the readings mean. Without it: the highest one. */
+    says?: string;
+    /** More numbers, for who asks for the table. One that matters now shows always. */
+    notes?: Array<{ text: string; matters: boolean }>;
     view: History;
     pick: Reading;
-    limit?: { value: number; label: string };
-    /** The end of the scale, when it has one. */
-    top?: number;
-    format: (value: number) => string;
-    value: number | null | undefined;
+    limit?: number | null;
+    limitsHref?: string;
     tone: Tone;
 }) {
     const points = view.points(pick);
     const enough = points.filter((point) => typeof point.v === 'number').length >= 2;
     const peak = enough ? peakOf(points) : null;
-    const highest = peak ? `Highest ${format(peak.value)}, ${view.time(peak.at)}.` : '';
+    const highest = !peak ? '' : peak.steady ? 'Steady' : `Highest ${formatPercent(peak.value)}, ${view.time(peak.at)}`;
+    const near = Boolean(limit) && ((peak?.value ?? 0) >= limit! || (percent ?? 0) >= limit! - NEAR);
+    const more = notes.filter((note) => note.matters || view.chart.table);
+    const alert = limit ? `Alert at ${formatPercent(limit)}` : '';
     return (
-        <div className="flex min-w-0 flex-col gap-2 px-4 pt-3 pb-3.5">
-            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                <h3
-                    className={cn(
-                        'num text-[17px] leading-6 font-semibold tracking-[-0.01em]',
-                        tone === 'neutral' ? 'text-fg' : toneText[tone],
-                    )}
-                >
-                    {typeof value === 'number' ? <Roll value={value} text={figure} /> : figure}
+        <div
+            className={cn(
+                'flex min-w-0 flex-col gap-x-4 gap-y-3 px-4 py-3.5',
+                // On a phone the figure stands beside its chart, so that all three fit on one screen.
+                !view.chart.table && 'max-md:grid max-md:grid-cols-[6.5rem_minmax(0,1fr)] max-md:gap-y-1.5',
+            )}
+        >
+            <div className="min-w-0">
+                <h3 className="flex items-center gap-1.5 text-ui text-fg-muted">
+                    <Icon name={icon} size={14} className="shrink-0" />
+                    {name}
                 </h3>
-                <p className="min-w-0 text-[12px] text-fg-muted">{[says, highest].filter(Boolean).join(' ')}</p>
+                <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2">
+                    <span
+                        className={cn(
+                            'display nums text-[22px] leading-8',
+                            tone === 'neutral' ? 'text-fg' : toneText[tone],
+                        )}
+                    >
+                        {typeof percent === 'number' ? (
+                            <Roll value={percent} text={formatPercent(percent)} />
+                        ) : (
+                            'Not measured'
+                        )}
+                    </span>
+                    {amount && <span className="nums text-ui text-fg-muted">{amount}</span>}
+                </p>
             </div>
             {enough ? (
                 <LineChart
                     key={view.chart.every}
                     {...view.chart}
                     points={points}
-                    label={`${title}, ${rangeWords[view.chart.range as ServerRange].toLowerCase()}: now ${figure}. ${highest}`}
+                    label={[
+                        `${name}, ${rangeWords[view.chart.range as ServerRange].toLowerCase()}: now ${formatPercent(percent)}`,
+                        highest,
+                        alert,
+                    ]
+                        .filter(Boolean)
+                        .join('. ')}
                     yMin={0}
-                    yMax={top}
+                    yMax={100}
                     tone={lineTone[tone]}
-                    threshold={limit && { ...limit, tone: 'bad' }}
-                    format={format}
+                    threshold={near ? { value: limit!, tone: 'bad' } : undefined}
+                    format={formatPercent}
                 />
             ) : (
                 <NoTrend view={view} />
             )}
-            {note && <p className="num text-[11.5px] text-fg-muted">{note}</p>}
+            <div className="col-span-full mt-auto flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-[12px] leading-5 text-fg-muted">
+                <p className="nums min-w-0">{says || highest}</p>
+                {alert && (
+                    <span className="nums ml-auto">
+                        {near && (
+                            <i
+                                aria-hidden="true"
+                                className="mr-1.5 inline-block w-3.5 border-t border-dashed border-danger-fg align-middle"
+                            />
+                        )}
+                        {limitsHref ? (
+                            <Link href={limitsHref} className="tap-compact hover:text-fg hover:underline">
+                                {alert}
+                            </Link>
+                        ) : (
+                            alert
+                        )}
+                    </span>
+                )}
+                {more.length > 0 && <p className="nums basis-full">{more.map((note) => note.text).join(' · ')}</p>}
+            </div>
         </div>
     );
 }
 
 const plain = (tone: ReturnType<typeof meterTone>): Tone => (tone === 'ok' ? 'neutral' : tone);
 
+const outOf = (use: string) => use.replace(/\s\/\s/, ' of ');
+
 export function NotMeasured() {
     return (
         <Card as="section" aria-labelledby="health-title">
-            <CardHeader id="health-title" title="Load, memory and disk" icon="health" />
+            <CardHeader id="health-title" title="CPU, memory and disk" />
             <EmptyState
                 bare
                 art="metrics"
@@ -221,22 +314,28 @@ export function NotMeasured() {
     );
 }
 
-/** How busy the server is: load against its cores, and memory. */
-export function LoadAndMemory({
+/** How busy and how full the server is: three levels on one scale and one time. */
+export function Usage({
+    serverId,
     metrics,
+    disk,
     week,
     limits,
+    manage,
     range,
     setRange,
     weekFailed,
     retryWeek,
     said,
 }: {
+    serverId: string;
     metrics: ServerMetrics;
+    disk?: DiskOutlook | null;
     week?: MetricsWeek;
     limits?: ServerShowPageProps['metric_limits'];
-    /** The sentence on top says that the readings are old. */
-    said: boolean;
+    manage: boolean;
+    /** What the sentence on top speaks of already. */
+    said: 'old' | 'disk' | null;
     range: ServerRange;
     setRange: (next: ServerRange) => void;
     weekFailed: boolean;
@@ -249,7 +348,7 @@ export function LoadAndMemory({
         if (measured.current === m.captured_at) return;
         measured.current = m.captured_at;
         const readings = [
-            typeof m.load_1m === 'number' && `load ${formatLoad(m.load_1m)}`,
+            typeof m.cpu_percent === 'number' && `CPU ${formatPercent(m.cpu_percent)}`,
             typeof m.mem_used_percent === 'number' && `memory ${formatPercent(m.mem_used_percent)}`,
             typeof m.disk_used_percent === 'number' && `disk ${formatPercent(m.disk_used_percent)}`,
         ].filter(Boolean);
@@ -257,26 +356,35 @@ export function LoadAndMemory({
     }, [m]);
     const view = historyOf(metrics, week, range, table);
     const stale = isStale(m.captured_at);
-    const cores = m.cpus;
-    const loadLimit = cores && limits?.cpu ? (limits.cpu / 100) * cores : null;
-    const slower = [
+    const shared = { view, limitsHref: manage ? `${tabHref(serverId, 'settings')}#limits` : undefined };
+
+    const loads = [
         ['5', m.load_5m],
         ['15', m.load_15m],
-    ].flatMap(([minutes, load]) => (typeof load === 'number' ? [`${minutes} minutes ${formatLoad(load)}`] : []));
+    ].flatMap(([minutes, load]) => (typeof load === 'number' ? [`${formatLoad(load)} over ${minutes} min`] : []));
+
+    const own = m.home_same_fs === false;
+    const onHome = own && (m.home_used_percent ?? 0) > (m.root_used_percent ?? 0);
+    const [used, total, percent, places] = onHome
+        ? [m.home_used_bytes, m.home_total_bytes, m.home_used_percent, m.home_inodes_used_percent]
+        : [m.root_used_bytes, m.root_total_bytes, m.root_used_percent, m.root_inodes_used_percent];
+    const other = onHome
+        ? `/ ${formatPercent(m.root_used_percent)} used, ${formatBytes(m.root_free_bytes)} free`
+        : `/home ${formatPercent(m.home_used_percent)} used, ${formatBytes(m.home_free_bytes)} free`;
 
     return (
         <Card as="section" aria-labelledby="health-title">
             <CardHeader
                 id="health-title"
-                title="Load and memory"
-                icon="health"
-                className="max-sm:[&>p]:order-none max-sm:[&>p]:ml-auto max-sm:[&>p]:basis-auto"
+                title="Usage"
+                beside
+                className="mb-0 max-sm:gap-y-2.5 max-sm:[&>div]:basis-full max-sm:[&_[role=toolbar]]:flex-1 max-sm:[&_[role=toolbar]>button]:flex-1"
                 description={
                     <Time
                         at={m.captured_at}
-                        mode={stale && said ? 'datetime' : undefined}
+                        mode={stale && said === 'old' ? 'datetime' : undefined}
                         prefix={stale ? 'last measured ' : 'measured '}
-                        className={stale && !said ? 'font-medium text-attention-fg' : undefined}
+                        className={stale && said !== 'old' ? 'font-medium text-attention-fg' : undefined}
                     />
                 }
                 actions={
@@ -294,55 +402,79 @@ export function LoadAndMemory({
                     </>
                 }
             />
-            {stale && !said && (
+            {stale && said !== 'old' && (
                 <p className="border-t border-attention-line bg-attention-muted px-4 py-2 text-[12.5px] text-attention-fg">
                     Sokmo couldn’t measure this server for a while, so these numbers may be out of date.
                 </p>
             )}
             {range === '7d' && <WeekNote week={week} failed={weekFailed} retry={retryWeek} />}
-            <div className="grid grid-cols-1 divide-y divide-line border-t border-line md:grid-cols-2 md:divide-x md:divide-y-0">
-                <Trend
-                    title="Load"
-                    value={m.load_1m}
-                    figure={typeof m.load_1m === 'number' ? `Load ${formatLoad(m.load_1m)}` : 'Load not measured'}
-                    says={
-                        cores
-                            ? `${formatNumber(cores)} keeps ${cores === 1 ? 'the core' : `all ${plural(cores, 'core')}`} busy.`
-                            : ''
-                    }
-                    note={slower.length > 0 ? `Average of the last ${slower.join(', ')}` : undefined}
-                    view={view}
-                    pick="load_1m"
-                    limit={loadLimit ? { value: loadLimit, label: `Alert at ${formatLoad(loadLimit)}` } : undefined}
-                    format={formatLoad}
-                    tone={plain(meterTone(m.cpu_percent))}
-                />
-                <Trend
-                    title="Memory"
-                    value={m.mem_used_bytes}
-                    figure={
-                        typeof m.mem_used_bytes === 'number' && typeof m.mem_total_bytes === 'number'
-                            ? `Memory ${formatMemoryUse([m.mem_used_bytes, m.mem_total_bytes])}`
-                            : 'Memory not measured'
-                    }
-                    says={typeof m.mem_used_percent === 'number' ? `${formatPercent(m.mem_used_percent)} used.` : ''}
-                    note={
-                        m.swap_total_bytes === 0
-                            ? 'No swap'
-                            : typeof m.swap_used_bytes === 'number'
-                              ? `Swap ${formatMemory(m.swap_used_bytes)} of ${formatMemory(m.swap_total_bytes)}`
-                              : undefined
-                    }
-                    view={view}
-                    pick="mem_used_percent"
-                    limit={
-                        limits?.memory
-                            ? { value: limits.memory, label: `Alert at ${formatPercent(limits.memory)}` }
+            <div className="grid grid-cols-1 divide-y divide-line md:grid-cols-3 md:divide-x md:divide-y-0">
+                <Level
+                    {...shared}
+                    name="CPU"
+                    icon="cpu"
+                    percent={m.cpu_percent}
+                    amount={
+                        typeof m.load_1m === 'number'
+                            ? `load ${formatLoad(m.load_1m)}${m.cpus ? ` on\u00a0${plural(m.cpus, 'core').replace(' ', '\u00a0')}` : ''}`
                             : undefined
                     }
-                    top={100}
-                    format={formatPercent}
+                    notes={loads.length > 0 ? [{ text: `Load ${loads.join(', ')}`, matters: false }] : []}
+                    pick="cpu_percent"
+                    limit={limits?.cpu}
+                    tone={plain(meterTone(m.cpu_percent))}
+                />
+                <Level
+                    {...shared}
+                    name="Memory"
+                    icon="memory"
+                    percent={m.mem_used_percent}
+                    amount={
+                        typeof m.mem_used_bytes === 'number' && typeof m.mem_total_bytes === 'number'
+                            ? outOf(formatMemoryUse([m.mem_used_bytes, m.mem_total_bytes]))
+                            : undefined
+                    }
+                    notes={
+                        m.swap_total_bytes === 0
+                            ? [{ text: 'No swap', matters: false }]
+                            : typeof m.swap_used_bytes === 'number'
+                              ? [
+                                    {
+                                        text: `Swap ${formatMemory(m.swap_used_bytes)} of ${formatMemory(m.swap_total_bytes)}`,
+                                        matters: (m.swap_used_percent ?? 0) >= 50,
+                                    },
+                                ]
+                              : []
+                    }
+                    pick="mem_used_percent"
+                    limit={limits?.memory}
                     tone={plain(meterTone(m.mem_used_percent))}
+                />
+                <Level
+                    {...shared}
+                    name={own ? `Disk ${onHome ? '/home' : '/'}` : 'Disk'}
+                    icon="disk"
+                    percent={percent}
+                    amount={
+                        typeof used === 'number' && typeof total === 'number'
+                            ? outOf(formatDiskUse([used, total]))
+                            : undefined
+                    }
+                    says={said === 'disk' ? undefined : diskSays(disk, total)}
+                    notes={[
+                        ...(own ? [{ text: other, matters: true }] : []),
+                        ...(typeof places === 'number'
+                            ? [
+                                  {
+                                      text: `${formatPercent(places)} of the places for files (inodes) used`,
+                                      matters: places >= 80,
+                                  },
+                              ]
+                            : []),
+                    ]}
+                    pick="disk_used_percent"
+                    limit={limits?.disk}
+                    tone={disk?.almost_full ? 'bad' : plain(meterTone(percent))}
                 />
             </div>
         </Card>
@@ -376,129 +508,4 @@ export function diskSays(disk: DiskOutlook | null | undefined, total: number | n
         return `Full around ${formatDate(disk.full_at)}, if it grows as in the last ${plural(days, 'day')}.`;
     if (Math.abs(grew) < (total ?? 0) / 100) return `About the same as ${plural(days, 'day')} ago.`;
     return `${formatBytes(Math.abs(grew))} ${grew > 0 ? 'more' : 'less'} than ${plural(days, 'day')} ago.`;
-}
-
-/** One line while there is room. The chart opens by itself when there is not. */
-export function DiskCard({
-    serverId,
-    metrics,
-    disk,
-    week,
-    limits,
-    manage,
-    open,
-    setOpen,
-    said,
-    weekFailed,
-    retryWeek,
-}: {
-    serverId: string;
-    metrics: ServerMetrics;
-    disk?: DiskOutlook | null;
-    week?: MetricsWeek;
-    limits?: ServerShowPageProps['metric_limits'];
-    manage: boolean;
-    open: boolean;
-    setOpen: (open: boolean) => void;
-    /** The answer above speaks of the disk already. */
-    said: boolean;
-    weekFailed: boolean;
-    retryWeek: () => void;
-}) {
-    const m = metrics.latest;
-    const own = m.home_same_fs === false;
-    const onHome = own && (m.home_used_percent ?? 0) > (m.root_used_percent ?? 0);
-    const [used, total, percent] = onHome
-        ? [m.home_used_bytes, m.home_total_bytes, m.home_used_percent]
-        : [m.root_used_bytes, m.root_total_bytes, m.root_used_percent];
-    const view = historyOf(metrics, week, '7d', false);
-    const points = view.points('disk_used_percent');
-    const enough = points.filter((point) => typeof point.v === 'number').length >= 2;
-    const says = diskSays(disk, total);
-    const tone = disk?.almost_full ? 'bad' : plain(meterTone(percent));
-    const notes = [
-        typeof m.root_inodes_used_percent === 'number' &&
-            `${formatPercent(m.root_inodes_used_percent)} of the places for files (inodes) used`,
-        own &&
-            (onHome
-                ? `/ ${formatPercent(m.root_used_percent)} used, ${formatBytes(m.root_free_bytes)} free`
-                : `/home ${formatPercent(m.home_used_percent)} used, ${formatBytes(m.home_free_bytes)} free`),
-    ].filter(Boolean);
-
-    return (
-        <Card as="section" aria-labelledby="disk-title">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-                <h2 id="disk-title" className="text-title text-fg">
-                    Disk{own && (onHome ? ' /home' : ' /')}
-                </h2>
-                <span className={cn('num text-ui', tone === 'neutral' ? 'text-fg' : toneText[tone])}>
-                    {typeof used === 'number' && typeof total === 'number'
-                        ? formatDiskUse([used, total])
-                        : 'not measured'}
-                </span>
-                <MeterBar
-                    label="Disk"
-                    percent={percent}
-                    tone={disk?.almost_full ? 'bad' : undefined}
-                    className="w-full max-w-44 max-sm:max-w-none"
-                />
-                <p className="min-w-0 flex-[1_1_14rem] text-ui text-fg-muted empty:hidden">{!said && says}</p>
-                <div className="ml-auto flex items-center gap-2">
-                    <Button
-                        size="sm"
-                        variant="invisible"
-                        aria-expanded={open}
-                        aria-controls="disk-history"
-                        onClick={() => setOpen(!open)}
-                    >
-                        <span className="inline-flex items-center gap-1">
-                            Last 7 days
-                            <ChevronRight
-                                size={14}
-                                aria-hidden="true"
-                                className={cn('ui-chevron shrink-0', open && 'rotate-90')}
-                            />
-                        </span>
-                    </Button>
-                    {manage && (
-                        <Button size="sm" variant="default" href={`${tabHref(serverId, 'settings')}#limits`}>
-                            Change the alert…
-                        </Button>
-                    )}
-                </div>
-            </div>
-            <div id="disk-history" hidden={!open}>
-                {open && (
-                    <>
-                        <WeekNote week={week} failed={weekFailed} retry={retryWeek} />
-                        <div className="flex flex-col gap-2 border-t border-line px-4 pt-3 pb-3.5">
-                            {enough ? (
-                                <LineChart
-                                    {...view.chart}
-                                    points={points}
-                                    label={`Disk, last 7 days: now ${formatPercent(percent)}. ${says}`}
-                                    yMin={0}
-                                    yMax={100}
-                                    tone={disk?.almost_full ? 'bad' : lineTone[plain(meterTone(percent))]}
-                                    threshold={
-                                        limits?.disk
-                                            ? {
-                                                  value: limits.disk,
-                                                  label: `Alert at ${formatPercent(limits.disk)}`,
-                                                  tone: 'bad',
-                                              }
-                                            : undefined
-                                    }
-                                    format={formatPercent}
-                                />
-                            ) : (
-                                <NoTrend view={view} />
-                            )}
-                            {notes.length > 0 && <p className="num text-[11.5px] text-fg-muted">{notes.join(' · ')}</p>}
-                        </div>
-                    </>
-                )}
-            </div>
-        </Card>
-    );
 }

@@ -45,7 +45,7 @@ export interface ChartMark {
 export type LineTone = 'neutral' | 'bad' | 'ok' | 'info' | 'warn';
 
 const stroke: Record<LineTone, string> = {
-    neutral: 'var(--color-fg-2)',
+    neutral: 'var(--color-accent-fg)',
     bad: 'var(--color-danger-fg)',
     ok: 'var(--color-success-fg)',
     info: 'var(--color-info-fg)',
@@ -70,6 +70,8 @@ interface LineChartProps {
     format?: (value: number) => string;
     /** Lines at round values, with the values beside them. */
     grid?: boolean;
+    /** Fills what is under the line, for a level: how full or how busy. */
+    area?: boolean;
     dot?: boolean;
     /** Labels under the chart, left to right, or round times of the viewer's day. */
     axis?: ReactNode[] | 'time';
@@ -140,10 +142,12 @@ function sameLine(a: Frame<LinePoint>, b: Frame<LinePoint>): boolean {
 }
 
 const DAY = 86_400_000;
-/** The width of a character of the small mono text. */
+/** The width of a character of the small text, at most. */
 const CHARACTER = 6.4;
 /** The height of the limit's label. */
 const LABEL = 13;
+/** A hole narrower than this is only a break in the line: its stripes would look like a fault in the drawing. */
+const HOLE = 14;
 
 export function readoutTime(t: string | null | undefined): string {
     if (!t) return '';
@@ -186,6 +190,7 @@ export function LineChart({
     range = '',
     format = formatNumber,
     grid = false,
+    area = false,
     dot = true,
     axis,
     className,
@@ -316,6 +321,7 @@ export function LineChart({
     } else {
         runs = unbroken([...items.keys()], (i) => typeof items[i].v === 'number' && Number.isFinite(items[i].v));
     }
+    holes = holes.filter((hole) => hole.fault || x(hole.to) - x(hole.from) >= HOLE);
     const last = runs.at(-1)?.at(-1);
     const highRuns = runs.flatMap((run) => unbroken(run, (i) => typeof items[i].hi === 'number'));
     const lowOf = (i: number) => items[i].lo ?? items[i].v ?? 0;
@@ -371,7 +377,7 @@ export function LineChart({
                     <span
                         key={v}
                         aria-hidden="true"
-                        className="num pointer-events-none absolute right-full mr-2 -translate-y-1/2 text-[10.5px] leading-none whitespace-nowrap text-fg-subtle"
+                        className="nums pointer-events-none absolute right-full mr-2 -translate-y-1/2 text-[11px] leading-none whitespace-nowrap text-fg-subtle"
                         style={{ top: y(v) }}
                     >
                         {format(v)}
@@ -477,6 +483,14 @@ export function LineChart({
                                 const line = run.map((i) => [x(place(i)), y(items[i].v!)]);
                                 return (
                                     <g key={run[0]}>
+                                        {area && line.length > 1 && (
+                                            <path
+                                                data-area=""
+                                                d={`${straight([...line, [line.at(-1)![0], y(lo)], [line[0][0], y(lo)]])}Z`}
+                                                fill={colour}
+                                                opacity={0.1}
+                                            />
+                                        )}
                                         {line.length === 1 && (
                                             <circle cx={line[0][0]} cy={line[0][1]} r={2} fill={colour} />
                                         )}
@@ -545,9 +559,10 @@ export function LineChart({
                             text && (
                                 <span
                                     key={hole.from}
+                                    data-length=""
                                     aria-hidden="true"
                                     className={cn(
-                                        'num pointer-events-none absolute -translate-1/2 rounded-sm bg-panel px-1 py-0.5 text-[10.5px] leading-none whitespace-nowrap',
+                                        'nums pointer-events-none absolute -translate-1/2 rounded-sm bg-panel px-1 py-0.5 text-[11px] leading-none whitespace-nowrap',
                                         hole.fault ? 'text-danger-fg' : 'text-fg-muted',
                                     )}
                                     style={{ left: x((hole.from + hole.to) / 2), top: (height + padTop) / 2 }}
@@ -561,7 +576,7 @@ export function LineChart({
                         <span
                             data-limit=""
                             className={cn(
-                                'num pointer-events-none absolute rounded-sm bg-panel/85 px-1 text-[10.5px] whitespace-nowrap',
+                                'nums pointer-events-none absolute rounded-sm bg-panel/85 px-1 text-[11px] whitespace-nowrap',
                                 labelLeft ? 'left-0' : 'right-0',
                             )}
                             style={{ color: thresholdColour, lineHeight: `${LABEL}px`, top: limitTop - LABEL - 1 }}
@@ -575,11 +590,11 @@ export function LineChart({
                             className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 w-max max-w-[min(100%,200px)] nums rounded-md border border-line-strong bg-overlay px-2 py-1.5 text-[11.5px] leading-tight whitespace-normal text-fg shadow-popover"
                             style={{ left: Math.max(Math.min(width / 2, 100), Math.min(tipLeft, width - 100)) }}
                         >
-                            <span className="num font-medium">{reading(stop)}</span>
+                            <span className="font-medium">{reading(stop)}</span>
                             {stop.point?.status && <span> · {stop.point.status}</span>}
-                            {highOf(stop) && <span className="num block text-fg-muted">{highOf(stop)}</span>}
+                            {highOf(stop) && <span className="block text-fg-muted">{highOf(stop)}</span>}
                             {(stop.time || notes(stop)) && (
-                                <span className="mt-0.5 block font-mono text-[10.5px] text-fg-muted">
+                                <span className="mt-0.5 block text-[11px] text-fg-muted">
                                     {stop.time}
                                     {notes(stop) && <span className="block text-fg">{notes(stop)}</span>}
                                 </span>
@@ -588,7 +603,7 @@ export function LineChart({
                     )}
                 </div>
                 {axis === 'time' && (
-                    <div aria-hidden="true" className="relative mt-1.5 h-3 font-mono text-[10.5px] text-fg-muted">
+                    <div aria-hidden="true" className="nums relative mt-1.5 h-3.5 text-[11px] text-fg-subtle">
                         {width > 0 &&
                             timed &&
                             timeTicks(clock.from, clock.to, Math.max(2, Math.floor(plot / 66)))
@@ -614,7 +629,7 @@ export function LineChart({
             </div>
             {Array.isArray(axis) && (
                 <div
-                    className="mt-1.5 flex justify-between font-mono text-[10.5px] text-fg-muted"
+                    className="nums mt-1.5 flex justify-between text-[11px] text-fg-muted"
                     style={{ marginLeft: gutter }}
                 >
                     {axis.map((a, i) => (

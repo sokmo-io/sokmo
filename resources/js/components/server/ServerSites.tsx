@@ -59,7 +59,7 @@ export function ServerSites({
             <CardHeader
                 id="sites-title"
                 title="Sites on this server"
-                icon="site"
+                icon={short ? undefined : 'site'}
                 description={short ? cells && summary(sites) : `${plural(sites.length, 'site')} · problems first`}
                 actions={
                     short && cells ? (

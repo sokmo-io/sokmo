@@ -1,5 +1,3 @@
-import { useState } from 'react';
-
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Banner } from '@/components/FormAlert';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -11,11 +9,12 @@ import type { ServerShowPageProps } from '@/types/pages';
 
 import { Answer } from './Answer';
 import type { FixKind } from './FixDialog';
-import { DiskCard, LoadAndMemory, NotMeasured, serverRanges } from './Health';
+import { NotMeasured, serverRanges, Usage } from './Health';
 import { ServerDatabases } from './ServerDatabases';
 import { ServerSites } from './ServerSites';
+import { ServerTrends } from './ServerTrends';
 
-/** How the server is, how busy it is, how long the disk lasts, and its sites. */
+/** How the server is, how busy and how full it is, and its sites. */
 export function Overview({
     page,
     answer,
@@ -28,19 +27,15 @@ export function Overview({
     const { server, sites, metrics, metrics_week: week, disk, metric_limits: limits, can_manage: manage } = page;
     const available = !server.unreachable_since;
     const [range, setRange] = usePersistentChoice('sokmo:server-range', serverRanges, '24h');
-    /** Until someone presses, the disk decides. */
-    const [diskOpen, setDiskOpen] = useState<boolean | null>(null);
-    const showDisk = diskOpen ?? disk?.almost_full ?? false;
-    const wantsWeek = Boolean(metrics) && (range === '7d' || showDisk);
+    const wantsWeek = Boolean(metrics) && range === '7d';
     const { failed, retry } = useOnDemand(wantsWeek ? 'metrics_week' : undefined, !wantsWeek || week !== undefined);
     // A server is measured every 5 minutes; a page that stays open shows each measurement within one.
     useLivePoll(
         !server.switching_agent,
         60_000,
-        ['metrics', 'disk', 'updates', ...(wantsWeek ? ['metrics_week'] : [])],
+        ['metrics', 'disk', 'updates', 'answer_times', 'deploys_per_day', ...(wantsWeek ? ['metrics_week'] : [])],
         'pause',
     );
-    const history = { week, limits, weekFailed: failed, retryWeek: retry };
     const errors = metrics?.latest.errors ?? [];
 
     return (
@@ -51,22 +46,24 @@ export function Overview({
             )}
             {metrics ? (
                 <>
-                    <LoadAndMemory
-                        {...history}
-                        metrics={metrics}
-                        range={range}
-                        setRange={setRange}
-                        said={answer.trouble === 'stale' || answer.trouble === 'silent'}
-                    />
-                    <DiskCard
-                        {...history}
+                    <Usage
                         serverId={server.id}
                         metrics={metrics}
                         disk={disk}
+                        week={week}
+                        limits={limits}
                         manage={manage}
-                        open={showDisk}
-                        setOpen={setDiskOpen}
-                        said={answer.trouble === 'disk'}
+                        range={range}
+                        setRange={setRange}
+                        weekFailed={failed}
+                        retryWeek={retry}
+                        said={
+                            answer.trouble === 'stale' || answer.trouble === 'silent'
+                                ? 'old'
+                                : answer.trouble === 'disk'
+                                  ? 'disk'
+                                  : null
+                        }
                     />
                     {errors.length > 0 && (
                         <Banner title="Some measurements couldn’t be read this time">
@@ -83,6 +80,7 @@ export function Overview({
             )}
             {server.role === 'database' && <ServerDatabases page={page} />}
             {sites.length > 0 && <ServerSites server={server} sites={sites} manage={available && manage} short />}
+            {sites.length > 0 && <ServerTrends page={page} />}
         </>
     );
 }

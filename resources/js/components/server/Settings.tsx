@@ -3,6 +3,7 @@ import { Link } from '@inertiajs/react';
 import { Card, CardHeader } from '@/components/Card';
 import { ProviderChip } from '@/components/icons/Chips';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
+import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import type { ServerShowPageProps } from '@/types/pages';
 
@@ -28,6 +29,11 @@ export function Settings({ page, setup }: { page: ServerShowPageProps; setup: Ch
                             <Unknown label="Not known" />
                         )}
                     </InfoRow>
+                    {server.created_at && (
+                        <InfoRow label="Added">
+                            <Time at={server.created_at} mode="date" focusable />
+                        </InfoRow>
+                    )}
                     {project && (
                         <InfoRow
                             label="Project"

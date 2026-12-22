@@ -48,6 +48,7 @@ export function LookCard({
                 id="look-title"
                 title="Needs a look"
                 description={lines.length > 1 ? 'worst first' : undefined}
+                beside
             />
             <ul ref={list} className="flex flex-1 flex-col divide-y divide-line border-t border-line">
                 {shown.map((line, index) => (
@@ -83,7 +84,7 @@ export function LookCard({
             </ul>
             {hidden.length > 0 ? (
                 <div className="mt-auto flex min-h-11 items-center justify-between gap-4 border-t border-line px-4 py-2 text-[12px]">
-                    <span title={hiddenTitles} className="min-w-0 truncate text-fg-muted">
+                    <span title={hiddenTitles} className="min-w-0 text-pretty text-fg-muted sm:truncate">
                         {hiddenTitles}
                     </span>
                     <button

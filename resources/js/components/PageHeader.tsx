@@ -193,7 +193,9 @@ export function PageHeader({
                     >
                         <h1
                             className={cn(
-                                buttons && 'max-sm:flex-1',
+                                buttons && !inPlace && 'max-sm:flex-1',
+                                // The top bar of a phone has the name already.
+                                inPlace && 'max-sm:sr-only',
                                 'min-w-0 font-semibold tracking-[-0.02em] text-balance text-fg [overflow-wrap:anywhere]',
                                 long
                                     ? 'text-[17px] leading-6 sm:text-[19px]'
@@ -212,8 +214,8 @@ export function PageHeader({
                         {buttons && badge ? (
                             <span
                                 className={cn(
-                                    'max-sm:order-last max-sm:flex max-sm:basis-full sm:contents',
-                                    inPlace && 'lg:hidden',
+                                    'max-sm:flex sm:contents',
+                                    inPlace ? 'min-w-0 max-sm:flex-1 lg:hidden' : 'max-sm:order-last max-sm:basis-full',
                                 )}
                             >
                                 {badge}

@@ -201,6 +201,15 @@ export interface OverviewMap {
     rest: { servers: number; states: SiteStates; unsettled: boolean } | null;
 }
 
+/** The levels in percent. */
+export interface ServerUsage {
+    id: PublicId;
+    name: string;
+    cpu: number | null;
+    memory: number | null;
+    disk: number | null;
+}
+
 export interface AnswerTimes {
     typical: number | null;
     /** The last hour, oldest first. */
@@ -227,6 +236,8 @@ export interface OverviewPageProps {
     sites: SiteRow[];
     /** With a few servers: how full they are. */
     servers: ServerSummary[];
+    /** With more servers: each one that was measured lately. */
+    usage: ServerUsage[];
     answer_times?: AnswerTimes;
     diary: DiaryEntry[];
     /** The last 14 days, oldest first. */
@@ -351,6 +362,9 @@ export interface ServerShowPageProps {
     /** What waits and what uses old files. Missing until the server is set up. */
     updates?: ServerUpdates | null;
     metric_limits?: { cpu: number; memory: number; disk: number };
+    /** On the overview of a server with sites. */
+    answer_times?: AnswerTimes;
+    deploys_per_day?: DeployDay[];
     /** Missing until the server has been measured once. */
     reading?: ServerReading | null;
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
