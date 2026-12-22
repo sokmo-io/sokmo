@@ -14,7 +14,7 @@ pub struct ServerUpkeep {
 
 // Two agent checks (upkeep and the keys' own retry) can each take 18 minutes with SSH grace.
 // Allow another 15 minutes for key writes. Uniqueness includes time spent in the queue.
-#[job(name = "servers.upkeep", queue = "background", tries = 1, timeout = 55.minutes(), unique)]
+#[job(name = "servers.upkeep", queue = "maintenance", tries = 1, timeout = 55.minutes(), unique)]
 impl ServerUpkeep {
     fn unique_id(&self) -> u64 {
         self.server_id
@@ -24,7 +24,7 @@ impl ServerUpkeep {
         let Some(mut server) = Server::find(self.server_id).await? else {
             return Ok(());
         };
-        if server.status != ServerStatus::Ready {
+        if server.status != ServerStatus::Ready || server.switching_agent {
             return Ok(());
         }
 

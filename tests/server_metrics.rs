@@ -104,7 +104,7 @@ async fn the_three_scripts_run_on_stdin_and_fill_one_snapshot(app: Application) 
         .await
         .assert_succeeded();
 
-    queue.assert_pushed_where::<ServerUpkeep>(|job| job.queue() == "background" && job.server_id == server.id);
+    queue.assert_pushed_where::<ServerUpkeep>(|job| job.queue() == "maintenance" && job.server_id == server.id);
     assert_eq!(
         runner.keys(),
         ["health.disk", "health.memory", "health.reboot_required"]

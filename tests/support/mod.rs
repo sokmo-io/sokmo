@@ -355,3 +355,9 @@ pub fn unavailable_queue() -> Application {
         .with_envs([("QUEUE_CONNECTION", "database"), ("DB_QUEUE_TABLE", "missing_jobs")])
         .create()
 }
+
+pub fn database_queue() -> Application {
+    app::testing::configure()
+        .with_env("QUEUE_CONNECTION", "database")
+        .create()
+}

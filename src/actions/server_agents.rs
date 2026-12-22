@@ -43,8 +43,8 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
     let mut imports = Vec::new();
     let mut applications = Vec::new();
     for site in &sites {
-        if site.setup_status == SetupStatus::Running {
-            return Err(laravel::Error::msg("Wait for site setup to finish before switching."));
+        if site.setup_status == SetupStatus::Running || site.environment_pending_at.is_some() || site.removing() {
+            return Err(laravel::Error::msg("Wait for site changes to finish before switching."));
         }
         if site.setup_status == SetupStatus::Ok {
             imports.push(format!("{}:{}", site.id, site.public_id));

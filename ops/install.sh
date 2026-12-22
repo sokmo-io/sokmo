@@ -411,7 +411,7 @@ remember_previous() {
         rm -rf "$tmp"
         mkdir "$tmp"
         printf '%s\n' "$serving" >"$tmp/release"
-        for file in /etc/systemd/system/sokmo-{web,worker,background}.service /etc/cron.d/sokmo-panel; do
+        for file in /etc/systemd/system/sokmo-{web,worker,maintenance,background}.service /etc/cron.d/sokmo-panel; do
             [[ ! -f $file ]] || cp -p "$file" "$tmp/"
         done
         sync -f "$tmp"
@@ -447,6 +447,7 @@ roll_back() {
         mv -fT /etc/cron.d/sokmo-panel-new /etc/cron.d/sokmo-panel
     fi
     systemctl daemon-reload
+    # A maintenance unit newer than that release stays: it runs the jobs the migration moved to its queue.
     restart_services
     forget_previous
     if wait_until_up "$serving"; then
@@ -497,6 +498,7 @@ ExecStart=$exec
 Restart=always
 RestartSec=5
 KillSignal=SIGTERM
+KillMode=mixed
 TimeoutStopSec=$stop_timeout
 SyslogIdentifier=$name
 
@@ -532,10 +534,10 @@ EOF
 install_services() {
     write_unit sokmo-web "Sokmo panel web server" \
         "/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT=$port $app_dir/current/$binary" 30
-    # Keep user actions independent of polling, including old metrics jobs on default.
-    write_unit sokmo-worker "Sokmo panel actions" "$app_dir/current/$binary queue:work --queue=high --sleep=1" 600
-    # Several at once, so a server that is slow to update does not hold up health checks and alerts.
-    write_unit sokmo-background "Sokmo panel polling" "$app_dir/current/$binary queue:work --queue=default,background --concurrency=8 --sleep=1" 600
+    # Allow twice the longest job plus five minutes, including old jobs on high and background.
+    write_unit sokmo-worker "Sokmo panel actions" "$app_dir/current/$binary queue:work --queue=high --concurrency=2 --sleep=1" 21900
+    write_unit sokmo-maintenance "Sokmo server maintenance" "$app_dir/current/$binary queue:work --queue=maintenance --sleep=1" 21900
+    write_unit sokmo-background "Sokmo panel polling" "$app_dir/current/$binary queue:work --queue=default,background --concurrency=8 --sleep=1" 6900
 
     # cron skips files whose names contain a dot, so the temporary name has none.
     cat >/etc/cron.d/sokmo-panel-new <<EOF
@@ -550,13 +552,19 @@ EOF
     mv -f /etc/cron.d/sokmo-panel-new /etc/cron.d/sokmo-panel
 
     systemctl daemon-reload
-    systemctl enable sokmo-web.service sokmo-worker.service sokmo-background.service >/dev/null
+    systemctl enable sokmo-web.service sokmo-worker.service sokmo-maintenance.service sokmo-background.service >/dev/null
     restart_services
 }
 
 restart_services() {
-    systemctl restart sokmo-web.service sokmo-worker.service sokmo-background.service
-    ok "Services sokmo-web, sokmo-worker and sokmo-background started"
+    local unit units=()
+    # An upgrade that fails early goes back to a release that may not have every unit yet.
+    for unit in sokmo-{worker,maintenance,background}.service; do
+        [[ ! -f /etc/systemd/system/$unit ]] || units+=("$unit")
+    done
+    systemctl restart sokmo-web.service
+    systemctl --no-block restart "${units[@]}"
+    ok "Started sokmo-web. Workers restart after their current jobs finish."
 }
 
 configure_caddy() {
@@ -691,7 +699,7 @@ main() {
     fi
     ok "Sokmo $version is installed: https://$domain"
     info "Point the domain's DNS at this server if it does not yet; Caddy gets the certificate on the first visit."
-    info "Logs: journalctl -u sokmo-web -u sokmo-worker -u sokmo-background -f"
+    info "Logs: journalctl -u sokmo-web -u sokmo-worker -u sokmo-maintenance -u sokmo-background -f"
 }
 
 # Everything runs from main, so a download cut off halfway through `curl | bash` runs nothing.

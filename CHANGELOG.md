@@ -31,6 +31,10 @@ keeps the running build until the new one is healthy, also when a tag was rebuil
 services if anything fails or the run is stopped. The health check needs status 200 from the new build itself. Without `--version`, the installer picks the newest panel release and no
 longer mistakes an agent release for one.
 
+Server setup and agent maintenance now run on a separate worker. Two sites can deploy at once.
+Deploys waiting in the queue keep their place, including builds from GitHub. The panel still
+detects lost deploys. Upgrades let workers finish their current jobs and SSH commands.
+
 The Overview shows why a site or server needs a look without cutting the text off, and the Diary beside it fills the
 space it has. Every Diary entry reads as a sentence; some showed an internal name such as `server.update`.
 
