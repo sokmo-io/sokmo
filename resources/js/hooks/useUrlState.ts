@@ -8,8 +8,13 @@ import { useQueryParam } from './useQueryParam';
  * (no visit, no history entry) and keeps Inertia's history state.
  */
 export function useUrlState(name: string, fallback: string): [string, (next: string) => void] {
-    const initial = useQueryParam(name) ?? fallback;
-    const [value, setValue] = useState(initial);
+    const visited = useQueryParam(name);
+    // After going back, Inertia's own address is the one of the visit, without what was set here since.
+    const [value, setValue] = useState(
+        () =>
+            (typeof window === 'undefined' ? visited : new URLSearchParams(window.location.search).get(name)) ??
+            fallback,
+    );
 
     const set = useCallback(
         (next: string) => {

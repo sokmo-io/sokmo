@@ -104,6 +104,16 @@ pub trait Host {
         self.run(program, args, &[], &[0])
     }
 
+    /// Runs a program whose output goes straight to the panel. Returns its exit code.
+    fn stream(&self, program: &str, args: &[String]) -> Result<i32> {
+        let status = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .status()
+            .with_context(|| format!("starting {program}"))?;
+        Ok(status.code().unwrap_or(1))
+    }
+
     /// Runs apt or dpkg without questions. Returns whether it ended well, and its errors in English.
     fn packages(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
         let output = Command::new(program)

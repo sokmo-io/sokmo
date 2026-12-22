@@ -29,6 +29,7 @@ pub mod site_keys;
 pub mod site_logs;
 pub mod sites;
 pub mod status_colour;
+pub mod status_domains;
 pub mod status_images;
 pub mod status_pages;
 pub mod status_report;

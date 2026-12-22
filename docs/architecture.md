@@ -97,6 +97,13 @@ These follow `docs/deployment.md` in laravel-rust 0.4.0 and go.laravel.com 0.4.0
 8. On failure after the switch, check the units, memory, disk, PostgreSQL and recent web journal. Agent 0.6.0 runs `site diagnose` for registered sites. Root connections run the same probes. Save only findings and suggested actions.
 9. If the server is the cause, leave `current` in place. Otherwise restore the previous release, restart the units and check its health. Diagnose again if it also fails. An unavailable diagnosis still allows rollback.
 
+**Laravel PHP** sites follow the same steps, always through the agent (0.13.0 or later). What differs:
+
+- Step 2 also checks the PHP version and the extensions the release needs, refuses links that lead out of the site, opens `public/` to Caddy, and makes the first `APP_KEY` without the app.
+- Step 3 runs `migrate --force`, `optimize` and `storage:link`. The agent runs each as the site's user, in the sandbox of its scheduler. Compiled views are in the release, not in the shared `storage`.
+- Step 5 restarts the workers. PHP-FPM reads the new release from the next request on, and reloads after step 7 to empty its cache of older ones. If that reload fails, the deploy shows a warning.
+- A rollback runs `optimize` again before it reloads, and one that a person starts also repeats the check. Saving the environment with a restart does the same: `optimize`, then a reload.
+
 The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults to 20 seconds and must stay below systemd's `TimeoutStopSec`.
 
 ## Panel internals

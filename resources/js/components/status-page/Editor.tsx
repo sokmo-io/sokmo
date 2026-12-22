@@ -7,9 +7,17 @@ import { Card } from '@/components/Card';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
+import { cleanDomain, isDomain } from '@/lib/statusDomain';
 import { COLOUR, defaultLook, isWebAddress, type StatusPageFields } from '@/lib/statusPages';
 import { compact } from '@/lib/validate';
-import type { StatusPageImage, StatusPageImageKind, StatusPageLook, StatusSiteOption } from '@/types/models';
+import type {
+    DnsTarget,
+    StatusPageDomain,
+    StatusPageImage,
+    StatusPageImageKind,
+    StatusPageLook,
+    StatusSiteOption,
+} from '@/types/models';
 
 import { DetailsTab } from './DetailsTab';
 import { Frame } from './Frame';
@@ -35,7 +43,7 @@ type Tab = (typeof tabs)[number]['key'];
 
 function tabOf(field: string): Tab {
     if (field.startsWith('sites')) return 'sites';
-    return /^(name|slug|indexable|look\.(intro|links))/.test(field) ? 'details' : 'look';
+    return /^(name|slug|indexable|domain|look\.(intro|links))/.test(field) ? 'details' : 'look';
 }
 
 interface EditorProps {
@@ -45,12 +53,24 @@ interface EditorProps {
     /** The saved pictures. */
     images: StatusPageImage[];
     address: string;
+    domainStatus: StatusPageDomain | null;
+    record: DnsTarget | undefined;
     options: StatusSiteOption[];
     /** Sites that joined a project of the page after it was last saved. */
     fresh: StatusSiteOption[];
 }
 
-export function Editor({ id, published, initial, images: saved, address, options, fresh }: EditorProps) {
+export function Editor({
+    id,
+    published,
+    initial,
+    images: saved,
+    address,
+    domainStatus,
+    record,
+    options,
+    fresh,
+}: EditorProps) {
     const form = useForm<StatusPageData>({ ...initial, logo: null, logo_dark: null, icon: null, remove_images: [] });
     const [images, setImages] = useState(saved);
     const [publishing, setPublishing] = useState(false);
@@ -80,6 +100,7 @@ export function Editor({ id, published, initial, images: saved, address, options
     }
 
     function save(publish: boolean) {
+        const domain = cleanDomain(data.domain?.name ?? '');
         const problems = compact<string>({
             name: data.name.trim() ? undefined : 'Give the page a name.',
             slug:
@@ -88,6 +109,7 @@ export function Editor({ id, published, initial, images: saved, address, options
                     : SLUG.test(data.slug)
                       ? undefined
                       : 'Use small letters, numbers and single dashes.',
+            'domain.name': !domain || isDomain(domain) ? undefined : 'Enter a domain, like status.example.com.',
             sites: data.sites.length > 0 ? undefined : 'Choose at least one site.',
             ...Object.fromEntries(
                 data.sites.map((site, index) => [
@@ -116,7 +138,7 @@ export function Editor({ id, published, initial, images: saved, address, options
             return;
         }
         setPublishing(publish);
-        form.transform((fields) => ({ ...fields, publish }));
+        form.transform((fields) => ({ ...fields, domain: { name: domain || null }, publish }));
         form.put(`/status-pages/${id}`, { preserveScroll: true, onError: showErrors });
     }
 
@@ -241,6 +263,9 @@ export function Editor({ id, published, initial, images: saved, address, options
                             data={data}
                             address={address}
                             moved={published && data.slug !== initial.slug}
+                            domainStatus={domainStatus}
+                            published={published}
+                            record={record}
                             errors={errors}
                             onChange={change}
                             onLook={changeLook}

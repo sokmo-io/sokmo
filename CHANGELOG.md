@@ -7,6 +7,18 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Every page below another one has a Back button above its title, and in the top bar on a phone. It names where it goes and
+returns to the page you came from, with its filters and scroll position; after a direct visit it goes one level up.
+
+Give a status page your own domain, such as status.example.com, under Details in its editor. The panel shows the one DNS
+record to add, ready to copy, says what it sees now (not found yet, points somewhere else, behind a proxy, ready) and
+looks again by itself or with Check now. HTTPS comes by itself, and the old address then sends visitors to the new one.
+The domain gives the page, its history, JSON, badge and pictures, and nothing of the panel: no sign-in, no API, no
+cookie. The update sets up the panel's web server for this and puts the old configuration back if the new one is
+refused; with your own web server in front, add the domain and its certificate there. The panel now answers only at the
+address in `APP_URL`; every other name that leads to it gets "not found", and `/up` answers there and on the server
+itself. See [your own domain](docs/status-pages.md#your-own-domain).
+
 Projects are for sites too. Every site now has its own project, which can differ from its server's: the project is the
 product or client, the server is where it runs. Sites you have start in the project of their server. Each project has a
 page that begins with what is wrong, then shows its sites, servers, latest deploys and status page. The project
@@ -24,6 +36,13 @@ only for the sites that changed. Search on Sites looks at names and domains, not
 start with your words first. The menu next to a site's name lists the sites of the same server first and says how many
 more there are. With more than ten sites, the site filter on Deploys is a field you type in. Search in the Diary also
 finds a site by its name.
+
+The Sites page stays tidy with hundreds of sites. From 11 sites it has groups, by project or by server, and with more than
+50 they start closed: one line with the name, the number of sites and how many are down. Pick another grouping, or none;
+your choice and the groups you open stay on your device, and the grouping is in the address. "Needs a look" above the
+groups names what is wrong, and an unreachable server is one line, not one for each of its sites. Search and filters look
+inside closed groups too, and Select can take a whole group. When you go back to the page from a site, your search and
+filters are still there. With 10 sites or fewer nothing changes.
 
 See which Rust or Go version built a release: on the deploy page, on the site page for the live release, before a rollback
 and over MCP. The build workflow now writes it into the release. Workflows you already use keep working and show no
@@ -380,6 +399,11 @@ is older than the version it needs and records each update in the Diary.
   and an app cannot make links that lead out of `public/`.
 - Visitors wait during a restart of a PHP site, and no request is lost. Stopping it also stops its socket.
 - `site apply` refuses a PHP version that is not installed. A version cannot be removed while a site is being applied.
+- `site release` runs one of five fixed tasks in a release of a PHP site: check the PHP version and its extensions,
+  migrate, `optimize`, `storage:link` or `schedule:interrupt`. Each runs as the site's user, in the sandbox of the
+  site's scheduler, one at a time. Only `storage:link` may make links.
+- `unit <id> reload web` gives a PHP site new processes without losing a request. `restart environment` does the same
+  for its web server.
 - Installing a PHP version also installs Ubuntu's `acl` package.
 - The files of Rust and Go sites did not change.
 

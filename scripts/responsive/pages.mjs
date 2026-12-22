@@ -372,8 +372,31 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                 mail_ready: true,
             },
         },
+        { name: 'status-pages', path: '/status-pages' },
+        { name: 'status-page', path: '/status-pages/01a29d00-0000-7000-8000-000000000194', open: ['Open an incident'] },
+        { name: 'status-page-edit', path: '/status-pages/01a29d00-0000-7000-8000-000000000194/edit' },
         { name: 'ssh-keys', path: '/settings/ssh-keys' },
         { name: 'about', path: '/settings/about' },
+    ];
+}
+
+/** What changes with the size of an account, for `--fleet`: 20 servers and 400 sites. */
+export function fleetPages({ server, project, site }) {
+    return [
+        { name: 'overview', path: '/' },
+        { name: 'sites', path: '/sites' },
+        { name: 'sites-search', path: '/sites?q=shop' },
+        { name: 'servers', path: '/servers' },
+        { name: 'server', path: `/servers/${server}` },
+        { name: 'projects', path: '/projects' },
+        { name: 'project', path: `/projects/${project}` },
+        { name: 'site', path: `/sites/${site}` },
+        { name: 'site-create', path: '/sites/create' },
+        { name: 'deployments', path: '/deployments' },
+        { name: 'backups', path: '/backups' },
+        { name: 'diary', path: '/audit' },
+        { name: 'notifications', path: '/notifications' },
+        { name: 'status-pages', path: '/status-pages' },
     ];
 }
 
