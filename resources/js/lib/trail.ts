@@ -16,6 +16,9 @@ const pathOf = (href: string) => href.split(/[?#]/)[0];
 /** `/sites/<id>` for every site, so a switch from one site to another is a step aside, not a step in. */
 const kindOf = (path: string) => path.replace(/\/(\d+|[0-9a-f]{8}-[0-9a-f-]{27})(?=\/|$)/g, '/*');
 
+/** The tabs of a server are one page, although each has an address. */
+const pageOf = (path: string) => path.replace(/^(\/servers\/[^/]+)\/(sites|access|updates|settings)$/, '$1');
+
 /** The trail after a visit from the page `from` to the address `to`. */
 export function follow(
     trail: Trail | null,
@@ -27,9 +30,9 @@ export function follow(
 ): Trail {
     const path = pathOf(from.href);
     const known = trail?.to === path && trail.workspace === workspace ? trail.stops : [];
-    const visited = known.findIndex((stop) => pathOf(stop.href) === to);
+    const visited = known.findIndex((stop) => pageOf(pathOf(stop.href)) === pageOf(to));
     if (isMenu(to)) return { to, workspace, stops: [] };
     if (visited >= 0) return { to, workspace, stops: known.slice(0, visited) };
-    if (kindOf(path) === kindOf(to) && path !== to) return { to, workspace, stops: known };
+    if (kindOf(pageOf(path)) === kindOf(pageOf(to)) && path !== to) return { to, workspace, stops: known };
     return { to, workspace, stops: [...known, from].slice(-LONGEST) };
 }

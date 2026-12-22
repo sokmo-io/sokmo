@@ -20,7 +20,7 @@ import {
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { Icon } from '@/components/Icon';
 import { RoleChip } from '@/components/ServerRole';
-import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
+import { SLOW_MS, lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
 import type { PublicId, ServerSummary, SiteUnit } from '@/types/models';
 import type { Project } from '@/types/shared';
 
@@ -48,9 +48,6 @@ export function useRack(servers: ServerSummary[], sites: SiteUnit[]): RackServer
         return servers.map((server) => ({ ...server, sites: own.get(server.id) ?? [] }));
     }, [servers, sites]);
 }
-
-/** A site answering slower than this is "slow" (amber). */
-export const SLOW_MS = 500;
 
 const statusRank: Record<string, number> = { down: 0, deploying: 1, waiting: 2, up: 3 };
 

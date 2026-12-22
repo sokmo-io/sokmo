@@ -303,7 +303,14 @@ function useRailTip(enabled: boolean) {
 
 // ------------------------------------------------------------------ sidebar
 
-export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail: () => void }) {
+export function AppSidebar({
+    rail,
+    onToggleRail,
+}: {
+    rail: boolean;
+    /** Missing beside the menu of a place, where it is always a rail. */
+    onToggleRail?: () => void;
+}) {
     const page = usePage();
     const [path] = page.url.split('?');
     const user = page.props.auth?.user ?? null;
@@ -324,28 +331,30 @@ export function AppSidebar({ rail, onToggleRail }: { rail: boolean; onToggleRail
                     rail ? 'justify-center px-2' : 'pr-2 pl-4',
                 )}
             >
-                {!rail && (
+                {(!rail || !onToggleRail) && (
                     <Link
                         href="/"
-                        className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-0.5"
+                        className="flex h-8 min-w-0 flex-1 items-center justify-center gap-2 rounded-md px-0.5 not-only:justify-start"
                         aria-label="Sokmo, overview"
                     >
-                        <Logo size={22} />
+                        <Logo size={22} wordmark={!rail} />
                     </Link>
                 )}
 
-                <button
-                    type="button"
-                    className={iconButton}
-                    onClick={onToggleRail}
-                    aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar'}
-                    aria-expanded={!rail}
-                    aria-keyshortcuts={hotkeysOn ? 'Meta+B Control+B [' : 'Meta+B Control+B'}
-                    title={rail ? undefined : 'Collapse sidebar (⌘B)'}
-                    {...bind('Expand sidebar  ⌘B')}
-                >
-                    {rail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-                </button>
+                {onToggleRail && (
+                    <button
+                        type="button"
+                        className={iconButton}
+                        onClick={onToggleRail}
+                        aria-label={rail ? 'Expand sidebar' : 'Collapse sidebar'}
+                        aria-expanded={!rail}
+                        aria-keyshortcuts={hotkeysOn ? 'Meta+B Control+B [' : 'Meta+B Control+B'}
+                        title={rail ? undefined : 'Collapse sidebar (⌘B)'}
+                        {...bind('Expand sidebar  ⌘B')}
+                    >
+                        {rail ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+                    </button>
+                )}
             </div>
 
             {/* Team */}

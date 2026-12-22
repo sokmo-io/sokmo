@@ -32,6 +32,11 @@ interface PageHeaderProps {
     backLink?: { href: string; label: string; scroll?: number };
     description?: ReactNode;
     actions?: ReactNode;
+    /**
+     * The page inside a place whose menu stands beside it on wide screens (PlaceMenu). There this is the
+     * title, and the name, state, switcher and Back are in that menu.
+     */
+    part?: string;
     /** Something next to the title, such as a state label. */
     badge?: ReactNode;
     /** Classes for the actions' row, e.g. `max-sm:w-full` to let them fill a phone's width. */
@@ -76,7 +81,7 @@ function BackButton({ to, mobile }: { to: { href: string; label: string; scroll?
     );
 }
 
-function Crumbs({ crumbs }: { crumbs: Crumb[] }) {
+function Crumbs({ crumbs, plain }: { crumbs: Crumb[]; plain: boolean }) {
     return (
         <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 max-lg:hidden">
             <ol className="flex min-w-0 items-center gap-x-2 text-[13px] text-fg-muted">
@@ -84,7 +89,11 @@ function Crumbs({ crumbs }: { crumbs: Crumb[] }) {
                     <li
                         key={`${crumb.label}-${index}`}
                         // Finger-sized links leave no room for the whole path here: ← goes to the parent.
-                        className="flex min-w-0 items-center gap-1 [overflow-wrap:anywhere] pointer-coarse:has-[a]:min-w-11 max-xl:pointer-coarse:not-last:hidden"
+                        className={cn(
+                            'flex min-w-0 items-center gap-1 [overflow-wrap:anywhere] pointer-coarse:has-[a]:min-w-11 max-xl:pointer-coarse:not-last:hidden',
+                            // The whole name stands in the menu beside it, so the name gives way first.
+                            plain && 'not-last:max-w-40 not-last:shrink-0',
+                        )}
                     >
                         {index > 0 && (
                             <span aria-hidden="true" className="mr-1 text-line-strong max-xl:pointer-coarse:hidden">
@@ -95,7 +104,7 @@ function Crumbs({ crumbs }: { crumbs: Crumb[] }) {
                             <Link
                                 href={crumb.href}
                                 title={crumb.label}
-                                className="-mx-1 content-center truncate rounded-sm px-1 py-1 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
+                                className="trim-text -mx-1 content-center truncate rounded-sm px-1 py-1 hover:text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4"
                             >
                                 {crumb.label}
                             </Link>
@@ -103,12 +112,12 @@ function Crumbs({ crumbs }: { crumbs: Crumb[] }) {
                             <span
                                 title={crumb.label}
                                 aria-current={index === crumbs.length - 1 ? 'page' : undefined}
-                                className="truncate aria-[current=page]:font-medium aria-[current=page]:text-fg"
+                                className="trim-text truncate py-1 aria-[current=page]:font-medium aria-[current=page]:text-fg"
                             >
                                 {crumb.label}
                             </span>
                         )}
-                        {crumb.switcher && <CrumbSwitcher {...crumb.switcher} />}
+                        {crumb.switcher && !plain && <CrumbSwitcher {...crumb.switcher} />}
                     </li>
                 ))}
             </ol>
@@ -132,6 +141,7 @@ export function PageHeader({
     description,
     actions,
     badge,
+    part,
     actionsClassName,
     className,
 }: PageHeaderProps) {
@@ -147,6 +157,7 @@ export function PageHeader({
     const switcher = crumbs?.at(-1)?.switcher;
     const compact = typeof title === 'string' && !badge;
     const long = typeof title === 'string' && title.length > 32;
+    const inPlace = part !== undefined;
     const hasCrumbs = crumbs !== undefined && crumbs.length > 0;
     return (
         <header
@@ -156,11 +167,17 @@ export function PageHeader({
                 className,
             )}
         >
-            {hasCrumbs && !slot && <Crumbs crumbs={crumbs} />}
-            {hasCrumbs && slot && createPortal(<Crumbs crumbs={crumbs} />, slot)}
+            {hasCrumbs && !slot && <Crumbs crumbs={crumbs} plain={inPlace} />}
+            {hasCrumbs && slot && createPortal(<Crumbs crumbs={crumbs} plain={inPlace} />, slot)}
             {back && mobileSlot && createPortal(<BackButton mobile to={back} />, mobileSlot)}
-            {back && <BackButton to={back} />}
-            <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+            {back && !inPlace && <BackButton to={back} />}
+            <div
+                className={cn(
+                    'flex flex-wrap items-end justify-between gap-x-4 gap-y-3',
+                    // Not every page of a place has a line under its title: the buttons keep their spot.
+                    inPlace && 'lg:flex-nowrap lg:items-start',
+                )}
+            >
                 <div className="flex min-w-0 flex-[1_1_auto] flex-col gap-[5px]">
                     <div
                         className={cn(
@@ -177,9 +194,16 @@ export function PageHeader({
                                     : 'text-[19px] leading-tight sm:text-display',
                             )}
                         >
-                            {title}
+                            {inPlace ? (
+                                <>
+                                    <span className="lg:hidden">{title}</span>
+                                    <span className="max-lg:hidden">{part}</span>
+                                </>
+                            ) : (
+                                title
+                            )}
                         </h1>
-                        {badge}
+                        {inPlace ? <span className="contents lg:hidden">{badge}</span> : badge}
                         {switcher && (
                             <span className="ml-auto shrink-0 lg:hidden">
                                 <CrumbSwitcher {...switcher} />
@@ -192,7 +216,13 @@ export function PageHeader({
                         </div>
                     )}
                 </div>
-                {actions && <ActionBar className={cn('page-actions sm:w-auto', actionsClassName)}>{actions}</ActionBar>}
+                {actions && (
+                    <ActionBar
+                        className={cn('page-actions sm:ml-auto sm:w-auto', inPlace && 'lg:shrink-0', actionsClassName)}
+                    >
+                        {actions}
+                    </ActionBar>
+                )}
             </div>
         </header>
     );

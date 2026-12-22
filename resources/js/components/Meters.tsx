@@ -44,10 +44,13 @@ function usage(label: string, percent: number | null | undefined) {
 export function MeterBar({
     label,
     percent,
+    tone,
     className,
 }: {
     label: string;
     percent: number | null | undefined;
+    /** When something other than the level decides the colour, such as how fast it fills. */
+    tone?: ReturnType<typeof meterTone>;
     className?: string;
 }) {
     const has = typeof percent === 'number';
@@ -67,7 +70,7 @@ export function MeterBar({
         >
             {has && (
                 <i
-                    className={cn('ui-meter block h-full rounded-[2px]', fill[meterTone(value)])}
+                    className={cn('ui-meter block h-full rounded-[2px]', fill[tone ?? meterTone(value)])}
                     style={{ ['--v' as string]: `${clamp(value)}%` }}
                 />
             )}

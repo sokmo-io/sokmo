@@ -2,6 +2,7 @@ pub mod answers;
 pub mod changes;
 pub mod checks;
 pub mod daily;
+pub mod disk;
 pub mod fleet_map;
 pub mod handlers;
 pub mod middleware;

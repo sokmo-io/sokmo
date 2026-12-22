@@ -14,6 +14,7 @@ import type {
     DeploymentStatus,
     DeploymentStep,
     DiaryEntry,
+    DiskOutlook,
     EnvKey,
     EventTypeOption,
     FailedBuild,
@@ -316,6 +317,8 @@ export interface CreateDropletPageProps {
     };
 }
 
+export type ServerTab = 'overview' | 'sites' | 'access' | 'updates' | 'settings';
+
 export interface ServerShowPageProps {
     /** Set while the team was told that it is down. */
     outage?: Outage | null;
@@ -331,10 +334,17 @@ export interface ServerShowPageProps {
         network?: string | null;
     }[];
     server: ServerDetail;
-    steps: ProvisionStep[];
+    /** Which part of the page is open. Missing until the server is set up and its host key is known: then all is one page. */
+    tab?: ServerTab | null;
+    /** On the settings tab. */
+    steps?: ProvisionStep[];
+    /** The overview and the sites tab have the whole rows, the others the names and states. */
     sites: SiteUnit[];
-    /** Missing until the server has been measured once. */
+    /** On the overview. Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
+    /** The latest reading, on the updates tab. */
+    snapshot?: ServerMetrics['latest'] | null;
+    disk?: DiskOutlook | null;
     /** Sent only when asked for. */
     metrics_week?: MetricsWeek;
     /** What waits and what uses old files. Missing until the server is set up. */

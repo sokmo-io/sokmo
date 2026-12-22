@@ -226,6 +226,8 @@ it('remembers the metrics range across servers', () => {
     const series = ['09:00', '11:30', '12:00'].map((time) => ({
         captured_at: `2026-12-21T${time}:00Z`,
         cpu_percent: 20,
+        cpus: 2,
+        load_1m: 0.4,
         mem_used_percent: 40,
     }));
     const health = (id: string) => (
@@ -240,7 +242,8 @@ it('remembers the metrics range across servers', () => {
     );
     try {
         act(() => root.render(health('one')));
-        expect(document.body.textContent).toContain('Alert at 80%');
+        // 80 % of two cores.
+        expect(document.body.textContent).toContain('Alert at 1.6');
         expect(document.body.textContent).toContain('Alert at 94%');
         expect(document.body.textContent).not.toContain('Alert at 0%');
         act(() => document.querySelector<HTMLButtonElement>('[aria-label="Server history"] button')!.click());
@@ -260,7 +263,7 @@ it('asks for the seven days of a server when they are chosen and says since when
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
     const root = createRoot(document.body.appendChild(document.createElement('div')));
-    const latest = { captured_at: '2026-12-21T12:00:00Z', cpu_percent: 20 };
+    const latest = { captured_at: '2026-12-21T12:00:00Z', mem_used_percent: 20 };
     const from = '2026-12-14T13:00:00Z';
     const week = {
         from,
@@ -270,10 +273,10 @@ it('asks for the seven days of a server when they are chosen and says since when
             i < 140 || i === 150
                 ? null
                 : {
-                      cpu_percent: [20, i === 145 ? 97 : 30] as [number, number],
+                      cpu_percent: null,
                       load_1m: null,
                       disk_used_percent: null,
-                      mem_used_percent: null,
+                      mem_used_percent: [20, i === 145 ? 97 : 30] as [number, number],
                   },
         ),
     };
@@ -300,7 +303,7 @@ it('asks for the seven days of a server when they are chosen and says since when
         expect(document.body.textContent).toContain('Last 7 days');
         expect(document.body.textContent).toContain('Readings since ');
         // The highest reading of an hour, not only its average.
-        expect(document.body.textContent).toContain('peak 97%');
+        expect(document.body.textContent).toContain('Highest 97%');
         expect(document.body.textContent).toContain('Not enough history for a trend yet.');
     } finally {
         act(() => root.unmount());
@@ -311,10 +314,10 @@ it('asks for the seven days of a server when they are chosen and says since when
     }
 });
 
-it('places maintenance after metrics and offers a configuration dialog', () => {
+it('keeps the restarts after the readings and offers a configuration dialog', () => {
     const html = view({ status: 'ready', ssh_user: 'sokmo', postgres_restart_pending: true });
     expect(html).toMatch(
-        /Health.*?Server maintenance.*?Automatic reboots.*?>Off<.*?aria-haspopup="dialog".*?>Turn on<.*?Restart PostgreSQL/s,
+        /Load, memory and disk.*?Updates and restarts.*?Automatic restarts.*?Automatic reboots.*?>Off<.*?aria-haspopup="dialog".*?>Turn on<.*?Restart PostgreSQL/s,
     );
 });
 
@@ -646,14 +649,15 @@ it('shows when SSH failed and links to removal on an unreachable server', () => 
     };
     const card = renderToStaticMarkup(<ServerCard server={{ ...offline, sites: [] }} />);
     const page = view(offline);
+    expect(card).toContain('Unreachable since');
+    expect(page).toContain('web does not answer');
     for (const html of [card, page]) {
-        expect(html).toContain('Unreachable since');
         expect(html).toContain(offline.unreachable_since);
         expect(html).toContain(offline.metrics_error);
     }
     expect(card).not.toContain('Ready');
     expect(page).not.toContain('Ready for your first site');
-    expect(page).toContain('href="#remove-server"');
+    expect(page).toContain('href="/servers/one/settings#remove-server"');
     expect(page).toContain('id="remove-server"');
 });
 
@@ -672,12 +676,11 @@ it.each([390, 1440])('shows open alerts without fresh readings and lets only man
     try {
         act(() => root.render(<Show {...props} can_manage={false} />));
         expect(document.body.textContent).toContain('CPU load and disk need a look');
-        expect(document.body.textContent).not.toContain('Alert limits');
+        expect(document.body.textContent).not.toContain('When Sokmo alerts you');
         act(() => root.render(<Show {...props} can_manage />));
         const disk = document.querySelector<HTMLInputElement>('input[name="disk"]')!;
         expect(disk.value).toBe('85');
         act(() => {
-            disk.closest('details')!.open = true;
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(disk, '0');
             disk.dispatchEvent(new Event('input', { bubbles: true }));
         });

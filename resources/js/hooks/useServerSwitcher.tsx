@@ -11,7 +11,11 @@ import { useFleetCounts } from './useFleetCounts';
 const FEW = 10;
 
 /** The menu after a server's name that goes to another server: those of the same project first. */
-export function useServerSwitcher(server: { id: PublicId; project_id?: PublicId }): Switcher | undefined {
+export function useServerSwitcher(
+    server: { id: PublicId; project_id?: PublicId },
+    /** The open tab, such as `/updates`. The other server opens on the same one. */
+    tab = '',
+): Switcher | undefined {
     const total = useFleetCounts().servers ?? 0;
     const { index } = useSearchIndex();
     if (total < 2) {
@@ -27,7 +31,7 @@ export function useServerSwitcher(server: { id: PublicId; project_id?: PublicId 
         return (query.trim() ? found : [...near, ...far]).map((other, at) => ({
             label: other.name,
             hint: other.ip_address,
-            href: `/servers/${other.id}`,
+            href: `/servers/${other.id}${tab}`,
             tone: other.unreachable ? ('bad' as const) : lookFor(serverStatus, other.status).tone,
             current: other.id === server.id,
             group: headed ? (at < near.length ? 'In this project' : 'Other projects') : undefined,

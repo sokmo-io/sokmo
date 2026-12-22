@@ -1,0 +1,54 @@
+import type { ReactNode } from 'react';
+
+import { CommandBox } from '@/components/CommandBox';
+import { Banner } from '@/components/FormAlert';
+import { ChevronRight } from '@/components/icons';
+
+/** A disclosure row that reads like a box header, with a turning chevron. */
+export function Summary({ children }: { children: ReactNode }) {
+    return (
+        <summary className="focus-inset flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-ui font-medium text-fg-2 hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
+            <ChevronRight
+                size={14}
+                aria-hidden="true"
+                className="ui-chevron shrink-0 text-fg-subtle group-open:rotate-90"
+            />
+            {children}
+        </summary>
+    );
+}
+
+export function InlineCode({ children }: { children: ReactNode }) {
+    return (
+        <code className="rounded-[4px] border border-line bg-subtle px-1 py-px font-mono text-[11.5px] text-fg [overflow-wrap:anywhere]">
+            {children}
+        </code>
+    );
+}
+
+/** What someone without owner or admin rights sees in place of a hidden action. */
+export function ReadOnlyNote({ children }: { children: ReactNode }) {
+    return (
+        <Banner tone="info" className="w-full">
+            {children}
+        </Banner>
+    );
+}
+
+export function PublicKey({ value }: { value: string }) {
+    return <CommandBox value={value.trim()} label="Copy key" />;
+}
+
+/** A label and its value on one row of a panel, with the fix for it at the end of the row. */
+export function InfoRow({ label, children, action }: { label: string; children: ReactNode; action?: ReactNode }) {
+    return (
+        // One line on every width: label, value, and the fix button at the end (it wraps under when it must).
+        <div className="flex min-h-11 items-center gap-3 px-4 py-2 transition-colors duration-100 hover:bg-hover sm:min-h-12 sm:gap-4">
+            <dt className="lbl w-20 shrink-0 sm:w-28">{label}</dt>
+            <dd className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[13px]">
+                <span className="min-w-0">{children}</span>
+                {action && <span className="ml-auto">{action}</span>}
+            </dd>
+        </div>
+    );
+}

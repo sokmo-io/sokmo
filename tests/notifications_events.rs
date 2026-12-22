@@ -731,7 +731,7 @@ async fn changing_or_disabling_one_limit_restarts_only_that_check_in_silence(app
         .acting_as(&admin)
         .json(json!({"cpu": 95, "memory": 90, "disk": 0}))
         .await
-        .assert_redirect_to(&url);
+        .assert_redirect_to(format!("{url}/settings"));
     app.get(&url)
         .acting_as(&admin)
         .await

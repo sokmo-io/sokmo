@@ -65,6 +65,20 @@ export interface SiteUnit {
     deployed_at?: string | null;
     /** When it was last checked. */
     checked_at?: Timestamp;
+    /** The last deploy failed or went back. */
+    deploy_failed?: boolean;
+}
+
+/** The fuller of a server's `/` and `/home`. */
+export interface DiskOutlook {
+    used_percent: number;
+    /** 90 % full, or full within 30 days. */
+    almost_full: boolean;
+    /** Over the readings that are kept, which are at least a day apart. */
+    grew_bytes?: number;
+    over_days?: number;
+    /** Only while it fills steadily and soon. */
+    full_at?: Timestamp;
 }
 
 export interface ServerSummary {

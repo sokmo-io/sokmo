@@ -27,6 +27,17 @@ it('keeps the way back when you switch to another of the same kind', () => {
     expect(back(go(go(null, '/sites', shop), shop, blog))).toBe('/sites');
 });
 
+it('takes the tabs of a server as one page', () => {
+    const web = '/servers/01a29dc9-fe1b-7662-a29d-3d07d70e6887';
+    const db = '/servers/01a29dc9-fe1b-7662-a29d-3d07d70e6888';
+    const atSites = go(go(null, '/servers', web), web, `${web}/sites`);
+    expect(back(atSites)).toBe('/servers');
+    expect(back(go(atSites, `${web}/sites`, `${db}/sites`))).toBe('/servers');
+    const atShop = go(atSites, `${web}/sites`, shop);
+    expect(back(atShop)).toBe(`${web}/sites`);
+    expect(back(go(atShop, shop, web))).toBe('/servers');
+});
+
 it('starts again on a page of the menu, in another team and after a visit it did not see', () => {
     const atShop = go(null, '/sites', shop);
     expect(go(atShop, shop, '/servers').stops).toEqual([]);

@@ -10,16 +10,19 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::updates::ServerUpdates;
 use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
 use crate::http::changes::Changes;
+use crate::http::disk::DiskOutlook;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::outages::OutageRow;
-use crate::http::resources::{MetricsWeek, ProjectRef, ServerCard, ServerMetrics, SiteCard};
+use crate::http::resources::{
+    MetricsSnapshot, MetricsWeek, ProjectRef, ServerCard, ServerMetrics, SiteCard, SiteState,
+};
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
     PROVISION_STEPS, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
@@ -165,7 +168,8 @@ struct ServerDetail {
     agent_update_error: Option<String>,
     tuning_error: Option<String>,
     /// The oldest agent this panel works with, such as 0.3.0.
-    agent_required: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_required: Option<String>,
     reboot_window: bool,
     postgres_restart_pending: bool,
     /// The pinned SSH host key's `SHA256:...` fingerprint, once Sokmo has connected...
@@ -388,23 +392,57 @@ pub async fn update(
         Ok(())
     })
     .await?;
-    Ok(redirect!(show, &server))
+    Ok(if server.status == ServerStatus::Ready {
+        redirect!(show, &server, "settings")
+    } else {
+        redirect!(show, &server)
+    })
+}
+
+/// A part of the server page with an address of its own. The page itself is the overview.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerTab {
+    #[serde(skip_deserializing)]
+    Overview,
+    Sites,
+    Access,
+    Updates,
+    Settings,
+}
+
+#[derive(Deserialize)]
+pub struct ServerPage {
+    tab: Option<ServerTab>,
 }
 
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     mut server: Server,
+    Params(page): Params<ServerPage>,
     config: Section<Sokmo>,
-) -> laravel::Result<Page> {
+) -> laravel::Result<Response> {
     user.authorize(ServerPolicy::view, &server).await?;
+    // Until the server is set up and its host key is known, there is one page with one thing to do.
+    let settled = server.status == ServerStatus::Ready && server.host_key.is_some();
+    if !settled && page.tab.is_some() {
+        return Ok(redirect!(show, &server).into_response());
+    }
+    let tab = settled.then(|| page.tab.unwrap_or(ServerTab::Overview));
+    let on = |tabs: &[ServerTab]| tab.is_none_or(|tab| tabs.contains(&tab));
     server.load(Server::project).await?;
 
-    let sites = SiteCard::list(Site::query().filter(Site::server_id.eq(server.id))).await?;
-    let rows = server
-        .provision_steps()
-        .order_by(crate::models::ProvisionStep::position)
-        .get()
-        .await?;
+    let id = server.id;
+    let sites = Site::query().filter(Site::server_id.eq(id));
+    let rows = if on(&[ServerTab::Settings]) {
+        server
+            .provision_steps()
+            .order_by(crate::models::ProvisionStep::position)
+            .get()
+            .await?
+    } else {
+        Vec::new()
+    };
     let provision_started = server.status != ServerStatus::Waiting;
     let steps = if !rows.is_empty() {
         rows.into_iter()
@@ -421,8 +459,21 @@ pub async fn show(
         provision_steps(&server)
     };
 
-    let server_id = server.id;
-    let metrics = ServerMetrics::for_server(server_id).await?;
+    let metrics = if on(&[ServerTab::Overview]) {
+        ServerMetrics::for_server(id).await?
+    } else {
+        None
+    };
+    let snapshot = if tab == Some(ServerTab::Updates) {
+        MetricsSnapshot::latest(id).await?
+    } else {
+        None
+    };
+    let disk = if server.status == ServerStatus::Ready {
+        DiskOutlook::for_server(id).await?
+    } else {
+        None
+    };
     let updates = if server.status == ServerStatus::Ready {
         Some(Box::pin(ServerUpdates::for_server(&server)).await?)
     } else {
@@ -503,7 +554,7 @@ pub async fn show(
     });
     let mut databases = Vec::new();
     let mut hosted_names = std::collections::HashSet::new();
-    if server.role == ServerRole::Database {
+    if server.role == ServerRole::Database && on(&[ServerTab::Overview, ServerTab::Settings]) {
         let hosted = server
             .hosted_databases()
             .filter(Site::team_id.eq(server.team_id))
@@ -523,19 +574,45 @@ pub async fn show(
             hosted_names.insert(name);
         }
     }
-    let outage = OutageRow::for_server(server.team_id, server.id).await?;
+    let outage = if on(&[ServerTab::Overview]) {
+        OutageRow::for_server(server.team_id, id).await?
+    } else {
+        None
+    };
     let database_server = (!hosted_names.is_empty()).then(|| server.clone());
-    let required = server.required_agent().await?;
-    let droplet = Droplet::for_server(server.id).await?.map(DropletDetail::from);
-    head::merge(Head::new().title(&server.name));
+    let required = if on(&[ServerTab::Access]) {
+        Some(server.required_agent().await?)
+    } else {
+        None
+    };
+    // The dialog that removes the server says what stays at the provider.
+    let droplet = if on(&[ServerTab::Settings]) {
+        Droplet::for_server(id).await?.map(DropletDetail::from)
+    } else {
+        None
+    };
+    head::merge(Head::new().title(match tab {
+        Some(ServerTab::Sites) => format!("Sites on {}", server.name),
+        Some(ServerTab::Access) => format!("Access to {}", server.name),
+        Some(ServerTab::Updates) => format!("Updates of {}", server.name),
+        Some(ServerTab::Settings) => format!("Settings of {}", server.name),
+        _ => server.name.clone(),
+    }));
 
     Ok(inertia::render(
         "Servers/Show",
         props! {
             metric_limits => server.metric_alerts.limits(config.disk_alert_percent),
             server => ServerDetail::new(server, required, provision_started, connection, root_key_choices, droplet),
-            steps,
-            sites,
+            tab,
+            if on(&[ServerTab::Settings]) {
+                steps,
+            }
+            if on(&[ServerTab::Overview, ServerTab::Sites]) {
+                sites => inertia::lazy(async move || SiteCard::list(sites).await),
+            } else {
+                sites => inertia::lazy(async move || SiteState::list(sites).await),
+            }
             databases,
             if let Some(host) = database_server {
                 database_sizes => inertia::optional(async move || {
@@ -546,7 +623,13 @@ pub async fn show(
             }
             if let Some(metrics) = &metrics {
                 metrics,
-                metrics_week => inertia::optional(async move || MetricsWeek::load(server_id).await),
+                metrics_week => inertia::optional(async move || MetricsWeek::load(id).await),
+            }
+            if let Some(snapshot) = &snapshot {
+                snapshot,
+            }
+            if let Some(disk) = &disk {
+                disk,
             }
             if let Some(updates) = &updates {
                 updates,
@@ -555,7 +638,8 @@ pub async fn show(
             can_manage,
             outage,
         },
-    ))
+    )
+    .into_response())
 }
 
 /// The steps before provisioning first runs: the first `provision_step` are done, the rest wait...
@@ -596,7 +680,7 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
 impl ServerDetail {
     fn new(
         server: Server,
-        required: (u64, u64, u64),
+        required: Option<(u64, u64, u64)>,
         provision_started: bool,
         connection: Option<ConnectionState>,
         root_key_choices: Option<Vec<RootKeyRow>>,
@@ -622,10 +706,7 @@ impl ServerDetail {
             tuning_error: server.tuning_error,
             reboot_window: server.reboot_window,
             postgres_restart_pending: server.postgres_restart_pending,
-            agent_required: {
-                let (major, minor, patch) = required;
-                format!("{major}.{minor}.{patch}")
-            },
+            agent_required: required.map(|(major, minor, patch)| format!("{major}.{minor}.{patch}")),
             host_key_fingerprint: server.host_key_fingerprint,
             host_key_trusted_at: server.host_key_trusted_at,
             id: server.public_id,

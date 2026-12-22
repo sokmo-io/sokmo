@@ -79,6 +79,12 @@ pub async fn demo() -> laravel::Result<()> {
         })
         .await?;
     }
+    laravel::model::update!(Server::query().filter(Server::id.eq(sg1.id)) {
+        host_key: "ssh-ed25519 AAAAexample",
+        host_key_fingerprint: "SHA256:example",
+        host_key_trusted_at: now.minus(3.days()),
+    })
+    .await?;
     provision_steps(&sg2).await?;
 
     let shop = site(&team, &sg1, "shop.example.com", Runtime::Rust, "shop", 8001, &now).await?;

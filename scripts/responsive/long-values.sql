@@ -116,7 +116,8 @@ select servers.id, now() at time zone 'utc' - n * interval '5 minutes', 51539607
     E'linux-image-6.17.0-35-generic\nlibssl3t64\nsystemd', '6.17.0-35-generic', 143, 27, 12, 7776000
 from servers, generate_series(0, 287) n where servers.status = 'ready';
 
-update servers set ssh_user = 'sokmo', agent_version = '0.13.0' where id in (select id from long_server);
+update servers set ssh_user = 'sokmo', agent_version = '0.13.0', host_key = 'ssh-ed25519 AAAAexample',
+    host_key_fingerprint = 'SHA256:q1Zx7vR0c3mYt5Kp9LwEo2NfGh8JbUiSdAa4Xy6TzQs', host_key_trusted_at = now() at time zone 'utc' where id in (select id from long_server);
 insert into server_updates (server_id, report, answered_at, created_at, updated_at)
 select s.id, jsonb_build_object('now', clock.now,
     'sources', jsonb_build_array(

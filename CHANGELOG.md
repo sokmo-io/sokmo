@@ -7,6 +7,18 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A server now has pages, each with an address of its own: **Overview**, **Sites** (with more than five), **Access**,
+**Updates** and **Settings**. On a wide screen they are a menu beside the main menu, under the name and state of the
+server, with a number only where something needs a look; the main menu folds to its icons there and opens again on the
+other pages if you had it open. On a phone or tablet they are tabs.
+
+The overview starts with one sentence about the server and the one thing to do: which site is down, slow or failed its last deploy, or that all is well. Then load and memory side by side, and the disk
+on one line. When the disk fills steadily, the page says around which day it is full; without at least three days of
+steady growth it does not guess. The words beside the name, such as "Works, 1 site is slow", are the same on every page.
+SSH access and the host key are under Access; reboots and restarts under Updates; the provider, the project, the alert
+limits, the setup steps and Remove under Settings. While a server is being set up nothing changes. Old links still lead
+to the right place.
+
 The menu is shorter to read. Sites, servers, projects, deploys and backups stand at the top without a heading, and what you
 set up once is under **Set up**: storage, GitHub, AI clients, notifications and status pages. "Agents" is now called **AI
 clients**, so nobody takes it for the Sokmo agent on a server. All addresses and shortcuts stay the same.

@@ -124,5 +124,5 @@ pub async fn store(
         }
     };
     inertia::flash("success", message)?;
-    Ok(redirect!(servers::show, server.public_id))
+    Ok(redirect!(servers::show, server.public_id, "updates"))
 }
