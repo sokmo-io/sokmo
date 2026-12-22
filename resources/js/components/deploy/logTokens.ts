@@ -38,8 +38,21 @@ export function stripAnsi(text: string): string {
 
 // One pass over the line; the first group that matches wins, in this order.
 const RULES: Array<[RegExp, (match: string, line: string) => string | undefined]> = [
-    [/\b(?:ERROR|ERR|FATAL|CRITICAL|PANIC|panicked|Error|error)\b/y, () => 'text-danger-fg font-medium'],
-    [/\b(?:WARN|WARNING|Warning|warning)\b/y, () => 'text-attention-fg font-medium'],
+    // What Sokmo's own scripts say, and the two levels of apt.
+    [/\[ok\]/y, () => 'text-success-fg font-medium'],
+    [/\[info\]/y, () => 'text-info-fg font-medium'],
+    [/\[warn\]|^W:(?= )/y, () => 'text-attention-fg font-medium'],
+    [/\[(?:err|fail)\]|^E:(?= )/y, () => 'text-danger-fg font-medium'],
+    // Not inside a package's name, such as libgpg-error-l10n.
+    [/(?<!-)\b(?:ERROR|ERR|FATAL|CRITICAL|PANIC|panicked|Error|error)\b(?!-)/y, () => 'text-danger-fg font-medium'],
+    [/(?<!-)\b(?:WARN|WARNING|Warning|warning)\b(?!-)/y, () => 'text-attention-fg font-medium'],
+    // What apt does on every line is quiet, so the package stands out.
+    [
+        /^(?:(?:Get|Hit|Ign):\d+|Setting up|Unpacking|Preparing to unpack|Selecting previously unselected package|Processing triggers for)(?= )/y,
+        () => 'text-code-muted',
+    ],
+    [/\(\d[\w.:+~-]*\)(?= (?:\.\.\.|over))/y, () => 'text-code-muted'],
+    [/\b\d[\d,.]* [kMG]?B\b/y, () => 'text-done-fg'],
     [/\b(?:INFO|NOTICE)\b/y, () => 'text-info-fg'],
     [/\b(?:DEBUG|TRACE)\b/y, () => 'text-code-muted'],
     [/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?/y, () => 'text-code-muted'],

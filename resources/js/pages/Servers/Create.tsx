@@ -12,12 +12,13 @@ import { router, useHttp, usePage } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
+import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { FormAlert } from '@/components/FormAlert';
 import { MissingAddress } from '@/components/MissingAddress';
 import type { PanelAddress } from '@/types/pages';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
+import { named, Picker } from '@/components/Picker';
 
 interface ServersCreateProps {
     missing_address: PanelAddress | null;
@@ -118,20 +119,17 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
                         {projects.length > 1 && (
                             <Field label="Project" error={form.errors.project_id}>
                                 {({ id, describedBy, invalid }) => (
-                                    <Select
+                                    <Picker
+                                        label="Project"
                                         id={id}
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
+                                        describedBy={describedBy}
+                                        invalid={invalid}
                                         name="project_id"
                                         value={form.data.project_id}
-                                        onChange={(e) => form.setData('project_id', e.target.value)}
-                                    >
-                                        {projects.map((p) => (
-                                            <option key={p.id} value={p.id}>
-                                                {p.name}
-                                            </option>
-                                        ))}
-                                    </Select>
+                                        searchPlaceholder="Find a project"
+                                        options={named(projects)}
+                                        onChange={(project) => form.setData('project_id', project)}
+                                    />
                                 )}
                             </Field>
                         )}
@@ -196,17 +194,18 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
                                 <summary className="cursor-pointer py-1 text-ui text-fg-2">Advanced</summary>
                                 <Field className="mt-3" label="PostgreSQL version" error={form.errors.postgres_version}>
                                     {({ id, invalid, describedBy }) => (
-                                        <Select
-                                            aria-invalid={invalid}
-                                            aria-describedby={describedBy}
+                                        <Picker
+                                            label="PostgreSQL version"
                                             id={id}
-                                            value={form.data.postgres_version}
-                                            onChange={(e) => form.setData('postgres_version', Number(e.target.value))}
-                                        >
-                                            {postgres_versions.map((version) => (
-                                                <option key={version}>{version}</option>
-                                            ))}
-                                        </Select>
+                                            describedBy={describedBy}
+                                            invalid={invalid}
+                                            value={String(form.data.postgres_version)}
+                                            options={postgres_versions.map((version) => ({
+                                                value: String(version),
+                                                label: String(version),
+                                            }))}
+                                            onChange={(version) => form.setData('postgres_version', Number(version))}
+                                        />
                                     )}
                                 </Field>
                             </details>

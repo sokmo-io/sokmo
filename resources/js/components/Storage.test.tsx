@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import Storage from '@/pages/Storage/Index';
 import type { StorageConnection } from '@/types/models';
 import { AttachStorage } from './AttachStorage';
+import { pick } from './pickerTesting';
 
 const page = vi.hoisted(() => ({
     url: '/storage',
@@ -125,11 +126,7 @@ it('says which .env keys it adds and which it replaces', () => {
     expect(text()).toContain('RemovesAWS_PREFIX');
     expect(text()).toContain('its queue or email uses the same AWS keys');
 
-    const select = document.querySelector('select')!;
-    act(() => {
-        select.value = 'b';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    pick('Storage connection', 'Uploads');
     expect(text()).toContain('ReplacesAWS_ACCESS_KEY_ID, AWS_PREFIX');
     expect(text()).not.toContain('Removes');
 });

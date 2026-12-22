@@ -530,9 +530,9 @@ export function CommandPalette() {
             {
                 id: 'new-token',
                 group: 'Actions',
-                label: 'Make an agent token',
+                label: 'Make a token for an AI client',
                 icon: 'ssh-key',
-                keywords: 'mcp api key new create',
+                keywords: 'mcp api key new create agent',
                 typedOnly: true,
                 run: visit('/agents#make-title'),
             },

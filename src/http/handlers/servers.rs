@@ -181,6 +181,9 @@ struct ProvisionStepRow {
     position: i16,
     label: String,
     status: StepStatus,
+    /// Only while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<i32>,
     output: String,
@@ -409,6 +412,7 @@ pub async fn show(
                 position: step.position,
                 label: step.label,
                 status: step.status,
+                started_at: step.started_at.filter(|_| step.status == StepStatus::Running),
                 duration_ms: step.duration_ms,
                 output: step.output,
             })
@@ -581,6 +585,7 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
                 position,
                 label: (*label).to_owned(),
                 status,
+                started_at: None,
                 duration_ms: None,
                 output: String::new(),
             }

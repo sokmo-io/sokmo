@@ -10,6 +10,7 @@ import Create from '@/pages/Servers/Create';
 import Show from '@/pages/Servers/Show';
 import { commandFor, handoff } from '@/lib/installCommand';
 import { ServerCard } from './ServerRack';
+import { pick, picker } from './pickerTesting';
 
 const { member, post } = vi.hoisted(() => ({ member: { id: 'team', role: 'owner' }, post: vi.fn() }));
 
@@ -75,14 +76,9 @@ it('opens with the detected provider and submits the selected correction', () =>
         );
         const edit = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Edit');
         act(() => edit!.click());
-        const select = document.querySelector<HTMLSelectElement>('dialog[open] select[name="provider"]')!;
-        expect(select.value).toBe('google');
-        expect(select.selectedOptions[0].textContent).toBe('Google Cloud');
-        act(() => {
-            select.value = 'hetzner';
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-        });
-        act(() => select.form!.requestSubmit());
+        expect(picker('Provider').title).toBe('Google Cloud');
+        pick('Provider', 'Hetzner');
+        act(() => picker('Provider').form!.requestSubmit());
         expect(put).toHaveBeenCalledWith(
             '/servers/one',
             expect.objectContaining({ provider: 'hetzner' }),
@@ -109,7 +105,7 @@ it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advan
     expect(html).toMatch(/>Cancel<.*?>Get the install command<.*?<aside.*?Before you start/s);
     expect(html).toContain('Ubuntu 24.04 or 26.04 LTS, x86-64');
     expect(html).toContain('<details>');
-    expect(html).toContain('selected="">18');
+    expect(html).toMatch(/PostgreSQL version<\/label>.*?role="combobox"[^>]*title="18"/s);
 });
 it('changes the installation summary and PostgreSQL control with the selected role', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

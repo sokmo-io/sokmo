@@ -575,7 +575,7 @@ fn started_by(deployment: &Deployment) -> String {
     match deployment.trigger {
         Trigger::Push => format!("Started by a push from {}", deployment.actor),
         Trigger::Manual => format!("Started by {} in the panel", deployment.actor),
-        Trigger::Mcp => format!("Started by the agent {} through MCP", deployment.actor),
+        Trigger::Mcp => format!("Started by the AI client {} through MCP", deployment.actor),
     }
 }
 

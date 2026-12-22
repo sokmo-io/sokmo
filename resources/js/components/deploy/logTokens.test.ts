@@ -49,3 +49,20 @@ describe('log colours', () => {
         expect(tokensFor(`ERROR ${'x'.repeat(5000)}`)).toHaveLength(1);
     });
 });
+
+it('colours what the setup scripts and apt print, and leaves the packages plain', () => {
+    const toned = (line: string) =>
+        tokenize(line)
+            .filter((token) => token.tone)
+            .map((token) => [token.text, token.tone?.split(' ')[0]]);
+    expect(toned('[ok] PostgreSQL 18 ready')).toEqual([['[ok]', 'text-success-fg']]);
+    expect(toned('[info] Installing postgresql-18')).toEqual([['[info]', 'text-info-fg']]);
+    expect(toned('[err] It stopped')).toEqual([['[err]', 'text-danger-fg']]);
+    expect(toned('E: Unable to locate package x')).toEqual([['E:', 'text-danger-fg']]);
+    expect(toned('Setting up libgpg-error-l10n (1.47-3) ...')).toEqual([
+        ['Setting up', 'text-code-muted'],
+        ['(1.47-3)', 'text-code-muted'],
+    ]);
+    expect(toned('Fetched 48.2 MB in 3s').map(([text]) => text)).toEqual(['48.2 MB', '3s']);
+    expect(toned('production.ERROR: x')).toEqual([['ERROR', 'text-danger-fg']]);
+});

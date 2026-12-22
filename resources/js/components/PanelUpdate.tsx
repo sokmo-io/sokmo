@@ -10,7 +10,7 @@ import { Banner } from './Banner';
 import { Button } from './Button';
 import { Card, CardHeader } from './Card';
 import { CommandBox } from './CommandBox';
-import { stripAnsi } from './deploy/logTokens';
+import { OutputText } from './deploy/OutputText';
 import { FormAlert } from './FormAlert';
 import { StepChecklist, type StepState } from './Steps';
 import { Time } from './Time';
@@ -193,7 +193,7 @@ function UpdateLog({ text, open }: { text: string; open: boolean }) {
                 }}
                 className="mt-1.5 max-h-72 overflow-auto rounded-md bg-code px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-code-fg [overflow-wrap:anywhere]"
             >
-                {stripAnsi(text)}
+                <OutputText text={text} />
             </pre>
         </details>
     );

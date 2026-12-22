@@ -7,7 +7,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { DigitalOceanToken } from '@/components/DigitalOceanToken';
-import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
+import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { MissingAddress } from '@/components/MissingAddress';
 import { PageHeader } from '@/components/PageHeader';
@@ -21,6 +21,7 @@ import { Context, FormLayout } from '@/layouts/FormLayout';
 import { memory, price, specs } from '@/lib/droplets';
 import type { ServerRole } from '@/types/models';
 import type { CreateDropletPageProps, DropletSize } from '@/types/pages';
+import { named, Picker } from '@/components/Picker';
 
 interface DropletForm {
     attempt: string;
@@ -250,19 +251,16 @@ function Order({
                 {projects.length > 1 && (
                     <Field label="Project" error={errors.project_id}>
                         {({ id, describedBy, invalid }) => (
-                            <Select
+                            <Picker
+                                label="Project"
                                 id={id}
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
+                                describedBy={describedBy}
+                                invalid={invalid}
                                 value={data.project_id}
-                                onChange={(event) => set('project_id', event.target.value)}
-                            >
-                                {projects.map((project) => (
-                                    <option key={project.id} value={project.id}>
-                                        {project.name}
-                                    </option>
-                                ))}
-                            </Select>
+                                searchPlaceholder="Find a project"
+                                options={named(projects)}
+                                onChange={(project) => set('project_id', project)}
+                            />
                         )}
                     </Field>
                 )}
@@ -298,43 +296,39 @@ function Order({
                 <div className="grid grid-cols-1 gap-5 @lg:grid-cols-2">
                     <Field label="Region" error={errors.region}>
                         {({ id, describedBy, invalid }) => (
-                            <Select
+                            <Picker
+                                label="Region"
                                 id={id}
-                                required
+                                describedBy={describedBy}
+                                invalid={invalid}
                                 disabled={!catalog}
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
                                 value={region?.slug ?? ''}
-                                onChange={(event) => set('region', event.target.value)}
-                            >
-                                <option value="" disabled>
-                                    {catalog ? 'Pick a region' : 'Loading…'}
-                                </option>
-                                {catalog?.regions.map((item) => (
-                                    <option key={item.slug} value={item.slug}>
-                                        {item.name}
-                                    </option>
-                                ))}
-                            </Select>
+                                placeholder={catalog ? 'Pick a region' : 'Loading…'}
+                                searchPlaceholder="Find a region"
+                                options={(catalog?.regions ?? []).map(({ slug, name }) => ({
+                                    value: slug,
+                                    label: name,
+                                }))}
+                                onChange={(slug) => set('region', slug)}
+                            />
                         )}
                     </Field>
                     <Field label="Ubuntu version" error={errors.image}>
                         {({ id, describedBy, invalid }) => (
-                            <Select
+                            <Picker
+                                label="Ubuntu version"
                                 id={id}
+                                describedBy={describedBy}
+                                invalid={invalid}
                                 disabled={!catalog}
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
                                 value={image?.slug ?? ''}
-                                onChange={(event) => set('image', event.target.value)}
-                            >
-                                {!catalog && <option value="">Loading…</option>}
-                                {catalog?.images.map((item) => (
-                                    <option key={item.slug} value={item.slug}>
-                                        {item.name}
-                                    </option>
-                                ))}
-                            </Select>
+                                placeholder="Loading…"
+                                options={(catalog?.images ?? []).map(({ slug, name }) => ({
+                                    value: slug,
+                                    label: name,
+                                }))}
+                                onChange={(slug) => set('image', slug)}
+                            />
                         )}
                     </Field>
                 </div>
@@ -353,17 +347,18 @@ function Order({
                         <summary className="cursor-pointer py-1 text-ui text-fg-2">Advanced</summary>
                         <Field className="mt-3" label="PostgreSQL version" error={errors.postgres_version}>
                             {({ id, describedBy, invalid }) => (
-                                <Select
+                                <Picker
+                                    label="PostgreSQL version"
                                     id={id}
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
-                                    value={data.postgres_version}
-                                    onChange={(event) => set('postgres_version', Number(event.target.value))}
-                                >
-                                    {postgres_versions.map((version) => (
-                                        <option key={version}>{version}</option>
-                                    ))}
-                                </Select>
+                                    describedBy={describedBy}
+                                    invalid={invalid}
+                                    value={String(data.postgres_version)}
+                                    options={postgres_versions.map((version) => ({
+                                        value: String(version),
+                                        label: String(version),
+                                    }))}
+                                    onChange={(version) => set('postgres_version', Number(version))}
+                                />
                             )}
                         </Field>
                     </details>
@@ -425,18 +420,16 @@ function Sizes({
         <div className="grid gap-3">
             <Field label="Type" hint="Prices are US dollars a month, from DigitalOcean.">
                 {({ id, describedBy }) => (
-                    <Select
+                    <Picker
+                        label="Type"
                         id={id}
+                        describedBy={describedBy}
                         disabled={loading}
-                        aria-describedby={describedBy}
                         value={family}
-                        onChange={(event) => onFamily(event.target.value)}
-                    >
-                        {loading && <option value="">Loading…</option>}
-                        {families.map((item) => (
-                            <option key={item}>{item}</option>
-                        ))}
-                    </Select>
+                        placeholder="Loading…"
+                        options={families.map((name) => ({ value: name, label: name }))}
+                        onChange={onFamily}
+                    />
                 )}
             </Field>
             <div

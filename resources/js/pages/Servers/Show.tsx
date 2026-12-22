@@ -3,7 +3,7 @@ import { Checkbox } from '@/components/Checkbox';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
-import { Field, Select, TextInput } from '@/components/Field';
+import { Field, TextInput } from '@/components/Field';
 import { router, useHttp, usePage, useForm, Link } from '@inertiajs/react';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
 import { useRef, useEffect, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
@@ -83,6 +83,7 @@ import type {
     SiteUnit,
 } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
+import { Picker } from '@/components/Picker';
 
 function connectionChecks(server: ServerDetail): ChecklistItem[] {
     return (server.connection?.checks ?? []).map(([label, state]) => ({ key: label, label, state, check: true }));
@@ -100,6 +101,7 @@ function checklist(steps: ProvisionStep[], waiting: boolean): ChecklistItem[] {
             detail: step.status === 'skipped' ? 'Skipped · not needed for this role' : undefined,
             // Before the first run nothing is running yet, whatever the placeholder rows say.
             state: waiting && step.status === 'running' ? 'pending' : step.status,
+            started_at: step.started_at,
             duration_ms: step.duration_ms,
             output: step.output,
         }));
@@ -218,7 +220,7 @@ export default function ServersShow({
             Boolean(creating && creating.state !== 'failed') ||
             provisioning ||
             server.switching_agent,
-        3000,
+        2000,
         ['server', 'steps', 'sites', 'databases', 'fleet'],
     );
     // A server is measured every 5 minutes; a page that stays open shows each measurement within one.
@@ -526,7 +528,7 @@ export default function ServersShow({
                     <>
                         {project}
                         {canManage && (waiting || ready) && <EditServer server={server} />}
-                        <Menu label={`More actions for ${server.name}`} items={menu} />
+                        <Menu size="md" label={`More actions for ${server.name}`} items={menu} />
                         {available && canManage && sites.length > 0 && (
                             <Button href={`/sites/create?server=${server.id}`} icon="site" variant="primary">
                                 Add a site
@@ -2771,7 +2773,7 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
     };
     return (
         <>
-            <Button size="sm" variant="default" onClick={() => setOpen(true)}>
+            <Button variant="default" onClick={() => setOpen(true)}>
                 {manual ? 'Enter server details' : roleOnly ? 'Edit role' : waiting ? 'Edit' : 'Edit provider'}
             </Button>
             <Dialog open={open} title="Edit server" onClose={close} locked={form.processing}>
@@ -2801,30 +2803,23 @@ function EditServer({ server, manual = false }: { server: ServerDetail; manual?:
                     {!roleOnly && (
                         <Field label="Provider" error={form.errors.provider}>
                             {({ id, describedBy, invalid }) => (
-                                <div className="relative w-fit">
-                                    <ProviderMark
-                                        provider={form.data.provider}
-                                        size={16}
-                                        className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
-                                    />
-                                    <Select
-                                        id={id}
-                                        name="provider"
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
-                                        className="pl-9"
-                                        value={form.data.provider}
-                                        onChange={(e) =>
-                                            form.setData('provider', e.target.value as ServerDetail['provider'])
-                                        }
-                                    >
-                                        {providerChoices.map((choice) => (
-                                            <option key={choice} value={choice}>
-                                                {providerName(choice)}
-                                            </option>
-                                        ))}
-                                    </Select>
-                                </div>
+                                <Picker
+                                    label="Provider"
+                                    id={id}
+                                    describedBy={describedBy}
+                                    invalid={invalid}
+                                    name="provider"
+                                    className="w-fit min-w-52"
+                                    value={form.data.provider}
+                                    options={providerChoices.map((choice) => ({
+                                        value: choice,
+                                        label: providerName(choice) ?? choice,
+                                        icon: <ProviderMark provider={choice} size={16} />,
+                                    }))}
+                                    onChange={(provider) =>
+                                        form.setData('provider', provider as ServerDetail['provider'])
+                                    }
+                                />
                             )}
                         </Field>
                     )}

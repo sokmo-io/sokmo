@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Button } from './Button';
-import { Choice, Field, Select, TextInput } from './Field';
+import { Choice, Field, TextInput } from './Field';
 import type { ServerOption } from '@/types/models';
+import { Picker } from '@/components/Picker';
 
 export function checkUserName(name: string, taken: string[], reserved: string[]) {
     if (!/^[a-z][a-z0-9_-]{2,31}$/.test(name)) {
@@ -76,22 +77,21 @@ export function SiteUser({ name, shareWith, sites, error, change }: Props) {
                 <>
                     <Field label="Share with" error={error}>
                         {({ id, invalid, describedBy }) => (
-                            <Select
+                            <Picker
+                                label="Share with"
                                 id={id}
-                                aria-invalid={invalid}
-                                aria-describedby={describedBy}
-                                value={shareWith}
-                                onChange={(event) => change(null, event.target.value)}
-                            >
-                                <option value="" disabled>
-                                    Choose a site
-                                </option>
-                                {sites.map((site) => (
-                                    <option key={site.id} value={site.id}>
-                                        {site.name} · {site.domain} · {site.user}
-                                    </option>
-                                ))}
-                            </Select>
+                                describedBy={describedBy}
+                                invalid={invalid}
+                                value={shareWith ?? ''}
+                                placeholder="Choose a site"
+                                searchPlaceholder="Find a site"
+                                options={sites.map((site) => ({
+                                    value: site.id,
+                                    label: site.name,
+                                    hint: `${site.domain} · ${site.user}`,
+                                }))}
+                                onChange={(site) => change(null, site)}
+                            />
                         )}
                     </Field>
                     <p className="text-xs leading-relaxed text-fg-muted">

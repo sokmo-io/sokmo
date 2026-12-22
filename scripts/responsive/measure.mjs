@@ -22,6 +22,11 @@ export function measure({ touch, width }) {
         (el) => !el.closest('svg svg, script, style, template') && shown(el) && !forEarsOnly(el),
     );
 
+    // 0. A sheet or dialog shows what it is, also when it opens at a row far down its list.
+    const title = scope.matches('dialog') && scope.querySelector('h2');
+    if (title && title.getBoundingClientRect().top < scope.getBoundingClientRect().top + 4)
+        report('title-gone', scope, `“${title.textContent}” is above what shows`);
+
     function shown(el) {
         if (!el.checkVisibility({ visibilityProperty: true })) return false;
         const box = el.getBoundingClientRect();
@@ -114,6 +119,16 @@ export function measure({ touch, width }) {
         range.selectNodeContents(node);
         const text = range.getBoundingClientRect();
         if (!text.width) continue;
+        // A box that ends at the foot of the letters cuts the tails off g, j, p, q and y.
+        const own = getComputedStyle(parent);
+        const size = parseFloat(own.fontSize);
+        const room =
+            parseFloat(own.paddingBottom) +
+            (/auto|alphabetic/.test(own.textBoxEdge ?? '') && /both|end/.test(own.textBoxTrim ?? 'none')
+                ? 0
+                : (parseFloat(own.lineHeight) || size * 1.2) / 2 - size * 0.36);
+        if (own.overflowY !== 'visible' && own.display !== 'inline' && /[gjpqy]/.test(node.data) && room < size * 0.18)
+            report('cut-tails', parent, `${room.toFixed(1)} px below the line for ${size} px text`);
         for (let at = parent; at && at !== root && at !== document.body; at = at.parentElement) {
             const style = getComputedStyle(at);
             if (/auto|scroll/.test(style.overflowX + style.overflowY)) break;
@@ -266,12 +281,44 @@ export function measure({ touch, width }) {
         if (!parts.length || parts.some((one) => parts.some((other) => one.top - other.top > 10))) continue;
         const off = parts.map((part) => middle(part) - middle(box)).sort((a, b) => Math.abs(b) - Math.abs(a))[0];
         if (Math.abs(off) > 1.5) report('off-centre', el, `${off.toFixed(1)} px from the middle`);
-        const next = buttons.find(
-            (other) => other.parentElement === el.parentElement && el.compareDocumentPosition(other) & 4,
-        );
-        const beside = next?.getBoundingClientRect();
-        if (beside && beside.top < box.bottom && beside.bottom > box.top && Math.abs(middle(beside) - middle(box)) > 1)
-            report('uneven', el, `${(middle(beside) - middle(box)).toFixed(1)} px from ${name(next)}`);
+    }
+    // A row of joined buttons is one control. A button inside a field belongs to the field.
+    const fields = 'select, input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=color])';
+    const framed = (el) => {
+        const { borderTopWidth, borderTopColor, backgroundColor } = getComputedStyle(el);
+        return !clear(backgroundColor) || (parseFloat(borderTopWidth) > 0 && !clear(borderTopColor));
+    };
+    const joined = (el) => {
+        const row = el.closest('[role=toolbar], [role=group], [role=radiogroup], [role=tablist]');
+        return row && framed(row) && row.getBoundingClientRect().height <= 60 ? row : el;
+    };
+    const units = [...new Set([...buttons, ...controls.filter((el) => el.matches(fields))].map(joined))]
+        .map((el) => ({ el, box: el.getBoundingClientRect(), layer: layer(el) }))
+        .filter(({ box }) => box.height > 0 && box.height <= 60);
+    for (const { el, box, layer: own } of units) {
+        if (box.height < 22 && el.matches('button, a, input, select') && framed(el) && el.textContent.trim())
+            report('squeezed', el, `only ${Math.round(box.height)} px tall`);
+        const beside = units
+            .filter(
+                (other) =>
+                    other.el !== el &&
+                    other.layer === own &&
+                    other.box.left >= box.right - 1 &&
+                    other.box.left - box.right <= 24 &&
+                    Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top) >
+                        Math.min(box.height, other.box.height) / 2,
+            )
+            .sort((a, b) => a.box.left - b.box.left)[0];
+        if (!beside) continue;
+        const taller = beside.box.height - box.height;
+        const lower = middle(beside.box) - middle(box);
+        if (Math.abs(taller) > 2)
+            report(
+                'uneven',
+                el,
+                `${Math.round(box.height)} px beside ${Math.round(beside.box.height)} px of ${name(beside.el)}`,
+            );
+        else if (Math.abs(lower) > 1) report('uneven', el, `${lower.toFixed(1)} px from ${name(beside.el)}`);
     }
 
     if (layers.length) {

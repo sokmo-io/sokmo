@@ -228,6 +228,8 @@ export interface ProvisionStep {
     position: number;
     label: string;
     status: StepStatus;
+    /** Only while it runs. */
+    started_at?: Timestamp;
     duration_ms?: number | null;
     /** What the step printed; empty until it runs. */
     output?: string | null;

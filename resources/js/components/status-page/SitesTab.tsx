@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '@/components/Button';
 import { Checkbox } from '@/components/Checkbox';
-import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
+import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { ArrowDown, ArrowUp, ChevronRight } from '@/components/icons';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { asChoice, MOST_SITES, sectionsBy, usualSections } from '@/lib/statusPages';
 import type { StatusSiteChoice, StatusSiteOption } from '@/types/models';
+import { Picker } from '@/components/Picker';
 
 interface SitesTabProps {
     sites: StatusSiteChoice[];
@@ -23,7 +24,7 @@ export function SitesTab({ sites, options, fresh, errors, onChange }: SitesTabPr
     const [open, setOpen] = useState<string | null>(null);
     const [said, setSaid] = useState('');
     const list = useRef<HTMLUListElement>(null);
-    const add = useRef<HTMLSelectElement>(null);
+    const add = useRef<HTMLButtonElement>(null);
     const refocus = useRef<{ id: string; button: 'up' | 'down' } | null>(null);
     const groups = useMemo(() => [...new Set(sites.flatMap((site) => site.group?.trim() || []))], [sites]);
     const missing = (option: StatusSiteOption) => !sites.some((site) => site.id === option.id);
@@ -196,35 +197,39 @@ export function SitesTab({ sites, options, fresh, errors, onChange }: SitesTabPr
                 </ul>
             )}
             {left.length > 0 && room > 0 ? (
-                <Select
+                <Picker
                     ref={add}
-                    aria-label="Add a site"
-                    aria-invalid={Boolean(errors.sites)}
-                    aria-describedby={errors.sites ? 'sites-error' : undefined}
+                    label="Add a site"
                     value=""
-                    onChange={(event) => {
-                        const [kind, id] = event.target.value.split(':');
+                    placeholder="Add a site…"
+                    searchPlaceholder="Find a site"
+                    invalid={Boolean(errors.sites)}
+                    describedBy={errors.sites ? 'sites-error' : undefined}
+                    options={left.flatMap((section) => [
+                        ...(section.sites.length > 1 && section.sites.length <= room
+                            ? [
+                                  {
+                                      value: `all:${section.id}`,
+                                      label: `All ${section.sites.length} sites`,
+                                      group: section.name,
+                                  },
+                              ]
+                            : []),
+                        ...section.sites.map((option) => ({
+                            value: `site:${option.id}`,
+                            label: option.domain,
+                            group: section.name,
+                        })),
+                    ])}
+                    onChange={(choice) => {
+                        const [kind, id] = choice.split(':');
                         const section = left.find((one) => one.id === id);
                         const option = options.find((site) => site.id === id);
                         if (kind === 'all' && section) {
                             addAll(section.sites, plural(section.sites.length, 'site'));
                         } else if (option) addAll([option], option.name);
                     }}
-                >
-                    <option value="">Add a site…</option>
-                    {left.map((section) => (
-                        <optgroup key={section.id} label={section.name}>
-                            {section.sites.length > 1 && section.sites.length <= room && (
-                                <option value={`all:${section.id}`}>All {section.sites.length} sites</option>
-                            )}
-                            {section.sites.map((option) => (
-                                <option key={option.id} value={`site:${option.id}`}>
-                                    {option.domain}
-                                </option>
-                            ))}
-                        </optgroup>
-                    ))}
-                </Select>
+                />
             ) : (
                 <p className="text-[12px] text-fg-muted">
                     {left.length > 0

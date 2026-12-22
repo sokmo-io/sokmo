@@ -48,7 +48,7 @@ type ResultFilter = 'all' | 'failed' | 'denied';
 const actorFilters: Array<{ value: ActorFilter; label: string }> = [
     { value: 'all', label: 'Everyone' },
     { value: 'user', label: 'People' },
-    { value: 'agent', label: 'Agents' },
+    { value: 'agent', label: 'AI clients' },
     { value: 'github', label: 'GitHub' },
     { value: 'sokmo', label: 'Sokmo' },
 ];
@@ -418,7 +418,7 @@ function linkFor(entry: AuditEntry): string | null {
 
 const actorWord: Record<string, string> = {
     user: 'Person',
-    agent: 'Agent',
+    agent: 'AI client',
     github: 'GitHub',
     sokmo: 'Automatic',
 };
@@ -650,7 +650,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
         <>
             <PageHeader
                 title="Diary"
-                description="Everything that happened here: people, agents over MCP, GitHub pushes and Sokmo itself. Newest first."
+                description="Everything that happened here: people, AI clients over MCP, GitHub pushes and Sokmo itself. Newest first."
             />
 
             {entries.length === 0 && !filtering && !loading && run ? (
@@ -663,7 +663,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                     title="A quiet diary"
                     action={<EmptyStateAction href="/sites">View sites</EmptyStateAction>}
                 >
-                    Deploys, rollbacks, token changes and agent visits will appear here.
+                    Deploys, rollbacks, token changes and visits of AI clients will appear here.
                 </EmptyState>
             ) : (
                 <div className="flex flex-col gap-3.5">
@@ -702,7 +702,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
 
                     <section aria-label="Diary entries" className="flex flex-col gap-3">
                         <div role="search" className="flex flex-wrap items-center gap-2">
-                            <label className="relative flex min-w-0 flex-[1_1_220px]">
+                            <label className="bar-field relative flex min-w-0 flex-[1_1_220px]">
                                 <span className="sr-only">Search the diary</span>
                                 <Search
                                     size={14}
@@ -1011,7 +1011,7 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
                 <p className="text-[11.5px] text-fg-muted">
                     To allow it, make a token with a wider scope on the{' '}
                     <Link href="/agents" className="font-medium text-accent-fg hover:underline">
-                        Agents
+                        AI clients
                     </Link>{' '}
                     page.
                 </p>

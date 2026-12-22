@@ -37,7 +37,17 @@ if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(base).hostname)) {
 }
 
 /** What fails the run. The other kinds are listed, to look at. */
-const FAILS = ['sideways', 'past-edge', 'outside', 'collide', 'squeezed', 'broken'];
+const FAILS = [
+    'sideways',
+    'past-edge',
+    'outside',
+    'collide',
+    'squeezed',
+    'uneven',
+    'cut-tails',
+    'title-gone',
+    'broken',
+];
 
 const cookies = new Map();
 async function request(path, init = {}) {
@@ -287,6 +297,8 @@ async function checkPage(tab, page, view, found) {
             const button = document.querySelector('[data-opener="${mark}"]');
             if (!button) return false;
             document.documentElement.dataset.input = 'pointer';
+            button.scrollIntoView({ block: 'center' });
+            await new Promise((r) => setTimeout(r, 60));
             button.click();
             await new Promise((r) => setTimeout(r, 350));
             return Boolean(document.querySelector('dialog[open], [role=menu], [role=listbox]'));

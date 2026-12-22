@@ -5,9 +5,10 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { CheckboxCard } from '@/components/Checkbox';
 import { Dialog } from '@/components/Dialog';
-import { Field, Select } from '@/components/Field';
+import { Field } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import type { StorageOption } from '@/types/models';
+import { named, Picker } from '@/components/Picker';
 
 const KEYS = [
     'FILESYSTEM_DISK',
@@ -85,19 +86,15 @@ export function AttachStorage({ siteId, connections, existing, live, healthPath,
                                 error={errors.connection}
                             >
                                 {({ id, describedBy, invalid }) => (
-                                    <Select
+                                    <Picker
+                                        label="Storage connection"
                                         id={id}
-                                        aria-describedby={describedBy}
-                                        aria-invalid={invalid}
+                                        describedBy={describedBy}
+                                        invalid={invalid}
                                         value={chosen.id}
-                                        onChange={(event) => form.setData('connection', event.target.value)}
-                                    >
-                                        {connections.map((connection) => (
-                                            <option key={connection.id} value={connection.id}>
-                                                {connection.name}
-                                            </option>
-                                        ))}
-                                    </Select>
+                                        options={named(connections)}
+                                        onChange={(id) => form.setData('connection', id)}
+                                    />
                                 )}
                             </Field>
                             <div className="flex flex-col gap-2 rounded-md border border-line-muted bg-sunken px-3 py-2.5 text-[12px]">

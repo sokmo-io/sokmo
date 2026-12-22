@@ -5,7 +5,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
-import { Field, Select, TextArea, TextInput } from '@/components/Field';
+import { Field, TextArea, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
 import { Menu, type MenuItem } from '@/components/Menu';
@@ -16,6 +16,7 @@ import { plural } from '@/lib/format';
 import { incidentLabel } from '@/lib/statusPages';
 import { compact } from '@/lib/validate';
 import type { IncidentNote, IncidentState, SiteIncident, StatusPageDetail } from '@/types/models';
+import { named, Picker } from '@/components/Picker';
 
 type Task =
     | { kind: 'open'; site?: string }
@@ -301,19 +302,16 @@ function TaskForm({
             {task.kind === 'open' && page.sites.length > 1 && (
                 <Field label="Site" error={errors.site}>
                     {({ id, describedBy, invalid }) => (
-                        <Select
+                        <Picker
+                            label="Site"
                             id={id}
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid}
+                            describedBy={describedBy}
+                            invalid={invalid}
                             value={form.data.site}
-                            onChange={(event) => form.setData('site', event.target.value)}
-                        >
-                            {page.sites.map((site) => (
-                                <option key={site.id} value={site.id}>
-                                    {site.name}
-                                </option>
-                            ))}
-                        </Select>
+                            searchPlaceholder="Find a site"
+                            options={named(page.sites)}
+                            onChange={(site) => form.setData('site', site)}
+                        />
                     )}
                 </Field>
             )}
@@ -348,19 +346,15 @@ function TaskForm({
                     error={errors.state}
                 >
                     {({ id, describedBy, invalid }) => (
-                        <Select
+                        <Picker
+                            label="State"
                             id={id}
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid}
+                            describedBy={describedBy}
+                            invalid={invalid}
                             value={form.data.state}
-                            onChange={(event) => form.setData('state', event.target.value as IncidentState)}
-                        >
-                            {states.map((state) => (
-                                <option key={state} value={state}>
-                                    {incidentLabel[state]}
-                                </option>
-                            ))}
-                        </Select>
+                            options={states.map((state) => ({ value: state, label: incidentLabel[state] }))}
+                            onChange={(state) => form.setData('state', state as IncidentState)}
+                        />
                     )}
                 </Field>
             )}

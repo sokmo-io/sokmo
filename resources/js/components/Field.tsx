@@ -75,18 +75,6 @@ export function TextArea({ className, ...rest }: TextAreaProps) {
     return <textarea className={cn(control, 'min-h-24 py-2 font-mono sm:text-[12px]', className)} {...rest} />;
 }
 
-type SelectProps = Omit<ComponentPropsWithRef<'select'>, 'className'> & {
-    className?: string;
-};
-
-export function Select({ className, children, ...rest }: SelectProps) {
-    return (
-        <select className={cn(control, 'appearance-auto pr-8', className)} {...rest}>
-            {children}
-        </select>
-    );
-}
-
 interface ChoiceProps<T extends string> {
     legend: ReactNode;
     name: string;

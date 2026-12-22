@@ -4,9 +4,10 @@ import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
 import { ConfirmIdentity } from '@/components/ConfirmIdentity';
 import { FormAlert } from '@/components/FormAlert';
-import { Select } from '@/components/Field';
 import { SCOPES, ScopePicker } from '@/components/ScopePicker';
 import type { TokenScope } from '@/types/models';
+import { Field } from '@/components/Field';
+import { named, Picker } from '@/components/Picker';
 
 interface Props {
     nonce: string;
@@ -63,20 +64,19 @@ export default function Authorize({ nonce, client_name, redirect_host, loopback,
                     )}
                 </div>
                 {teams.length > 1 ? (
-                    <label className="flex flex-col gap-1.5 text-[12.5px] font-medium">
-                        Workspace
-                        <Select
-                            name="team_id"
-                            value={form.data.team_id}
-                            onChange={(event) => form.setData('team_id', event.target.value)}
-                        >
-                            {teams.map((item) => (
-                                <option key={item.id} value={item.id}>
-                                    {item.name}
-                                </option>
-                            ))}
-                        </Select>
-                    </label>
+                    <Field label="Workspace">
+                        {({ id }) => (
+                            <Picker
+                                label="Workspace"
+                                id={id}
+                                name="team_id"
+                                value={form.data.team_id}
+                                searchPlaceholder="Find a workspace"
+                                options={named(teams)}
+                                onChange={(team) => form.setData('team_id', team)}
+                            />
+                        )}
+                    </Field>
                 ) : (
                     <p className="text-[13px] text-fg-muted">
                         Workspace <strong className="ml-1 text-fg">{team?.name}</strong>

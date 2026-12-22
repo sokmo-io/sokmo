@@ -75,11 +75,11 @@ function search(words: string) {
         input.dispatchEvent(new Event('input', { bubbles: true }));
     });
 }
-const groupSelect = () => all<HTMLSelectElement>('select').find((s) => [...s.options].some((o) => o.value === 'none'));
+const groupPicker = () => all('[role=combobox][aria-label=Groups]')[0];
 
 it('stays one flat list without a group control up to 10 sites', () => {
     show(many(10));
-    expect([heads().length, rows(), groupSelect()]).toEqual([0, 10, undefined]);
+    expect([heads().length, rows(), groupPicker()]).toEqual([0, 10, undefined]);
 });
 
 it('opens the groups up to 50 sites and closes them above', () => {

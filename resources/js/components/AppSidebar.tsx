@@ -21,9 +21,9 @@ import { TeamSwitcher } from './TeamSwitcher';
 import { Tooltip } from './Tooltip';
 
 /*
- * The panel's navigation, as direction E: the logo, the team, then tiny mono
- * uppercase section labels (Fleet, Connect, Activity) over links with 1.5px line
- * icons, counts and a red badge when something is broken. Drawn full width
+ * The panel's navigation, as direction E: the logo, the team, then links with
+ * 1.5px line icons, counts and a red badge when something is broken. What people
+ * use every day has no heading; what they set up once is under "Set up". Drawn full width
  * in the desktop sidebar, and as an icon rail when the
  * desktop sidebar is collapsed. The phone's tabs and More, and search (⌘K),
  * list the same groups in the same order.
@@ -60,7 +60,7 @@ const groups: NavGroup[] = [
         links: [{ label: 'Overview', href: '/', icon: 'overview', match: [], keys: 'g o', keywords: 'home dashboard' }],
     },
     {
-        label: 'Fleet',
+        label: null,
         links: [
             { label: 'Sites', href: '/sites', icon: 'site', match: ['/sites'], hint: 'sites', keys: 'g s' },
             {
@@ -72,6 +72,7 @@ const groups: NavGroup[] = [
                 keys: 'g v',
                 keywords: 'firewall',
             },
+            { label: 'Projects', href: '/projects', icon: 'folder', match: ['/projects'] },
             {
                 label: 'Deploys',
                 href: '/deployments',
@@ -87,11 +88,10 @@ const groups: NavGroup[] = [
                 match: ['/backups'],
                 keywords: 'database dump restore encryption key',
             },
-            { label: 'Projects', href: '/projects', icon: 'folder', match: ['/projects'] },
         ],
     },
     {
-        label: 'Connect',
+        label: 'Set up',
         links: [
             {
                 label: 'Storage',
@@ -112,25 +112,12 @@ const groups: NavGroup[] = [
                 requiresManage: true,
             },
             {
-                label: 'Agents',
+                label: 'AI clients',
                 href: '/agents',
                 icon: 'agent',
                 match: ['/agents'],
                 keys: 'g a',
-                keywords: 'mcp token api ai assistant',
-            },
-        ],
-    },
-    {
-        label: 'Activity',
-        links: [
-            {
-                label: 'Diary',
-                href: '/audit',
-                icon: 'diary',
-                match: ['/audit'],
-                keys: 'g d',
-                keywords: 'audit log history activity',
+                keywords: 'agents mcp token api ai assistant',
             },
             {
                 label: 'Notifications',
@@ -151,6 +138,14 @@ const groups: NavGroup[] = [
     {
         label: null,
         links: [
+            {
+                label: 'Diary',
+                href: '/audit',
+                icon: 'diary',
+                match: ['/audit'],
+                keys: 'g d',
+                keywords: 'audit log history activity',
+            },
             {
                 label: 'Settings',
                 href: settingsPages[0].href,
@@ -184,7 +179,7 @@ export function useMainMenu(): NavGroup[] {
     );
 }
 
-/** The phone's tabs: Overview and Fleet. More holds the rest. */
+/** The phone's tabs: Overview and the daily pages. More holds the rest. */
 export const mainTabs = groups
     .slice(0, 2)
     .flatMap((group) => group.links)

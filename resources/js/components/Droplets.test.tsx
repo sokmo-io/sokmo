@@ -8,6 +8,7 @@ import CreateDroplet from '@/pages/Servers/CreateDroplet';
 import Show from '@/pages/Servers/Show';
 import type { DropletDetail, ServerDetail } from '@/types/models';
 import type { CreateDropletPageProps } from '@/types/pages';
+import { pick } from './pickerTesting';
 
 const page = vi.hoisted(() => ({
     url: '/servers/create/digitalocean',
@@ -84,11 +85,10 @@ function field(label: string) {
     const found = Array.from(document.querySelectorAll('label')).find((item) => item.textContent?.trim() === label);
     return document.getElementById(found!.htmlFor) as HTMLInputElement;
 }
-function fill(control: HTMLInputElement | HTMLSelectElement, value: string) {
+function fill(control: HTMLInputElement, value: string) {
     act(() => {
-        const proto = control instanceof HTMLSelectElement ? HTMLSelectElement : HTMLInputElement;
-        Object.getOwnPropertyDescriptor(proto.prototype, 'value')!.set!.call(control, value);
-        control.dispatchEvent(new Event(control instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(control, value);
+        control.dispatchEvent(new Event('input', { bubbles: true }));
     });
 }
 
@@ -111,7 +111,7 @@ it('shows the price before it creates one droplet with the same attempt', () => 
     expect(text()).toContain('Pick a size.');
 
     fill(field('Name'), 'sg-prod-1');
-    fill(field('Region'), 'nyc3');
+    pick('Region', 'New York 3');
     act(() => document.querySelector<HTMLInputElement>('input[value="s-1vcpu-1gb"]')!.click());
     act(() => button('Create droplet…')!.click());
     expect(post).not.toHaveBeenCalled();
@@ -133,10 +133,10 @@ it('shows the price before it creates one droplet with the same attempt', () => 
 
 it('only offers sizes the region has, and drops a choice it lacks', () => {
     act(() => root.render(<CreateDroplet {...props} />));
-    fill(field('Region'), 'nyc3');
-    fill(field('Type') as unknown as HTMLSelectElement, 'General Purpose');
+    pick('Region', 'New York 3');
+    pick('Type', 'General Purpose');
     act(() => document.querySelector<HTMLInputElement>('input[value="g-2vcpu-8gb"]')!.click());
-    fill(field('Region'), 'ams3');
+    pick('Region', 'Amsterdam 3');
     expect(document.querySelector('input[value="g-2vcpu-8gb"]')).toBeNull();
     expect(document.querySelector('input[name="size"]:checked')).toBeNull();
 });
