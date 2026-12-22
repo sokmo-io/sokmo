@@ -293,7 +293,8 @@ mod tests {
         let answers = [get("/up"), get("/other"), get("/long")].map(|answer| answer.ok());
         let missing = status(&socket, Some(uid), &page("/nowhere"), SOON).ok();
         let foreign = status(&socket, Some(uid + 1), &page(&release), SOON).is_err();
-        server.kill().unwrap();
+        // Killed outright, it would leave its worker behind.
+        unsafe { libc::kill(server.id() as i32, libc::SIGTERM) };
         server.wait().unwrap();
         assert_eq!(answers, [Some(200), Some(500), Some(200)]);
         assert_eq!(missing, Some(404));
