@@ -40,6 +40,8 @@ interface ConfirmButtonProps {
     srLabel?: string;
     /** The key that opens it too, shown in the trigger's tooltip ("Roll back · R"). */
     shortcut?: string;
+    /** Runs at once, without the dialog: for a change that offers Undo in its toast. */
+    immediate?: boolean;
     /** Bump it to open the dialog from elsewhere (a shortcut, a ⌘K action). */
     openSignal?: number;
     /** Replaces the dialog's buttons row width, e.g. a wider preview. */
@@ -66,6 +68,7 @@ export function ConfirmButton({
     className,
     srLabel,
     shortcut,
+    immediate = false,
     openSignal,
     dialogClassName,
 }: ConfirmButtonProps) {
@@ -108,11 +111,11 @@ export function ConfirmButton({
                 variant={variant}
                 size={size}
                 icon={icon}
-                onClick={() => setOpen(true)}
+                onClick={() => (immediate ? onConfirm() : setOpen(true))}
                 loading={Boolean(busy)}
                 disabled={disabled}
                 className={className}
-                aria-haspopup="dialog"
+                aria-haspopup={immediate ? undefined : 'dialog'}
                 title={
                     shortcut ? withShortcut(typeof children === 'string' ? children : question, shortcut) : undefined
                 }

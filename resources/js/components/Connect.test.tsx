@@ -2,6 +2,7 @@
 import { router } from '@inertiajs/react';
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { clearToasts, getToasts, notifyFlash } from '@/lib/toasts';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
 import type { ServerDetail } from '@/types/models';
@@ -241,8 +242,49 @@ it('remembers the metrics range across servers', () => {
 it('places maintenance after metrics and offers a configuration dialog', () => {
     const html = view({ status: 'ready', ssh_user: 'sokmo', postgres_restart_pending: true });
     expect(html).toMatch(
-        /Health.*?Server maintenance.*?Automatic reboots.*?>Off<.*?aria-haspopup="dialog".*?>Configure<.*?Restart PostgreSQL/s,
+        /Health.*?Server maintenance.*?Automatic reboots.*?>Off<.*?aria-haspopup="dialog".*?>Turn on<.*?Restart PostgreSQL/s,
     );
+});
+
+it('turns automatic reboots off at once and offers Undo in the toast', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    try {
+        const on: ServerDetail = { ...server, status: 'ready', ssh_user: 'sokmo', reboot_window: true };
+        act(() => root.render(<Show server={on} sites={[]} steps={[]} can_manage />));
+        const turnOff = [...document.querySelectorAll('button')].find((item) =>
+            item.textContent?.startsWith('Turn off'),
+        );
+        expect(turnOff?.hasAttribute('aria-haspopup')).toBe(false);
+        act(() => turnOff!.click());
+        expect(document.querySelector('dialog[open]')).toBeNull();
+        expect(post).toHaveBeenCalledExactlyOnceWith(
+            '/servers/one/maintenance',
+            { operation: 'disable_reboots' },
+            expect.anything(),
+        );
+        const visit = post.mock.calls[0][2] as { onStart: () => void; onFinish: () => void };
+        act(() => visit.onStart());
+        expect(getToasts()).toMatchObject([{ kind: 'loading', message: 'Turning automatic reboots off…' }]);
+        notifyFlash({ success: 'Automatic reboots disabled.' });
+        act(() => visit.onFinish());
+        await vi.waitFor(() => expect(getToasts()[0].kind).toBe('success'));
+        const { id, action } = getToasts()[0];
+        expect(action?.label).toBe('Undo');
+        action!.onSelect(id);
+        expect(post).toHaveBeenLastCalledWith(
+            '/servers/one/maintenance',
+            { operation: 'enable_reboots' },
+            expect.anything(),
+        );
+    } finally {
+        clearToasts();
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        post.mockRestore();
+        vi.unstubAllGlobals();
+    }
 });
 
 it('continues the connection report with actual provisioning output in one checklist', () => {

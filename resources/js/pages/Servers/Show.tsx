@@ -29,6 +29,7 @@ import { RoleChip, RoleChoices } from '@/components/ServerRole';
 import { RackUnit, SetupBar, siteCell, siteRank } from '@/components/ServerRack';
 import { StatusMark } from '@/components/StatusLed';
 import { Topology } from '@/components/Topology';
+import { visitToast } from '@/components/Toast';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -1707,11 +1708,40 @@ function FixButton({ onClick, children }: { onClick: () => void; children: React
     );
 }
 
+/** Turning reboots off is harmless and easy to reverse, so it happens at once and offers Undo. */
+function setReboots(server: ServerDetail, on: boolean, onBusy: (busy: boolean) => void, toast?: number) {
+    const word = on ? 'on' : 'off';
+    const report = visitToast({
+        id: toast,
+        loading: `Turning automatic reboots ${word}…`,
+        failed: `Couldn’t turn automatic reboots ${word}. Try again.`,
+        action: on ? undefined : { label: 'Undo', onSelect: (id) => setReboots(server, true, onBusy, id) },
+    });
+    router.post(
+        `/servers/${server.id}/maintenance`,
+        { operation: on ? 'enable_reboots' : 'disable_reboots' },
+        {
+            preserveScroll: true,
+            onStart: () => {
+                onBusy(true);
+                report.onStart();
+            },
+            onError: report.onError,
+            onFinish: () => {
+                onBusy(false);
+                report.onFinish();
+            },
+        },
+    );
+}
+
 function Maintenance({ server, canManage, sites }: { server: ServerDetail; canManage: boolean; sites: SiteUnit[] }) {
     const [busy, setBusy] = useState(false);
+    /** The last change reports in its toast, so its error is not repeated here. */
+    const [toasted, setToasted] = useState(false);
     const errors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const enrolled = server.ssh_user === 'sokmo' && !server.public_key && !server.switching_agent;
-    function apply(operation: 'enable_reboots' | 'disable_reboots' | 'restart_postgres') {
+    function apply(operation: 'enable_reboots' | 'restart_postgres') {
         router.post(
             `/servers/${server.id}/maintenance`,
             { operation },
@@ -1744,33 +1774,37 @@ function Maintenance({ server, canManage, sites }: { server: ServerDetail; canMa
                         </p>
                         <p className="mt-1 text-xs text-fg-muted">
                             {enrolled
-                                ? 'At 03:30 server time when security updates require a restart.'
+                                ? server.reboot_window
+                                    ? 'At 03:30 server time when security updates require a restart.'
+                                    : 'Restart the server yourself after updates that need it, or let Ubuntu do it at 03:30 server time.'
                                 : 'Available after switching to the Sokmo agent.'}
                         </p>
                     </div>
                     {canManage && enrolled && (
                         <ConfirmButton
-                            question={`Turn ${server.reboot_window ? 'off' : 'on'} automatic reboots for ${server.name}?`}
+                            immediate={server.reboot_window}
+                            question={`Turn on automatic reboots for ${server.name}?`}
                             description={
-                                server.reboot_window ? (
-                                    'You will need to reboot manually after updates that require it.'
-                                ) : (
-                                    <>
-                                        Ubuntu may restart at 03:30 server time after a kernel or security update.
-                                        {sites.length > 0 && (
-                                            <p className="mt-2 [overflow-wrap:anywhere]">
-                                                Briefly offline ·{' '}
-                                                {sites.map((site) => `${site.name} (${site.domain})`).join(', ')}
-                                            </p>
-                                        )}
-                                    </>
-                                )
+                                <>
+                                    Ubuntu may restart at 03:30 server time after a kernel or security update.
+                                    {sites.length > 0 && (
+                                        <p className="mt-2 [overflow-wrap:anywhere]">
+                                            Briefly offline ·{' '}
+                                            {sites.map((site) => `${site.name} (${site.domain})`).join(', ')}
+                                        </p>
+                                    )}
+                                </>
                             }
-                            confirmLabel={server.reboot_window ? 'Turn off' : 'Turn on'}
+                            confirmLabel="Turn on"
                             busy={busy}
-                            onConfirm={() => apply(server.reboot_window ? 'disable_reboots' : 'enable_reboots')}
+                            onConfirm={() => {
+                                setToasted(server.reboot_window);
+                                if (server.reboot_window) setReboots(server, false, setBusy);
+                                else apply('enable_reboots');
+                            }}
+                            srLabel="automatic reboots"
                         >
-                            Configure
+                            {server.reboot_window ? 'Turn off' : 'Turn on'}
                         </ConfirmButton>
                     )}
                 </div>
@@ -1784,13 +1818,16 @@ function Maintenance({ server, canManage, sites }: { server: ServerDetail; canMa
                             <RestartPostgresButton
                                 serverName={server.name}
                                 busy={busy}
-                                onConfirm={() => apply('restart_postgres')}
+                                onConfirm={() => {
+                                    setToasted(false);
+                                    apply('restart_postgres');
+                                }}
                             />
                         )}
                     </div>
                 )}
                 {!canManage && <ReadOnlyNote>Only owners and admins can change maintenance settings.</ReadOnlyNote>}
-                <FormAlert title="Couldn’t apply the change" messages={[errors?.operation]} />
+                <FormAlert title="Couldn’t apply the change" messages={[toasted ? null : errors?.operation]} />
             </div>
         </Card>
     );

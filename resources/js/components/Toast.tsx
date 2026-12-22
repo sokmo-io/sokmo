@@ -1,150 +1,214 @@
-import { Tip } from '@/components/Tip';
-import { usePage } from '@inertiajs/react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { router, usePage } from '@inertiajs/react';
+import {
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+    useSyncExternalStore,
+    type CSSProperties,
+    type PointerEvent as ReactPointerEvent,
+} from 'react';
 
-import { useFlash } from '@/hooks/useFlash';
+import { useHotkey } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/cn';
+import {
+    dismissToast,
+    getToasts,
+    notifyFlash,
+    pauseToasts,
+    resumeToasts,
+    subscribeToasts,
+    type PauseReason,
+    type ToastItem,
+    type ToastKind,
+} from '@/lib/toasts';
 
-import { Alert, Check, X } from '@/components/icons';
+import { Button } from './Button';
+import { Icon } from './Icon';
+import { Alert, Check, Info, X } from './icons';
+import { Spinner } from './Spinner';
+import { Tip } from './Tip';
 
-export type ToastKind = 'success' | 'error';
+export { clearToasts, notify, notifyPromise, updateToast, visitToast } from '@/lib/toasts';
 
-interface ToastItem {
-    id: number;
-    kind: ToastKind;
-    message: string;
-}
+const looks: Record<ToastKind, { title: string; icon?: typeof Check; border: string; mark: string; text: string }> = {
+    success: {
+        title: 'Done',
+        icon: Check,
+        border: 'border-line-strong',
+        mark: 'bg-success-muted text-success-fg',
+        text: 'text-success-fg',
+    },
+    info: {
+        title: 'Note',
+        icon: Info,
+        border: 'border-line-strong',
+        mark: 'bg-info-muted text-info-fg',
+        text: 'text-info-fg',
+    },
+    warning: {
+        title: 'Check this',
+        icon: Alert,
+        border: 'border-attention-line',
+        mark: 'bg-attention-muted text-attention-fg',
+        text: 'text-attention-fg',
+    },
+    error: {
+        title: 'Something went wrong',
+        icon: Alert,
+        border: 'border-danger-line',
+        mark: 'bg-danger-muted text-danger-fg',
+        text: 'text-danger-fg',
+    },
+    loading: {
+        title: 'Working',
+        border: 'border-line-strong',
+        mark: 'bg-subtle text-fg-muted',
+        text: 'text-fg-muted',
+    },
+};
 
-const SUCCESS_MS = 6000;
-/** How long a toast takes to leave (the stylesheet's --dur-exit). */
-const LEAVE_MS = 140;
-const MAX_TOASTS = 3;
-
-/*
- * A tiny store, so any component can raise a toast without a provider:
- * notify('error', 'Couldn’t reach the clipboard.').
- */
-let toasts: ToastItem[] = [];
-let nextId = 1;
-const listeners = new Set<() => void>();
-
-function emit(): void {
-    listeners.forEach((listener) => listener());
-}
-
-export function notify(kind: ToastKind, message: string): void {
-    // The same message twice in a row (a poll, a double click) shows once.
-    if (toasts.some((toast) => toast.kind === kind && toast.message === message)) {
-        return;
-    }
-    toasts = [...toasts, { id: nextId++, kind, message }].slice(-MAX_TOASTS);
-    emit();
-}
-
-export function clearToasts() {
-    toasts = [];
-    emit();
-}
-
-function dismiss(id: number): void {
-    toasts = toasts.filter((toast) => toast.id !== id);
-    emit();
-}
-
-function subscribe(listener: () => void): () => void {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-}
-
-const getToasts = () => toasts;
-const noToasts: ToastItem[] = [];
-
-/** True while the tab is in the background, so success toasts wait for the user. */
-function useDocumentHidden(): boolean {
-    return useSyncExternalStore(
-        (onChange) => {
-            document.addEventListener('visibilitychange', onChange);
-            return () => document.removeEventListener('visibilitychange', onChange);
-        },
-        () => document.hidden,
-        () => false,
-    );
-}
+/** How far each older toast sits behind the one in front of it. */
+const STEP = 14;
+const SHRINK = 0.05;
+/** Between toasts while the stack is open. */
+const GAP = 8;
+const SWIPE_START = 8;
+const SWIPE_AWAY = 72;
 
 interface ToastProps {
-    kind: ToastKind;
-    message: string;
-    onDismiss: () => void;
+    toast: ToastItem;
+    /** 0 is in front. */
+    depth: number;
+    open: boolean;
+    style: CSSProperties;
+    onLeave: (id: number) => void;
+    onSize: (id: number, height: number) => void;
 }
 
-/**
- * One toast with a status icon. Success toasts leave after six seconds
- * (paused while hovered, focused or the tab is hidden); error toasts stay
- * until dismissed. Screen readers hear them through the viewport's live
- * regions, not from this element.
- */
-export function Toast({ kind, message, onDismiss }: ToastProps) {
-    const [paused, setPaused] = useState(false);
-    const [leaving, setLeaving] = useState(false);
-    const hidden = useDocumentHidden();
-    const success = kind === 'success';
+function Toast({ toast, depth, open, style, onLeave, onSize }: ToastProps) {
+    const { id, kind, message, action, count, leaving } = toast;
+    const look = looks[kind];
+    const body = useRef<HTMLDivElement>(null);
+    const dismiss = useRef<HTMLButtonElement>(null);
+    const swipe = useRef<{ pointer: number; x: number; y: number; at: number; dx: number; active: boolean } | null>(
+        null,
+    );
 
-    // Fade out over 140 ms, then leave the stack.
-    const leave = useCallback(() => setLeaving(true), []);
-    useEffect(() => {
-        if (!leaving) {
+    useLayoutEffect(() => {
+        const node = body.current;
+        if (!node) return;
+        const measure = () => onSize(id, node.offsetHeight);
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, [id, onSize]);
+
+    function release(event: ReactPointerEvent<HTMLLIElement>, cancelled: boolean) {
+        const start = swipe.current;
+        if (!start || start.pointer !== event.pointerId) return;
+        swipe.current = null;
+        if (!start.active) return;
+        const node = event.currentTarget;
+        node.removeAttribute('data-swiping');
+        node.style.opacity = '';
+        // A quick flick is enough; a slow pull must pass the threshold.
+        const velocity = Math.abs(start.dx) / Math.max(1, event.timeStamp - start.at);
+        if (cancelled || (Math.abs(start.dx) < SWIPE_AWAY && velocity < 0.11)) {
+            node.style.translate = '';
             return;
         }
-        const timer = window.setTimeout(onDismiss, LEAVE_MS);
-        return () => window.clearTimeout(timer);
-    }, [leaving, onDismiss]);
-
-    useEffect(() => {
-        if (!success || paused || hidden || leaving) {
-            return;
+        if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            node.style.translate = `${start.dx > 0 ? 110 : -110}%`;
         }
-        const timer = window.setTimeout(leave, SUCCESS_MS);
-        return () => window.clearTimeout(timer);
-    }, [success, paused, hidden, leaving, leave]);
+        node.setAttribute('data-swiped', '');
+        onLeave(id);
+    }
 
     return (
         <li
-            onMouseEnter={() => setPaused(true)}
-            onMouseLeave={() => setPaused(false)}
-            onFocus={() => setPaused(true)}
-            onBlur={() => setPaused(false)}
+            data-toast={id}
             data-leaving={leaving ? '' : undefined}
+            data-covered={depth > 0 && !open ? '' : undefined}
+            style={style}
+            onPointerDown={(event) => {
+                if (event.pointerType !== 'touch' || !event.isPrimary || leaving) return;
+                const { pointerId: pointer, clientX: x, clientY: y, timeStamp: at } = event;
+                swipe.current = { pointer, x, y, at, dx: 0, active: false };
+            }}
+            onPointerMove={(event) => {
+                const start = swipe.current;
+                if (!start || start.pointer !== event.pointerId) return;
+                const dx = event.clientX - start.x;
+                if (!start.active) {
+                    if (Math.abs(dx) < SWIPE_START || Math.abs(dx) < Math.abs(event.clientY - start.y)) return;
+                    start.active = true;
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    event.currentTarget.setAttribute('data-swiping', '');
+                }
+                start.dx = dx;
+                event.currentTarget.style.translate = `${dx}px`;
+                event.currentTarget.style.opacity = String(
+                    1 - Math.min(0.6, Math.abs(dx) / event.currentTarget.offsetWidth),
+                );
+            }}
+            onPointerUp={(event) => release(event, false)}
+            onPointerCancel={(event) => release(event, true)}
             className={cn(
-                'ui-toast pointer-events-auto flex w-full items-start gap-3 rounded-lg border bg-overlay py-2.5 pr-2 pl-2.5 text-fg shadow-[0_12px_32px_-8px_var(--s-shadow-strong)]',
-                success ? 'border-line-strong' : 'border-danger-line',
+                'ui-toast pointer-events-auto absolute inset-x-0 overflow-hidden rounded-lg border bg-overlay text-fg shadow-[0_12px_32px_-8px_var(--s-shadow-strong)]',
+                look.border,
             )}
         >
-            <span
-                aria-hidden="true"
-                className={cn(
-                    'grid size-7 shrink-0 place-items-center rounded-md',
-                    success ? 'bg-success-muted text-success-fg' : 'bg-danger-muted text-danger-fg',
-                )}
-            >
-                {success ? <Check size={14} /> : <Alert size={14} />}
-            </span>
-            <p className="flex min-w-0 flex-auto flex-col gap-0.5 pt-px">
-                <span className={cn('lbl', success ? 'text-success-fg' : 'text-danger-fg')}>
-                    {success ? 'Done' : 'Something went wrong'}
-                </span>
-                <span className="text-[12.5px] leading-snug text-fg [overflow-wrap:anywhere]">{message}</span>
-            </p>
-            <Tip text="Dismiss">
-                <button
-                    type="button"
-                    onClick={leave}
-                    aria-label="Dismiss"
-                    className="touch-label ui-press grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-10"
+            <div ref={body} className="ui-toast-body flex items-start gap-3 py-2.5 pr-2 pl-2.5">
+                <span
+                    aria-hidden="true"
+                    className={cn('grid size-7 shrink-0 place-items-center rounded-md', look.mark)}
                 >
-                    <X size={14} aria-hidden="true" />
-                    <span className="touch-only">Dismiss</span>
-                </button>
-            </Tip>
+                    <span key={kind} className="ui-toast-new grid">
+                        {look.icon ? <Icon name={look.icon} size={14} /> : <Spinner size={14} />}
+                    </span>
+                </span>
+                <p key={`${kind}:${message}`} className="ui-toast-new flex min-w-0 flex-auto flex-col gap-0.5 pt-px">
+                    <span className={cn('lbl flex items-center gap-1.5', look.text)}>
+                        {look.title}
+                        {count > 1 && (
+                            <span key={count} className="ui-toast-new nums tracking-normal normal-case">
+                                <span aria-hidden="true">×{count}</span>
+                                <span className="sr-only">{count} times</span>
+                            </span>
+                        )}
+                    </span>
+                    <span className="text-[12.5px] leading-snug text-fg [overflow-wrap:anywhere]">{message}</span>
+                </p>
+                <span className="flex shrink-0 items-center gap-1">
+                    {action && (
+                        <Button
+                            size="sm"
+                            variant="default"
+                            onClick={(event) => {
+                                // The button goes away with its toast's old message; keep the keyboard in the toast.
+                                if (document.activeElement === event.currentTarget) dismiss.current?.focus();
+                                action.onSelect(id);
+                            }}
+                        >
+                            {action.label}
+                        </Button>
+                    )}
+                    <Tip text="Dismiss">
+                        <button
+                            ref={dismiss}
+                            type="button"
+                            onClick={() => onLeave(id)}
+                            aria-label="Dismiss"
+                            className="touch-label ui-press grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-10"
+                        >
+                            <X size={14} aria-hidden="true" />
+                            <span className="touch-only">Dismiss</span>
+                        </button>
+                    </Tip>
+                </span>
+            </div>
         </li>
     );
 }
@@ -152,8 +216,10 @@ export function Toast({ kind, message, onDismiss }: ToastProps) {
 /** The control the user last pressed or focused, so a toast can keep clear of it. */
 let lastTarget: Element | null = null;
 
+const inToasts = (element: Element | null) => Boolean(element?.closest('.ui-toasts'));
+
 function remember(event: Event): void {
-    if (event.target instanceof Element) {
+    if (event.target instanceof Element && !inToasts(event.target)) {
         lastTarget = event.target;
     }
 }
@@ -167,9 +233,8 @@ function overlaps(a: DOMRect, b: DOMRect): boolean {
  * rest of its form (a Save button next to the field that kept focus).
  */
 function busyRects(): DOMRect[] {
-    const anchor = (
-        document.activeElement && document.activeElement !== document.body ? document.activeElement : lastTarget
-    ) as Element | null;
+    const active = document.activeElement;
+    const anchor = active && active !== document.body && !inToasts(active) ? active : lastTarget;
     if (!anchor || !anchor.isConnected) {
         return [];
     }
@@ -178,33 +243,114 @@ function busyRects(): DOMRect[] {
     return [anchor, ...controls].map((element) => element.getBoundingClientRect()).filter((rect) => rect.width > 0);
 }
 
+/** What the live regions say: one for news, one that interrupts for errors. */
+function useSpoken(items: ToastItem[]) {
+    const [spoken, setSpoken] = useState({ status: '', alert: '' });
+    const heard = useRef(new Map<number, number>());
+
+    useEffect(() => {
+        const fresh = items.filter((item) => !item.leaving && heard.current.get(item.id) !== item.revision);
+        heard.current = new Map(items.map((item) => [item.id, item.revision]));
+        if (fresh.length === 0) return;
+        const say = (errors: boolean) =>
+            fresh
+                .filter((item) => (item.kind === 'error') === errors)
+                .map((item) => (item.count > 1 ? `${item.message} (${item.count} times)` : item.message))
+                .join(' ');
+        setSpoken({ status: say(false), alert: say(true) });
+    }, [items]);
+
+    return spoken;
+}
+
+const noToasts: ToastItem[] = [];
+const reasons: PauseReason[] = ['hover', 'focus', 'touch', 'hidden'];
+
 /**
- * Shows the page's flash messages and notify() calls as toasts, bottom
- * right. Two live regions that are always in the DOM announce them: polite
- * for success, assertive for errors.
+ * Shows the server's flash messages and notify() calls as a stack, bottom
+ * right: the newest in front, older ones peeking out behind it. Hovering,
+ * tapping or tabbing into the stack opens it and stops the clock.
  */
 export function ToastViewport() {
-    const page = usePage();
-    const flash = useFlash();
-    const items = useSyncExternalStore(subscribe, getToasts, () => noToasts);
-    const lastPage = useRef<unknown>(null);
-    const [spoken, setSpoken] = useState<{ success: string; error: string }>({
-        success: '',
-        error: '',
-    });
-    const lastSpoken = useRef(0);
+    const { flash } = usePage();
+    const items = useSyncExternalStore(subscribeToasts, getToasts, () => noToasts);
+    const spoken = useSpoken(items);
     const list = useRef<HTMLOListElement>(null);
+    const returnTo = useRef<Element | null>(null);
+    const [heights, setHeights] = useState<Record<number, number>>({});
+    const [hovered, setHovered] = useState(false);
+    const [focused, setFocused] = useState(false);
+    const [tapped, setTapped] = useState(false);
     // Bottom right by default; the top when the stack would cover what the user just pressed.
     const [top, setTop] = useState(false);
 
+    const live = items.filter((item) => !item.leaving).sort((a, b) => b.order - a.order);
+    const open = hovered || focused || tapped;
+    const heightOf = (item: ToastItem) => (heights[item.id] ?? 0) + 2;
+    const front = live[0] ?? items[items.length - 1];
+    const frontHeight = front && heights[front.id] ? heightOf(front) : undefined;
+    const opened = live.reduce((sum, item) => sum + heightOf(item) + GAP, -GAP);
+    const stackHeight = open ? Math.max(0, opened) : (frontHeight ?? 0) + STEP * Math.max(0, live.length - 1);
+
+    const [onSize] = useState(() => (id: number, height: number) => {
+        setHeights((known) => (known[id] === height ? known : { ...known, [id]: height }));
+    });
+
     useEffect(() => {
+        notifyFlash(flash);
+        const stopFlash = router.on('flash', ({ detail }) => notifyFlash(detail.flash));
+        const onVisibility = () => (document.hidden ? pauseToasts : resumeToasts)('hidden');
+        onVisibility();
+        document.addEventListener('visibilitychange', onVisibility);
         document.addEventListener('pointerdown', remember, true);
         document.addEventListener('focusin', remember, true);
         return () => {
+            stopFlash();
+            document.removeEventListener('visibilitychange', onVisibility);
             document.removeEventListener('pointerdown', remember, true);
             document.removeEventListener('focusin', remember, true);
+            reasons.forEach(resumeToasts);
         };
+        // The page's own flash is read once; later ones arrive as events.
     }, []);
+
+    useEffect(() => (hovered ? pauseToasts : resumeToasts)('hover'), [hovered]);
+    useEffect(() => (focused ? pauseToasts : resumeToasts)('focus'), [focused]);
+
+    // Removing a toast can take the pointer or focus with it without an event.
+    useEffect(() => {
+        if (items.length === 0) {
+            setHovered(false);
+            setTapped(false);
+            setHeights({});
+        }
+        if (!list.current?.contains(document.activeElement)) setFocused(false);
+    }, [items]);
+
+    // While a finger is down, and after a tap opened the stack until a tap elsewhere.
+    useEffect(() => {
+        const inside = (event: Event) => event.target instanceof Node && list.current?.contains(event.target);
+        const down = (event: PointerEvent) => {
+            if (inside(event)) {
+                if (event.pointerType === 'touch') pauseToasts('touch');
+            } else {
+                setTapped(false);
+            }
+        };
+        const up = (event: PointerEvent) => {
+            if (event.pointerType === 'touch' && !tapped) resumeToasts('touch');
+        };
+        document.addEventListener('pointerdown', down, true);
+        document.addEventListener('pointerup', up, true);
+        document.addEventListener('pointercancel', up, true);
+        if (tapped) pauseToasts('touch');
+        else resumeToasts('touch');
+        return () => {
+            document.removeEventListener('pointerdown', down, true);
+            document.removeEventListener('pointerup', up, true);
+            document.removeEventListener('pointercancel', up, true);
+        };
+    }, [tapped]);
 
     useLayoutEffect(() => {
         if (items.length === 0) {
@@ -218,62 +364,88 @@ export function ToastViewport() {
         if (busyRects().some((rect) => overlaps(rect, stack))) {
             setTop(true);
         }
-    }, [items, top]);
+    }, [items, top, stackHeight]);
 
-    useEffect(() => {
-        if (lastPage.current === page) {
-            return;
-        }
-        lastPage.current = page;
-        if (flash.success) {
-            notify('success', flash.success);
-        }
-        if (flash.error) {
-            notify('error', flash.error);
-        }
-    }, [page, flash.success, flash.error]);
+    useHotkey('g n', () => list.current?.querySelector<HTMLElement>(`[data-toast="${front?.id}"] button`)?.focus(), {
+        description: 'Notifications',
+        group: 'Go to',
+    });
 
-    useEffect(() => {
-        const fresh = items.filter((item) => item.id > lastSpoken.current);
-        if (fresh.length === 0) {
-            return;
+    function leave(id: number) {
+        const node = list.current?.querySelector(`[data-toast="${id}"]`);
+        // Only for the keyboard: a press with the pointer has no place to go back to.
+        if (focused && node?.contains(document.activeElement)) {
+            const next = live.find((item) => item.id !== id);
+            const target = next
+                ? list.current?.querySelector<HTMLElement>(`[data-toast="${next.id}"] button[aria-label="Dismiss"]`)
+                : returnTo.current;
+            if (target instanceof HTMLElement && target.isConnected) target.focus({ preventScroll: true });
         }
-        lastSpoken.current = fresh[fresh.length - 1].id;
-        const said = (kind: ToastKind) =>
-            fresh
-                .filter((item) => item.kind === kind)
-                .map((item) => item.message)
-                .join(' ');
-        setSpoken({ success: said('success'), error: said('error') });
-    }, [items]);
+        dismissToast(id);
+    }
 
-    const close = useCallback((id: number) => dismiss(id), []);
-
+    const away = top ? 1 : -1;
     return (
         <section aria-label="Notifications">
-            <p aria-live="polite" aria-atomic="true" className="sr-only">
-                {spoken.success}
+            <p role="status" className="sr-only">
+                {spoken.status}
             </p>
-            <p aria-live="assertive" aria-atomic="true" className="sr-only">
-                {spoken.error}
+            <p role="alert" className="sr-only">
+                {spoken.alert}
             </p>
             <ol
                 ref={list}
                 data-edge={top ? 'top' : 'bottom'}
-                className={cn(
-                    'pointer-events-none fixed right-4 left-4 z-50 flex flex-col items-end gap-2 sm:left-auto sm:w-[380px]',
-                    top ? 'top-4 max-lg:top-[var(--header-height)]' : 'bottom-4 max-lg:bottom-[var(--page-bottom)]',
-                )}
+                style={{ height: stackHeight }}
+                onPointerEnter={(event) => {
+                    if (event.pointerType !== 'touch') setHovered(true);
+                }}
+                onPointerLeave={(event) => {
+                    if (event.pointerType !== 'touch') setHovered(false);
+                }}
+                onFocus={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) returnTo.current = event.relatedTarget;
+                    // A click focuses the button too, but the reader is not in the stack with the keyboard.
+                    if (document.documentElement.dataset.input !== 'pointer') setFocused(true);
+                }}
+                onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+                }}
+                onClick={(event) => {
+                    const pointer = (event.nativeEvent as globalThis.PointerEvent).pointerType;
+                    if (pointer !== 'touch' || (event.target as Element).closest('button')) return;
+                    setTapped(!tapped && live.length > 1);
+                }}
+                className={cn('ui-toasts fixed z-50', open ? 'pointer-events-auto' : 'pointer-events-none')}
             >
-                {items.map((toast) => (
-                    <ToastSlot key={toast.id} toast={toast} onDismiss={close} />
-                ))}
+                {[...items]
+                    .sort((a, b) => a.id - b.id)
+                    .map((toast) => {
+                        const newer = live.filter((other) => other.order > toast.order);
+                        const depth = newer.length;
+                        const offset = open
+                            ? newer.reduce((sum, other) => sum + heightOf(other) + GAP, 0)
+                            : STEP * depth;
+                        const style = {
+                            '--y': `${away * offset}px`,
+                            '--s': open ? 1 : 1 - SHRINK * depth,
+                            zIndex: toast.order,
+                            // Behind the front one, a longer toast must not stick out at the other side.
+                            height: depth > 0 && !open ? frontHeight : undefined,
+                        } as CSSProperties;
+                        return (
+                            <Toast
+                                key={toast.id}
+                                toast={toast}
+                                depth={depth}
+                                open={open}
+                                style={style}
+                                onLeave={leave}
+                                onSize={onSize}
+                            />
+                        );
+                    })}
             </ol>
         </section>
     );
-}
-
-function ToastSlot({ toast, onDismiss }: { toast: ToastItem; onDismiss: (id: number) => void }) {
-    const dismissThis = useCallback(() => onDismiss(toast.id), [onDismiss, toast.id]);
-    return <Toast kind={toast.kind} message={toast.message} onDismiss={dismissThis} />;
 }

@@ -7,6 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Messages in the corner now stack: at most three at a time, the newest in front, and a fourth waits its turn. Longer
+messages and errors stay longer, the time stops while you point at, tap or tab into them or look at another tab, and a
+repeated message shows a count. Swipe one away on a phone; press `G` then `N` to reach them from the keyboard.
+
+Turning off automatic reboots happens at once, with Undo in the message, instead of asking first.
+
 The Overview shows why a site or server needs a look without cutting the text off, and the Diary beside it fills the
 space it has. Every Diary entry reads as a sentence; some showed an internal name such as `server.update`.
 
