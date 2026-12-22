@@ -757,6 +757,17 @@ export interface StorageIndexPageProps {
     can_manage: boolean;
 }
 
+export interface ConnectionsIndexPageProps {
+    /** Only for owners and admins, like the GitHub page. */
+    github?: { registered: boolean; installed: boolean };
+    storage: { buckets: number; untested: number; failed: Array<{ name: string; error: string }> };
+    /** `waiting` and `expired` name an app this person allowed that has no key yet, or never collected it. */
+    ai: { apps: number; tokens: number; waiting: string | null; expired: string | null };
+    /** Only for owners and admins, who may create droplets. */
+    digitalocean?: { connected: boolean; problem: string | null };
+    can_manage: boolean;
+}
+
 export interface StatusPagesIndexPageProps {
     pages: StatusPageRow[];
     can_manage: boolean;

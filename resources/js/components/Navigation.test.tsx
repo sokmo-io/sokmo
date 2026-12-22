@@ -10,7 +10,7 @@ import Security from '@/pages/Settings/Security';
 import SshKeys from '@/pages/Settings/SshKeys';
 import Team from '@/pages/Settings/Team';
 import Storage from '@/pages/Storage/Index';
-import { ReturnLink } from './PageHeader';
+import { CameFrom, ReturnLink } from './PageHeader';
 import { SettingsNav } from './SettingsNav';
 import { ServerCard } from './ServerRack';
 
@@ -76,20 +76,32 @@ it.each([
     ['Storage', <Storage connections={[]} can_manage />],
     ['GitHub', <GitHub manifest="{}" register_url="https://example.test/new" webhook_url="/hook" can_manage />],
     ['AI clients', <Agents grants={[]} tokens={[]} sites={[]} mcp_url="/mcp" tools={[]} can_manage />],
-    ['Notifications', <Notifications channels={[]} event_types={[]} deliveries={[]} channel_types={[]} can_manage />],
-] as const)('shows %s as a page of the main menu, with a way back only to unfinished work', (title, component) => {
+] as const)('shows %s below Connections, with a way back to it or to unfinished work', (title, component) => {
     current.role = 'owner';
     const html = renderToStaticMarkup(component);
-    expect(html).toMatch(new RegExp(`<h1[^>]*>${title}</h1>`));
-    expect(html).not.toContain('aria-label="Settings"');
+    expect(html).toMatch(
+        new RegExp(
+            `href="/connections" title="Connections".*?aria-current="page"[^>]*>${title}<.*?href="/connections" aria-label="Back to Connections".*?<h1[^>]*>${title}</h1>`,
+            's',
+        ),
+    );
+
+    const from = { href: '/sites/shop?tab=environment', label: 'shop', scroll: 0 };
+    const back = renderToStaticMarkup(<CameFrom.Provider value={from}>{component}</CameFrom.Provider>);
+    expect(back).toContain('href="/sites/shop?tab=environment" aria-label="Back to shop"');
+    expect(back).not.toContain('Back to Connections');
+});
+
+it('shows Notifications as a page of the main menu, with a way back only to unfinished work', () => {
+    current.role = 'owner';
+    const component = <Notifications channels={[]} event_types={[]} deliveries={[]} channel_types={[]} can_manage />;
+    const html = renderToStaticMarkup(component);
+    expect(html).toMatch(/<h1[^>]*>Notifications<\/h1>/);
     expect(html).not.toContain('aria-label="Breadcrumb"');
 
     const from = { href: '/sites/shop?tab=environment', label: 'shop', scroll: 0 };
     expect(renderToStaticMarkup(<ReturnLink.Provider value={from}>{component}</ReturnLink.Provider>)).toMatch(
-        new RegExp(
-            `>shop</a>.*?aria-current="page"[^>]*>${title}<.*?href="/sites/shop\\?tab=environment" aria-label="Back to shop"`,
-            's',
-        ),
+        />shop<\/a>.*?aria-current="page"[^>]*>Notifications<.*?href="\/sites\/shop\?tab=environment" aria-label="Back to shop"/s,
     );
 });
 

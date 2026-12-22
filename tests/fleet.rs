@@ -18,7 +18,15 @@ async fn the_example_fleet_fills_one_new_team(app: Application) -> laravel::Resu
     assert_eq!(Site::in_project(acme.id, None).count().await?, 400);
     assert_eq!(Project::for_team(acme.id).count().await?, 5);
     assert_eq!(Site::in_project(team.id, None).count().await?, 0);
-    for page in ["/", "/sites", "/projects", "/notifications", "/storage", "/backups"] {
+    for page in [
+        "/",
+        "/sites",
+        "/projects",
+        "/notifications",
+        "/connections",
+        "/storage",
+        "/backups",
+    ] {
         app.get(page).acting_as(&owner).await.assert_ok();
     }
     assert!(seeders::fleet::load().await.is_err(), "a second run changes nothing");

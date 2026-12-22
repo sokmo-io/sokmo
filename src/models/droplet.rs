@@ -121,6 +121,20 @@ impl DropletProblem {
 }
 
 impl Droplet {
+    /// Why DigitalOcean refused the token that the team saved at `since`, or `None` when it worked last
+    /// time or nobody used it yet.
+    pub async fn token_problem(team_id: u64, since: Timestamp) -> laravel::Result<Option<&'static str>> {
+        let last = Self::query()
+            .filter(Self::team_id.eq(team_id) & Self::updated_at.gt(since))
+            .order_by(Self::updated_at.desc())
+            .first()
+            .await?;
+        Ok(last
+            .and_then(|droplet| droplet.problem)
+            .filter(|problem| matches!(problem, DropletProblem::Token | DropletProblem::Scopes))
+            .map(DropletProblem::message))
+    }
+
     pub async fn for_server(server_id: u64) -> laravel::Result<Option<Self>> {
         Self::first_where(Self::server_id.eq(server_id)).await
     }

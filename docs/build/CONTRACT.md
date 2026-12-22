@@ -63,6 +63,7 @@ Shared props on every page: `auth.user {id, name, email}`, `team {id, name}`, `f
 | `Sites/Environment` | GET /sites/{site}/environment | `site`, `keys[] {key, masked}` (values never sent) |
 | `Deployments/Index` | GET /deployments?site=&result=&cursor= | `active[]` (running, then waiting; first page only), `failed_builds[]` (as on `Sites/Show`; first page only, without a filter or with `failed`), `deployments[]` (finished, newest first): `{id, site {id, name, domain, branch, runtime, favicon_url?}, sha, message, trigger, actor, status, restored_healthy?, serving, started_at?, duration_ms?, created_at}`, `newer_page?`, `older_page?`, `filters {site?, result?}` |
 | `Deployments/Show` | GET /deployments/{deployment} | `deployment`, `site`, `steps[]`, `log[] {t, msg, kind: "info"|"warn"|"err"|"ok"}`, `cause?`, `newest`, and for the newest deploy when it failed: `rollback_sha?`, `env_keys[]` (names only) |
+| `Connections/Index` | GET /connections | `github? {registered, installed}`, `storage {buckets, untested, failed[] {name, error}}`, `ai {apps, tokens, waiting?, expired?}`, `digitalocean? {connected, problem?}`, `can_manage`; `github` and `digitalocean` only for owners and admins |
 | `Agents/Index` | GET /agents | `tokens[] {id, name, scope, last_used_at?, created_at}`, `mcp_url`, `tools[] {name, scope, description}` |
 | `Audit/Index` | GET /audit | `entries[] {id, actor_type, actor_name, action, target, result, created_at}` |
 | `Error` | errors | `status` |

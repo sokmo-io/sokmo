@@ -188,6 +188,11 @@ export const Mcp = glyph(
     </>,
 );
 
+export const Link = glyph(
+    'Link',
+    <path d="m6.5 9.5 3-3M7.2 4.6l1.1-1.1a2.75 2.75 0 0 1 3.9 3.9l-1.1 1.1m-2.3 2.9-1.1 1.1a2.75 2.75 0 0 1-3.9-3.9l1.1-1.1" />,
+);
+
 export const Database = glyph(
     'Database',
     <>

@@ -321,6 +321,46 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                 },
             },
         },
+        { name: 'connections', path: '/connections' },
+        {
+            name: 'connections-none',
+            path: '/connections',
+            props: {
+                storage: { buckets: 0, untested: 0, failed: [] },
+                ai: { apps: 0, tokens: 0, waiting: null, expired: null },
+            },
+        },
+        {
+            name: 'connections-broken',
+            path: '/connections',
+            props: {
+                github: { registered: true, installed: false },
+                storage: {
+                    buckets: 24,
+                    untested: 3,
+                    failed: Array.from({ length: 12 }, () => ({
+                        name: 'Acme Logistics Europe customer uploads and backups',
+                        error: longText,
+                    })),
+                },
+                ai: { apps: 12, tokens: 34, waiting: null, expired: 'Claude Code on the self-hosted build machine' },
+                digitalocean: {
+                    connected: true,
+                    problem:
+                        'The token may not create droplets. Make a new token with every scope in the list, replace it, then try again.',
+                },
+            },
+        },
+        {
+            name: 'connections-waiting',
+            path: '/connections',
+            props: {
+                github: { registered: true, installed: true },
+                storage: { buckets: 24, untested: 13, failed: [] },
+                ai: { apps: 0, tokens: 0, waiting: 'Claude Code on the self-hosted build machine', expired: null },
+                digitalocean: { connected: true, problem: null },
+            },
+        },
         { name: 'storage-none', path: '/storage', open: ['Connect storage', 'Add storage'] },
         {
             name: 'storage',
@@ -494,8 +534,11 @@ export function fleetPages({ server, project, site }) {
         { name: 'deployments', path: '/deployments' },
         { name: 'backups', path: '/backups' },
         { name: 'diary', path: '/audit' },
-        { name: 'notifications', path: '/notifications' },
         { name: 'status-pages', path: '/status-pages' },
+        { name: 'notifications', path: '/notifications' },
+        { name: 'connections', path: '/connections' },
+        { name: 'storage', path: '/storage' },
+        { name: 'agents', path: '/agents' },
     ];
 }
 

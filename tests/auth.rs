@@ -11,6 +11,7 @@ async fn guests_are_sent_to_the_login_page(app: Application) {
         "/servers/create",
         "/sites",
         "/sites/create",
+        "/connections",
         "/agents",
         "/audit",
     ] {

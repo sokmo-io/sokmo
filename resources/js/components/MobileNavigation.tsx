@@ -2,7 +2,7 @@ import { Link, usePage } from '@inertiajs/react';
 
 import { cn } from '@/lib/cn';
 import { SignOut, ThemePicker } from './AccountMenu';
-import { isCurrent, mainTabs, useHints, useMainMenu } from './AppSidebar';
+import { isCurrent, mainTabs, menu, useHints } from './AppSidebar';
 import { ShowFirstRun } from './FirstRun';
 import { Icon } from './Icon';
 import { Menu } from './icons';
@@ -22,16 +22,9 @@ export function MobileNavigation() {
     const active = mainTabs.find((tab) => isCurrent(tab, path));
     const { hints } = useHints();
     const { trigger, open, close } = useMobileMenu();
-    const menu = useMainMenu();
+    const rest = menu.filter((link) => !mainTabs.includes(link) && link.href !== settingsPages[0].href);
     const groups = [
-        {
-            label: null,
-            links: menu
-                .filter((group) => !group.label)
-                .flatMap((group) => group.links)
-                .filter((link) => !mainTabs.includes(link) && link.href !== settingsPages[0].href),
-        },
-        ...menu.filter((group) => group.label),
+        { label: null, links: rest },
         { label: 'Settings', links: settingsPages.map((page) => ({ ...page, match: [page.href] })) },
     ];
     const user = auth?.user;

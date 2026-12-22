@@ -1,4 +1,5 @@
 use laravel::auth::{Access, policy};
+use laravel::db::Builder;
 use laravel::model::{BelongsTo, BelongsToMany, create, model, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -54,6 +55,13 @@ pub struct NewToken {
 
 impl AccessToken {
     const PREFIX: &str = "sokmo_";
+
+    /// The team's tokens that have not expired.
+    pub fn usable(team_id: u64) -> Builder<Self> {
+        Self::query()
+            .filter(Self::team_id.eq(team_id))
+            .filter(Self::expires_at.is_null() | Self::expires_at.gt(laravel::now().timestamp()))
+    }
 
     pub async fn issue(user: &User, name: &str, scope: TokenScope) -> laravel::Result<NewToken> {
         Self::issue_until(user, name, scope, Some(laravel::now().plus(90.days()).timestamp())).await
