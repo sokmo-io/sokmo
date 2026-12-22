@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::job::{JobKind, JobLimits};
+use sokmo_engine::php::PhpVersion;
 
 /// Stands in for systemd and PostgreSQL. `systemd-run` reads the pipe as the unit would.
 struct Server {
@@ -22,6 +23,8 @@ impl Host for Server {
     fn config(&self, path: &str) -> Result<Option<String>> {
         Ok(match path {
             "/proc/self/cgroup" => Some(self.cgroup.borrow().clone()),
+            "/usr/lib/os-release" => Some("VERSION_CODENAME=noble\n".into()),
+            "/var/lib/sokmo/role.json" => None,
             _ if path.starts_with("/sys/fs/cgroup/system.slice/sokmo-job-")
                 && path.ends_with(".service/memory.events") =>
             {
@@ -29,6 +32,11 @@ impl Host for Server {
             }
             _ => bail!("unexpected {path}"),
         })
+    }
+
+    fn packages(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
+        self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
+        Ok((true, String::new()))
     }
 
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
@@ -118,15 +126,17 @@ fn id(age: Duration, last: u8) -> String {
     format!("{}-{}-7000-8000-0000000000{last:02x}", &made[..8], &made[8..])
 }
 
+fn database() -> DatabaseIdentity {
+    DatabaseIdentity {
+        name: "planted_name".into(),
+        owner: "planted-owner".into(),
+    }
+}
+
 fn request(id: &str) -> JobRequest {
     JobRequest {
         id: id.into(),
-        work: JobWork::MeasureDump {
-            database: DatabaseIdentity {
-                name: "planted_name".into(),
-                owner: "planted-owner".into(),
-            },
-        },
+        work: JobWork::MeasureDump { database: database() },
         limits: JobLimits::STREAMED_DUMP,
     }
 }
@@ -300,6 +310,96 @@ fn the_unit_has_every_limit_and_none_of_the_request() {
     assert!(!args.join(" ").contains("planted"));
 }
 
+fn php_request(id: &str) -> JobRequest {
+    JobRequest {
+        id: id.into(),
+        work: JobWork::InstallPhp {
+            version: PhpVersion::V8_4,
+        },
+        limits: JobLimits::PACKAGES,
+    }
+}
+
+#[test]
+fn a_job_with_packages_may_write_everywhere_and_dpkg_is_not_killed() {
+    let args = unit_args(&php_request(&id(NEW, 1)), Path::new(DIR));
+    for limit in [
+        "RuntimeMaxSec=1800",
+        "MemoryMax=1024M",
+        "LimitFSIZE=1024M",
+        "TasksMax=512",
+        "KillMode=mixed",
+        "TimeoutStopSec=600",
+        "StandardError=null",
+    ] {
+        assert!(args.contains(&format!("--property={limit}")), "{limit}");
+    }
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.contains("Protect") || arg.contains("ReadWrite"))
+    );
+    const { assert!(APT_WAIT.as_secs() * 2 < JobLimits::PACKAGES.seconds as u64) };
+}
+
+#[test]
+fn a_php_job_that_was_cut_off_repairs_apt_before_it_reports() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let id = id(NEW, 1);
+    let status = job(jobs.start(&serde_json::to_vec(&php_request(&id)).unwrap()).unwrap());
+    assert_eq!((status.kind, status.state), (JobKind::InstallPhp, JobState::Running));
+    fixture
+        .server
+        .cgroup
+        .replace(format!("0::/system.slice/{}\n", unit(&id)));
+    let repairs = || {
+        let calls = fixture.server.calls.borrow();
+        calls.iter().filter(|call| call.contains("--configure -a")).count()
+    };
+    fixture.server.memory_events.set("oom 1\noom_kill 1\n");
+    jobs.finish(&id, "oom-kill").unwrap();
+    assert_eq!(repairs(), 1);
+    let status = job(jobs.status(&id).unwrap());
+    assert_eq!(status.problem, Some(JobProblem::MemoryLimit));
+    jobs.finish(&id, "success").unwrap();
+    assert_eq!(repairs(), 1);
+}
+
+#[test]
+fn a_program_that_the_kernel_ended_for_memory_is_not_blamed() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let status = job(jobs
+        .start(&serde_json::to_vec(&php_request(&id(NEW, 1))).unwrap())
+        .unwrap());
+    let failed = Some(JobProblem::PackagesFailed);
+    assert_eq!(jobs.cause(&status, failed).unwrap(), failed);
+    fixture.server.calls.borrow_mut().clear();
+    fixture.server.memory_events.set("oom 1\noom_kill 1\n");
+    assert_eq!(jobs.cause(&status, None).unwrap(), None);
+    assert!(fixture.server.calls.borrow().is_empty());
+    assert_eq!(jobs.cause(&status, failed).unwrap(), Some(JobProblem::MemoryLimit));
+    assert!(
+        fixture
+            .server
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.contains("--configure -a"))
+    );
+}
+
+#[test]
+fn a_reason_is_kept_and_a_stop_is_left_to_systemd() {
+    assert_eq!(problem(Ok(())).unwrap(), None);
+    let busy = problem(Err(JobProblem::PackagesBusy.into())).unwrap();
+    assert_eq!(busy, Some(JobProblem::PackagesBusy));
+    let hidden = anyhow::anyhow!("planted").context(JobProblem::WrongKey);
+    assert_eq!(problem(Err(hidden)).unwrap(), Some(JobProblem::WrongKey));
+    assert!(problem(Err(anyhow::anyhow!("Stopped"))).is_err());
+}
+
 #[test]
 fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
     let fixture = Fixture::new();
@@ -340,9 +440,9 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
     // A new field must be a number or a fixed word too, or be added here with a reason.
     let JobStatus {
         id: _, // checked: a UUID in one spelling
-        kind: JobKind::MeasureDump | JobKind::BackUp,
+        kind: JobKind::MeasureDump | JobKind::BackUp | JobKind::InstallPhp | JobKind::RemovePhp,
         state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped,
-        step: JobStep::Starting | JobStep::Dumping,
+        step: JobStep::Starting | JobStep::Dumping | JobStep::Installing | JobStep::Removing,
         started_at: 0..=u64::MAX,
         updated_at: 0..=u64::MAX,
         finished_at: None | Some(0..=u64::MAX),
@@ -461,7 +561,7 @@ fn a_public_key_with_a_typing_mistake_starts_nothing() {
     let mut request = request(&id(NEW, 1));
     let storage = Storage::new([]);
     request.work = JobWork::BackUp {
-        database: request.work.database().clone(),
+        database: database(),
         upload: storage.upload(&format!("age1{}", "q".repeat(58)), 1),
     };
     let start = fixture.jobs().start(&serde_json::to_vec(&request).unwrap());

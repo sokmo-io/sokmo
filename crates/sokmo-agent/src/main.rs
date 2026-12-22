@@ -1,5 +1,6 @@
 mod host;
 mod jobs;
+mod php;
 mod registry;
 mod remote_db;
 mod system;
@@ -98,6 +99,7 @@ fn main() -> Result<()> {
         }
         // Jobs have their own lock: a deploy or a removal must not wait for one.
         ["job", rest @ ..] => return jobs::execute(rest, &data),
+        ["php", rest @ ..] => return php::execute(rest, &data),
         ["configure"] if data.is_empty() => return system::configure(),
         ["update"] if data.is_empty() => return system::update(),
         _ => {}

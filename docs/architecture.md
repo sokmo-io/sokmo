@@ -40,15 +40,26 @@ See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recove
 
 ## Jobs on a server
 
-Agent 0.11.0 runs work that must not depend on the panel's connection ([decision 0025](decisions/0025-backups.md)). It measures a dump of a site's database and, from 0.12.0, makes a [backup](backups.md).
+Agent 0.11.0 runs work that must not depend on the panel's connection ([decision 0025](decisions/0025-backups.md)). It measures a dump of a site's database. From 0.12.0 it also makes a [backup](backups.md), and installs and removes PHP versions.
 
-- **Start.** The panel sends an ID (a version 7 UUID), a kind and limits. The agent checks PostgreSQL's ownership mark, writes `/var/lib/sokmo/jobs/<id>.json` and starts `sokmo-job-<id>.service` with `systemd-run`. The request reaches the unit through a named pipe in `/run/sokmo-jobs`, never through arguments or a file.
+- **Start.** The panel sends an ID (a version 7 UUID), a kind and limits. The agent checks PostgreSQL's ownership mark or, for PHP, the server's role and Ubuntu version. It writes `/var/lib/sokmo/jobs/<id>.json` and starts `sokmo-job-<id>.service` with `systemd-run`. The request reaches the unit through a named pipe in `/run/sokmo-jobs`, never through arguments or a file.
 - **Once.** Sending the same ID again only returns its status, so the panel can repeat a request after a lost connection. IDs more than a day from the server's clock are refused, and files are kept for 7 days. A second job gets the answer `busy`.
 - **End.** The unit writes its own result. If it cannot, systemd calls `job finish` with the reason: time, memory or cut off. After a power loss, the next status, stop or start marks the job as interrupted.
-- **Limits.** Time, memory and file size come with the request. The unit can write only in the jobs folder and has low CPU and disk priority. PostgreSQL's own work for a dump is outside these limits.
+- **Limits.** Time, memory and file size come with the request. The unit has low CPU and disk priority and can write only in the jobs folder. A PHP job is the exception: apt and the packages' own scripts write everywhere, so it has the same rights as unattended-upgrades. PostgreSQL's own work for a dump is outside these limits.
 - **Content.** A status has times, a size and words from fixed lists. It has no text from other programs, because that can hold names, URLs or data. The unit's output is thrown away for the same reason.
 - **Backups.** The panel opens a multipart upload in the team's bucket and signs one URL per part, for 24 hours. The agent runs `pg_dump`, encrypts its output with the team's public age key and sends each part with `curl`, which gets the URL through a pipe. One part is in memory at a time. After the job succeeds, the panel compares the parts and the size and completes the upload. Otherwise it aborts it, and tries that again until storage confirms. `backups.move-along` runs every minute to start waiting backups and to go on with ones a restart cut off.
 - **Locks.** Jobs use `/run/sokmo-jobs.lock`, only while a command starts, stops or corrects one. They never take the main lock, so deploys go on.
+
+## PHP on a server
+
+Agent 0.12.0 installs PHP 8.3 to 8.6 beside each other from packages.sury.org ([#4](https://github.com/sokmo-io/sokmo/issues/4)). No site uses it yet.
+
+- **Trust.** The agent carries the source's public key and checks its fingerprint before it writes anything. The key expires on 4 February 2028; an agent with the renewed key replaces it on every server. The pin in `/etc/apt/preferences.d/sokmo-php` lets in only `php8.*`, `php-common` and `libpcre2-*`. If apt cannot read the source, or another source clashes with it, all four files go away again.
+- **Install.** A job, sent once per version. It first finishes what an interrupted run left, masks the package's own FPM service, downloads, then installs, and checks that PHP and PHP-FPM start. Nothing happens when the version is complete. It refuses if the package's own service already runs. It never removes a package.
+- **Waiting.** While another program holds a lock of apt or dpkg, the job tries again for up to 10 minutes and then ends with "Another program is installing packages".
+- **Cut off.** Only the agent's process hears of a stop or the time limit. During a download it ends at once. While dpkg works it lets dpkg finish, because a killed dpkg leaves apt broken. If the kernel ends apt because memory runs out, the job repairs apt before it reports. If everything is killed, systemd's call to `job finish` does.
+- **Updates.** `/etc/apt/apt.conf.d/54sokmo-php` allows the origin `deb.sury.org` in unattended-upgrades. Its hook starts `php refresh` as a separate unit after each run of dpkg, so a failure there never reaches apt. The refresh waits until dpkg's lock is free and looks in `/proc/<pid>/maps` for replaced files of PHP. In `sokmo-sites.slice` it reloads `<site>-web` and restarts `<site>-worker@N` if their main process is such a PHP.
+- **Removal.** A job. It refuses while a unit file in `/etc/systemd/system` names the version or any process runs it, and simulates first: if apt would remove any other package, it stops. The source stays, because `libpcre2` still gets its updates there.
 
 ## Server layout
 

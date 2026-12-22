@@ -343,6 +343,14 @@ is older than the version it needs and records each update in the Diary.
   parts, with URLs the panel signed for this one upload. Nothing is written to the disk, and the server gets no storage key.
 - A part that fails is sent again up to four times. When storage refuses a part, the job ends at once.
 - `job start` accepts a request of up to 1 MiB. A job's status also says the PostgreSQL version.
+- Two more kinds of job install and remove a PHP version: 8.3, 8.4, 8.5 or 8.6, beside each other, on Ubuntu 24.04
+  and 26.04. The packages come from packages.sury.org. The agent carries that source's key, and an apt pin lets in
+  only PHP and the `libpcre2` it needs. The packages' own FPM service never starts. An install that was cut off can
+  run again, a stop waits until dpkg is done, and a version that something uses is not removed.
+- `php status` lists the installed versions, the sites on each and whether one is in use.
+- unattended-upgrades keeps PHP current. After each update, `php refresh` reloads sites and restarts workers that
+  still run replaced files. Nothing about PHP is set up until the first install.
+- A job whose dump or package program the kernel ended for memory now says so, and no longer that the program failed.
 
 ### 0.11.0 — 2026-12-22
 
