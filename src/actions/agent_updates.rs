@@ -10,7 +10,7 @@ use laravel::prelude::*;
 use serde_json::json;
 use sokmo_engine::agent;
 
-use crate::models::{ActorType, AuditLog, Server};
+use crate::models::{ActorType, AuditLog, Runtime, Server, Site};
 use crate::services::commands::capture;
 use crate::services::remote::Connection;
 
@@ -74,6 +74,22 @@ pub async fn keep_current_now(
         .await?;
     }
     reconcile(connection, server, minimum).await
+}
+
+/// Call this before anything of a site goes to its server. Agents before 0.13.0 cannot set up or
+/// deploy Laravel PHP. Other sites need nothing here, and no command runs for them.
+pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site) -> Result<(), String> {
+    if site.runtime != Runtime::Php {
+        return Ok(());
+    }
+    let version = Box::pin(keep_current_now(connection, server, agent::PHP_AGENT)).await;
+    if matches!(version, Ok(Some(version)) if version >= agent::PHP_AGENT) {
+        return Ok(());
+    }
+    Err(format!(
+        "Laravel PHP sites need a configured sokmo-agent {} or later. Check the server page and retry.",
+        label(agent::PHP_AGENT)
+    ))
 }
 
 /// Reads the server's agent version and updates the agent when it is older than the panel

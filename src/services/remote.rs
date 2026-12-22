@@ -279,9 +279,10 @@ mod tests {
     async fn one_answering_host_means_the_panel_is_online() {
         let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let open_at = open.local_addr().unwrap();
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Bound but not listening: it refuses, and no other program can take the port.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let closed_at = closed.local_addr().unwrap();
-        drop(closed);
 
         assert!(any_answers(&format!("{closed_at}, {open_at}")).await);
         assert!(!any_answers(&closed_at.to_string()).await);

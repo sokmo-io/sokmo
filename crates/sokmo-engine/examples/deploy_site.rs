@@ -1,0 +1,81 @@
+//! Runs the engine's deploy, rollback and environment commands on the server itself, in place of a
+//! panel that connects over SSH. `scripts/test-agent-php-sites.sh` uses it.
+//!
+//! `deploy_site deploy <site.json> <sha> <url>`, `rollback <site.json> <sha>`, or
+//! `write-env <site.json>` and `environment <site.json>` with the new `.env` on standard input. The
+//! last one also makes the running site use it.
+
+use std::io::Read;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use sokmo_engine::agent::{self, SiteSpec};
+use sokmo_engine::{
+    DeployOptions, DeployOutcome, DeployPlan, HttpHealthChecker, LocalRunner, Release, RemoteCommand, RollbackOutcome,
+    RollbackPlan, Runner, ServerTarget, StepEvent, env_write_command, run_deploy, run_rollback,
+};
+
+type Failure = Box<dyn std::error::Error>;
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<ExitCode, Failure> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let [action, spec, rest @ ..] = args.as_slice() else {
+        return Err("Expected an action and a site file".into());
+    };
+    let spec: SiteSpec = serde_json::from_slice(&std::fs::read(spec)?)?;
+    let site = spec.target()?;
+    let server = ServerTarget {
+        host: "127.0.0.1".into(),
+        port: 22,
+        user: agent::USER.into(),
+        key_path: "/dev/null".into(),
+    };
+    let runner = LocalRunner::new();
+    let health = HttpHealthChecker::new(Duration::from_secs(10))?;
+    let options = DeployOptions::default();
+    let mut show = |event: StepEvent| match event {
+        StepEvent::Output { key, line, .. } => println!("{key}: {}", line.text),
+        StepEvent::Finished {
+            key, status, duration, ..
+        } => println!("{key}: {status:?} in {} ms", duration.as_millis()),
+        _ => {}
+    };
+    let passed = match (*action, rest) {
+        ("deploy", [sha, url]) => {
+            let release = Release {
+                sha: (*sha).into(),
+                build_id: None,
+                artifact_url: Some((*url).into()),
+                artifact_sha256: None,
+            };
+            let plan = DeployPlan::new(&server, site, release, options)?;
+            let outcome = run_deploy(&plan, &runner, &health, &mut show).await;
+            println!("{outcome:?}");
+            matches!(outcome, DeployOutcome::Succeeded { .. })
+        }
+        ("rollback", [folder]) => {
+            let plan = RollbackPlan::new(&server, site, folder, options)?;
+            let outcome = run_rollback(&plan, &runner, &health, &mut show).await;
+            println!("{outcome:?}");
+            matches!(outcome, RollbackOutcome::Succeeded { .. })
+        }
+        ("write-env" | "environment", []) => {
+            let mut contents = String::new();
+            std::io::stdin().read_to_string(&mut contents)?;
+            run(&runner, &env_write_command(&server, &site, &contents)?).await?
+                && (*action == "write-env" || run(&runner, &agent::restart_environment(&site)).await?)
+        }
+        _ => return Err("Unknown action".into()),
+    };
+    Ok(if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+async fn run(runner: &LocalRunner, command: &RemoteCommand) -> Result<bool, Failure> {
+    let mut running = runner.run(command).await?;
+    while let Some(line) = running.next_line().await {
+        println!("{}: {}", command.key, line.text);
+    }
+    Ok(running.wait().await?.success())
+}

@@ -390,6 +390,11 @@ is older than the version it needs and records each update in the Diary.
   and an app cannot make links that lead out of `public/`.
 - Visitors wait during a restart of a PHP site, and no request is lost. Stopping it also stops its socket.
 - `site apply` refuses a PHP version that is not installed. A version cannot be removed while a site is being applied.
+- `site release` runs one of five fixed tasks in a release of a PHP site: check the PHP version and its extensions,
+  migrate, `optimize`, `storage:link` or `schedule:interrupt`. Each runs as the site's user, in the sandbox of the
+  site's scheduler, one at a time. Only `storage:link` may make links.
+- `unit <id> reload web` gives a PHP site new processes without losing a request. `restart environment` does the same
+  for its web server.
 - Installing a PHP version also installs Ubuntu's `acl` package.
 - The files of Rust and Go sites did not change.
 
