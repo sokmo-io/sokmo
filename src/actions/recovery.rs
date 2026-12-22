@@ -53,6 +53,7 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     // Each pass builds a large future (transactions and notifications). Box them so debug
     // builds of the scheduler do not overflow the worker thread's stack.
     Box::pin(interrupted_revocations()).await?;
+    Box::pin(crate::jobs::CheckLiveRelease::retry_unknown()).await?;
     let (provisions, agent_switches) = Box::pin(lost_server_operations()).await?;
     Ok(Recovered {
         deployments: Box::pin(lost_deployments()).await?,

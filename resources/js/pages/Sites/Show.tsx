@@ -485,7 +485,8 @@ export default function SitesShow({
 
             {site.release_unknown && (
                 <Banner tone="warning" title="Live release unknown">
-                    Check where <code>{site.base_dir}/current</code> points on the server before deploying again.
+                    Sokmo keeps asking the server for a day. To look yourself, check where{' '}
+                    <code>{site.base_dir}/current</code> points before you deploy again.
                 </Banner>
             )}
 

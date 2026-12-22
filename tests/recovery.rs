@@ -515,8 +515,7 @@ async fn an_unrecorded_switch_or_restore_uses_the_servers_release(app: Applicati
         };
         let runner = support::FakeRemote::new().install(&app);
         let check = Box::pin(interrupt(&mut site, run.clone(), step)).await?;
-        queue
-            .assert_pushed_where::<CheckLiveRelease>(|job| job.deployment_id == run.id && job.queue() == "maintenance");
+        queue.assert_pushed_where::<CheckLiveRelease>(|job| job.deployment_id == run.id && job.queue() == "background");
         assert!(runner.keys().is_empty());
         runner.on_key(
             "site.current",
@@ -597,7 +596,7 @@ async fn first_deploy_checks_the_link_as_the_site_user_and_resumes_health_pollin
 }
 
 #[laravel::test]
-async fn a_dead_host_leaves_no_claim_about_the_live_release_and_is_checked_once(
+async fn a_dead_host_leaves_no_claim_about_the_live_release_and_is_asked_again_for_a_day(
     app: Application,
 ) -> laravel::Result<()> {
     let queue = queue::fake();
@@ -615,10 +614,25 @@ async fn a_dead_host_leaves_no_claim_about_the_live_release_and_is_checked_once(
     app.job(CheckLiveRelease { deployment_id: run.id })
         .await
         .assert_succeeded();
-    app.travel(4.hours());
-    assert_eq!(recovery::recover_lost_runs().await?, Recovered::default());
+    recovery::recover_lost_runs().await?;
     queue.assert_pushed_times::<CheckLiveRelease>(1);
     assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 1);
+    drop(queue);
+
+    let queue = queue::fake();
+    app.travel(6.minutes());
+    assert_eq!(recovery::recover_lost_runs().await?, Recovered::default());
+    queue.assert_pushed_times::<CheckLiveRelease>(1);
+    app.job(CheckLiveRelease { deployment_id: run.id })
+        .await
+        .assert_succeeded();
+    assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 2);
+    drop(queue);
+
+    let queue = queue::fake();
+    app.travel(25.hours());
+    recovery::recover_lost_runs().await?;
+    queue.assert_not_pushed::<CheckLiveRelease>();
     actions::health::check_all(&sokmo_engine::FakeHealthChecker::always(200)).await?;
     assert!(Site::find_or_fail(site.id).await?.release_unknown());
     for url in [
@@ -866,25 +880,33 @@ async fn waiting_delayed_and_reserved_server_jobs_keep_their_full_run_time(app: 
     let mut remote = support::FakeRemote::new();
     let pause = remote.pause("provision.connect");
     remote.install(&app);
-    tokio::select! {
-        _ = Box::pin(async {app.job(ProvisionServer::new(queued.clone())).await}) => panic!("setup did not pause"),
-        () = pause.started.notified() => {}
-    }
-    let claimed = Server::find_or_fail(server.id).await?;
-    assert!(claimed.maintenance_claimed && claimed.provision_started_at > queued.provision_started_at);
-    let runner = support::FakeRemote::new().install(&app);
-    app.job(ProvisionServer::new(queued)).await.assert_succeeded();
-    assert!(runner.keys().is_empty());
-    db::query!("DELETE FROM jobs WHERE reserved_at IS NULL")
-        .delete()
-        .await?;
-    app.travel(184.minutes());
-    let recovered = recovery::recover_lost_runs().await?;
-    assert_eq!((recovered.agent_switches, recovered.provisions), (1, 0));
-    assert!(!Server::find_or_fail(switching.id).await?.switching_agent);
-    app.travel(2.minutes());
-    assert_eq!(recovery::recover_lost_runs().await?.provisions, 1);
-    assert_eq!(Server::find_or_fail(server.id).await?.status, ServerStatus::Failed);
+    let first = Box::pin(async { app.job(ProvisionServer::new(queued.clone())).await });
+    // Both run together: dropping a job half way would take the test's database connection with it.
+    let checks = Box::pin(async {
+        pause.started.notified().await;
+        let claimed = Server::find_or_fail(server.id).await?;
+        assert!(claimed.maintenance_claimed && claimed.provision_started_at > queued.provision_started_at);
+        let runner = support::FakeRemote::new().install(&app);
+        app.job(ProvisionServer::new(queued.clone())).await.assert_succeeded();
+        assert!(runner.keys().is_empty());
+        db::query!("DELETE FROM jobs WHERE reserved_at IS NULL")
+            .delete()
+            .await?;
+        app.travel(184.minutes());
+        let recovered = recovery::recover_lost_runs().await?;
+        assert_eq!((recovered.agent_switches, recovered.provisions), (1, 0));
+        assert!(!Server::find_or_fail(switching.id).await?.switching_agent);
+        app.travel(2.minutes());
+        assert_eq!(recovery::recover_lost_runs().await?.provisions, 1);
+        assert_eq!(Server::find_or_fail(server.id).await?.status, ServerStatus::Failed);
+        pause.resume.notify_one();
+        Ok::<_, laravel::Error>(())
+    });
+    let (_, checked) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(first, checks)
+    })
+    .await?;
+    checked?;
     Ok(())
 }
 

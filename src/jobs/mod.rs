@@ -56,7 +56,6 @@ mod tests {
             assert_eq!(job.queue, Some("high"));
         }
         for job in [
-            CheckLiveRelease::options(),
             ProvisionServer::options(),
             SwitchServerAgent::options(),
             ServerUpkeep::options(),
@@ -64,6 +63,7 @@ mod tests {
             assert_eq!(job.queue, Some("maintenance"));
         }
         for job in [
+            CheckLiveRelease::options(),
             CollectServerMetrics::options(),
             CheckSites::options(),
             FetchFavicon::options(),

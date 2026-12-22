@@ -32,7 +32,7 @@ services if anything fails or the run is stopped. The health check needs status 
 Without `--version`, the installer picks the newest panel release and no longer mistakes an agent release for one.
 
 After a worker stops during a deploy or rollback, Sokmo checks which release is live on the server.
-If it cannot tell, the panel says so. Interrupted server setup and agent switches now show how to
+If it cannot tell, the panel says so and asks the server again every five minutes for a day. Interrupted server setup and agent switches now show how to
 retry, even if setup stopped between steps. Jobs still waiting in the database queue keep their place.
 
 Server setup and agent maintenance now run on a separate worker. Two sites can deploy at once.

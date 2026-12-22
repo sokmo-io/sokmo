@@ -298,8 +298,8 @@ Use `QUEUE_CONNECTION=database` and `CACHE_STORE=database`. Run all three worker
 | Unit | Command | Work |
 | --- | --- | --- |
 | `sokmo-worker.service` | `./sokmo queue:work --queue=high --concurrency=2 --sleep=1` | GitHub builds, deploys, rollbacks, environment updates, site setup and removal |
-| `sokmo-maintenance.service` | `./sokmo queue:work --queue=maintenance --sleep=1` | Server setup, agent switches, agent updates, SSH key upkeep and live release checks, one job at a time |
-| `sokmo-background.service` | `./sokmo queue:work --queue=default,background --concurrency=8 --sleep=1` | Notifications and older jobs on `default`, then metrics, uptime and favicons on `background` |
+| `sokmo-maintenance.service` | `./sokmo queue:work --queue=maintenance --sleep=1` | Server setup, agent switches, agent updates and SSH key upkeep, one job at a time |
+| `sokmo-background.service` | `./sokmo queue:work --queue=default,background --concurrency=8 --sleep=1` | Notifications and older jobs on `default`, then metrics, uptime, favicons and live release checks on `background` |
 
 Two site jobs share one process and one database pool. Different sites can deploy together. The panel locks the server and site while it checks for conflicts and queues a deploy. The queued or running record protects the site during SSH. A server must be ready and cannot switch agents during a deploy.
 
@@ -307,7 +307,7 @@ On a 1 GB panel, keep the two deploy slots and one maintenance slot. The managed
 
 Every minute, recovery checks deployments older than 45 minutes. A queued run fails only if its `deployments.run` message is gone from the database queue. Reserved and delayed messages count. A running deploy has its own 45 minutes from claim. GitHub jobs can wait in the queue without using up attempts. A busy site retries every 30 seconds for up to 480 attempts (about four hours), with a separate limit of three errors.
 
-After an interrupted deploy or rollback, the run stays failed. The maintenance worker checks the site's `current` link once as the site user. A confirmed release goes back into health polling. If the panel says **Live release unknown**, check where `current` points and verify the running service before deploying again. An HTTP response alone cannot identify the release.
+After an interrupted deploy or rollback, the run stays failed. The background worker reads the site's `current` link as the site user, and asks again every five minutes for a day while it gets no clear answer. A confirmed release goes back into health polling. If the panel says **Live release unknown**, check where `current` points and verify the running service before deploying again. An HTTP response alone cannot identify the release.
 
 Server setup and agent switches have 185 minutes from claim before recovery marks them failed. An upgrade gives work already in progress a fresh 185 minutes. Waiting jobs keep their place. After an interruption, check SSH access and retry from the server page. Setup keeps completed steps.
 
