@@ -16,6 +16,7 @@ import type {
     EventTypeOption,
     FleetCountsProp,
     HealthCheck,
+    ListedDeployment,
     LogLine,
     McpTool,
     NotificationChannel,
@@ -206,6 +207,19 @@ export interface SiteEnvironmentPageProps {
     storage?: StorageOption[];
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
+}
+
+export type DeploymentResult = 'running' | 'failed' | 'rolled_back' | 'succeeded';
+
+export interface DeploymentsIndexPageProps {
+    /** Running deploys, then waiting ones; only on the first page. */
+    active: ListedDeployment[];
+    /** Finished deploys, newest first. */
+    deployments: ListedDeployment[];
+    newer_page: string | null;
+    older_page: string | null;
+    /** The filters this list was made with. */
+    filters: { site: PublicId | null; result: DeploymentResult | null };
 }
 
 export interface DeploymentShowPageProps {

@@ -48,25 +48,12 @@ import { DatabasePanel } from '@/pages/Sites/Database';
 import { LogsPanel } from '@/pages/Sites/Logs';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
-import { deploymentLook, lookFor, processStatus, siteStatus, type IconName, type StatusLook } from '@/lib/status';
-import { releaseState } from '@/components/Release';
+import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, type StatusLook } from '@/lib/status';
+import { releaseLook } from '@/components/Release';
 import { SshAccessCard } from '@/components/SshAccessCard';
 import { cn } from '@/lib/cn';
-import type {
-    Daemon,
-    DeploymentRow,
-    DeploymentTrigger,
-    HealthCheck,
-    RestartableDaemon,
-    SiteDetail,
-} from '@/types/models';
+import type { Daemon, DeploymentRow, HealthCheck, RestartableDaemon, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
-
-const triggerLook: Record<DeploymentTrigger, { icon: IconName; label: string }> = {
-    push: { icon: 'deploy', label: 'push' },
-    manual: { icon: 'team', label: 'by hand' },
-    mcp: { icon: 'agent', label: 'over MCP' },
-};
 
 function daemonLook(daemon: Daemon): StatusLook {
     // The timer can be active while the runs it should start never happen.
@@ -889,12 +876,6 @@ export default function SitesShow({
     );
 }
 
-/** Who started a deploy, in words. */
-function byWhom(trigger: DeploymentTrigger, actor: string): string {
-    const look = triggerLook[trigger];
-    return look ? `${actor}, ${look.label}` : actor;
-}
-
 /** The deploy page of the release that serves now, when it is in the list. */
 function liveDeploymentHref(deployments: DeploymentRow[], sha: string): string | undefined {
     const live = deployments.find((d) => d.status === 'succeeded' && d.sha === sha);
@@ -982,17 +963,7 @@ function ReleaseLineage({
     return (
         <ol className="flex flex-col divide-y divide-line-muted">
             {deployments.map((deployment) => {
-                const look = deploymentLook(deployment);
-                const state = releaseState(deployment.status, deployment.id === liveId);
-                const word =
-                    deployment.id === liveId && state === 'failed'
-                        ? 'Failed · current'
-                        : state === 'live'
-                          ? 'Serving'
-                          : state === 'shipped'
-                            ? 'Shipped'
-                            : look.label;
-                const tone = state === 'live' ? 'ok' : state === 'shipped' ? 'neutral' : look.tone;
+                const { state, word, tone } = releaseLook(deployment, deployment.id === liveId);
                 return (
                     <li
                         key={deployment.id}

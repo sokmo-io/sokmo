@@ -17,8 +17,8 @@ export function MobileNavigation() {
         url,
         props: { auth },
     } = usePage();
-    const [path, query = ''] = url.split('#')[0].split('?');
-    const active = mainTabs.find((tab) => isCurrent(tab, path, query));
+    const [path] = url.split(/[?#]/);
+    const active = mainTabs.find((tab) => isCurrent(tab, path));
     const { hints } = useHints();
     const { trigger, open, close } = useMobileMenu();
     const groups = [
@@ -81,7 +81,7 @@ export function MobileNavigation() {
                                     <li key={link.href}>
                                         <Link
                                             href={link.href}
-                                            aria-current={isCurrent(link, path, query) ? 'page' : undefined}
+                                            aria-current={isCurrent(link, path) ? 'page' : undefined}
                                             className="flex items-center gap-2 rounded-md px-2 aria-[current=page]:bg-accent-muted aria-[current=page]:text-accent-fg"
                                         >
                                             <Icon name={link.icon} />

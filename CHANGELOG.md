@@ -12,6 +12,10 @@ account, the team and About. The phone's More menu and search use the same group
 `/storage`, `/github` and `/notifications`; old links still open them. A page you open from a site, a deploy or the new
 site form shows the way back to it. New shortcuts: `G` then `B` for Storage and `G` then `H` for GitHub.
 
+Deploys has its own page with every deploy of the team's sites, newest first. Waiting and running deploys stay on top
+and update by themselves. Filter by site or result, and share the address to show the same list. Open it from the
+menu, the search, or with `G` then `P`.
+
 Messages in the corner now stack: at most three at a time, the newest in front, and a fourth waits its turn. Longer
 messages and errors stay longer, the time stops while you point at, tap or tab into them or look at another tab, and a
 repeated message shows a count. Swipe one away on a phone; press `G` then `N` to reach them from the keyboard.

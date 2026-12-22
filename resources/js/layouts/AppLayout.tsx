@@ -21,7 +21,6 @@ import { cn } from '@/lib/cn';
 import { isFirstVisit, markVisited, trackInputModality } from '@/lib/motion';
 import { MobileNavigation } from '@/components/MobileNavigation';
 import { dispatchHotkey } from '@/lib/hotkeys';
-import { useQueryParam } from '@/hooks/useQueryParam';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { useShortcutLabel } from '@/components/CommandPalette';
 import { TopbarSlot, MobileBackSlot } from '@/components/TopbarSlot';
@@ -210,6 +209,7 @@ function useGlobalHotkeys() {
     useHotkey('g o', () => router.visit('/'), { description: 'Overview', group: 'Go to' });
     useHotkey('g s', () => router.visit('/sites'), { description: 'Sites', group: 'Go to' });
     useHotkey('g v', () => router.visit('/servers'), { description: 'Servers', group: 'Go to' });
+    useHotkey('g p', () => router.visit('/deployments'), { description: 'Deploys', group: 'Go to' });
     useHotkey('g b', () => router.visit('/storage'), { description: 'Storage', group: 'Go to' });
     useHotkey('g h', () => router.visit('/github'), { description: 'GitHub', group: 'Go to', enabled: manage });
     useHotkey('g a', () => router.visit('/agents'), { description: 'Agents', group: 'Go to' });
@@ -226,6 +226,7 @@ const pageTitles: Record<string, string> = {
     'Servers/Create': 'Add a server',
     'Sites/Index': 'Sites',
     'Sites/Create': 'Create a site',
+    'Deployments/Index': 'Deploys',
     'Storage/Index': 'Storage',
     'GitHub/Show': 'GitHub',
     'Agents/Index': 'Agents',
@@ -240,8 +241,6 @@ function usePageTitle(): string {
     const site = props.site as { name?: string } | undefined;
     const server = props.server as ServerDetail | undefined;
     const deployment = props.deployment as { sha?: string } | undefined;
-    const query = useQueryParam('q');
-    if (page.component === 'Audit/Index' && query === 'deploy') return 'Deploys';
     if (page.component === 'Deployments/Show' && deployment?.sha) {
         return `Deploy ${deployment.sha.slice(0, 7)}`;
     }

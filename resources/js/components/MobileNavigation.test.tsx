@@ -53,7 +53,8 @@ it.each([
     ['/sites/shop', 'Sites'],
     ['/servers/create', 'Servers'],
     ['/deployments/a', 'Deploys'],
-    ['/audit?q=deploy', 'Deploys'],
+    ['/deployments?result=failed', 'Deploys'],
+    ['/audit?q=deploy', 'More'],
     ['/audit', 'More'],
     ['/storage', 'More'],
     ['/notifications', 'More'],
@@ -196,7 +197,8 @@ it.each([
     ['/sites/shop', 'Sites'],
     ['/servers', 'Servers'],
     ['/deployments/a', 'Deploys'],
-    ['/audit?q=deploy', 'Deploys'],
+    ['/deployments?result=failed', 'Deploys'],
+    ['/audit?q=deploy', 'Diary'],
     ['/storage', 'Storage'],
     ['/github?organization=acme-labs', 'GitHub'],
     ['/agents', 'Agents'],
@@ -239,7 +241,7 @@ it.each(roles)('lists the menu in the same order in search for the role %s', (ro
     act(() => openPalette());
     const list = document.querySelector('[role="group"][aria-labelledby$="Go to"]')!;
     expect(Array.from(list.querySelectorAll('[role="option"]'), (row) => row.getAttribute('data-command'))).toEqual(
-        ['/', '/sites', '/servers', '/audit?q=deploy', '/storage']
+        ['/', '/sites', '/servers', '/deployments', '/storage']
             .concat(github.length ? '/github' : [], '/agents', '/audit', '/notifications', '/settings/profile')
             .map((href) => `go-${href}`),
     );

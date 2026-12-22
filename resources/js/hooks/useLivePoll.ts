@@ -3,10 +3,16 @@ import { useEffect } from 'react';
 
 /**
  * Reloads the given props every `interval` ms while `active` is true, and
- * stops once it turns false (a deploy finished, a server is ready).
+ * stops once it turns false (a deploy finished, a server is ready). In a hidden
+ * tab it slows down to every tenth time, or stops with `background: 'pause'`.
  */
-export function useLivePoll(active: boolean, interval: number, only: string[]): void {
-    const { start, stop } = usePoll(interval, { only }, { autoStart: false });
+export function useLivePoll(
+    active: boolean,
+    interval: number,
+    only: string[],
+    background: 'throttle' | 'pause' = 'throttle',
+): void {
+    const { start, stop } = usePoll(interval, { only }, { autoStart: false, background });
 
     useEffect(() => {
         if (active) {

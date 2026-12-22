@@ -1,4 +1,5 @@
 import { cn } from '@/lib/cn';
+import { deploymentLook, type Tone } from '@/lib/status';
 import type { DeploymentStatus } from '@/types/models';
 
 /*
@@ -28,6 +29,18 @@ export function releaseState(status: DeploymentStatus, live: boolean): ReleaseSt
         default:
             return 'failed';
     }
+}
+
+/** A deploy's word and tone in a list: the one that serves stands out from the ones it replaced. */
+export function releaseLook(
+    deployment: { status: DeploymentStatus; restored_healthy?: boolean | null },
+    live: boolean,
+): { state: ReleaseState; word: string; tone: Tone } {
+    const state = releaseState(deployment.status, live);
+    if (state === 'live') return { state, word: 'Serving', tone: 'ok' };
+    if (state === 'shipped') return { state, word: 'Shipped', tone: 'neutral' };
+    const look = deploymentLook(deployment);
+    return { state, word: look.label, tone: look.tone };
 }
 
 // The mark's own geometry (Logo.tsx), in a 48 x 48 box.
