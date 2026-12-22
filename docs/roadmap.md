@@ -18,6 +18,7 @@
 - Deploys without a gap: the new release starts beside the old one ([#173](https://github.com/sokmo-io/sokmo/issues/173))
 - Work that keeps running on the server when the panel is away ([#172](https://github.com/sokmo-io/sokmo/issues/172))
 - Monitoring: CPU, memory and disk, plus `/up` alerts
+- Site logs as one live stream, instead of asking the server every few seconds ([#294](https://github.com/sokmo-io/sokmo/issues/294))
 - Public status pages for sites ([#87](https://github.com/sokmo-io/sokmo/issues/87))
 - Create droplets through the DigitalOcean API
 - A one-line installer and self-update for the panel
@@ -31,6 +32,8 @@
 - MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
 - Point a domain at a site through Cloudflare in one press ([#240](https://github.com/sokmo-io/sokmo/issues/240))
 - More control over each site: background processes, commands, limits, a password, a pause
+- Pages that update at once and cost nothing when nobody looks ([#46](https://github.com/sokmo-io/sokmo/issues/46)), over one shared connection to each server ([#47](https://github.com/sokmo-io/sokmo/issues/47))
+- Run one command from the site page ([#210](https://github.com/sokmo-io/sokmo/issues/210))
 
 ## v0.4: more servers and providers
 
@@ -46,6 +49,7 @@
 - Watch a new release and go back when visitors see errors ([#174](https://github.com/sokmo-io/sokmo/issues/174))
 - Errors from your app, grouped and linked to the release ([#175](https://github.com/sokmo-io/sokmo/issues/175))
 - Log search, with room for each site ([#177](https://github.com/sokmo-io/sokmo/issues/177))
+- A terminal in the browser, as the site's own user ([#43](https://github.com/sokmo-io/sokmo/issues/43))
 - What companies ask for: exports, time limits for data, privacy ([#257](https://github.com/sokmo-io/sokmo/issues/257))
 
 ## Later
