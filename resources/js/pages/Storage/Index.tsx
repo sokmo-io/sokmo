@@ -38,8 +38,8 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                 aside={
                     <Context icon="backup" title="Keys and access">
                         <p>
-                            Make a key that reaches only this bucket, and may read, write and delete there. Keys are
-                            encrypted, and the secret is never shown again.
+                            Make a key that reaches only this bucket, and may read, write, list and delete there. Keys
+                            are encrypted, and the secret is never shown again.
                         </p>
                         <p>
                             To use a bucket on a site, open the site’s Environment tab and choose “Use storage”. Sokmo
@@ -175,6 +175,7 @@ function ConnectionRow({
                         <span className="min-w-0 [overflow-wrap:anywhere]">{connection.endpoint}</span>
                         <span className="min-w-0 [overflow-wrap:anywhere]">{connection.region}</span>
                         {connection.key_hint && <span>key {connection.key_hint}</span>}
+                        {connection.backups > 0 && <span>{plural(connection.backups, 'backup')}</span>}
                     </span>
                 </div>
                 {canManage && (
@@ -232,17 +233,27 @@ function ConnectionRow({
                     onClose={() => setRemoving(false)}
                     locked={busy !== null}
                     title={`Remove ${connection.name}?`}
-                    description="Files in the bucket stay. Sites that use it keep working, because the keys are in their own .env. To end their access, delete the key at your storage service."
+                    description={
+                        connection.backups > 0
+                            ? `It holds ${plural(connection.backups, 'backup')}. Delete ${connection.backups === 1 ? 'it' : 'them'} on the Backups page first.`
+                            : 'Files in the bucket stay. Sites that use it keep working, because the keys are in their own .env. To end their access, delete the key at your storage service.'
+                    }
                 >
                     <ActionBar cancel={() => setRemoving(false)} busy={busy !== null} focusCancel>
-                        <Button
-                            variant="destructive"
-                            loading={busy === 'remove'}
-                            loadingText="Removing…"
-                            onClick={() => router.delete(`${BASE}/${connection.id}`, options('remove'))}
-                        >
-                            Remove connection
-                        </Button>
+                        {connection.backups > 0 ? (
+                            <Button href="/backups" variant="primary">
+                                Open Backups
+                            </Button>
+                        ) : (
+                            <Button
+                                variant="destructive"
+                                loading={busy === 'remove'}
+                                loadingText="Removing…"
+                                onClick={() => router.delete(`${BASE}/${connection.id}`, options('remove'))}
+                            >
+                                Remove connection
+                            </Button>
+                        )}
                     </ActionBar>
                 </Dialog>
             )}
@@ -313,6 +324,7 @@ function ConnectionForm({
     });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
+    const held = (connection?.backups ?? 0) > 0;
     const shorter = withoutBucket(form.data.endpoint, form.data.bucket);
 
     function submit(event: FormEvent<HTMLFormElement>) {
@@ -387,14 +399,22 @@ function ConnectionForm({
                     'Endpoint',
                     shorter
                         ? `This starts with the bucket name. Most services need ${shorter}`
-                        : 'The S3 address your storage service shows, without the bucket.',
-                    { type: 'url', inputMode: 'url', placeholder: 'https://s3.example.com' },
+                        : held
+                          ? 'It holds backups, so it can’t change.'
+                          : 'The S3 address your storage service shows, without the bucket.',
+                    { type: 'url', inputMode: 'url', placeholder: 'https://s3.example.com', readOnly: held },
                 )}
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    {input('bucket', 'Bucket', 'The exact name, not its address.', {
-                        maxLength: 63,
-                        placeholder: 'acme-files',
-                    })}
+                    {input(
+                        'bucket',
+                        'Bucket',
+                        held ? 'It holds backups, so it can’t change.' : 'The exact name, not its address.',
+                        {
+                            readOnly: held,
+                            maxLength: 63,
+                            placeholder: 'acme-files',
+                        },
+                    )}
                     {input('region', 'Region', 'No region? Try auto or us-east-1.', {
                         maxLength: 64,
                         placeholder: 'eu-west-1',

@@ -6,7 +6,7 @@
 //! the journal can be read by others.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -14,14 +14,18 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
+use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::job::{
-    JOB_ID_VALID, JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, job_id_time,
+    JOB_ID_VALID, JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, Upload, job_id_time,
 };
+use upload::{Parts, Sent};
 
 use crate::SYSTEMCTL;
 use crate::host::{self, Host, System, private_dir};
 use crate::remote_db::query;
 use crate::system::postgres_config::version;
+
+mod upload;
 
 const DIR: &str = "/var/lib/sokmo/jobs";
 const PIPES: &str = "/run/sokmo-jobs";
@@ -100,6 +104,7 @@ impl<H: Host> Jobs<'_, H> {
             updated_at: now.as_secs(),
             finished_at: None,
             bytes: 0,
+            postgres: None,
             problem: None,
         };
         self.write(&mut status)?;
@@ -140,12 +145,18 @@ impl<H: Host> Jobs<'_, H> {
         ensure!(status.state == JobState::Running, "The job has ended");
         status.step = JobStep::Dumping;
         self.write(&mut status)?;
-        let JobWork::MeasureDump { database } = &request.work;
         let problem = match version(self.host) {
-            Ok(version) => dump(pg_dump(&version, &database.name), |bytes| {
-                status.bytes = bytes;
-                self.write(&mut status)
-            })?,
+            Ok(version) => {
+                status.postgres = version.parse().ok();
+                let command = pg_dump(&version, &request.work.database().name);
+                match &request.work {
+                    JobWork::MeasureDump { .. } => dump(command, &mut io::sink(), |bytes| {
+                        status.bytes = bytes;
+                        self.write(&mut status)
+                    })?,
+                    JobWork::BackUp { upload, .. } => self.back_up(&mut status, command, upload)?,
+                }
+            }
             Err(_) => Some(JobProblem::DumpFailed),
         };
         let state = if problem.is_some() {
@@ -154,6 +165,27 @@ impl<H: Host> Jobs<'_, H> {
             JobState::Succeeded
         };
         self.end(&mut status, state, problem)
+    }
+
+    /// Data leaves this process encrypted or not at all.
+    fn back_up(&self, status: &mut JobStatus, command: Command, upload: &Upload) -> Result<Option<JobProblem>> {
+        let sent = Sent::default();
+        let recipient = recipient(upload)?;
+        let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as _))?;
+        let result = (|| {
+            let mut sealed = encryptor.wrap_output(Parts::new(upload, &sent))?;
+            let problem = dump(command, &mut sealed, |_| {
+                status.bytes = sent.bytes.get();
+                self.write(status)
+            })?;
+            if problem.is_none() {
+                sealed.finish()?.finish()?;
+            }
+            Ok(problem)
+        })();
+        status.bytes = sent.bytes.get();
+        // When storage fails, pg_dump fails too. Storage is the reason to report.
+        sent.problem.get().map_or(result, |problem| Ok(Some(problem)))
     }
 
     /// systemd calls this after the unit ended for any reason, with its own word for it.
@@ -169,10 +201,19 @@ impl<H: Host> Jobs<'_, H> {
             &mut status,
             match result {
                 "timeout" => JobProblem::TimeLimit,
-                "oom-kill" => JobProblem::MemoryLimit,
+                _ if self.out_of_memory(id)? => JobProblem::MemoryLimit,
                 _ => JobProblem::Interrupted,
             },
         )
+    }
+
+    /// Whether the kernel ended a process of this unit because the unit reached its limit.
+    fn out_of_memory(&self, id: &str) -> Result<bool> {
+        let path = format!("/sys/fs/cgroup/system.slice/{}/memory.events", unit(id));
+        let events = self.host.config(&path)?.unwrap_or_default();
+        Ok(events
+            .lines()
+            .any(|line| line.strip_prefix("oom_kill ").is_some_and(|count| count != "0")))
     }
 
     /// Only the job's own unit has its limits, and only it may write a result.
@@ -223,8 +264,10 @@ impl<H: Host> Jobs<'_, H> {
 
     /// The same mark that guards a site's database everywhere else.
     fn check(&self, work: &JobWork) -> Result<()> {
-        let JobWork::MeasureDump { database } = work;
-        let (name, owner) = (&database.name, &database.owner);
+        if let JobWork::BackUp { upload, .. } = work {
+            recipient(upload)?;
+        }
+        let DatabaseIdentity { name, owner } = work.database();
         let sql = format!(
             "SELECT count(*) FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba \
              WHERE d.datname = '{name}' AND r.rolname = '{name}' \
@@ -345,8 +388,9 @@ fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
             "TimeoutStopSec=20".into(),
             format!("MemoryMax={}M", limits.memory_mib),
             "MemorySwapMax=0".into(),
-            // All at once, so nothing is left to report the wrong reason.
-            "OOMPolicy=kill".into(),
+            // The kernel ends the largest process and the job then ends by itself. If systemd ended
+            // the rest at once, `job finish` could start before that memory is free, and be killed too.
+            "OOMPolicy=continue".into(),
             format!("LimitFSIZE={}M", limits.file_mib),
             // A core file would hold the request and data.
             "LimitCORE=0".into(),
@@ -402,9 +446,22 @@ fn pg_dump(version: &str, database: &str) -> Command {
     command
 }
 
-/// Counts what the command prints and throws it away. An error means that the command was
-/// stopped from outside.
-fn dump(mut command: Command, mut progress: impl FnMut(u64) -> Result<()>) -> Result<Option<JobProblem>> {
+// The newer post-quantum keys need age 1.3, and a backup must open with the age that Ubuntu has.
+#[expect(deprecated)]
+fn recipient(upload: &Upload) -> Result<age::x25519::Recipient> {
+    upload
+        .recipient
+        .parse()
+        .map_err(|_| anyhow::anyhow!("Invalid public key"))
+}
+
+/// Passes on and counts what the command prints. An error means that the command was stopped
+/// from outside, or that `out` takes no more.
+fn dump(
+    mut command: Command,
+    out: &mut impl Write,
+    mut progress: impl FnMut(u64) -> Result<()>,
+) -> Result<Option<JobProblem>> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -430,7 +487,10 @@ fn dump(mut command: Command, mut progress: impl FnMut(u64) -> Result<()>) -> Re
         if fds[0].revents != 0 {
             match stdout.read(&mut buffer)? {
                 0 => fds[0].fd = -1,
-                read => bytes += read as u64,
+                read => {
+                    out.write_all(&buffer[..read])?;
+                    bytes += read as u64;
+                }
             }
         }
         if fds[1].revents != 0 {

@@ -158,6 +158,11 @@ const verbs: Record<string, Verb> = {
     'storage.delete': verb('removed the storage connection', 'remove the storage connection'),
     'storage.test': verb('tested the storage connection', 'use the storage connection'),
     'storage.attach': verb('attached the storage connection', 'attach the storage connection'),
+    'backup.start': verb('asked for a backup of', 'ask for a backup of'),
+    'backup.finish': verb('backed up', 'back up'),
+    'backup.download': verb('downloaded a backup of', 'download a backup of'),
+    'backup.delete': verb('deleted a backup of', 'delete a backup of'),
+    'backup_key.download': { done: () => 'downloaded the backup key', tried: () => 'download the backup key' },
     'project.created': verb('created the project', 'create the project'),
     'project.renamed': verb('renamed the project', 'rename the project'),
     'project.deleted': verb('deleted the project', 'delete the project'),
@@ -328,6 +333,9 @@ function sentence(entry: AuditEntry): string {
     }
     if (entry.action === 'storage.attach' && entry.meta?.site) {
         return `attached the storage connection ${target} to ${entry.meta.site}.`;
+    }
+    if (entry.action === 'backup.finish' && entry.result === 'stopped') {
+        return `stopped the backup of ${target}.`;
     }
     if (!known) {
         const what = `ran ${entry.action}${target ? ` on ${target}` : ''}`;
