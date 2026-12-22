@@ -239,7 +239,7 @@ impl<'a, H: Host> Php<'a, H> {
     }
 
     /// Lets a site use the version. No removal can start before the returned lock is dropped.
-    pub fn reserve(&self, version: PhpVersion) -> Result<File> {
+    pub fn reserve(&self, version: PhpVersion) -> Result<host::Lock> {
         // A removal takes minutes, and whoever applies the site waits for an answer.
         let lock = host::try_lock(self.host.php_lock())?
             .context("A PHP version is being removed from this server. Try again in a few minutes")?;

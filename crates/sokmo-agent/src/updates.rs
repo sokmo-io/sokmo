@@ -361,7 +361,7 @@ impl<'a, H: Host> Updates<'a, H> {
     }
 
     /// `None` when apt's own daily work goes on for too long.
-    fn daily(&self) -> Result<Option<fs::File>> {
+    fn daily(&self) -> Result<Option<host::Lock>> {
         let give_up = Instant::now() + self.patience;
         loop {
             if let Some(lock) = host::try_lock(&self.daily_lock)? {

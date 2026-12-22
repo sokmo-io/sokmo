@@ -311,6 +311,8 @@ async fn an_older_signature_counter_is_rejected_even_with_a_fresh_challenge(app:
 
 #[laravel::test(app = panel)]
 async fn registration_is_session_bound_and_passkey_login_is_throttled(app: Application) -> laravel::Result<()> {
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
     app.post(format!("{KEYS}/options")).await.assert_redirect_to("/login");
     let owner = owner().await?;
     app.post(KEYS)

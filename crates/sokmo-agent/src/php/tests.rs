@@ -464,7 +464,7 @@ fn a_removal_waits_for_a_site_that_is_being_applied_and_then_sees_it() {
     drop(applying);
     assert_eq!(reason(fixture.php().remove(NOW)), JobProblem::PhpInUse);
     // The lock is free again after a refusal.
-    fixture.php().reserve(NOW).unwrap();
+    drop(fixture.php().reserve(NOW).unwrap());
     fixture.server.files.borrow_mut().remove(SETFACL);
     assert!(fixture.php().reserve(NOW).is_err());
 }
