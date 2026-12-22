@@ -314,6 +314,7 @@ async fn site_alerts_do_not_wait_when_nobody_checks_the_server(app: Application)
     let (site, _) = support::site_with_releases(&team, 1).await?;
     let server = Server::find_or_fail(site.server_id).await?;
     let pager = channel(&team, EventType::SUBSCRIBABLE.to_vec()).await?;
+    app.travel_to("2026-12-22T12:00:00Z".parse::<laravel::time::Timestamp>()?);
     poll(&app, &server, Network::Up).await?;
     app.travel(30.seconds());
 
