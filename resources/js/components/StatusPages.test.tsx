@@ -78,6 +78,7 @@ const acme: StatusPageDetail = {
 
 const outage: SiteIncident = {
     id: 'outage',
+    site_id: 'shop',
     site: 'Shop',
     title: 'Shop is down',
     automatic: true,
@@ -185,7 +186,7 @@ it('keeps many sites closed under their servers, and stops at the most a page ca
     act(() => root.render(<CreateStatusPage slug="k3v9x2m1q8zp" sites={many} chosen={first} />));
     // Only the server somebody came from is open.
     expect(document.querySelectorAll('[id^=choose-site-]')).toHaveLength(20);
-    expect(text()).toContain('20 of 60 chosen');
+    expect(text()).toContain('20 chosen, up to 50');
     act(() => document.querySelector<HTMLButtonElement>('[aria-label="Sites of web-1"]')!.click());
     expect(document.querySelectorAll('[id^=choose-site-]')).toHaveLength(40);
     // Neither the server nor a project called Default is a name for visitors.
@@ -195,12 +196,62 @@ it('keeps many sites closed under their servers, and stops at the most a page ca
     type(search, 'web-2');
     expect(document.querySelectorAll('[id^=choose-site-]')).toHaveLength(20);
     type(search, '');
-    act(() => button('Choose all')!.click());
-    expect(text()).toContain('60 of 60 chosen, at most 50');
+    // More than fit are not ticked with one press.
+    expect(button('Choose all')).toBeUndefined();
+    act(() => document.querySelector<HTMLInputElement>('#choose-all-server-1')!.click());
+    act(() => document.querySelector<HTMLInputElement>('#choose-all-server-2')!.click());
+    expect(text()).toContain('60 chosen, up to 50. Take 10 off.');
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     act(() => button('Create page')!.click());
     expect(post).not.toHaveBeenCalled();
     expect(text()).toContain('A page can show at most 50 sites.');
+});
+
+it('ticks nothing for a project that is too large for a page, and says why', () => {
+    const many = Array.from({ length: 180 }, (_, index) => ({
+        ...sites[0],
+        id: `site-${index}`,
+        name: `site-${index}`,
+    }));
+    act(() => root.render(<CreateStatusPage slug="k3v9x2m1q8zp" sites={many} chosen={many.map((site) => site.id)} />));
+    expect(document.querySelectorAll('[id^=choose-site-]:checked')).toHaveLength(0);
+    expect(text()).toContain('180 sites');
+    expect(text()).toContain('50');
+    act(() => box('site-3').click());
+    expect(text()).toContain('1 chosen, up to 50');
+});
+
+it('opens the words for visitors when somebody comes from a site that is down', () => {
+    const at = (search: string) => window.history.replaceState(null, '', `/status-pages/a${search}`);
+    const two = { ...acme, sites: [{ ...acme.sites[0], id: 'blog', name: 'Blog' }, ...acme.sites] };
+    const show = (key: string, incidents: SiteIncident[], canDeploy = true) =>
+        act(() =>
+            root.render(
+                <ShowStatusPage
+                    key={key}
+                    page={two}
+                    incidents={incidents}
+                    new_sites={[]}
+                    can_manage={false}
+                    can_deploy={canDeploy}
+                />,
+            ),
+        );
+    const dialog = () => document.querySelector('dialog[open]')?.textContent ?? '';
+
+    at('?tell=shop');
+    show('ongoing', [outage]);
+    expect(dialog()).toContain('Add a note');
+    expect(window.location.search).toBe('');
+
+    at('?tell=shop');
+    show('none', []);
+    expect(dialog()).toContain('Open an incident');
+    expect(document.querySelector<HTMLSelectElement>('dialog select')!.value).toBe('shop');
+
+    at('?tell=shop');
+    show('viewer', [outage], false);
+    expect(dialog()).toBe('');
 });
 
 it('adds, orders and removes sites, and previews what the form holds', async () => {

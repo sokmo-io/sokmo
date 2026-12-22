@@ -18,7 +18,7 @@ export const SCOPES: Array<{ value: TokenScope; label: string; description: stri
 
 export const rank: Record<TokenScope, number> = { read: 0, deploy: 1, admin: 2 };
 
-/** Three radio rows. The selected row's fill stays inside the column: no bleed past the page's edge. */
+/** A radio row for each scope up to `max`. The selected row's fill stays inside the column: no bleed past the page's edge. */
 export function ScopePicker({
     value,
     onChange,
@@ -37,16 +37,15 @@ export function ScopePicker({
         <fieldset className="flex flex-col gap-1.5" aria-describedby={error ? `${id}-error` : undefined}>
             <legend className="mb-1.5 text-[12.5px] font-medium text-fg">{label}</legend>
             <div className="flex flex-col gap-1">
-                {SCOPES.map((option) => (
+                {SCOPES.filter((option) => rank[option.value] <= rank[max]).map((option) => (
                     <label
                         key={option.value}
-                        className="flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-line px-2.5 py-2 transition-colors duration-[120ms] hover:border-line-strong has-disabled:cursor-not-allowed has-disabled:opacity-50 has-checked:border-accent-line has-checked:bg-accent-muted has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)"
+                        className="flex min-h-10 cursor-pointer items-start gap-2.5 rounded-md border border-line px-2.5 py-2 transition-colors duration-[120ms] hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)"
                     >
                         <input
                             type="radio"
                             name="scope"
                             value={option.value}
-                            disabled={rank[option.value] > rank[max]}
                             checked={value === option.value}
                             onChange={() => onChange(option.value)}
                             className="mt-0.5 size-4 shrink-0 accent-accent focus-visible:outline-none"

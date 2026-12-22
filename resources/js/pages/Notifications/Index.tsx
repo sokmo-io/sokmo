@@ -29,6 +29,7 @@ import {
     rulesSummary,
     type RulesForm,
 } from '@/components/notifications/ChannelRules';
+import { NoMailServer } from '@/components/notifications/NoMailServer';
 import { DownNow } from '@/components/notifications/Outages';
 import { SignOfLife } from '@/components/notifications/SignOfLife';
 import { StatusChip, type ChipTone } from '@/components/SettingsNav';
@@ -62,7 +63,7 @@ const deliveryLook: Record<DeliveryStatus, { label: string; tone: ChipTone }> = 
     retrying: { label: 'retrying', tone: 'warn' },
     failed: { label: 'failed', tone: 'bad' },
     held: { label: 'waits: quiet hours', tone: 'muted' },
-    grouped: { label: 'sent together', tone: 'ok' },
+    grouped: { label: 'grouped into one', tone: 'muted' },
 };
 
 /** Messages no channel subscribes to: they follow from its settings or a button. */
@@ -174,7 +175,9 @@ export default function NotificationsIndex({
     can_manage,
     outages = [],
     heartbeat,
+    mail_ready = true,
 }: NotificationsIndexPageProps) {
+    const unreached = mail_ready ? 0 : channels.filter((channel) => channel.type === 'email').length;
     const { deploy: canReact } = usePermissions();
     const { secret: flashedSecret } = useFlash();
     const [secret, setSecret] = useState(flashedSecret);
@@ -359,6 +362,15 @@ export default function NotificationsIndex({
                                     ) : undefined
                                 }
                             />
+                            {unreached > 0 && (
+                                <div className="px-4 pb-2">
+                                    <NoMailServer>
+                                        {unreached === channels.length
+                                            ? 'No alert reaches anyone until it has one.'
+                                            : `${plural(unreached, 'email channel gets', 'email channels get')} nothing until it has one.`}
+                                    </NoMailServer>
+                                </div>
+                            )}
                             <ul className="flex flex-col px-2 pb-2">
                                 {channels.map((channel) => (
                                     <ChannelCard
@@ -368,6 +380,7 @@ export default function NotificationsIndex({
                                         types={channel_types}
                                         label={label}
                                         canManage={can_manage}
+                                        mailReady={mail_ready}
                                         onTested={watch}
                                     />
                                 ))}
@@ -381,6 +394,7 @@ export default function NotificationsIndex({
                         types={channel_types}
                         eventTypes={event_types}
                         signal={addSignal}
+                        mailReady={mail_ready}
                         onClose={() => {
                             setAdding(false);
                             // The form is gone; put focus back on what opened it.
@@ -404,10 +418,12 @@ interface ChannelCardProps {
     types: ChannelTypeOption[];
     label: (event: string) => string;
     canManage: boolean;
+    mailReady: boolean;
     onTested: () => void;
 }
 
-function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }: ChannelCardProps) {
+function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, onTested }: ChannelCardProps) {
+    const unreached = channel.type === 'email' && !mailReady;
     const [editing, setEditing] = useState(false);
     const [busy, setBusy] = useState<'test' | 'delete' | 'rotate' | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -507,6 +523,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                         <span className="inline-flex h-[17px] items-center rounded-[3px] border border-line-strong/70 px-[5px] font-mono text-[10px] text-fg-muted">
                             {typeLabel}
                         </span>
+                        {unreached && <StatusChip tone="warn">needs a mail server</StatusChip>}
                     </div>
                     <span className="font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
                         {channel.target}
@@ -558,7 +575,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
             <div aria-live="polite" className="flex flex-col gap-1 sm:pl-10">
                 {testWaiting ? (
                     <p className="flex min-h-[22px] items-center gap-2 text-[12px] text-info-fg">
-                        <Spinner size={14} /> Test sent to the queue. Waiting for {typeLabel} to answer…
+                        <Spinner size={14} /> The test is on its way. Waiting for {typeLabel} to answer…
                     </p>
                 ) : testAnswer ? (
                     <DeliveryLine delivery={testAnswer} label={label} prefix="Test" />
@@ -576,6 +593,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, onTested }:
                     channel={channel}
                     fields={types.find((type) => type.value === channel.type)?.fields ?? []}
                     eventTypes={eventTypes}
+                    unreached={unreached}
                     onDone={() => setEditing(false)}
                 />
             )}
@@ -734,10 +752,11 @@ interface AddChannelProps {
     eventTypes: EventTypeOption[];
     /** Changes on each "Add channel" click: scroll the form into view and focus its first field. */
     signal: number;
+    mailReady: boolean;
     onClose: () => void;
 }
 
-function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
+function AddChannel({ types, eventTypes, signal, mailReady, onClose }: AddChannelProps) {
     const defaults = eventTypes.filter((event) => event.default).map((event) => event.value);
     const form = useForm<ChannelFormData>({
         type: types[0]?.value ?? 'webhook',
@@ -838,11 +857,17 @@ function AddChannel({ types, eventTypes, signal, onClose }: AddChannelProps) {
                                 />
                                 <Icon name={typeIcon[type.value] ?? Webhook} size={16} />
                                 {type.label}
+                                {type.value === 'email' && !mailReady && (
+                                    <span className="text-[11px] font-normal text-fg-muted">needs a mail server</span>
+                                )}
                             </label>
                         ))}
                     </div>
                     {errors.type && <ValidationMessage id="channel-type-error">{errors.type}</ValidationMessage>}
                 </fieldset>
+                {form.data.type === 'email' && !mailReady && (
+                    <NoMailServer>You can add the inbox now. It gets nothing until the panel has one.</NoMailServer>
+                )}
 
                 <Field label="Name" hint="So you can tell channels apart." error={errors.name}>
                     {({ id, describedBy, invalid }) => (
@@ -967,11 +992,13 @@ function EditChannel({
     channel,
     fields,
     eventTypes,
+    unreached,
     onDone,
 }: {
     channel: NotificationChannel;
     fields: ChannelField[];
     eventTypes: EventTypeOption[];
+    unreached: boolean;
     onDone: () => void;
 }) {
     const form = useForm<EditFormData>({
@@ -1032,6 +1059,7 @@ function EditChannel({
             noValidate
             className="flex flex-col gap-4 rounded-md border border-line bg-sunken p-4 sm:ml-10"
         >
+            {unreached && <NoMailServer>Nothing you choose here reaches {channel.target} yet.</NoMailServer>}
             <Field label="Name" error={errors.name}>
                 {({ id, describedBy, invalid }) => (
                     <TextInput

@@ -718,6 +718,24 @@ async fn oauth_tools_respect_scope_record_the_client_and_stop_on_disconnect(app:
     Ok(())
 }
 
+#[laravel::test]
+async fn overview_says_what_an_app_may_do_and_shows_no_ids(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let client = register(&app).await;
+    credentials(&app, &user, &team, &client, "read").await;
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .first("diary", |entry| {
+            entry
+                .equals("text", "allowed Claude Code with read access via localhost:52341.")
+                .missing("meta")
+                .etc()
+        });
+    Ok(())
+}
+
 #[laravel::test(app = public_endpoints)]
 async fn public_guest_must_sign_in_before_consent(app: Application) {
     let url = authorize("dcr_example");

@@ -694,7 +694,11 @@ impl DiaryEntry {
                 actor_type: entry.actor_type,
                 actor_name: entry.actor_name,
                 time: entry.created_at,
-                meta: entry.meta.map(without_email),
+                // The sentence about an app says all there is to read. The rest of its data are ids.
+                meta: entry
+                    .meta
+                    .filter(|_| !entry.action.starts_with("oauth."))
+                    .map(without_email),
                 target,
             })
             .collect())
@@ -1330,7 +1334,13 @@ fn describe(entry: &AuditLog) -> String {
         }
         ("env.update", _) => format!("saved the environment of {target} without restarting."),
         ("environment.update", _) => format!("changed the environment of {target}."),
-        ("oauth.grant", _) => format!("allowed {target}."),
+        ("oauth.grant", _) => {
+            let said = |key: &str| entry.meta.as_ref().and_then(|meta| meta[key].as_str());
+            match (said("scope"), said("redirect_host")) {
+                (Some(scope), Some(host)) => format!("allowed {target} with {scope} access via {host}."),
+                _ => format!("allowed {target}."),
+            }
+        }
         ("oauth.revoke", _) => format!("disconnected {target}."),
         ("oauth.refresh_reuse", _) => format!("blocked a reused refresh token for {target}."),
         ("token.create", _) => format!("created the access token {target}."),
@@ -1418,7 +1428,7 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "list_repositories" => ("listed the GitHub repositories", "list the GitHub repositories"),
         "notification_channel.create" => ("added the notification channel", "add the notification channel"),
         "notification_channel.delete" => ("removed the notification channel", "remove the notification channel"),
-        "notification_channel.test" => ("sent a test message to", "send a test message to"),
+        "notification_channel.test" => ("asked for a test message to", "ask for a test message to"),
         "notification_channel.update" => ("changed the notification channel", "change the notification channel"),
         "outage.react" => (
             "said \u{201c}I am on it\u{201d} for",

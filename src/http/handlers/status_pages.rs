@@ -309,6 +309,7 @@ struct SiteView {
 #[derive(Serialize)]
 struct IncidentView {
     id: Uuid,
+    site_id: Option<Uuid>,
     site: String,
     title: String,
     automatic: bool,
@@ -358,6 +359,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
                 .map_or("", |site| site.public_name.as_str());
             IncidentView {
                 id: told.incident.public_id,
+                site_id: found.get(&told.incident.site_id).map(|(id, _)| *id),
                 site: site.to_owned(),
                 title: told.title(site, now),
                 automatic: told.incident.automatic,

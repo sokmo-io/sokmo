@@ -10,9 +10,9 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 
-use crate::actions::team_invitations::mail_is_set_up;
 use crate::http::handlers::overview;
 use crate::models::{AuditLog, Membership, Server, Site, SshKey, Team, TeamInvitation, TeamRole, User};
+use crate::support::mail::mail_is_set_up;
 
 #[derive(Serialize)]
 struct Member {

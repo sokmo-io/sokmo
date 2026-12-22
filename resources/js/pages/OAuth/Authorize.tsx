@@ -5,7 +5,7 @@ import { Button } from '@/components/Button';
 import { ConfirmIdentity } from '@/components/ConfirmIdentity';
 import { FormAlert } from '@/components/FormAlert';
 import { Select } from '@/components/Field';
-import { ScopePicker } from '@/components/ScopePicker';
+import { SCOPES, ScopePicker } from '@/components/ScopePicker';
 import type { TokenScope } from '@/types/models';
 
 interface Props {
@@ -83,12 +83,21 @@ export default function Authorize({ nonce, client_name, redirect_host, loopback,
                     </p>
                 )}
                 {canGrant ? (
-                    <ScopePicker
-                        label="Access"
-                        max={max_scope}
-                        value={form.data.scope}
-                        onChange={(scope) => form.setData('scope', scope)}
-                    />
+                    <div className="flex flex-col gap-2">
+                        <ScopePicker
+                            label="Access"
+                            max={max_scope}
+                            value={form.data.scope}
+                            onChange={(scope) => form.setData('scope', scope)}
+                        />
+                        {max_scope !== 'admin' && (
+                            <p className="text-[12px] leading-relaxed text-fg-muted wrap-anywhere">
+                                <bdi>{client_name}</bdi> asked for{' '}
+                                {SCOPES.find(({ value }) => value === max_scope)?.label}{' '}
+                                {max_scope === 'read' ? 'only' : 'at most'}. To allow more, start again from the app.
+                            </p>
+                        )}
+                    </div>
                 ) : (
                     <p className="text-[13px] text-attention-fg">Only workspace owners and admins can connect apps.</p>
                 )}

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { http } from '@inertiajs/react';
+import { http, router } from '@inertiajs/react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -80,6 +80,27 @@ it('edits without the saved keys, and asks for them on a new connection', () => 
     act(() => button('Connect and test')!.click());
     expect(document.body.textContent).toContain('Enter the secret key.');
     expect(request).not.toHaveBeenCalled();
+});
+
+it('keeps the form with the reason at its field, and can save anyway', () => {
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    act(() => root.render(<Storage connections={[backups]} can_manage />));
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="More actions for Backups"]')!.click());
+    act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))[0].click());
+    expect(button('Save anyway')).toBeUndefined();
+    act(() => button('Test and save')!.click());
+    expect(put.mock.lastCall![1]).toMatchObject({ save_anyway: false });
+    act(() =>
+        put.mock.lastCall![2]!.onError!({
+            bucket: 'There is no bucket named acme-files at this endpoint.',
+            test: 'The test did not work, so nothing is saved yet.',
+        }),
+    );
+    expect(field('Bucket').getAttribute('aria-invalid')).toBe('true');
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('nothing is saved yet');
+
+    act(() => button('Save anyway')!.click());
+    expect(put.mock.lastCall![1]).toMatchObject({ save_anyway: true });
 });
 
 it('says which .env keys it adds and which it replaces', () => {
