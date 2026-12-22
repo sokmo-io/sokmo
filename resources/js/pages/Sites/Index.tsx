@@ -9,13 +9,13 @@ import { Card } from '@/components/Card';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import type { CellState } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { SitesEmpty } from '@/components/FirstRun';
 import { RuntimeMark, runtimeName } from '@/components/icons/Chips';
 import { SiteMark } from '@/components/SiteMark';
 import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
 import { Keys } from '@/components/Kbd';
 import { PageHeader } from '@/components/PageHeader';
-import { useCurrentProject } from '@/components/ProjectSwitcher';
 import { Pulse } from '@/components/Pulse';
 import { siteCellState } from '@/components/ServerRack';
 import { Time } from '@/components/Time';
@@ -536,25 +536,3 @@ const stateDot: Record<CellState, string> = {
     bad: 'bg-danger-fg',
     off: 'bg-fg-subtle',
 };
-
-/** No sites: what a site needs first, with links to check each. */
-function SitesEmpty() {
-    const { manage } = usePermissions();
-    const project = useCurrentProject();
-    const title = project ? `No sites in ${project.name}` : 'No sites yet';
-    if (!manage)
-        return (
-            <EmptyState art="sites" title={title}>
-                Ask an owner or admin to add a site.
-            </EmptyState>
-        );
-    return (
-        <EmptyState
-            art="sites"
-            title={title}
-            action={<EmptyStateAction href="/sites/create">Create a site</EmptyStateAction>}
-        >
-            Connect a GitHub repository and domain to a ready server.
-        </EmptyState>
-    );
-}

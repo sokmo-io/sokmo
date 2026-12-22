@@ -21,6 +21,12 @@ a second channel can step in after a time you pick. The panel can also call an a
 warns you when the panel's own server is down. Channels you already have work as before. See
 [Notifications](docs/notifications.md).
 
+See what comes next until your first deploy is live. The Overview lists five steps: secure your account, add a server,
+connect GitHub, create a site, deploy. Each step reads its state from your team, says when Sokmo is still working or when
+something failed, and links to the right page. Only the next step has the main button. Empty pages name the same step, and
+a member whose role does not cover it sees who to ask. Alerts and storage are listed as optional. Hide the list if you do
+not need it; Help (`?`), or More on a phone, brings it back. It goes away by itself when a deploy is live.
+
 Create a server without leaving the panel. Connect your DigitalOcean account once with a token that has only the scopes
 the panel lists, then pick a region, a size and an Ubuntu version under Servers > Add a server > Create a droplet. The
 panel shows the monthly price before anything is created. The new droplet connects itself. Setup then starts right away

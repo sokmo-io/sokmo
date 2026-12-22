@@ -43,15 +43,6 @@ async fn github_discovery_is_manager_only_and_requires_the_current_teams_install
     );
     app.get(BRANCHES).acting_as(&other).await.assert_not_found();
     assert_eq!(http.requests().len(), 2);
-    for (member, connected) in [(&user, false), (&other, true)] {
-        app.get("/")
-            .acting_as(member)
-            .await
-            .assert_ok()
-            .assert_inertia()
-            .component("Overview")
-            .equals("summary.github_connected", connected);
-    }
     app.get("/sites/create")
         .acting_as(&user)
         .await

@@ -8,6 +8,7 @@ import { Dialog } from '@/components/Dialog';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { NextStep } from '@/components/FirstRun';
 import { Icon } from '@/components/Icon';
 import { Plus } from '@/components/icons';
 import { Menu } from '@/components/Menu';
@@ -48,6 +49,7 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                     </Context>
                 }
             >
+                <NextStep after="storage" />
                 {!can_manage && (
                     <Banner tone="info" title="Read only">
                         Only owners and admins of this team can add, change, test or remove connections.

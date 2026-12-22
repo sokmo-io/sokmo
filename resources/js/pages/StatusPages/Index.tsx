@@ -4,6 +4,7 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
+import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { Plus } from '@/components/icons';
 import { PageHeader } from '@/components/PageHeader';
 import { StatusChip } from '@/components/SettingsNav';
@@ -13,13 +14,18 @@ import { publicTone } from '@/lib/statusPages';
 import type { StatusPagesIndexPageProps } from '@/types/pages';
 
 export default function StatusPagesIndex({ pages, can_manage, has_sites }: StatusPagesIndexPageProps) {
+    const run = useFirstRun();
     return (
         <>
             <PageHeader
                 title="Status pages"
                 description="Public pages that tell your visitors whether your sites work, without a sign-in."
             />
-            {pages.length === 0 ? (
+            {pages.length === 0 && run && !has_sites ? (
+                <FirstRunEmpty run={run} art="metrics" title="No status pages yet">
+                    A status page shows your sites, so it comes after the first one.
+                </FirstRunEmpty>
+            ) : pages.length === 0 ? (
                 <EmptyState
                     art="metrics"
                     title="No status pages yet"

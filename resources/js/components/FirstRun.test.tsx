@@ -1,0 +1,157 @@
+// @vitest-environment happy-dom
+import { router } from '@inertiajs/react';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import type { FirstRun, FirstRunKey, FirstRunStep } from '@/types/shared';
+import { FirstRunChecklist, NextStep, ShowFirstRun, SitesEmpty } from './FirstRun';
+
+const props = vi.hoisted(() => ({
+    team: { id: 'a', name: 'Acme' },
+    teams: [{ id: 'a', name: 'Acme', role: 'owner' }],
+    projects: [],
+    first_run: null as unknown,
+}));
+vi.mock('@inertiajs/react', async (original) => ({
+    ...(await original<typeof import('@inertiajs/react')>()),
+    Link: 'a',
+    usePage: () => ({ props, component: 'Overview', url: '/' }),
+}));
+
+const keys: FirstRunKey[] = ['security', 'server', 'github', 'site', 'deploy', 'notifications', 'storage'];
+const hrefs: Partial<Record<FirstRunKey, string>> = {
+    security: '/settings/security',
+    server: '/servers/create',
+    github: '/github',
+    site: '/sites/create',
+    notifications: '/notifications',
+    storage: '/storage',
+};
+
+/** The five steps up to `next` are done, the ones after it blocked. */
+function runAt(
+    next: FirstRunKey,
+    changes: Partial<Record<FirstRunKey, Partial<FirstRunStep>>> = {},
+    rest: Partial<FirstRun> = {},
+): FirstRun {
+    const at = keys.indexOf(next);
+    return {
+        hidden: false,
+        next,
+        steps: keys.map((key, index) => {
+            const optional = index > 4;
+            return {
+                key,
+                state: optional || index === at ? 'todo' : index < at ? 'done' : 'blocked',
+                optional,
+                allowed: true,
+                started: false,
+                href: hrefs[key],
+                ...changes[key],
+            };
+        }),
+        ...rest,
+    };
+}
+
+let root: Root;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    props.first_run = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+const text = () => document.body.textContent;
+const current = () => document.querySelectorAll('[aria-current="step"]');
+
+it('gives the main button to the next step only', () => {
+    act(() => root.render(<FirstRunChecklist run={runAt('server', { github: { state: 'todo' } })} />));
+    expect(current()).toHaveLength(1);
+    expect(current()[0].querySelector('a')?.getAttribute('href')).toBe('/servers/create');
+    expect(text()).toContain('1 of 5 done');
+    expect(text()).toContain('Needs a server and GitHub first.');
+    const main = current()[0].querySelector('a')!.className;
+    const others = [...document.querySelectorAll('li a')].filter((link) => !current()[0].contains(link));
+    expect(others.map((link) => link.getAttribute('href'))).toEqual(['/github', '/notifications', '/storage']);
+    for (const link of others) expect(link.className).not.toBe(main);
+});
+
+it('links to what runs and to what failed', () => {
+    const running = { state: 'running', name: 'web-1', href: '/servers/1' } as const;
+    act(() => root.render(<FirstRunChecklist run={runAt('github', { server: running })} />));
+    expect(text()).toContain('web-1 is being set up.');
+    expect(document.querySelector('a[href="/servers/1"]')?.textContent).toContain('Watch the setup');
+
+    const failed = { state: 'failed', name: 'shop', id: '9', href: '/deployments/4' } as const;
+    act(() => root.render(<FirstRunChecklist run={runAt('deploy', { deploy: failed })} />));
+    expect(text()).toContain('The last deploy of shop did not go live.');
+    expect(document.querySelector('a[href="/deployments/4"]')?.textContent).toContain('See what went wrong');
+});
+
+it('names who can do a step the role does not cover, without a button', () => {
+    const run = runAt(
+        'server',
+        { server: { allowed: false, href: undefined } },
+        { managers: ['Dana Reyes', 'Alex Kim'] },
+    );
+    act(() => root.render(<FirstRunChecklist run={run} />));
+    expect(current()[0].textContent).toContain('Ask Dana Reyes or Alex Kim.');
+    expect(current()[0].querySelector('a, button')).toBeNull();
+});
+
+it('points an empty page to the step that comes first, also when the checklist is hidden', () => {
+    props.first_run = runAt('security', { server: { state: 'todo' } }, { hidden: true });
+    act(() => root.render(<SitesEmpty />));
+    expect(text()).toContain('Add a server first: connect a machine you have');
+    expect(document.querySelector('a')?.getAttribute('href')).toBe('/servers/create');
+
+    props.first_run = runAt('site');
+    act(() => root.render(<SitesEmpty key="site" />));
+    expect(text()).toContain('Pick a repository and a domain.');
+    expect(text()).not.toContain('first:');
+    expect(document.querySelector('a')?.getAttribute('href')).toBe('/sites/create');
+});
+
+it('says what comes next only on the page of a finished step', () => {
+    props.first_run = runAt('site');
+    act(() => root.render(<NextStep after="github" />));
+    expect(text()).toContain('GitHub is connected. Next: pick a repository and a domain.');
+
+    props.first_run = runAt('github');
+    act(() => root.render(<NextStep key="todo" after="github" />));
+    expect(text()).toBe('');
+
+    props.first_run = runAt('server', { storage: { state: 'failed' } });
+    act(() => root.render(<NextStep key="failed" after="storage" />));
+    expect(text()).toBe('');
+
+    props.first_run = runAt('site', {}, { hidden: true });
+    act(() => root.render(<NextStep key="hidden" after="github" />));
+    expect(text()).toBe('');
+});
+
+it('hides for this person and comes back from Help', () => {
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    const press = (label: string) =>
+        act(() =>
+            [...document.querySelectorAll('button')].find((button) => button.textContent?.startsWith(label))!.click(),
+        );
+    act(() => root.render(<FirstRunChecklist run={runAt('server')} />));
+    press('Hide');
+    expect(put).toHaveBeenLastCalledWith('/first-run', { hidden: true }, expect.anything());
+
+    props.first_run = runAt('server');
+    act(() => root.render(<ShowFirstRun key="shown" />));
+    expect(text()).toBe('');
+    props.first_run = runAt('server', {}, { hidden: true });
+    act(() => root.render(<ShowFirstRun key="hidden" />));
+    press('Show it');
+    expect(put).toHaveBeenLastCalledWith('/first-run', { hidden: false }, expect.anything());
+});
