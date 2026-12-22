@@ -133,6 +133,17 @@ const verbs: Record<string, Verb> = {
     'notification_channel.update': verb('changed the notification channel', 'change the notification channel'),
     'notification_channel.delete': verb('removed the notification channel', 'remove the notification channel'),
     'notification_channel.test': verb('sent a test message to', 'send a test message to'),
+    'status_page.create': verb('created the status page', 'create the status page'),
+    'status_page.update': verb('changed the status page', 'change the status page'),
+    'status_page.publish': verb('published the status page', 'publish the status page'),
+    'status_page.unpublish': verb('unpublished the status page', 'unpublish the status page'),
+    'status_page.delete': verb('deleted the status page', 'delete the status page'),
+    'incident.open': verb('opened an incident on', 'open an incident on'),
+    'incident.note': verb('added a note to an incident on', 'add a note to an incident on'),
+    'incident.note.edit': verb('changed a note on an incident on', 'change a note on an incident on'),
+    'incident.edit': verb('renamed an incident on', 'rename an incident on'),
+    'incident.close': verb('resolved an incident on', 'resolve an incident on'),
+    'incident.delete': verb('deleted an incident on', 'delete an incident on'),
     'storage.create': verb('added the storage connection', 'add the storage connection'),
     'storage.update': verb('changed the storage connection', 'change the storage connection'),
     'storage.delete': verb('removed the storage connection', 'remove the storage connection'),
@@ -330,6 +341,7 @@ const targetPaths: Record<string, string> = {
     site: '/sites/',
     server: '/servers/',
     deployment: '/deployments/',
+    status_page: '/status-pages/',
 };
 
 /** Where a row leads: the backend's URL, else its target type and id, else a site of that domain. */

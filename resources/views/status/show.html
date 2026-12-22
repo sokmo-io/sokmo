@@ -1,0 +1,104 @@
+{% macro icon(state) %}
+<svg class="icon icon-{{ state }}" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{% if state == "operational" %}<circle cx="8" cy="8" r="6.5"/><path d="m5.25 8.25 2 2 3.5-4.25"/>
+{% elif state == "degraded" %}<path d="M8 2 1.5 13.5h13Z"/><path d="M8 6.5v3m0 2v.01"/>
+{% elif state == "down" %}<circle cx="8" cy="8" r="6.5"/><path d="m5.75 5.75 4.5 4.5m0-4.5-4.5 4.5"/>
+{% else %}<circle cx="8" cy="8" r="6.5" stroke-dasharray="2.1 3"/>{% endif %}
+</svg>
+{%- endmacro -%}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    {% if not indexable %}<meta name="robots" content="noindex">{% endif %}
+    <title>{{ headline }} · {{ name }}</title>
+    <meta name="description" content="{{ name }}: {{ headline }}">
+    {% if slug %}
+    <noscript><meta http-equiv="refresh" content="60"></noscript>
+    {{ vite(["resources/css/status-page.css", "resources/js/status-page.ts"]) }}
+    {% else %}
+    {{ vite("resources/css/status-page.css") }}
+    {% endif %}
+</head>
+<body>
+<main id="status" data-headline="{{ headline }}">
+    <header class="top">
+        <p class="name">{{ name }}</p>
+        <div class="now now-{{ state }}">
+            {{ icon(state) }}
+            <h1>{{ headline }}</h1>
+        </div>
+        <p class="updated">Updated <time datetime="{{ updated.iso }}" data-updated>{{ updated.text }}</time></p>
+    </header>
+
+    {% if sites %}
+    <section aria-labelledby="sites">
+        <h2 id="sites">Uptime</h2>
+        <ul class="card sites">
+            {% for site in sites %}
+            <li class="site">
+                <div class="row">
+                    <h3>{{ site.name }}{% if site.domain %} <span class="domain">{{ site.domain }}</span>{% endif %}</h3>
+                    <span class="state state-{{ site.state }}">{{ icon(site.state) }}{{ site.state_label }}</span>
+                </div>
+                <div class="history">
+                    <div class="bar" role="img" aria-label="{{ site.summary }}">
+                        {% for day in site.days %}<span class="day day-{{ day.state }}" data-day="{{ day.label }}"></span>{% endfor %}
+                    </div>
+                    <div class="scale">
+                        <span aria-hidden="true"><span class="wide">90</span><span class="narrow">30</span> days ago</span>
+                        <span>{% if site.uptime %}{{ site.uptime }} uptime in 90 days{% else %}No checks yet{% endif %}</span>
+                        <span aria-hidden="true">Today</span>
+                    </div>
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+        <ul class="legend" aria-label="Bars by day, in UTC">
+            <li><span class="day day-operational"></span>Operational</li>
+            <li><span class="day day-degraded"></span>Degraded</li>
+            <li><span class="day day-down"></span>Down</li>
+            <li><span class="day day-no_data"></span>No data</li>
+        </ul>
+    </section>
+
+    <section aria-labelledby="incidents">
+        <h2 id="incidents">Incidents</h2>
+        {% if incidents %}
+        <ol class="card incidents">
+            {% for incident in incidents %}
+            <li class="incident">
+                <div class="row">
+                    <h3>{{ incident.title }}{% if incident.site %} <span class="domain">{{ incident.site }}</span>{% endif %}</h3>
+                    <span class="state {% if incident.ongoing %}state-ongoing{% else %}state-resolved{% endif %}">{{ icon("degraded" if incident.ongoing else "operational") }}{{ incident.state }}</span>
+                </div>
+                <p class="when"><time datetime="{{ incident.started.iso }}">{{ incident.started.text }}</time> · {% if incident.ongoing %}{{ incident.duration }} so far{% else %}lasted {{ incident.duration }}{% endif %}</p>
+                {% if incident.notes %}
+                <ol class="notes">
+                    {% for note in incident.notes %}
+                    <li>
+                        <p class="note-head"><strong>{{ note.state }}</strong> <time datetime="{{ note.at.iso }}">{{ note.at.text }}</time></p>
+                        <p class="note">{{ note.text }}</p>
+                    </li>
+                    {% endfor %}
+                </ol>
+                {% endif %}
+            </li>
+            {% endfor %}
+        </ol>
+        {% else %}
+        <p class="card quiet">{{ icon("operational") }}No incidents in the last 90 days.</p>
+        {% endif %}
+    </section>
+
+    <footer>
+        <p>Sites are checked every minute. Days and times are in UTC.</p>
+        {% if slug %}<a href="/status/{{ slug }}.json">Data as JSON</a>{% endif %}
+    </footer>
+    {% endif %}
+</main>
+<p id="announce" class="spoken" role="status"></p>
+</body>
+</html>

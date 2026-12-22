@@ -1,0 +1,388 @@
+/* The public status page. On its own, so a visitor downloads no part of the panel. Colours are the panel's. */
+@import '@fontsource-variable/geist/wght.css';
+
+:root {
+    color-scheme: light dark;
+    --canvas: #f3f4f6;
+    --panel: #ffffff;
+    --fg: #12151a;
+    --fg-2: #3a404c;
+    --fg-muted: #5e6573;
+    --line: #e3e5ea;
+    --ring: rgb(2 135 121 / 0.55);
+    --ok: #14753f;
+    --ok-muted: rgb(43 148 100 / 0.1);
+    --ok-line: rgb(43 148 100 / 0.32);
+    --warn: #8f5d00;
+    --warn-muted: rgb(176 123 18 / 0.11);
+    --warn-line: rgb(176 123 18 / 0.35);
+    --bad: #c4323a;
+    --bad-muted: rgb(212 67 74 / 0.09);
+    --bad-line: rgb(212 67 74 / 0.35);
+    --cell-ok: #2f9467;
+    --cell-warn: #b07b12;
+    --cell-bad: #d4434a;
+    --cell-off: #b4b9c3;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --canvas: #07080a;
+        --panel: #0e1014;
+        --fg: #d7dce7;
+        --fg-2: #a6adbc;
+        --fg-muted: #8b93a3;
+        --line: #1f232b;
+        --ring: rgb(43 204 180 / 0.6);
+        --ok: #45cc8a;
+        --ok-muted: rgb(69 204 138 / 0.12);
+        --ok-line: rgb(69 204 138 / 0.32);
+        --warn: #e3b055;
+        --warn-muted: rgb(227 176 85 / 0.12);
+        --warn-line: rgb(227 176 85 / 0.32);
+        --bad: #f2646a;
+        --bad-muted: rgb(242 100 106 / 0.12);
+        --bad-line: rgb(242 100 106 / 0.36);
+        --cell-ok: #2b9464;
+        --cell-warn: #b98a2f;
+        --cell-bad: #d04a50;
+        --cell-off: #4a5160;
+    }
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+html {
+    background: var(--canvas);
+    -webkit-text-size-adjust: 100%;
+}
+body {
+    container-type: inline-size;
+    color: var(--fg);
+    font:
+        400 15px/1.5 'Geist Variable',
+        system-ui,
+        sans-serif;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    overflow-wrap: anywhere;
+}
+main {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 56px 24px 40px;
+}
+ul,
+ol {
+    list-style: none;
+}
+.icon {
+    flex: none;
+}
+
+.name {
+    color: var(--fg-2);
+    font-weight: 500;
+}
+.now {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-top: 12px;
+    padding: 20px;
+    border: 1px solid;
+    border-radius: 12px;
+}
+.now .icon {
+    width: 28px;
+    height: 28px;
+}
+h1 {
+    color: var(--fg);
+    font-size: 26px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+}
+.now-operational {
+    color: var(--ok);
+    background: var(--ok-muted);
+    border-color: var(--ok-line);
+}
+.now-degraded {
+    color: var(--warn);
+    background: var(--warn-muted);
+    border-color: var(--warn-line);
+}
+.now-down {
+    color: var(--bad);
+    background: var(--bad-muted);
+    border-color: var(--bad-line);
+}
+.now-no_data {
+    color: var(--fg-muted);
+    background: var(--panel);
+    border-color: var(--line);
+}
+.updated {
+    margin-top: 10px;
+    color: var(--fg-muted);
+    font-size: 13px;
+}
+
+section {
+    margin-top: 36px;
+}
+h2 {
+    margin-bottom: 10px;
+    font-size: 15px;
+    font-weight: 600;
+}
+h3 {
+    min-width: 0;
+    font-size: 15px;
+    font-weight: 500;
+}
+.card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+}
+.card > li {
+    padding: 18px 20px;
+}
+.card > li + li {
+    border-top: 1px solid var(--line);
+}
+.row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+}
+.domain {
+    margin-left: 6px;
+    color: var(--fg-muted);
+    font-size: 13px;
+    font-weight: 400;
+}
+.state {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 500;
+}
+.state .icon {
+    width: 14px;
+    height: 14px;
+}
+.state-operational,
+.state-resolved {
+    color: var(--ok);
+}
+.state-degraded,
+.state-ongoing {
+    color: var(--warn);
+}
+.state-down {
+    color: var(--bad);
+}
+.state-no_data {
+    color: var(--fg-muted);
+}
+
+/* A worse day is a shorter bar, so the colour is never the only sign. */
+.history {
+    position: relative;
+    margin-top: 12px;
+}
+.bar {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 34px;
+}
+.bar .day {
+    flex: 1;
+    display: flex;
+    align-items: flex-end;
+    height: 100%;
+}
+.day::before {
+    content: '';
+    display: block;
+    width: 100%;
+    border-radius: 2px;
+}
+.day-operational::before {
+    height: 100%;
+    background: var(--cell-ok);
+}
+.day-degraded::before {
+    height: 68%;
+    background: var(--cell-warn);
+}
+.day-down::before {
+    height: 38%;
+    background: var(--cell-bad);
+}
+.day-no_data::before {
+    height: 3px;
+    background: var(--cell-off);
+}
+.scale {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 8px;
+    color: var(--fg-muted);
+    font-size: 12px;
+    line-height: 18px;
+}
+/* The day under the pointer takes the place of the line below the bars. */
+.bar .day:hover::after {
+    content: attr(data-day);
+    position: absolute;
+    inset: auto 0 0;
+    background: var(--panel);
+    color: var(--fg);
+    font-size: 12px;
+    line-height: 18px;
+    text-align: center;
+}
+.bar .day:hover::before {
+    filter: brightness(1.2);
+}
+.legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    margin-top: 12px;
+    color: var(--fg-muted);
+    font-size: 12px;
+}
+.legend li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.legend .day {
+    display: flex;
+    align-items: flex-end;
+    width: 5px;
+    height: 14px;
+}
+.narrow {
+    display: none;
+}
+
+.when {
+    margin-top: 2px;
+    color: var(--fg-muted);
+    font-size: 13px;
+}
+.notes {
+    margin-top: 14px;
+    padding-left: 14px;
+    border-left: 2px solid var(--line);
+}
+.notes li + li {
+    margin-top: 14px;
+}
+.note-head {
+    color: var(--fg-muted);
+    font-size: 13px;
+}
+.note-head strong {
+    margin-right: 6px;
+    color: var(--fg);
+    font-weight: 500;
+}
+.note {
+    margin-top: 2px;
+    color: var(--fg-2);
+    white-space: pre-line;
+}
+.quiet {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 18px 20px;
+    color: var(--fg-2);
+}
+.quiet .icon {
+    color: var(--ok);
+}
+
+footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 10px;
+    margin-top: 28px;
+    color: var(--fg-muted);
+    font-size: 13px;
+}
+footer a {
+    padding: 12px 0;
+    border-radius: 4px;
+    color: var(--fg-2);
+    text-underline-offset: 3px;
+}
+footer a:focus-visible {
+    outline: 2px solid var(--ring);
+}
+.spoken {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+.missing main {
+    padding-top: 22vh;
+    text-align: center;
+}
+.missing p {
+    margin-top: 8px;
+    color: var(--fg-muted);
+}
+
+@container (max-width: 559px) {
+    main {
+        padding: 28px 16px 32px;
+    }
+    h1 {
+        font-size: 21px;
+    }
+    .now {
+        padding: 16px;
+    }
+    .card > li,
+    .quiet {
+        padding: 16px;
+    }
+    .bar {
+        gap: 3px;
+    }
+    .bar .day:nth-child(-n + 60) {
+        display: none;
+    }
+    .wide {
+        display: none;
+    }
+    .narrow {
+        display: inline;
+    }
+    .incident .row {
+        flex-wrap: wrap;
+        gap: 2px 12px;
+    }
+}

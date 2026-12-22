@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Tell your visitors whether your sites work with a public status page, under Activity > Status pages. Choose the sites,
+their public names and order, look at the live preview and publish. The page shows the state now, 90 days of uptime and
+the incidents, in light or dark, and there is a JSON address and a badge. Sokmo opens and closes incidents from its own
+checks; members who can deploy add notes or open one by hand. Domains stay hidden unless you show them, and server names,
+addresses, commits and errors are never public. See [status pages](docs/status-pages.md). When the panel itself has no
+internet connection, site checks are now skipped instead of counted as failed.
+
 Every page fits a 320 px phone and a page zoomed to 400% without scrolling sideways. Buttons and links are easy to hit
 with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
 a phone on its side keeps more room for the page.
