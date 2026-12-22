@@ -191,6 +191,10 @@ impl Site {
         self.removing_at.is_some()
     }
 
+    pub fn release_unknown(&self) -> bool {
+        self.status == SiteStatus::Down && self.current_release_id.is_none()
+    }
+
     pub fn base_dir(&self) -> String {
         format!("/home/{}/{}", self.unix_user(), self.slug)
     }

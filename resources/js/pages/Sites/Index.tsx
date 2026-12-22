@@ -533,7 +533,7 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                                 </span>
                             )}
                             <span className="flex items-baseline gap-1.5 font-mono text-[11.5px] text-fg-muted">
-                                <Time at={site.last_deploy_at} mode="short" fallback="never" />
+                                <Time at={site.last_deploy_at} mode="short" fallback="time unknown" />
                                 <span aria-hidden="true">·</span>
                                 <Ident
                                     kind="sha"
@@ -544,7 +544,9 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
                             </span>
                         </>
                     ) : (
-                        <span className="text-fg-subtle">No deploys yet</span>
+                        <span className="text-fg-subtle">
+                            {site.status === 'down' ? 'Live release unknown' : 'No deploys yet'}
+                        </span>
                     )}
                 </span>
                 <span className="min-w-0 truncate font-mono text-[11.5px] text-fg-muted max-lg:hidden">

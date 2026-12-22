@@ -21,11 +21,14 @@ pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> 
         }
         update!(locked {
             switching_agent: true,
+            agent_switch_started_at: laravel::now(),
+            maintenance_id: laravel::str::uuid(),
+            maintenance_claimed: false,
             agent_error: None::<String>,
         })
         .await?;
         AuditLog::user(&user, "server.agent", &locked.name, "queued", None).await?;
-        SwitchServerAgent { server: locked }.dispatch().await?;
+        SwitchServerAgent::new(locked).dispatch().await?;
         Ok(())
     })
     .await?;

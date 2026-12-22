@@ -316,18 +316,14 @@ async fn provisioning_reports_ready_and_failed_servers(app: Application) -> lara
         FakeResponse::ok().stdout("sokmo-agent 0.7.1 protocol 1 configured"),
     );
     let ready = new_server(&team).await?;
-    app.job(ProvisionServer { server: ready.clone() })
-        .await
-        .assert_succeeded();
+    app.job(ProvisionServer::new(ready.clone())).await.assert_succeeded();
 
     runner.on_key(
         "provision.postgresql",
         FakeResponse::exit(3).stderr("[err] the PGDG key fingerprint did not match"),
     );
     let broken = new_server(&team).await?;
-    app.job(ProvisionServer { server: broken.clone() })
-        .await
-        .assert_succeeded();
+    app.job(ProvisionServer::new(broken.clone())).await.assert_succeeded();
 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 2);
@@ -509,6 +505,12 @@ async fn recovery_notifies_once_for_each_lost_queued_or_running_deploy(app: Appl
     let sent = deliveries(&failures).await?;
     assert_eq!(sent.len(), 2);
     assert_ne!(sent[0].message.url, sent[1].message.url);
+    assert_eq!(
+        sent.iter()
+            .filter(|d| d.message.text.contains("live release is unknown"))
+            .count(),
+        1
+    );
     assert!(sent.iter().all(|delivery| delivery.event == EventType::DeployFailed));
     Ok(())
 }
@@ -543,7 +545,7 @@ async fn a_failed_deploy_and_failed_restore_send_one_failure(app: Application) -
 
     let saved = Site::find_or_fail(site.id).await?;
     assert_eq!(saved.status, app::models::SiteStatus::Down);
-    assert_eq!(saved.current_release_id, site.current_release_id);
+    assert!(saved.release_unknown());
     assert_eq!(
         Deployment::find_or_fail(deployment.id).await?.status,
         DeploymentStatus::Failed

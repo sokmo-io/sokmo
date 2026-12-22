@@ -40,9 +40,7 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
     );
     let server = new_server().await?;
 
-    app.job(ProvisionServer { server: server.clone() })
-        .await
-        .assert_succeeded();
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
 
     assert_eq!(
         runner.keys(),
@@ -75,6 +73,7 @@ async fn provisioning_bootstraps_root_and_verifies_the_agent(app: Application) -
     let server = Server::find_or_fail(server.id).await?;
     assert_eq!(server.status, ServerStatus::Ready);
     assert_eq!(server.provision_step, 8);
+    assert!(server.provision_started_at.is_none() && !server.maintenance_claimed);
     assert_eq!(server.ssh_user, "sokmo");
     assert!(server.agent_private_key.is_some());
     // The helper comes from apt.sokmo.io: the bootstrap carries Sokmo's APT key, not a binary.
@@ -115,9 +114,7 @@ async fn split_roles_keep_eight_rows_and_enroll_the_agent(app: Application) -> l
             private_ip_address: Some(std::net::IpAddr::from([10, 0, 0, 3]))
         })
         .await?;
-        app.job(ProvisionServer { server: server.clone() })
-            .await
-            .assert_succeeded();
+        app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
         let mut expected = [StepStatus::Ok; 8];
         expected[skip - 1] = StepStatus::Skipped;
         assert_eq!(statuses(&server).await?, expected);
@@ -156,11 +153,9 @@ async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Appli
     );
     let server = new_server().await?;
 
-    app.job(ProvisionServer { server: server.clone() })
-        .await
-        .assert_succeeded();
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
 
-    let failed = Server::find_or_fail(server.id).await?;
+    let mut failed = Server::find_or_fail(server.id).await?;
     assert_eq!(failed.status, ServerStatus::Failed);
     assert_eq!(failed.provision_step, 4);
     assert!(
@@ -184,7 +179,11 @@ async fn a_failed_step_stops_provisioning_and_a_retry_continues_there(app: Appli
         "agent.version",
         FakeResponse::ok().stdout("sokmo-agent 0.7.1 protocol 1 configured"),
     );
-    app.job(ProvisionServer { server: failed }).await.assert_succeeded();
+    update!(failed {
+        status: ServerStatus::Provisioning
+    })
+    .await?;
+    app.job(ProvisionServer::new(failed)).await.assert_succeeded();
 
     assert_eq!(
         retry.keys(),
@@ -212,9 +211,7 @@ async fn a_server_that_refuses_the_key_fails_at_connect(app: Application) -> lar
         .install(&app);
     let server = new_server().await?;
 
-    app.job(ProvisionServer { server: server.clone() })
-        .await
-        .assert_succeeded();
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
 
     let server = Server::find_or_fail(server.id).await?;
     assert_eq!(server.status, ServerStatus::Failed);
@@ -272,7 +269,7 @@ async fn the_panel_ip_reaches_the_firewall_step(app: Application) -> laravel::Re
     );
     let server = new_server().await?;
 
-    app.job(ProvisionServer { server }).await.assert_succeeded();
+    app.job(ProvisionServer::new(server)).await.assert_succeeded();
 
     let firewall = runner
         .history()
@@ -294,7 +291,7 @@ async fn without_a_panel_ip_the_variable_is_not_sent(app: Application) -> larave
     );
     let server = new_server().await?;
 
-    app.job(ProvisionServer { server }).await.assert_succeeded();
+    app.job(ProvisionServer::new(server)).await.assert_succeeded();
 
     // The variables come before `bash -c`; the scripts themselves mention the name.
     for command in runner.history().into_iter().take(8) {
@@ -314,9 +311,7 @@ async fn a_panel_ip_that_is_not_an_address_stops_before_any_step(app: Applicatio
     );
     let server = new_server().await?;
 
-    app.job(ProvisionServer { server: server.clone() })
-        .await
-        .assert_succeeded();
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
 
     assert!(runner.keys().is_empty());
     let server = Server::find_or_fail(server.id).await?;
@@ -340,9 +335,7 @@ async fn incompatible_helper_keeps_the_bootstrap_identity(app: Application) -> l
         FakeResponse::ok().stdout("sokmo-agent 0.2.0 protocol 2"),
     );
     let server = new_server().await?;
-    app.job(ProvisionServer { server: server.clone() })
-        .await
-        .assert_succeeded();
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
     let failed = Server::find_or_fail(server.id).await?;
     assert_eq!(failed.status, ServerStatus::Failed);
     assert_eq!(failed.ssh_user, "root");
@@ -379,7 +372,7 @@ async fn retry_finishes_provisioning_with_only_the_enrolled_agent(app: Applicati
             "agent.version",
             FakeResponse::ok().stdout("sokmo-agent 0.7.1 protocol 1 configured"),
         );
-        app.job(ProvisionServer { server: server.clone() })
+        app.job(ProvisionServer::new(Server::find_or_fail(server.id).await?))
             .await
             .assert_succeeded();
         let ready = Server::find_or_fail(server.id).await?;
@@ -409,11 +402,9 @@ async fn the_panel_key_is_not_an_owner_key_even_on_retry(app: Application) -> la
         "provision.connect",
         FakeResponse::ok().stdout(format!("sokmo:root-key {fingerprint}")),
     );
-    app.job(ProvisionServer { server: server.clone() })
-        .await
-        .assert_succeeded();
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
     assert_eq!(runner.keys(), ["provision.connect"]);
-    let stopped = Server::find_or_fail(server.id).await?;
+    let mut stopped = Server::find_or_fail(server.id).await?;
     assert!(stopped.provision_error.as_deref().unwrap().contains("console access"));
     let key = app::services::ssh_keys::generate("owner")?.public_key;
     let fingerprint = app::services::ssh_keys::fingerprint(&key).unwrap();
@@ -430,7 +421,11 @@ async fn the_panel_key_is_not_an_owner_key_even_on_retry(app: Application) -> la
         FakeResponse::ok().stdout(format!("sokmo:root-key {fingerprint}")),
     );
     retry.on_key("provision.ssh_keys_only", FakeResponse::exit(2));
-    app.job(ProvisionServer { server: stopped }).await.assert_succeeded();
+    update!(stopped {
+        status: ServerStatus::Provisioning
+    })
+    .await?;
+    app.job(ProvisionServer::new(stopped)).await.assert_succeeded();
     assert_eq!(retry.keys(), ["provision.connect", "provision.ssh_keys_only"]);
     Ok(())
 }
@@ -444,11 +439,8 @@ async fn an_upgrade_moves_only_waiting_server_jobs_and_keeps_their_payloads(_app
     use laravel::db;
 
     let server = new_server().await?;
-    ProvisionServer { server: server.clone() }
-        .dispatch()
-        .on_queue("high")
-        .await?;
-    SwitchServerAgent { server: server.clone() }
+    ProvisionServer::new(server.clone()).dispatch().on_queue("high").await?;
+    SwitchServerAgent::new(server.clone())
         .dispatch()
         .on_queue("high")
         .await?;
@@ -457,12 +449,10 @@ async fn an_upgrade_moves_only_waiting_server_jobs_and_keeps_their_payloads(_app
         .on_queue("background")
         .await?;
     CheckSites.dispatch().await?;
-    ProvisionServer {
-        server: new_server().await?,
-    }
-    .dispatch()
-    .on_queue("high")
-    .await?;
+    ProvisionServer::new(new_server().await?)
+        .dispatch()
+        .on_queue("high")
+        .await?;
     db::query!("UPDATE jobs SET reserved_at = NOW(), attempts = 1 WHERE id = (SELECT MAX(id) FROM jobs)")
         .update()
         .await?;

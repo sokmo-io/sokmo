@@ -398,7 +398,7 @@ export default function SitesShow({
                             )}
                             {site.release_sha && (
                                 <span className="inline-flex items-center gap-1.5">
-                                    serving
+                                    {site.status === 'up' ? 'serving' : 'current'}
                                     <Ident
                                         kind="sha"
                                         value={site.release_sha}
@@ -484,13 +484,24 @@ export default function SitesShow({
 
             <FormAlert title="Couldn’t do that" messages={actionMessages} />
 
+            {site.release_unknown && (
+                <Banner tone="warning" title="Live release unknown">
+                    Sokmo keeps asking the server for a day. To look yourself, check where{' '}
+                    <code>{site.base_dir}/current</code> points before you deploy again.
+                </Banner>
+            )}
+
             {latest &&
                 latest.restored_healthy == null &&
                 latest.cause == null &&
                 (latest.status === 'rolled_back' || latest.status === 'failed') && (
                     <AlertBanner
                         tone={latest.status === 'failed' ? 'bad' : 'warn'}
-                        title={`${shortSha(latest.sha)} was ${latest.status === 'failed' ? 'not shipped' : 'rolled back'}.`}
+                        title={
+                            latest.status === 'failed'
+                                ? `Deploy of ${shortSha(latest.sha)} failed.`
+                                : `${shortSha(latest.sha)} was rolled back.`
+                        }
                         meta={
                             <>
                                 {byWhom(latest.trigger, latest.actor)} · <Time at={latest.created_at} />
@@ -627,7 +638,13 @@ export default function SitesShow({
                         )}
                     </div>
 
-                    <SiteKpis pulse={pulse} latest={latest} liveDeploy={liveDeploy} sha={site.release_sha} />
+                    <SiteKpis
+                        pulse={pulse}
+                        latest={latest}
+                        liveDeploy={liveDeploy}
+                        sha={site.release_sha}
+                        unknown={site.release_unknown}
+                    />
 
                     <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_400px]">
                         <div className="flex min-w-0 flex-col gap-3.5">
@@ -959,13 +976,22 @@ function ReleaseLineage({
     liveSha?: string | null;
     repo?: string | null;
 }) {
-    const liveId = deployments.find((d) => d.status === 'succeeded' && liveSha && d.sha === liveSha)?.id;
+    const liveId = deployments.find(
+        (d) => (d.status === 'succeeded' || d.status === 'failed') && liveSha === d.sha,
+    )?.id;
     return (
         <ol className="flex flex-col divide-y divide-line-muted">
             {deployments.map((deployment) => {
                 const look = deploymentLook(deployment);
                 const state = releaseState(deployment.status, deployment.id === liveId);
-                const word = state === 'live' ? 'Serving' : state === 'shipped' ? 'Shipped' : look.label;
+                const word =
+                    deployment.id === liveId && state === 'failed'
+                        ? 'Failed · current'
+                        : state === 'live'
+                          ? 'Serving'
+                          : state === 'shipped'
+                            ? 'Shipped'
+                            : look.label;
                 const tone = state === 'live' ? 'ok' : state === 'shipped' ? 'neutral' : look.tone;
                 return (
                     <li
@@ -1368,10 +1394,12 @@ function SiteKpis({
     latest,
     liveDeploy,
     sha,
+    unknown,
 }: {
     pulse: HealthCheck[];
     latest?: DeploymentRow;
     liveDeploy?: DeploymentRow;
+    unknown?: boolean;
     sha?: string | null;
 }) {
     const times = goodTimes(pulse);
@@ -1442,8 +1470,16 @@ function SiteKpis({
                 icon="release"
                 tone="brand"
                 mono
-                value={sha ? shortSha(sha) : 'none'}
-                foot={liveDeploy ? <Time at={liveDeploy.created_at} mode="date" prefix="serving since " /> : 'serving'}
+                value={sha ? shortSha(sha) : unknown ? 'unknown' : 'none'}
+                foot={
+                    liveDeploy ? (
+                        <Time at={liveDeploy.created_at} mode="date" prefix="serving since " />
+                    ) : sha ? (
+                        'current'
+                    ) : (
+                        ''
+                    )
+                }
             />
         </section>
     );

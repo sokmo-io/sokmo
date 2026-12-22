@@ -72,6 +72,12 @@ pub struct Server {
     pub tuning_error: Option<String>,
     #[default]
     pub switching_agent: bool,
+    pub agent_switch_started_at: Option<Timestamp>,
+    pub provision_started_at: Option<Timestamp>,
+    // Only ready servers switch agents, so provisioning and switching share one claim.
+    pub maintenance_id: Option<Uuid>,
+    #[default]
+    pub maintenance_claimed: bool,
     #[default]
     pub console_access: bool,
     #[serde(skip)]

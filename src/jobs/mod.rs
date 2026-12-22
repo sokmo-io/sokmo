@@ -1,3 +1,4 @@
+mod check_live_release;
 mod check_sites;
 mod collect_server_metrics;
 mod deploy_workflow_run;
@@ -10,6 +11,7 @@ mod server_upkeep;
 mod set_up_site;
 mod switch_server_agent;
 
+pub use check_live_release::CheckLiveRelease;
 pub use check_sites::CheckSites;
 pub use collect_server_metrics::CollectServerMetrics;
 pub use deploy_workflow_run::DeployWorkflowRun;
@@ -36,6 +38,13 @@ mod tests {
     }
 
     #[test]
+    fn live_release_checks_have_one_short_attempt() {
+        let options = CheckLiveRelease::options();
+        assert_eq!(options.tries, Some(1));
+        assert!(options.timeout.is_some_and(|timeout| timeout.as_secs() <= 15));
+    }
+
+    #[test]
     fn site_actions_server_maintenance_and_polling_have_dedicated_queues() {
         for job in [
             DeployWorkflowRun::options(),
@@ -54,6 +63,7 @@ mod tests {
             assert_eq!(job.queue, Some("maintenance"));
         }
         for job in [
+            CheckLiveRelease::options(),
             CollectServerMetrics::options(),
             CheckSites::options(),
             FetchFavicon::options(),

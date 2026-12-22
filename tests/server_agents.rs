@@ -69,11 +69,10 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
         unit_name: format!("/etc/cron.d/sokmo-{}", site.slug)
     })
     .await?;
-    app.job(SwitchServerAgent { server: server.clone() })
-        .await
-        .assert_succeeded();
+    app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
     let saved = Server::find_or_fail(server.id).await?;
     assert_eq!(saved.ssh_user, "sokmo");
+    assert!(saved.agent_switch_started_at.is_none() && !saved.maintenance_claimed);
     app.assert_database_has(
         "daemons",
         json!({"id": scheduler.id, "unit_name": site.target()?.scheduler_timer()}),
@@ -103,9 +102,7 @@ async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -
     );
     runner.on_key("site.apply", FakeResponse::exit(1).stderr("Unmanaged unit"));
     let (server, _) = existing().await?;
-    app.job(SwitchServerAgent { server: server.clone() })
-        .await
-        .assert_succeeded();
+    app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
     let saved = Server::find_or_fail(server.id).await?;
     assert_eq!(saved.ssh_user, "root");
     assert_eq!(saved.ssh_private_key, server.ssh_private_key);
@@ -202,10 +199,8 @@ async fn interrupted_bootstrap_reuses_the_saved_key_and_resumes_after_install(ap
     let first = support::FakeRemote::new().install(&app);
     first.on_key("provision.agent", FakeResponse::exit(255));
     let (server, _) = existing().await?;
-    app.job(SwitchServerAgent { server: server.clone() })
-        .await
-        .assert_succeeded();
-    let stored = Server::find_or_fail(server.id).await?;
+    app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
+    let mut stored = Server::find_or_fail(server.id).await?;
     assert_eq!(stored.agent_phase, Some(AgentPhase::KeyStored));
     assert_eq!(stored.ssh_user, "root");
     let public = ssh_keys::public_key(stored.agent_private_key.as_deref().unwrap())?;
@@ -213,16 +208,16 @@ async fn interrupted_bootstrap_reuses_the_saved_key_and_resumes_after_install(ap
 
     let retry = support::FakeRemote::new().install(&app);
     retry.on_key("agent.version", FakeResponse::exit(255));
-    app.job(SwitchServerAgent { server: stored }).await.assert_succeeded();
+    update!(stored { switching_agent: true }).await?;
+    app.job(SwitchServerAgent::new(stored)).await.assert_succeeded();
     assert!(retry.history()[0].script.contains(&public));
-    let installed = Server::find_or_fail(server.id).await?;
+    let mut installed = Server::find_or_fail(server.id).await?;
     assert_eq!(installed.agent_phase, Some(AgentPhase::Bootstrapped));
     assert_eq!(installed.ssh_private_key, server.ssh_private_key);
 
     let last = compatible(&app);
-    app.job(SwitchServerAgent { server: installed })
-        .await
-        .assert_succeeded();
+    update!(installed { switching_agent: true }).await?;
+    app.job(SwitchServerAgent::new(installed)).await.assert_succeeded();
     assert_eq!(last.keys(), ["agent.version", "site.apply", "agent.retire_key"]);
     assert_eq!(Server::find_or_fail(server.id).await?.ssh_user, "sokmo");
     Ok(())
@@ -236,9 +231,7 @@ async fn a_lost_retirement_reply_resumes_through_the_verified_agent(app: Applica
         let first = compatible(&app);
         first.on_key("agent.retire_key", FakeResponse::exit(255).stderr("Disconnected"));
         let (server, _) = existing().await?;
-        app.job(SwitchServerAgent { server: server.clone() })
-            .await
-            .assert_succeeded();
+        app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
         let mut saved = Server::find_or_fail(server.id).await?;
         assert_eq!(saved.agent_phase, Some(AgentPhase::Verified));
         assert_eq!(saved.ssh_user, "sokmo");
@@ -262,7 +255,8 @@ async fn a_lost_retirement_reply_resumes_through_the_verified_agent(app: Applica
         } else {
             retry.on_key("agent.retirement", FakeResponse::ok().stdout("pending"));
         }
-        app.job(SwitchServerAgent { server: saved }).await.assert_succeeded();
+        update!(saved { switching_agent: true }).await?;
+        app.job(SwitchServerAgent::new(saved)).await.assert_succeeded();
         let finished = Server::find_or_fail(server.id).await?;
         assert!(finished.agent_phase.is_none() && finished.ssh_private_key.is_none());
         assert!(finished.agent_error.is_none());
@@ -284,7 +278,7 @@ async fn a_setup_that_yielded_to_the_switch_is_queued_again(app: Application) ->
     assert!(runner.keys().is_empty());
 
     let queue = laravel::queue::fake();
-    app.job(SwitchServerAgent { server }).await.assert_succeeded();
+    app.job(SwitchServerAgent::new(server)).await.assert_succeeded();
     queue.assert_pushed_times::<SetUpSite>(1);
     queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
     app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
@@ -598,9 +592,7 @@ async fn an_agent_switch_cannot_overtake_an_environment_write(app: Application) 
         environment_claimed: true
     })
     .await?;
-    app.job(SwitchServerAgent { server: server.clone() })
-        .await
-        .assert_succeeded();
+    app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
     assert!(runner.keys().is_empty());
     let saved = Server::find_or_fail(server.id).await?;
     assert!(!saved.switching_agent);

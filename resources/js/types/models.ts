@@ -207,6 +207,7 @@ export interface ServerOption {
 }
 
 export interface SiteDetail {
+    release_unknown?: boolean;
     environment_status?: 'pending' | 'saved' | 'applied' | 'failed';
     environment_restart?: boolean;
     environment_claimed?: boolean;

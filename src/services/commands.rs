@@ -135,6 +135,33 @@ pub fn create_database(name: &str, password: &str, owner: &str) -> laravel::Resu
     })
 }
 
+pub fn read_current(site: &SiteTarget, agent: bool) -> RemoteCommand {
+    let body = format!(
+        "set -eu
+cd {}
+if [ -L current ]; then
+    test -f current/.sokmo-release
+    readlink -- current
+elif [ ! -e current ]; then
+    echo absent
+else
+    exit 1
+fi",
+        quote(&site.base_dir)
+    );
+    RemoteCommand {
+        key: "site.current".into(),
+        script: format!(
+            "set -eu\nexec {} -c {}\n",
+            sokmo_engine::deploy::as_user_prefix(!agent, &site.user),
+            quote(&body)
+        ),
+        display: "read the current release".into(),
+        stdin: None,
+        timeout: Duration::from_secs(5),
+    }
+}
+
 /// Prints the `APP_KEY=` line of the site's `shared/.env`, if it has one. Its output is a secret:
 /// read it, never log it. It reads as the site's user, never as root: the site owns the file, so
 /// it could be a link to a file only root may read.
@@ -424,9 +451,8 @@ mod tests {
 mod agent_tests {
     use super::*;
 
-    #[test]
-    fn the_agent_uses_only_the_helper_for_server_operations() {
-        let site = SiteTarget {
+    fn target() -> SiteTarget {
+        SiteTarget {
             id: 42,
             database: "shop_2".into(),
             user: "shop".into(),
@@ -439,7 +465,34 @@ mod agent_tests {
             aliases: vec![],
             www_redirect: false,
             workers: Default::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn read_current_distinguishes_absent_complete_and_broken_links() {
+        use std::{fs, os::unix::fs::symlink, process::Command};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut site = target();
+        site.base_dir = dir.path().display().to_string();
+        let command = read_current(&site, true);
+        let script = command.script.replace("sudo -n -u shop /usr/bin/dash", "sh");
+        let read = || Command::new("sh").args(["-c", &script]).output().unwrap();
+        assert_eq!(read().stdout, b"absent\n");
+        symlink("releases/abc1234", dir.path().join("current")).unwrap();
+        assert!(!read().status.success());
+        let release = dir.path().join("releases/abc1234");
+        fs::create_dir_all(&release).unwrap();
+        assert!(!read().status.success());
+        fs::write(release.join(".sokmo-release"), "").unwrap();
+        let output = read();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"releases/abc1234\n");
+    }
+
+    #[test]
+    fn the_agent_uses_only_the_helper_for_server_operations() {
+        let site = target();
         assert_eq!(
             unit_states(&site, true).script,
             format!("{HELPER} unit 42 is-active all")

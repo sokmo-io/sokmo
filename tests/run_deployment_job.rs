@@ -544,9 +544,7 @@ async fn a_running_deploy_blocks_its_site_and_agent_switch_but_not_another_site(
             ssh_public_key: Some("ssh-ed25519 example")
         })
         .await?;
-        app.job(SwitchServerAgent { server: server.clone() })
-            .await
-            .assert_succeeded();
+        app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
         let saved = Server::find_or_fail(server.id).await?;
         assert!(saved.agent_error.unwrap().contains("deployments"));
         assert!(!runner.keys().contains(&"provision.agent".to_owned()));

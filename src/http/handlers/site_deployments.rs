@@ -74,7 +74,7 @@ pub async fn show(
     let live = site.current_release.as_ref().map(|r| &r.sha);
     Ok(Json(json!({
         "name":site.name,"site":site.domain,"server":site.server.name,"branch":site.branch,
-        "sha":sha,"message":message,"redeploy":live==Some(&sha),"live_sha":live,
+        "sha":sha,"message":message,"redeploy":live==Some(&sha),"live_sha":live,"release_unknown":site.release_unknown(),
         "rolled_back_at":rolled_back_at,"failed_at":failed_at
     })))
 }
