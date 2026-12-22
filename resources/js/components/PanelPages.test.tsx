@@ -276,6 +276,7 @@ function renderSite(
     database: 'local' | 'server' | 'none',
     state: {
         release_unknown?: boolean;
+        release_id?: number;
         removing?: boolean;
         removal_error?: string;
         environment_status?: 'pending' | 'applied';
@@ -405,7 +406,7 @@ it('names the version of the live release beside the runtime, and only the runti
 
 it('labels uptime in UTC and keeps the recorded calendar date', () => {
     page.url = '/sites/shop';
-    renderSite('local');
+    renderSite('local', { release_id: 1 });
     const chart = document.querySelector('[aria-label^="Daily uptime"]');
     expect(chart?.getAttribute('aria-label')).toContain('UTC');
     expect(chart?.getAttribute('aria-valuetext')).toContain('21 Dec');

@@ -84,7 +84,7 @@ pub async fn store(
     })
     .await?;
 
-    inertia::flash("success", format!("Setting up {name}. Each step shows up below."))?;
+    inertia::flash("started", format!("Setting up {name}. This page shows each step."))?;
 
     Ok(redirect!(servers::show, id))
 }

@@ -322,6 +322,7 @@ export interface SiteDetail {
     server_name?: string;
     server_ip?: string;
     server_unreachable?: boolean;
+    server_status?: ServerStatus;
     release_sha?: string | null;
     /** What compiled the live release, such as `Go 1.27.1`, when its build said so. */
     built_with?: string | null;

@@ -1,6 +1,7 @@
 mod support;
 
 use app::models::{AccessToken, Deployment, Server, Site, Team, TeamRole, TokenScope, User};
+use laravel::model::update;
 use laravel::testing::prelude::*;
 use support::SignsIn as _;
 
@@ -68,10 +69,13 @@ async fn another_teams_records_are_not_found(app: Application) -> laravel::Resul
         .form(change)
         .await
         .assert_redirect_to(&url);
-    assert_eq!(
-        Site::find_or_fail(site.id).await?.environment.as_deref().unwrap(),
-        "APP_DEBUG=true\n"
-    );
+    let mut saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.environment.as_deref().unwrap(), "APP_DEBUG=true\n");
+    // A rollback waits until the server has the new values.
+    update!(saved {
+        environment_pending_at: None
+    })
+    .await?;
     app.delete(&revoke)
         .acting_as(&other_owner)
         .await

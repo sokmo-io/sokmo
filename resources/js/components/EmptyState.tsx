@@ -19,9 +19,8 @@ export function EmptyStateAction(props: ButtonProps) {
     return (
         <Button
             {...props}
-            size="sm"
-            variant="invisible"
-            className="h-auto min-h-[26px] max-w-full underline underline-offset-4 [overflow-wrap:anywhere] whitespace-normal! pointer-coarse:min-h-9"
+            variant="default"
+            className="h-auto min-h-8! max-w-full pointer-coarse:min-h-9! [overflow-wrap:anywhere] whitespace-normal!"
         />
     );
 }
@@ -52,7 +51,9 @@ export function EmptyState({ title, children, action, art, level = 'h2', bare = 
                     <div className="text-[12.5px] leading-relaxed text-pretty text-fg-muted">{children}</div>
                 </div>
                 {action && (
-                    <div className="flex items-center justify-end gap-2 sm:max-w-48 sm:justify-self-end">{action}</div>
+                    <div className="flex flex-wrap items-center justify-end gap-2 sm:max-w-48 sm:justify-self-end sm:@min-[48rem]:max-w-none">
+                        {action}
+                    </div>
                 )}
             </div>
         </section>

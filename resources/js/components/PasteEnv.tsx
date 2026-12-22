@@ -1,0 +1,332 @@
+import { router } from '@inertiajs/react';
+import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
+
+import { ActionBar } from '@/components/ActionBar';
+import { Button } from '@/components/Button';
+import { Checkbox, CheckboxCard } from '@/components/Checkbox';
+import { Dialog } from '@/components/Dialog';
+import { Field, TextArea } from '@/components/Field';
+import { FormAlert } from '@/components/FormAlert';
+import { cn } from '@/lib/cn';
+import { readEnv, type EnvEntry } from '@/lib/env';
+import { plural } from '@/lib/format';
+import { panelJson, responseStatus } from '@/lib/panelHttp';
+
+/** The server's limit for one save. */
+const MOST = 200;
+
+interface Compared {
+    key: string;
+    state: 'new' | 'changed' | 'same';
+    /** Why Sokmo would leave this one as it is. */
+    hold?: string;
+}
+
+interface PasteEnvProps {
+    siteId: string;
+    open: boolean;
+    /** Text that was pasted somewhere else on the page. */
+    initial?: string;
+    /** The app runs, so it can be restarted. */
+    live: boolean;
+    healthPath: string;
+    locked?: boolean;
+    onClose: () => void;
+}
+
+/** A whole .env at once: paste, see what changes, save. The text never leaves this dialog except as the body of a request. */
+export function PasteEnv({ open, ...props }: PasteEnvProps) {
+    const [busy, setBusy] = useState(false);
+    const [step, setStep] = useState<'paste' | 'choose'>('paste');
+    if (!open && step !== 'paste') setStep('paste');
+    return (
+        <Dialog
+            open={open}
+            onClose={props.onClose}
+            locked={busy}
+            title="Paste a .env"
+            description={
+                step === 'paste'
+                    ? 'Nothing is saved yet. You see what changes first.'
+                    : 'Tick what to save. The values stay hidden here.'
+            }
+        >
+            {/* Closed, the text is gone. */}
+            {open && <Body {...props} step={step} setStep={setStep} busy={busy} setBusy={setBusy} />}
+        </Dialog>
+    );
+}
+
+function Body({
+    siteId,
+    initial = '',
+    live,
+    healthPath,
+    locked = false,
+    onClose,
+    step,
+    setStep,
+    busy,
+    setBusy,
+}: Omit<PasteEnvProps, 'open'> & {
+    step: 'paste' | 'choose';
+    setStep: (step: 'paste' | 'choose') => void;
+    busy: boolean;
+    setBusy: (busy: boolean) => void;
+}) {
+    const [text, setText] = useState(initial);
+    const [error, setError] = useState<string>();
+    const [compared, setCompared] = useState<Compared[]>([]);
+    const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+    const [restart, setRestart] = useState(live);
+    const file = useMemo(() => readEnv(text), [text]);
+    const area = useRef<HTMLTextAreaElement>(null);
+    const count = file.entries.length;
+    const body = (entries: EnvEntry[]) => entries.map(({ key, value, expand }) => ({ key, value, expand }));
+
+    async function preview(event: FormEvent) {
+        event.preventDefault();
+        if (busy) return;
+        if (count === 0 || count > MOST) {
+            setError(count === 0 ? 'Paste lines like APP_NAME=Shop.' : `Save at most ${MOST} keys at once.`);
+            area.current?.focus();
+            return;
+        }
+        setBusy(true);
+        setError(undefined);
+        try {
+            const { keys } = await panelJson<{ keys: Compared[] }>({
+                method: 'post',
+                url: `/sites/${siteId}/environment/import/preview`,
+                data: { entries: body(file.entries) },
+            });
+            setCompared(keys);
+            setChosen(new Set(keys.filter((entry) => entry.state !== 'same' && !entry.hold).map(({ key }) => key)));
+            setStep('choose');
+        } catch (failure) {
+            const status = responseStatus(failure);
+            setError(
+                status === 429
+                    ? 'That was a lot of checks. Try again in a minute.'
+                    : status === 422
+                      ? 'Sokmo can’t save one of these keys. Check the text.'
+                      : 'Couldn’t compare the keys. Try again.',
+            );
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    function save() {
+        router.post(
+            `/sites/${siteId}/environment/import`,
+            { entries: body(file.entries.filter(({ key }) => chosen.has(key))), restart: live && restart },
+            {
+                preserveScroll: true,
+                onStart: () => {
+                    setBusy(true);
+                    setError(undefined);
+                },
+                onSuccess: onClose,
+                onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t save the keys.'),
+                onFinish: () => setBusy(false),
+            },
+        );
+    }
+
+    const notes = [
+        ...file.problems.map(({ line, key, message }) => ({
+            id: `line-${line}`,
+            text: `Line ${line}${key ? `, ${key}` : ''}: ${message}`,
+        })),
+        ...file.repeated.map(({ key, line }) => ({
+            id: `twice-${key}`,
+            text: `${key} is there more than once. Line ${line} counts.`,
+        })),
+        ...(file.empty.length > 0
+            ? [
+                  {
+                      id: 'empty',
+                      text: `Without a value: ${file.empty.slice(0, 6).join(', ')}${file.empty.length > 6 ? ` and ${file.empty.length - 6} more` : ''}.`,
+                  },
+              ]
+            : []),
+    ];
+    const leftOut = notes.length > 0 && (
+        <details className="rounded-md border border-line-muted bg-sunken px-3 py-2 text-xs text-fg-muted">
+            <summary className="cursor-pointer text-fg-2">{plural(notes.length, 'note')} about the text</summary>
+            <ul className="mt-2 grid max-h-32 gap-1 overflow-y-auto [overflow-wrap:anywhere]">
+                {notes.map(({ id, text }) => (
+                    <li key={id}>{text}</li>
+                ))}
+            </ul>
+        </details>
+    );
+
+    if (step === 'paste') {
+        return (
+            <form onSubmit={(event) => void preview(event)} className="flex flex-col gap-4" noValidate>
+                <Field
+                    label="Contents of the .env file"
+                    hint="Comments, quotes, export and values of several lines are fine."
+                    error={error}
+                >
+                    {({ id, describedBy, invalid }) => (
+                        <TextArea
+                            ref={area}
+                            id={id}
+                            data-autofocus
+                            className="font-mono"
+                            aria-describedby={describedBy}
+                            aria-invalid={invalid}
+                            value={text}
+                            onChange={(event) => {
+                                setText(event.target.value);
+                                setError(undefined);
+                            }}
+                            placeholder={'APP_NAME=Shop\nMAIL_MAILER=resend'}
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            rows={10}
+                        />
+                    )}
+                </Field>
+                {leftOut}
+                <ActionBar cancel={onClose} busy={busy}>
+                    <Button type="submit" loading={busy} loadingText="Comparing…">
+                        {count > 0 ? `Check ${plural(count, 'key')}` : 'Check the keys'}
+                    </Button>
+                </ActionBar>
+            </form>
+        );
+    }
+
+    const groups = [
+        { state: 'new', title: 'New' },
+        { state: 'changed', title: 'Changed' },
+    ] as const;
+    const same = compared.filter((entry) => entry.state === 'same');
+    return (
+        <div className="flex flex-col gap-4">
+            <div className="flex max-h-[min(24rem,50dvh)] flex-col gap-4 overflow-y-auto overscroll-contain">
+                {groups.map(({ state, title }) => {
+                    const entries = compared.filter((entry) => entry.state === state);
+                    return (
+                        entries.length > 0 && (
+                            <KeyGroup
+                                key={state}
+                                title={title}
+                                entries={entries}
+                                chosen={chosen}
+                                disabled={busy}
+                                onChange={setChosen}
+                            />
+                        )
+                    );
+                })}
+                {same.length > 0 && (
+                    <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">
+                        <span className="font-medium text-fg-2">{same.length} the same: </span>
+                        {same.map(({ key }) => key).join(', ')}
+                    </p>
+                )}
+            </div>
+            {leftOut}
+            {live && chosen.size > 0 && (
+                <CheckboxCard
+                    label="Restart after saving"
+                    description={`One restart for all of them, then a check of ${healthPath}. Requests may briefly fail.`}
+                    checked={restart}
+                    onCheckedChange={setRestart}
+                    disabled={busy}
+                    className="text-ui"
+                />
+            )}
+            <FormAlert messages={[error]} />
+            <ActionBar>
+                <Button variant="default" disabled={busy} onClick={() => setStep('paste')}>
+                    Back
+                </Button>
+                {same.length === compared.length ? (
+                    <Button onClick={onClose}>Nothing to save</Button>
+                ) : (
+                    <Button disabled={chosen.size === 0 || locked} loading={busy} loadingText="Saving…" onClick={save}>
+                        {`Save ${plural(chosen.size, 'key')}${live && restart ? ' and restart' : ''}`}
+                    </Button>
+                )}
+            </ActionBar>
+        </div>
+    );
+}
+
+function KeyGroup({
+    title,
+    entries,
+    chosen,
+    disabled,
+    onChange,
+}: {
+    title: string;
+    entries: Compared[];
+    chosen: ReadonlySet<string>;
+    disabled: boolean;
+    onChange: (chosen: ReadonlySet<string>) => void;
+}) {
+    const id = useId();
+    const ticked = entries.filter(({ key }) => chosen.has(key)).length;
+    const set = (keys: string[], on: boolean) => {
+        const next = new Set(chosen);
+        for (const key of keys) {
+            if (on) next.add(key);
+            else next.delete(key);
+        }
+        onChange(next);
+    };
+    return (
+        <section aria-labelledby={id}>
+            <label className="flex min-h-8 cursor-pointer items-center gap-2.5 px-3 text-ui font-medium text-fg pointer-coarse:min-h-11">
+                <Checkbox
+                    checked={ticked === entries.length}
+                    indeterminate={ticked > 0 && ticked < entries.length}
+                    disabled={disabled}
+                    onCheckedChange={(on) =>
+                        set(
+                            entries.map(({ key }) => key),
+                            on,
+                        )
+                    }
+                />
+                <span id={id}>
+                    {title} <span className="font-normal text-fg-muted">{entries.length}</span>
+                </span>
+            </label>
+            <ul className="divide-y divide-line-muted rounded-lg border border-line">
+                {entries.map(({ key, hold }) => (
+                    <li key={key}>
+                        <label
+                            className={cn(
+                                'flex min-h-9 cursor-pointer items-start gap-2.5 px-3 py-2 transition-colors duration-100 hover:bg-hover pointer-coarse:min-h-11',
+                                disabled && 'cursor-not-allowed',
+                            )}
+                        >
+                            <Checkbox
+                                className="mt-0.5"
+                                checked={chosen.has(key)}
+                                disabled={disabled}
+                                onCheckedChange={(on) => set([key], on)}
+                            />
+                            <span className="min-w-0">
+                                <span className="block font-mono text-[12.5px] text-fg [overflow-wrap:anywhere]">
+                                    {key}
+                                </span>
+                                {hold && <span className="block text-xs text-fg-muted">{hold}</span>}
+                            </span>
+                        </label>
+                    </li>
+                ))}
+            </ul>
+        </section>
+    );
+}

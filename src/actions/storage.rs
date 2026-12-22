@@ -245,6 +245,7 @@ fn environment(site: &Site, connection: &StorageConnection, restart: bool) -> Ve
         kind: Some(kind.to_owned()),
         remove: false,
         restart,
+        written: None,
     };
     let mut changes = vec![
         set("FILESYSTEM_DISK", "config", "s3"),

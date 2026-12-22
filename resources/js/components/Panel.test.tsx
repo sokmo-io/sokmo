@@ -104,7 +104,7 @@ it.each([
     'metrics',
     'not-found',
     'server-error',
-] as const)('renders %s with a decorative drawing and one secondary action', (art) => {
+] as const)('renders %s with a decorative drawing and one normal button', (art) => {
     const html = render(
         <EmptyState art={art} title="Empty" action={<EmptyStateAction>Continue</EmptyStateAction>}>
             Nothing here.
@@ -119,7 +119,9 @@ it.each([
     expect(svg).toContain('text-fg-muted');
     expect(svg.match(/stroke-accent-fg/g)).toHaveLength(1);
     expect(svg).not.toMatch(/<text|Gradient|animate-|fill="(?!none")/);
-    expect(html).toMatch(/<\/svg>.*?Empty.*?Nothing here.*?<button[^>]*bg-transparent.*?Continue/s);
+    expect(html).toMatch(/<\/svg>.*?Empty.*?Nothing here.*?<button.*?Continue/s);
+    // Not a link: the next step has to look like something to press.
+    expect(html).not.toMatch(/<button[^>]*(bg-transparent|underline)/);
     expect(html.match(/<button/g)).toHaveLength(1);
 });
 

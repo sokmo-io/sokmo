@@ -330,7 +330,7 @@ async fn a_site_on_a_server_still_provisioning_says_it_waits(app: Application) -
     response.assert_redirect_to(format!("/sites/{}", site.public_id));
 
     let message = format!(
-        "blog.example.com is saved. It will be set up once {} is ready.",
+        "blog.example.com is saved. Its setup starts once {} is ready.",
         server.name
     );
     app.get(format!("/sites/{}", site.public_id))
