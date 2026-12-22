@@ -6,6 +6,7 @@ use laravel::time::ToSpan;
 
 use crate::actions::{builds, connect, droplets, favicons, health, metrics, panel_updates, recovery, retention};
 use crate::jobs::CheckSites;
+use crate::notifications;
 use crate::services::panel_updater::PanelUpdater;
 
 #[schedule::tasks]
@@ -59,6 +60,37 @@ fn schedule(schedule: &mut Schedule) {
         .name("github.finish-pending-builds")
         .every_minute()
         .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(notifications::release_held)
+        .name("notifications.release-held")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(notifications::send_digests)
+        .name("notifications.daily-summaries")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(notifications::escalate_outages)
+        .name("notifications.escalate")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(notifications::prune_outages)
+        .name("notifications.prune-outages")
+        .daily()
+        .without_overlapping_for(5.minutes());
+
+    // A lock left by a crash must not silence it for long.
+    schedule
+        .call(notifications::send_heartbeat)
+        .name("panel.sign-of-life")
+        .every_minute()
+        .without_overlapping_for(1.minute());
 
     schedule
         .call(connect::expire_drafts)

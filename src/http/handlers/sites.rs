@@ -19,6 +19,7 @@ use crate::actions::{site_data, sites};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::site_ssh_keys::SshAccess;
+use crate::http::outages::OutageRow;
 use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
 use crate::jobs::SetUpSite;
 use crate::models::{
@@ -351,6 +352,7 @@ pub async fn show(
     head::merge(Head::new().title(&site.name));
 
     let site_id = site.id;
+    let team_id = site.team_id;
     let refresh = request.header("x-sokmo-refresh") == Some("database");
     let page = Arc::new(SitePage {
         site,
@@ -379,6 +381,7 @@ pub async fn show(
             }),
             daemons => inertia::lazy(async move || daemons(site_id).await),
             pulse => inertia::lazy(async move || pulse(site_id).await),
+            outage => inertia::lazy(async move || OutageRow::for_site(team_id, site_id).await),
             releases_kept => inertia::lazy(page.callback(async |page| {
                 page.site.releases().filter(Release::kept_position.is_not_null()).count().await
             })),

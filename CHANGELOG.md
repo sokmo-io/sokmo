@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Choose what each notification channel hears and when. A channel can take only warnings and problems, keep quiet hours in
+its own time zone, and get a daily summary. What waits during quiet hours arrives as one message; a site or server that is
+down is still reported at once, unless you choose otherwise. Press "I am on it" when something is down. If nobody does,
+a second channel can step in after a time you pick. The panel can also call an address every minute, so an outside service
+warns you when the panel's own server is down. Channels you already have work as before. See
+[Notifications](docs/notifications.md).
+
 Create a server without leaving the panel. Connect your DigitalOcean account once with a token that has only the scopes
 the panel lists, then pick a region, a size and an Ubuntu version under Servers > Add a server > Create a droplet. The
 panel shows the monthly price before anything is created. The new droplet connects itself. Setup then starts right away

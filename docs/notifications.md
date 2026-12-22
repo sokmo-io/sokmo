@@ -1,0 +1,57 @@
+# Notifications
+
+Sokmo tells your team when a site or server is down, a deploy fails or a disk fills up. Set it up on the
+**Notifications** page. Owners and admins manage channels; everyone in the team can see the page.
+
+## Channels
+
+A channel is one place that gets messages: a webhook, Slack, Discord, Telegram or an email address. Each channel has its
+own settings, so a quiet room and a loud one can live side by side. Press **Send test** after a change.
+
+| Setting | What it does | Default |
+|---|---|---|
+| What it hears about | The events that send a message | Problems and what fixes them |
+| How important | Everything, only warnings and problems, or only problems | Everything |
+| Quiet hours | Less important messages wait | Off |
+| Daily summary | One message a day | Off |
+| Step in when nobody reacts | A second alert for something that stays down | Off |
+
+"Back to normal" counts as important as the alert it ends. A channel for problems only still hears that a site is back,
+as long as "Site recovered" is ticked.
+
+## Quiet hours
+
+Pick a start, an end and a time zone. They may run over midnight, and summer time is taken care of. Messages that come in
+between wait, and arrive together as one message when the quiet hours end.
+
+A site or server that is down is reported at once, also at night, and so is the message that it is back. To hold those
+back too, tick **Hold back "down" messages too**. Test messages and the daily summary never wait.
+
+## Daily summary
+
+One message at the time you pick: what is down now, what was down since the last summary, deploys, and servers that need a
+look. A quiet day gets one short line, because no message at all would look the same as a broken channel.
+
+If the panel was off at that time, the summary comes when it is back. Missed days are not repeated.
+
+## When nobody reacts
+
+Somebody "reacted" when a team member who may deploy pressed **I am on it**. The button is on the page of the site or
+server that is down, and on the Notifications page. **Undo** takes it back.
+
+Turn on **Step in when nobody reacts** for a second channel, such as another person's email. When something stays down for
+the chosen time after the first alert and nobody reacted, that channel gets one message, and one more when it is over. It
+is never repeated. A channel that should only step in can have every event unticked.
+
+## Sign of life
+
+When the panel's own server is down, Sokmo cannot warn you. So it can call an address of your choice every minute. Use a
+service that expects regular calls and warns you when they stop. It must run somewhere else than the panel.
+
+- Only the panel's owner sees and changes it.
+- Sokmo sends a plain `GET`. Any 2xx answer is fine; redirects are not followed.
+- The address is stored encrypted, and the page shows only its host.
+- Private and local addresses are refused, as for webhooks. `SOKMO_NOTIFY_ALLOW_PRIVATE_URLS=true` allows both.
+- A failing address shows on the page. The log gets one line when it starts to fail and one when it works again.
+
+The calls come from the scheduler, so they also stop when the scheduler or the panel's database is down.

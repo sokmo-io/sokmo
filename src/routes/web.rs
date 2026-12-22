@@ -14,6 +14,7 @@ use crate::http::handlers::{
 };
 use crate::http::handlers::{incident_notes, incidents, status_page_publications, status_pages};
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
+use crate::http::handlers::{outage_reactions, panel_heartbeats};
 use crate::http::middleware::require_confirmation;
 
 pub fn routes(route: &mut Router) {
@@ -251,6 +252,10 @@ pub fn routes(route: &mut Router) {
             "/notifications/channels/{channel}/test",
             notification_channel_tests::store,
         );
+        route.put("/notifications/sign-of-life", panel_heartbeats::update);
+        route.delete("/notifications/sign-of-life", panel_heartbeats::destroy);
+        route.post("/outages/{outage}/reaction", outage_reactions::store);
+        route.delete("/outages/{outage}/reaction", outage_reactions::destroy);
 
         route.get("/status-pages", status_pages::index);
         route.get("/status-pages/create", status_pages::create);
