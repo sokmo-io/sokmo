@@ -5,10 +5,11 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { CheckboxCard } from '@/components/Checkbox';
-import { Choice, Field, Select } from '@/components/Field';
+import { Choice, Field } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { formatBytes, plural } from '@/lib/format';
 import type { BackupEvery, NewSitesPlan, PublicId, StorageOption } from '@/types/models';
+import { named, Picker } from '@/components/Picker';
 
 /** What Sokmo suggests, and why. */
 export const suggested = { every: 'daily', keep_days: 14 } as const;
@@ -167,19 +168,20 @@ function PlanForm({
                         error={errors.keep_days}
                     >
                         {({ id, describedBy, invalid }) => (
-                            <Select
+                            <Picker
+                                label="Keep each backup for"
                                 id={id}
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
-                                value={data.keep_days}
-                                onChange={(event) => form.setData('keep_days', Number(event.target.value))}
-                            >
-                                {keepChoices.map((days) => (
-                                    <option key={days} value={days} disabled={days < shortest}>
-                                        {days} days{days === suggested.keep_days ? ' (suggested)' : ''}
-                                    </option>
-                                ))}
-                            </Select>
+                                describedBy={describedBy}
+                                invalid={invalid}
+                                value={String(data.keep_days)}
+                                options={keepChoices.map((days) => ({
+                                    value: String(days),
+                                    label: `${days} days`,
+                                    hint: days === suggested.keep_days ? 'Suggested' : undefined,
+                                    disabled: days < shortest,
+                                }))}
+                                onChange={(days) => form.setData('keep_days', Number(days))}
+                            />
                         )}
                     </Field>
                     <Field
@@ -188,19 +190,15 @@ function PlanForm({
                         error={errors.storage}
                     >
                         {({ id, describedBy, invalid }) => (
-                            <Select
+                            <Picker
+                                label="Storage connection"
                                 id={id}
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
+                                describedBy={describedBy}
+                                invalid={invalid}
                                 value={data.storage}
-                                onChange={(event) => form.setData('storage', event.target.value)}
-                            >
-                                {storage.map((option) => (
-                                    <option key={option.id} value={option.id}>
-                                        {option.name}
-                                    </option>
-                                ))}
-                            </Select>
+                                options={named(storage)}
+                                onChange={(id) => form.setData('storage', id)}
+                            />
                         )}
                     </Field>
                     {asksNewSites && !onlyNew && (

@@ -10,6 +10,7 @@ import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
 import type { Grouping } from '@/lib/groups';
 import { ariaKeys } from '@/lib/hotkeys';
+import { Picker } from '@/components/Picker';
 
 export interface StatusOption {
     value: string;
@@ -79,7 +80,7 @@ export function ListToolbar({
 
     return (
         <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
-            <label className={cn('relative flex min-w-0 flex-[1_1_240px]', folds && 'max-sm:basis-32')}>
+            <label className={cn('bar-field relative flex min-w-0 flex-[1_1_240px]', folds && 'max-sm:basis-32')}>
                 <span className="sr-only">Search {noun}</span>
                 <Search
                     size={14}
@@ -114,7 +115,7 @@ export function ListToolbar({
                     icon={Filter}
                     aria-expanded={filtersOpen}
                     aria-controls="list-filters"
-                    className="h-11 sm:hidden"
+                    className="sm:hidden"
                     onClick={() => setFiltersOpen(!filtersOpen)}
                 >
                     Filter
@@ -142,7 +143,7 @@ export function ListToolbar({
                             aria-pressed={status === value}
                             onClick={() => onStatus(value)}
                             className={cn(
-                                'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-8',
+                                'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
                                 status === value
                                     ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
                                     : 'text-fg-muted hover:bg-hover hover:text-fg',
@@ -157,27 +158,21 @@ export function ListToolbar({
                 {children}
                 {groupings.length > 0 && (
                     <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
-                        <label className="flex min-w-0 max-sm:flex-1">
-                            <span className="sr-only">Groups</span>
-                            <select
-                                value={grouping}
-                                onChange={(event) => onGrouping(event.target.value as Grouping)}
-                                className={cn(control, 'pr-8 text-[12px] sm:w-auto')}
-                            >
-                                {groupings.map((way) => (
-                                    <option key={way} value={way}>
-                                        {groupingLabels[way]}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
+                        <Picker
+                            label="Groups"
+                            size="bar"
+                            value={grouping}
+                            options={groupings.map((way) => ({ value: way, label: groupingLabels[way] }))}
+                            onChange={(way) => onGrouping(way as Grouping)}
+                            className="max-sm:flex-1"
+                        />
                         {groups && (
                             <Tip text={toggleLabel}>
                                 <button
                                     type="button"
                                     aria-label={toggleLabel}
                                     onClick={groups.onToggle}
-                                    className="tap-compact ui-press inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-strong text-fg-2 hover:bg-hover hover:text-fg"
+                                    className="tap-compact ui-press inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-strong text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-9"
                                 >
                                     <ChevronsUpDown size={15} aria-hidden="true" />
                                 </button>

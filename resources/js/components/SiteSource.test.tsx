@@ -51,7 +51,7 @@ it('explains why database servers are missing from the picker', () => {
     expect(html).not.toContain('Search repositories');
     state.selected = true;
     const mixed = render(<Create {...naming} servers={[server]} github_connected has_database_servers />);
-    expect(mixed).toContain('value="one" selected=""');
+    expect(mixed).toMatch(/role="combobox"[^>]*title="web"/);
     expect(mixed).not.toContain('value="db"');
 });
 
@@ -84,8 +84,8 @@ it('selects the repo default and only ready server, hiding detected fields and a
     expect(html).toMatch(
         /Site details.*?>Web address<\/label>.*?Use a temporary address.*?>Server<\/label>.*?name="name"[^>]*value="shop"/s,
     );
-    expect(html).toContain('value="trunk" selected=""');
-    expect(html).toContain('value="one" selected=""');
+    expect(html).toMatch(/role="combobox"[^>]*title="trunk"/);
+    expect(html).toMatch(/role="combobox"[^>]*title="web"/);
     expect(html).toContain('>Change<');
     expect(html).not.toContain('Binary name');
     expect(html).toContain('Use a temporary address');
@@ -129,7 +129,7 @@ it('offers editable fallbacks, respects a server link and avoids guessing betwee
     expect(view()).toContain('Pick a ready server');
     state.url += '?server=two';
     const html = view();
-    expect(html).toContain('value="two" selected=""');
+    expect(html).toMatch(/role="combobox"[^>]*title="web-2"/);
     expect(html).toContain('Binary name');
     expect(html).toContain('value="shop"');
     expect(html).not.toContain('needs a build workflow');

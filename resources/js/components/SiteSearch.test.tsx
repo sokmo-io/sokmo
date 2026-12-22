@@ -12,6 +12,7 @@ import type { PaletteIndex, PaletteSite } from '@/types/shared';
 import { CommandPalette, openPalette } from './CommandPalette';
 import { CrumbSwitcher } from './CrumbSwitcher';
 import { Pulse } from './Pulse';
+import { pick as pickOption, picker } from './pickerTesting';
 import { SitePicker } from './SitePicker';
 
 const search = vi.hoisted(() => vi.fn());
@@ -314,11 +315,11 @@ it('lists the sites of the same server first and always the current one', async 
     expect(rows().slice(0, 3)).toEqual(['a70', 'a71', 'a72']);
     expect(text()).toContain('On this server');
     expect(text()).toContain('30 more, type to find one');
-    expect(document.querySelector('[aria-current]')?.textContent).toContain('a75');
+    expect(document.querySelector('[aria-selected="true"]')?.textContent).toContain('a75');
 
     act(() => root.render(<Crumb id="a65" server="web-1" />));
     expect(rows()).toHaveLength(50);
-    expect(document.querySelector('[aria-current]')?.textContent).toContain('a65');
+    expect(document.querySelector('[aria-selected="true"]')?.textContent).toContain('a65');
 });
 
 it('picks a site for a filter by typing, and all sites again', async () => {
@@ -327,7 +328,7 @@ it('picks a site for a filter by typing, and all sites again', async () => {
     const show = (chosen: PaletteSite | null) =>
         act(() => root.render(<SitePicker site={chosen} among={(one) => one.id !== 'news'} onPick={pick} />));
     show(null);
-    act(() => input().click());
+    act(() => picker('Site').click());
     await settle();
     expect(rows()).toEqual(['All sites', 'blog', 'shop']);
     type('sho');
@@ -335,8 +336,8 @@ it('picks a site for a filter by typing, and all sites again', async () => {
     expect(pick).toHaveBeenLastCalledWith('shop');
 
     show(answer.sites[2]);
-    expect(input().value).toBe('shop');
-    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Show all sites"]')!.click());
+    expect(picker('Site').textContent).toBe('shop');
+    pickOption('Site', 'All sites');
     expect(pick).toHaveBeenLastCalledWith(null);
 });
 

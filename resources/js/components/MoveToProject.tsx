@@ -4,11 +4,12 @@ import { useState, type ReactNode } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
-import { Field, Select, TextInput } from '@/components/Field';
+import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import type { Selection } from '@/hooks/useSelection';
 import { formatNumber, plural } from '@/lib/format';
 import type { PublicId } from '@/types/models';
+import { named, Picker } from '@/components/Picker';
 
 type Kind = 'server' | 'site';
 interface Item {
@@ -87,26 +88,18 @@ function MoveForm({ kind, items, from, onClose, onMoved }: Omit<MoveToProjectPro
         >
             <Field label="Project" error={errors.project_id}>
                 {({ id, describedBy, invalid }) => (
-                    <Select
+                    <Picker
+                        label="Project"
                         id={id}
-                        aria-describedby={describedBy}
-                        aria-invalid={invalid}
-                        data-autofocus
+                        describedBy={describedBy}
+                        invalid={invalid}
+                        autoFocus
                         value={form.data.target}
-                        onChange={(event) => change('target', event.target.value)}
-                    >
-                        {form.data.target === '' && (
-                            <option value="" disabled>
-                                Choose a project
-                            </option>
-                        )}
-                        {places.map((project) => (
-                            <option key={project.id} value={project.id}>
-                                {project.name}
-                            </option>
-                        ))}
-                        <option value={NEW}>New project…</option>
-                    </Select>
+                        placeholder="Choose a project"
+                        searchPlaceholder="Find a project"
+                        options={[...named(places), { value: NEW, label: 'New project…' }]}
+                        onChange={(target) => change('target', target)}
+                    />
                 )}
             </Field>
             {fresh && (

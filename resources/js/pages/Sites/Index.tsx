@@ -17,7 +17,6 @@ import { SitesEmpty } from '@/components/FirstRun';
 import { GroupSection } from '@/components/GroupSection';
 import { RuntimeMark, runtimeName } from '@/components/icons/Chips';
 import { SiteMark } from '@/components/SiteMark';
-import { control } from '@/components/Field';
 import { Ident } from '@/components/Ident';
 import { ListToolbar } from '@/components/ListToolbar';
 import { lookLines, NeedsALook } from '@/components/NeedsALook';
@@ -46,6 +45,7 @@ import { lookFor, siteStatus } from '@/lib/status';
 import { failing, troubles } from '@/lib/troubles';
 import type { PublicId, SiteRow, SiteStatus } from '@/types/models';
 import type { SitesIndexPageProps, UnreachableServer } from '@/types/pages';
+import { Picker } from '@/components/Picker';
 
 /** Links from other lists lead to these; they are no choices of their own. */
 type LinkedFilter = 'problem' | 'after-deploy' | `answer-${number}`;
@@ -375,25 +375,18 @@ export default function SitesIndex({
                             groups={all}
                         >
                             {servers.length > 1 && (
-                                <label className="flex shrink-0 items-center">
-                                    <span className="sr-only">Server</span>
-                                    <select
-                                        value={server}
-                                        onChange={(event) => setServer(event.target.value)}
-                                        className={cn(
-                                            control,
-                                            'w-auto max-w-56 pr-8 text-[12px]',
-                                            server && 'font-mono',
-                                        )}
-                                    >
-                                        <option value="">All servers</option>
-                                        {servers.map((name) => (
-                                            <option key={name} value={name}>
-                                                {name}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </label>
+                                <Picker
+                                    label="Server"
+                                    size="bar"
+                                    value={server}
+                                    searchPlaceholder="Find a server"
+                                    options={[
+                                        { value: '', label: 'All servers' },
+                                        ...servers.map((name) => ({ value: name, label: name })),
+                                    ]}
+                                    onChange={setServer}
+                                    className="max-w-56 max-sm:w-full max-sm:max-w-none"
+                                />
                             )}
                         </ListToolbar>
                     )}

@@ -351,6 +351,7 @@ export default function DeploymentsShow({
                             !live &&
                             (broken ? (
                                 <Menu
+                                    size="md"
                                     label="More deployment actions"
                                     items={[
                                         {

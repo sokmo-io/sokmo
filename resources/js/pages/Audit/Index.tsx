@@ -687,7 +687,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
 
                     <section aria-label="Diary entries" className="flex flex-col gap-3">
                         <div role="search" className="flex flex-wrap items-center gap-2">
-                            <label className="relative flex min-w-0 flex-[1_1_220px]">
+                            <label className="bar-field relative flex min-w-0 flex-[1_1_220px]">
                                 <span className="sr-only">Search the diary</span>
                                 <Search
                                     size={14}

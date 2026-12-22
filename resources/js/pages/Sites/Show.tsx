@@ -17,7 +17,7 @@ import { RuntimeChip } from '@/components/icons/Chips';
 import { Kpi, latencyTile } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Field, Select, TextInput } from '@/components/Field';
+import { Field, TextInput } from '@/components/Field';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
@@ -64,6 +64,7 @@ import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import type { Daemon, DeploymentRow, HealthCheck, PublicId, RestartableDaemon, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
+import { named, Picker } from '@/components/Picker';
 
 function daemonLook(daemon: Daemon): StatusLook {
     // The timer can be active while the runs it should start never happen.
@@ -1313,22 +1314,19 @@ function SiteSettingsCard({
                     {projects.length > 1 && (
                         <Field label="Project" error={errors.project_id}>
                             {({ id, describedBy, invalid }) => (
-                                <Select
+                                <Picker
+                                    label="Project"
                                     id={id}
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
+                                    describedBy={describedBy}
+                                    invalid={invalid}
                                     value={form.data.project_id}
-                                    onChange={({ target }) => {
+                                    searchPlaceholder="Find a project"
+                                    options={named(projects)}
+                                    onChange={(project) => {
                                         form.clearErrors('project_id');
-                                        form.setData('project_id', target.value);
+                                        form.setData('project_id', project);
                                     }}
-                                >
-                                    {projects.map((project) => (
-                                        <option key={project.id} value={project.id}>
-                                            {project.name}
-                                        </option>
-                                    ))}
-                                </Select>
+                                />
                             )}
                         </Field>
                     )}

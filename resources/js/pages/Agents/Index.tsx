@@ -13,7 +13,7 @@ import { LineChart } from '@/components/charts';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
-import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
+import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { Time } from '@/components/Time';
@@ -27,6 +27,7 @@ import { formatNumber, plural } from '@/lib/format';
 import { sortRows, timeValue } from '@/lib/sort';
 import type { AccessToken, McpTool, TokenScope } from '@/types/models';
 import type { AgentsIndexPageProps, ConnectedApp, SiteChoice } from '@/types/pages';
+import { Picker } from '@/components/Picker';
 
 /** A scope as E's tiny mono chip; admin is set in amber because it can change the most. */
 function Scope({ scope }: { scope: TokenScope }) {
@@ -146,17 +147,19 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
             </Field>
             <Field label="Expires" error={form.errors.expires_in}>
                 {({ id, describedBy, invalid }) => (
-                    <Select
+                    <Picker
+                        label="Expires"
                         id={id}
-                        aria-describedby={describedBy}
-                        aria-invalid={invalid}
+                        describedBy={describedBy}
+                        invalid={invalid}
                         value={form.data.expires_in}
-                        onChange={(event) => form.setData('expires_in', event.target.value)}
-                    >
-                        <option value="90">In 90 days</option>
-                        <option value="30">In 30 days</option>
-                        <option value="never">Never</option>
-                    </Select>
+                        options={[
+                            { value: '90', label: 'In 90 days' },
+                            { value: '30', label: 'In 30 days' },
+                            { value: 'never', label: 'Never' },
+                        ]}
+                        onChange={(expires) => form.setData('expires_in', expires)}
+                    />
                 )}
             </Field>
             <ScopePicker
@@ -433,15 +436,17 @@ function SiteAccess({
                 hint={value ? 'It cannot create sites or connect servers.' : 'Includes sites you add later.'}
             >
                 {({ id: selectId, describedBy }) => (
-                    <Select
+                    <Picker
+                        label="Sites"
                         id={selectId}
-                        aria-describedby={describedBy}
+                        describedBy={describedBy}
                         value={value ? 'chosen' : 'all'}
-                        onChange={(event) => onChange(event.target.value === 'chosen' ? [] : null)}
-                    >
-                        <option value="all">All sites</option>
-                        <option value="chosen">Only chosen sites</option>
-                    </Select>
+                        options={[
+                            { value: 'all', label: 'All sites' },
+                            { value: 'chosen', label: 'Only chosen sites' },
+                        ]}
+                        onChange={(choice) => onChange(choice === 'chosen' ? [] : null)}
+                    />
                 )}
             </Field>
             {value && (

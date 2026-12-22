@@ -8,6 +8,7 @@ import BackupsIndex from '@/pages/Backups/Index';
 import { BackupsPanel } from '@/pages/Sites/Backups';
 import type { Backup, BackupPlan, BackupSite } from '@/types/models';
 import type { BackupsIndexPageProps, SiteBackups } from '@/types/pages';
+import { choices, pick, picker } from './pickerTesting';
 
 const page = vi.hoisted(() => ({
     url: '/backups',
@@ -159,12 +160,8 @@ it('starts one backup at a time, in the bucket that was chosen', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={tab} />));
     act(() => button('Back up now')!.click());
-    const select = document.querySelector('select')!;
     expect(text()).toContain('Bucket acme-files');
-    act(() => {
-        select.value = 'two';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    pick('Storage connection', tab.storage[1].name);
     expect(text()).toContain('Bucket acme-more, folder shop');
     act(() => document.querySelector('form')!.requestSubmit());
     expect(post.mock.calls[0]?.slice(0, 2)).toEqual(['/sites/site-1/backups', { storage: 'two' }]);
@@ -247,7 +244,7 @@ it('filters many sites, and sets the schedule of the ones that were picked', () 
     act(() => button('Select all 5')!.click());
     act(() => button('Set schedule…')!.click());
     expect(radio('daily').checked).toBe(true);
-    expect(document.querySelector<HTMLSelectElement>('dialog select')!.value).toBe('30');
+    expect(picker('Keep each backup for').textContent).toContain('30 days');
     act(() => radio('off').click());
     submit();
     expect(sent(put)![1]).toMatchObject({ every: 'off', sites: ['site-1', 'site-2', 'site-3', 'site-4', 'site-5'] });
@@ -271,11 +268,9 @@ it('offers a shorter time only to people who may delete backups', () => {
             root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, plan, can_manage }} />),
         );
         act(() => button('Change')!.click());
-        return Array.from(document.querySelectorAll<HTMLOptionElement>('dialog select')[0].children)
-            .filter((option) => (option as HTMLOptionElement).disabled)
-            .map((option) => (option as HTMLOptionElement).value);
+        return choices('Keep each backup for', 'disabled');
     };
-    expect(open(false)).toEqual(['7', '14']);
+    expect(open(false)).toEqual(['7 days', '14 days']);
     expect(text()).toContain('Only an admin can choose a shorter time');
     expect(text()).toContain('Until a new backup works, Sokmo deletes no old ones.');
     act(() => root.unmount());

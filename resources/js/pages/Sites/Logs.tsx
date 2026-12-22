@@ -70,7 +70,7 @@ export function LogsPanel({
                             {...item(key)}
                             type="button"
                             aria-pressed={source === key}
-                            className="tap-compact focus-inset trim-text h-7 rounded-md px-3 text-xs font-medium text-fg-muted hover:text-fg aria-pressed:bg-raised aria-pressed:text-fg aria-pressed:shadow-sm max-sm:flex-auto pointer-coarse:h-9"
+                            className="tap-compact focus-inset trim-text h-[26px] rounded-md px-3 text-xs font-medium text-fg-muted hover:text-fg aria-pressed:bg-raised aria-pressed:text-fg aria-pressed:shadow-sm max-sm:flex-auto pointer-coarse:h-[30px]"
                             onClick={() => {
                                 if (source !== key && parseLineHash(location.hash)) {
                                     history.replaceState(history.state, '', location.pathname + location.search);
@@ -87,7 +87,7 @@ export function LogsPanel({
                     type="button"
                     aria-pressed={live}
                     onClick={() => setLive(!live)}
-                    className="tap-compact focus-inset inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium text-fg-muted hover:text-fg aria-pressed:border-success-line aria-pressed:text-success-fg pointer-coarse:h-9"
+                    className="tap-compact focus-inset inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs font-medium text-fg-muted hover:text-fg aria-pressed:border-success-line aria-pressed:text-success-fg pointer-coarse:h-9"
                 >
                     <span
                         aria-hidden="true"

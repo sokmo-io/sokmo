@@ -7,6 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Every choice from a list, such as a project, server, site, branch or time zone, opens the same way. On a phone it is a
+sheet that rises from the bottom, with rows for a finger; on a wider screen it is a menu under its button. A list with
+more than seven choices has a search that also finds a site by its domain and a server by its project. The filter by
+project now goes from one project to another in one step. Buttons, filters and fields that stand side by side have the
+same height on every page, and on phones the buttons of a dialog are as tall as they were meant to be.
+
 The charts tell the truth about time. A server that did not answer for five hours used to look like a small step in the
 line; now those hours are hatched, as wide as they were long, and say how long. The lines go straight from reading to
 reading, the values and the alert limit stand beside them, and the arrow keys and a table give the same numbers. A

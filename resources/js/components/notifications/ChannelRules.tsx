@@ -1,8 +1,9 @@
 import { useId, useMemo, type ReactNode } from 'react';
 
 import { Checkbox, CheckboxCard } from '@/components/Checkbox';
-import { Field, Select, TextInput } from '@/components/Field';
+import { Field, TextInput } from '@/components/Field';
 import type { ChannelRuleSettings, EventTypeOption, MinSeverity } from '@/types/models';
+import { Picker } from '@/components/Picker';
 
 /** The channel form's settings beyond its events. The switches keep the times while they are off. */
 export interface RulesForm {
@@ -108,19 +109,15 @@ export function LevelField({
             className="max-w-sm"
         >
             {({ id, describedBy, invalid }) => (
-                <Select
+                <Picker
+                    label="How important"
                     id={id}
-                    aria-describedby={describedBy}
-                    aria-invalid={invalid}
+                    describedBy={describedBy}
+                    invalid={invalid}
                     value={value}
-                    onChange={(event) => onChange(event.target.value as MinSeverity)}
-                >
-                    {levels.map((level) => (
-                        <option key={level.value} value={level.value}>
-                            {level.label}
-                        </option>
-                    ))}
-                </Select>
+                    options={levels}
+                    onChange={(level) => onChange(level as MinSeverity)}
+                />
             )}
         </Field>
     );
@@ -207,22 +204,20 @@ export function RulesFields({
             >
                 <Field label="After" error={errors.escalate_after} className="sm:max-w-[9.25rem]">
                     {({ id, describedBy, invalid }) => (
-                        <Select
+                        <Picker
+                            label="After"
                             id={id}
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid}
-                            value={form.escalate_after}
-                            onChange={(event) => onChange({ escalate_after: Number(event.target.value) })}
-                        >
-                            {!waits.some(([value]) => value === form.escalate_after) && (
-                                <option value={form.escalate_after}>{waitLabel(form.escalate_after)}</option>
-                            )}
-                            {waits.map(([value, label]) => (
-                                <option key={value} value={value}>
-                                    {label}
-                                </option>
-                            ))}
-                        </Select>
+                            describedBy={describedBy}
+                            invalid={invalid}
+                            value={String(form.escalate_after)}
+                            options={[
+                                ...(waits.some(([value]) => value === form.escalate_after)
+                                    ? []
+                                    : [[form.escalate_after, waitLabel(form.escalate_after)] as const]),
+                                ...waits,
+                            ].map(([value, label]) => ({ value: String(value), label }))}
+                            onChange={(minutes) => onChange({ escalate_after: Number(minutes) })}
+                        />
                     )}
                 </Field>
             </Switch>
@@ -234,19 +229,16 @@ export function RulesFields({
                     className="mt-1 max-w-sm"
                 >
                     {({ id, describedBy, invalid }) => (
-                        <Select
+                        <Picker
+                            label="Time zone"
                             id={id}
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid}
+                            describedBy={describedBy}
+                            invalid={invalid}
                             value={form.time_zone}
-                            onChange={(event) => onChange({ time_zone: event.target.value })}
-                        >
-                            {zones.map((zone) => (
-                                <option key={zone} value={zone}>
-                                    {zone.replaceAll('_', ' ')}
-                                </option>
-                            ))}
-                        </Select>
+                            searchPlaceholder="Find a city or region"
+                            options={zones.map((zone) => ({ value: zone, label: zone.replaceAll('_', ' ') }))}
+                            onChange={(time_zone) => onChange({ time_zone })}
+                        />
                     )}
                 </Field>
             )}
