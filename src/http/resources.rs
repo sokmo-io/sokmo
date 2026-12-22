@@ -13,12 +13,13 @@ use serde_json::Value;
 use sokmo_mcp::ToolName;
 
 use crate::http::handlers::{
-    agents, deployments, github_settings, notification_settings, servers, site_environments, sites, storage_connections,
+    agents, deployments, github_settings, notification_settings, servers, site_environments, sites, status_pages,
+    storage_connections,
 };
 use crate::models::{
-    ActorType, AuditLog, ConnectToken, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_STRIP_LENGTH,
-    Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole,
-    short_sha,
+    ActorType, AuditLog, ConnectToken, Deployment, DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck,
+    PULSE_STRIP_LENGTH, Provider, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site,
+    SiteStatus, TeamRole, short_sha,
 };
 
 #[derive(Serialize)]
@@ -44,6 +45,9 @@ pub struct ServerCard {
     pub provision_step: i16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_expires_at: Option<Timestamp>,
+    /// How far creating its droplet is, while the server has not connected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub droplet_state: Option<DropletState>,
     /// The latest snapshot's 1-minute load per CPU, 0 to 100. The four metrics are left out when
     /// there is no snapshot from the last [`METRICS_FRESH_SECONDS`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -431,6 +435,7 @@ impl ServerCard {
             .await?;
 
         let mut expiries = HashMap::new();
+        let mut droplets = HashMap::new();
         if servers.iter().any(|server| server.status == ServerStatus::Waiting) {
             for token in ConnectToken::unused_drafts()
                 .filter(ConnectToken::team_id.eq(team_id))
@@ -439,18 +444,27 @@ impl ServerCard {
             {
                 expiries.insert(token.server_id, token.expires_at);
             }
+            let waiting: Vec<_> = servers
+                .iter()
+                .filter(|server| server.status == ServerStatus::Waiting && server.host_key.is_none())
+                .map(|server| server.id)
+                .collect();
+            for droplet in Droplet::query().filter(Droplet::server_id.is_in(waiting)).get().await? {
+                droplets.insert(droplet.server_id, droplet.state);
+            }
         }
 
         Ok(servers
             .into_iter()
             .map(|server| {
                 let expires_at = expiries.remove(&server.id);
-                Self::new(server, expires_at)
+                let droplet_state = droplets.remove(&server.id);
+                Self::new(server, expires_at, droplet_state)
             })
             .collect())
     }
 
-    fn new(server: Server, command_expires_at: Option<Timestamp>) -> Self {
+    fn new(server: Server, command_expires_at: Option<Timestamp>, droplet_state: Option<DropletState>) -> Self {
         let sites = server.sites.iter().map(SiteCard::from).collect();
         let hosted: Option<Vec<_>> = (server.role == ServerRole::Database).then(|| {
             server
@@ -487,6 +501,7 @@ impl ServerCard {
             status: server.status,
             provision_step: server.provision_step,
             command_expires_at,
+            droplet_state,
             cpu_percent: fresh.and_then(ServerMetric::cpu_percent),
             disk_used_percent: fresh.and_then(ServerMetric::disk_used_percent),
             mem_used_percent: fresh.and_then(|metric| metric.mem_used_percent),
@@ -625,7 +640,7 @@ fn without_email(mut meta: Value) -> Value {
 /// record is found (or the entry names it); `target_url` only while it exists in the team.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct AuditTarget {
-    /// `deployment`, `site`, `server`, `token`, `notification_channel`, `github_app`, `team` or `user`.
+    /// `deployment`, `site`, `server`, `token`, `notification_channel`, `status_page`, `github_app`, `team` or `user`.
     pub target_type: Option<&'static str>,
     /// The target's public ID, for a site, server, deployment or token that still exists.
     pub target_id: Option<Uuid>,
@@ -643,6 +658,7 @@ enum TargetKind {
     Token,
     Channel,
     Storage,
+    StatusPage,
     GitHubApp,
     Team,
     User,
@@ -664,6 +680,7 @@ impl TargetKind {
             Self::Token => "token",
             Self::Channel => "notification_channel",
             Self::Storage => "storage_connection",
+            Self::StatusPage => "status_page",
             Self::GitHubApp => "github_app",
             Self::Team => "team",
             Self::User => "user",
@@ -727,6 +744,11 @@ impl AuditTarget {
         } else {
             Names::default()
         };
+        let status_pages = if wants(&[TargetKind::StatusPage]) {
+            Names::of("status_pages", "name", team_id, true).await?
+        } else {
+            Names::default()
+        };
         let github_app: Option<u64> = if wanted.iter().flatten().any(|(kind, _)| *kind == TargetKind::GitHubApp) {
             GitHubApp::query()
                 .filter(GitHubApp::team_id.eq(team_id))
@@ -755,6 +777,7 @@ impl AuditTarget {
                 TargetKind::Token => tokens.find(&key),
                 TargetKind::Channel => channels.find(&key),
                 TargetKind::Storage => storage.find(&key),
+                TargetKind::StatusPage => status_pages.find(&key),
                 TargetKind::GitHubApp => github_app.map(|_| None),
                 TargetKind::Team | TargetKind::User => None,
             };
@@ -884,6 +907,8 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         _ if action.starts_with("server.") => TargetKind::Server,
         _ if action.starts_with("notification_channel.") => TargetKind::Channel,
         _ if action.starts_with("storage.") => TargetKind::Storage,
+        _ if action.starts_with("status_page.") => TargetKind::StatusPage,
+        _ if action.starts_with("incident.") => TargetKind::Site,
         _ if action.starts_with("github.") => return Some((TargetKind::GitHubApp, TargetKey::Unnamed)),
         _ => return None,
     };
@@ -902,6 +927,7 @@ fn url_for(kind: TargetKind, public_id: Option<Uuid>) -> laravel::Result<Option<
         (TargetKind::Token, _) => route!(agents::index)?,
         (TargetKind::Channel, _) => route!(notification_settings::show)?,
         (TargetKind::Storage, _) => route!(storage_connections::index)?,
+        (TargetKind::StatusPage, Some(id)) => route!(status_pages::show, id)?,
         (TargetKind::GitHubApp, _) => route!(github_settings::show)?,
         _ => return Ok(None),
     };
@@ -1088,6 +1114,12 @@ fn describe(entry: &AuditLog) -> String {
         ("server.connect.use", _) => format!("connected {target}."),
         ("create_connect_command", "succeeded") => "created a server install command over MCP.".to_owned(),
         ("create_connect_command", _) => "couldn’t create a server install command over MCP.".to_owned(),
+        ("server.droplet.create", "queued") => format!("asked for a new droplet for {target}."),
+        ("server.droplet.create", "succeeded") => format!("created the droplet for {target}."),
+        ("server.droplet.create", _) => format!("couldn’t create the droplet for {target}."),
+        ("digitalocean.connect", _) => "connected a DigitalOcean account.".to_owned(),
+        ("digitalocean.replace", _) => "replaced the DigitalOcean token.".to_owned(),
+        ("digitalocean.remove", _) => "removed the DigitalOcean account.".to_owned(),
         ("server.create", _) => format!("added the server {target}."),
         ("project.created", _) => format!("created the project {target}."),
         ("project.renamed", _) => format!(
@@ -1282,6 +1314,17 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "site.queue.forget" => ("deleted a failed job on", "delete a failed job on"),
         "site.update" => ("changed the settings of", "change the settings of"),
         "site_status" => ("checked", "check"),
+        "incident.close" => ("resolved an incident on", "resolve an incident on"),
+        "incident.delete" => ("deleted an incident on", "delete an incident on"),
+        "incident.edit" => ("renamed an incident on", "rename an incident on"),
+        "incident.note" => ("added a note to an incident on", "add a note to an incident on"),
+        "incident.note.edit" => ("changed a note on an incident on", "change a note on an incident on"),
+        "incident.open" => ("opened an incident on", "open an incident on"),
+        "status_page.create" => ("created the status page", "create the status page"),
+        "status_page.delete" => ("deleted the status page", "delete the status page"),
+        "status_page.publish" => ("published the status page", "publish the status page"),
+        "status_page.unpublish" => ("unpublished the status page", "unpublish the status page"),
+        "status_page.update" => ("changed the status page", "change the status page"),
         "storage.create" => ("added the storage connection", "add the storage connection"),
         "storage.delete" => ("removed the storage connection", "remove the storage connection"),
         "storage.test" => ("tested the storage connection", "use the storage connection"),

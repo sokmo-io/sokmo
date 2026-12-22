@@ -19,11 +19,12 @@ pub fn configure() -> ApplicationBuilder {
             routing
                 .web(routes::web::routes)
                 .routes(routes::mcp::routes)
+                .routes(routes::status::routes)
                 .health("/up");
         })
         .with_errors(|errors, _| {
-            // A failed form is kept in the session; storage keys must not be.
-            errors.dont_flash(["access_key", "secret_key"]);
+            // A failed form is kept in the session; storage keys and API tokens must not be.
+            errors.dont_flash(["access_key", "secret_key", "api_token"]);
         })
         .with_middleware(|middleware, _| {
             // The panel runs behind a proxy on the same machine (Caddy in production, a tunnel such

@@ -7,9 +7,33 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Create a server without leaving the panel. Connect your DigitalOcean account once with a token that has only the scopes
+the panel lists, then pick a region, a size and an Ubuntu version under Servers > Add a server > Create a droplet. The
+panel shows the monthly price before anything is created. The new droplet connects itself. Setup then starts right away
+if you own the team and saved an SSH key; otherwise Sokmo first asks how you can get back in. Pressing twice, or a lost
+answer, never makes a second droplet. DigitalOcean bills you for it, and removing a server from Sokmo does not delete the
+droplet.
+
+Menus, lists and tooltips grow out of the button that opened them, open upwards when there is no room below, and leave as
+smoothly as they came. A dialog keeps its text until it is gone, and you can already click the page or open the next one
+while it closes. Search and anything opened with a key still appear at once.
+
+Tell your visitors whether your sites work with a public status page, under Activity > Status pages. Choose the sites,
+their public names and order, look at the live preview and publish. The page shows the state now, 90 days of uptime and
+the incidents, in light or dark, and there is a JSON address and a badge. Sokmo opens and closes incidents from its own
+checks; members who can deploy add notes or open one by hand. Domains stay hidden unless you show them, and server names,
+addresses, commits and errors are never public. See [status pages](docs/status-pages.md). When the panel itself has no
+internet connection, site checks are now skipped instead of counted as failed.
+
 Every page fits a 320 px phone and a page zoomed to 400% without scrolling sideways. Buttons and links are easy to hit
 with a finger, also on a tablet or a laptop with a touch screen, long names wrap on a phone instead of being cut off, and
 a phone on its side keeps more room for the page.
+
+Sort sites, access tokens, agent tools, environment keys and queues by their column names: once for ascending, again for
+descending, a third time for the page's own order. `site 9` comes before `site 10`, empty values stay last, and the
+browser remembers your choice. The column names of a long table stay on the screen while you scroll, and screen readers
+read them with each value. On Sites, drag the edge of Last deploy or Server to see long names in full, or use the arrow
+keys; the deploy and log buttons no longer wait for the mouse. A new access token has "Select all" for its sites.
 
 Connecting an MCP client ends on a clear page. After Allow, Sokmo shows the app, the workspace and the access it got, then
 takes you back to the app. The Agents page follows it without a reload: waiting for the app, connected with a few questions
@@ -34,6 +58,10 @@ The panel can update itself. The owner of the panel sees a new release on the ov
 its notes, and starts it with one button after confirming who they are. Running deploys and setups finish first and new
 ones wait. The page shows each step and the log, and comes back by itself after the restart. The panel looks for a new
 release once a day, which can be turned off. The owner of the panel is an owner of its first team.
+A small updater on the panel's server does the work: it checks the signature before it unpacks anything, installs only
+newer versions from the official repository, and goes back to the old release by itself when a step fails or the server
+restarts in the middle. Every upgrade, also over SSH, first saves the database in `/var/backups/sokmo`. Run the installer
+over SSH once to turn this on.
 
 Whole numbers stay whole while the figures on the overview count up.
 
@@ -277,6 +305,14 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
+
+### 0.11.0 — 2026-12-22
+
+- `job start`, `job status <id>` and `job stop <id>` run work that goes on when the panel or its connection goes
+  away. The first kind measures a dump of a site's database: it keeps nothing and reports the time and size.
+- An ID runs once, a server runs one job at a time, and systemd holds each job to its limits of time, memory and
+  file size. The state files hold only numbers and fixed words, and are removed after 7 days.
+- needrestart leaves running jobs alone.
 
 ### 0.10.0 — 2026-12-22
 

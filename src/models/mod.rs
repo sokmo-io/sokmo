@@ -3,6 +3,8 @@ mod audit_log;
 mod connect_token;
 mod daemon;
 mod deployment;
+mod digitalocean_account;
+mod droplet;
 mod github_app;
 mod health_check;
 mod oauth;
@@ -20,7 +22,9 @@ mod server_metric;
 mod site;
 mod site_database;
 mod site_favicon;
+mod site_incident;
 mod ssh_key;
+mod status_page;
 mod storage_connection;
 mod team;
 mod team_invitation;
@@ -33,6 +37,8 @@ pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use deployment::{
     Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,
 };
+pub use digitalocean_account::{ApiToken, DigitaloceanAccount, DigitaloceanAccountPolicy};
+pub use droplet::{Droplet, DropletProblem, DropletState};
 pub use github_app::{GitHubApp, GitHubAppPolicy, GitHubDelivery, PendingBuild};
 pub use health_check::{HealthCheck, PULSE_LENGTH, PULSE_STRIP_LENGTH, UPTIME_DAYS};
 pub use oauth::{OAuthClient, OAuthCode, OAuthGrant, OAuthToken};
@@ -48,7 +54,9 @@ pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMet
 pub use site::{Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};
 pub use site_database::SiteDatabase;
 pub use site_favicon::{FaviconVersion, SiteFavicon};
+pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentPolicy};
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};
+pub use status_page::{StatusPage, StatusPagePolicy, StatusPageSite};
 pub use storage_connection::{StorageConnection, StorageConnectionPolicy, StorageKeys};
 pub use team::{Membership, Team, TeamFactory, TeamPolicy, TeamRole, team_access};
 pub use team_invitation::TeamInvitation;

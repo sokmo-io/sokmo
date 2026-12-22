@@ -1,0 +1,78 @@
+# 0025: Database backups and restore
+
+2026-12-22. Accepted. Backups are [#5](https://github.com/sokmo-io/sokmo/issues/5), the jobs under them are [#172](https://github.com/sokmo-io/sokmo/issues/172).
+
+**Decision.** The database's own server runs `pg_dump`, encrypts the stream and sends it straight to the team's bucket in parts. The panel keeps the storage keys and signs one URL per part. A restore goes into a new database, which is checked and then takes the old one's name. The old one stays for 7 days.
+
+## 1. The path of a dump
+
+| | Signed part URLs (chosen) | Storage keys for one run |
+|---|---|---|
+| What a broken-into server can do | Write parts of its own unfinished upload | Read, change or delete everything the key reaches |
+| Who finishes the upload | The panel, after `pg_dump` ended well | The server |
+| The cost | The panel must be up at the start and the end | The server works alone |
+
+- **The run.** The panel opens a multipart upload and sends a job with the signatures over SSH, on standard input. Data never passes through the panel or touches the server's disk.
+- **Secrets.** Storage keys never reach a server. The agent hands the job to its unit through a named pipe in `/run`, and URLs to `curl` on standard input, so neither is in a file, an argument, a unit or a log. URLs end after 24 hours.
+- **Parts** are 16 MiB, or larger for a big database, and equal, as Cloudflare R2 requires. S3 allows 10,000. The panel signs enough for twice the database's size.
+- **A job outlives its connection.** The agent runs it as a temporary systemd unit and writes its state to `/var/lib/sokmo/jobs/<id>.json`. The panel reads that each minute. An ID runs once: a known ID only gets its status back, and one older than a day is refused.
+- **What a job may say.** The state file and the agent's answers hold only the job's ID, times, sizes and words from a fixed list. No URL, key, part of the dump or error text of another program fits in them, and a test checks it. The cost: the panel shows our own reason, not PostgreSQL's words.
+
+## 2. The programs
+
+- **Dump:** `pg_dump -Fc` from `/usr/lib/postgresql/<major>/bin`, the server's own major version, with zstd. It runs as `postgres`, so nothing is left out, and waits at most 60 seconds for a lock.
+- **S3:** the panel signs with `aws-sigv4` (Apache-2.0, already used). The agent only needs HTTPS, from the `curl` that Ubuntu keeps patched.
+- **Encryption:** the `age` crate (MIT or Apache-2.0), an open format with its own command-line tool. Servers get the public key. The panel keeps the team's private key, encrypted. The owner must download a copy before the first backup.
+- **A lost key:** if the owner loses the copy, the panel gives it again. If the panel is lost, the copy opens every backup. If both are lost, nobody can open them. The page says so.
+
+## 3. Is it good?
+
+1. **Stored:** `pg_dump` ended well, storage accepted each part's MD5, and the object has the expected size. Only then does the panel complete the upload, so half a dump never becomes a backup.
+2. **Restored:** once a week the agent downloads the newest backup, restores it into a scratch database, counts tables and rows, and drops it. Without room for a copy, the test is skipped and the page says why. The page also says that each test downloads the whole backup, which some storage providers charge for. The test can be turned off; the page then says "not tested".
+
+`pg_restore --list` is not a check: it accepted a file cut in half. The site shows **Last good backup** and **Last tested restore**, with date, size and duration.
+
+## 4. Schedule and retention
+
+- **Choices:** daily (default) or every 6 hours; keep 7, 14 (default), 30 or 90 days. Times spread over 01:00 to 05:00 in the time zone of the person who turned it on, by a fixed offset per site. One job at a time per server, at low CPU and disk priority.
+- **Missed or cut off:** a missed run starts when the panel is back. A run that ended without a result is marked as interrupted and tried once more.
+- **Deploys win.** `pg_dump` locks its tables against schema changes, and a waiting migration blocks every later query. A deploy stops the backup, which runs again afterwards. After a second stop it waits until the site had no deploy for 30 minutes, and the page says so. A site that is never quiet gets no backup that day, and "No good backup" still alerts.
+- **Clean-up:** the panel aborts each unfinished upload it opened.
+- **Retention** deletes only objects in its own table, by exact name, never by listing the bucket. It always keeps the last 3 good backups and the last one that passed a restore test. Backups of a deleted site stay until someone deletes them. A storage connection that holds backups cannot be removed; the page says how many it holds.
+
+## 5. Restore
+
+- **Beside, then switch (first).** The person sees the restored database's tables and row counts, types the site's name and confirms who they are. Sokmo closes the app's connections and renames both databases in one transaction. The app sees errors for a moment and reconnects with the same `DATABASE_URL`. Data written after the backup stays in the old database.
+- **Over the current one (later),** for a server without room for two copies: stop the site, take and check a safety backup, restore, start.
+- **Rights.** The agent restores through a temporary login that belongs only to the site's role. With a superuser login, SQL inside a dump became superuser even with `--role`.
+- **Versions.** Into the same or a newer major version. Sokmo compares them, because PostgreSQL does not promise the other way.
+- **By hand,** without Sokmo:
+
+```sh
+age -d -i sokmo-backup-key.txt shop.dump.age > shop.dump
+createdb -T template0 shop_restored
+pg_restore --no-owner --exit-on-error -d shop_restored shop.dump
+```
+
+## 6. Alerts
+
+Three events on the existing channels: **Backup failed** (after the second try), **No good backup** for 2 days, and **Restore test failed**. One message follows when it works again. "No good backup" looks only at the date of the last good one, so it also covers a stopped queue or an unreachable server. Backups never pause after failures; this replaces the pause in the December plan. A panel that is down cannot send alerts.
+
+## 7. Later
+
+- **One site back to a chosen minute.** Not our own engine: pgBackRest, from the PostgreSQL apt source we already use. It archives a whole cluster all the time, so it needs storage keys on the server. That gets its own decision in [#178](https://github.com/sokmo-io/sokmo/issues/178), with a key that reaches only that bucket. It would restore the cluster aside, dump one database, and use the same check and switch.
+- **Files, and the panel's own backup (#35).**
+- **Tables:** `backup_plans`, `backups` and `backup_restores`. A backup has a `kind` (`database` now; `cluster`, `files` and `panel` later), a server, an optional site, and its exact place in the bucket. A restore has an optional `target_time`. Rows outlive their site.
+
+## 8. The agent, and the slices
+
+New commands: `job start`, `job status` and `job stop`, on app and database servers. Jobs have their own lock, so deploys go on, and a server runs one at a time. systemd stops a job at its limit of time or memory, and it can write only in the jobs folder. Job files are removed after 7 days. needrestart leaves the unit alone. An older agent answers "Unknown operation" and changes nothing. The panel updates it when backups are turned on, and only then; if that fails, the page says which version is missing. Servers still on root must switch to the agent first.
+
+1. **Jobs that survive (#172):** the three commands, with one kind that dumps to nowhere and reports time and size.
+2. **Back up now:** keys, encryption, upload, clean-up and the list of backups, with the steps to restore by hand.
+3. **Schedule, retention and alerts.**
+4. **Restore beside and switch.**
+5. **Weekly restore test.**
+6. **Restore over the current one,** and a backup before a site is deleted.
+
+The first release is slices 1 to 5. Until 4 and 5 are in, the page says "not tested".

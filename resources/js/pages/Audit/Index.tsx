@@ -16,6 +16,7 @@ import { Unknown } from '@/components/Unknown';
 import { useNewIds } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
 import { useQueryParam } from '@/hooks/useQueryParam';
+import { useStuck } from '@/hooks/useStuck';
 import { cn } from '@/lib/cn';
 import { calendarDay, dayHeading, dayKey, formatNumber, plural, pluralWord } from '@/lib/format';
 import { ariaKeys } from '@/lib/hotkeys';
@@ -133,6 +134,21 @@ const verbs: Record<string, Verb> = {
     'notification_channel.update': verb('changed the notification channel', 'change the notification channel'),
     'notification_channel.delete': verb('removed the notification channel', 'remove the notification channel'),
     'notification_channel.test': verb('sent a test message to', 'send a test message to'),
+    'server.droplet.create': verb('created the droplet', 'create the droplet'),
+    'digitalocean.connect': verb('connected', 'connect'),
+    'digitalocean.replace': verb('replaced the token of', 'replace the token of'),
+    'digitalocean.remove': verb('removed the token of', 'remove the token of'),
+    'status_page.create': verb('created the status page', 'create the status page'),
+    'status_page.update': verb('changed the status page', 'change the status page'),
+    'status_page.publish': verb('published the status page', 'publish the status page'),
+    'status_page.unpublish': verb('unpublished the status page', 'unpublish the status page'),
+    'status_page.delete': verb('deleted the status page', 'delete the status page'),
+    'incident.open': verb('opened an incident on', 'open an incident on'),
+    'incident.note': verb('added a note to an incident on', 'add a note to an incident on'),
+    'incident.note.edit': verb('changed a note on an incident on', 'change a note on an incident on'),
+    'incident.edit': verb('renamed an incident on', 'rename an incident on'),
+    'incident.close': verb('resolved an incident on', 'resolve an incident on'),
+    'incident.delete': verb('deleted an incident on', 'delete an incident on'),
     'storage.create': verb('added the storage connection', 'add the storage connection'),
     'storage.update': verb('changed the storage connection', 'change the storage connection'),
     'storage.delete': verb('removed the storage connection', 'remove the storage connection'),
@@ -330,6 +346,7 @@ const targetPaths: Record<string, string> = {
     site: '/sites/',
     server: '/servers/',
     deployment: '/deployments/',
+    status_page: '/status-pages/',
 };
 
 /** Where a row leads: the backend's URL, else its target type and id, else a site of that domain. */
@@ -604,15 +621,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                             <Card className="px-2 pb-2">
                                 {days.map((day) => (
                                     <section key={day.key} aria-labelledby={`day-${day.key}`} className="flex flex-col">
-                                        <h2
-                                            id={`day-${day.key}`}
-                                            className="sticky top-[52px] max-lg:top-[var(--stuck-top)] max-lg:[@media(height<30rem)]:static z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
-                                        >
-                                            <span className="lbl">{day.label}</span>
-                                            <span className="lbl num tracking-normal normal-case">
-                                                {formatNumber(day.rows.length)}
-                                            </span>
-                                        </h2>
+                                        <DayHeading id={`day-${day.key}`} label={day.label} count={day.rows.length} />
                                         <ol className="flex flex-col">
                                             {day.rows.map(({ entry, index }) => (
                                                 <DiaryRow
@@ -643,6 +652,26 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                     </section>
                 </div>
             )}
+        </>
+    );
+}
+
+function DayHeading({ id, label, count }: { id: string; label: string; count: number }) {
+    const { mark, head, stuck } = useStuck<HTMLHeadingElement>();
+    return (
+        <>
+            <div ref={mark} aria-hidden="true" />
+            <h2
+                ref={head}
+                id={id}
+                className={cn(
+                    'sticky top-[var(--stuck-top)] z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5 transition-shadow duration-150 max-lg:[@media(height<30rem)]:static',
+                    stuck && 'shadow-stuck',
+                )}
+            >
+                <span className="lbl">{label}</span>
+                <span className="lbl num tracking-normal normal-case">{formatNumber(count)}</span>
+            </h2>
         </>
     );
 }

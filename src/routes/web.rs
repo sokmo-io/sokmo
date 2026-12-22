@@ -4,14 +4,15 @@ use laravel::prelude::*;
 use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, confirmations, connections, deployments, github_settings, invitations, oauth,
-    overview, owner_setup, panel_releases, panel_updates, passkey_sessions, passkeys, project_switches, projects,
-    remembered_devices, server_agents, server_host_keys, server_maintenance, server_metric_limits, server_projects,
-    server_provisions, server_root_keys, servers, sessions, settings, site_deployments, site_environments,
-    site_favicons, site_logs, site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys,
-    site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_invitations, team_members,
-    team_switches, teams, two_factor, two_factor_challenges,
+    access_tokens, agents, audit_logs, confirmations, connections, deployments, digitalocean_accounts, droplets,
+    github_settings, invitations, oauth, overview, owner_setup, panel_releases, panel_updates, passkey_sessions,
+    passkeys, project_switches, projects, remembered_devices, server_agents, server_host_keys, server_maintenance,
+    server_metric_limits, server_projects, server_provisions, server_root_keys, servers, sessions, settings,
+    site_deployments, site_environments, site_favicons, site_logs, site_queue, site_restarts, site_rollbacks,
+    site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests,
+    storage_connections, team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
 };
+use crate::http::handlers::{incident_notes, incidents, status_page_publications, status_pages};
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::middleware::require_confirmation;
 
@@ -60,6 +61,14 @@ pub fn routes(route: &mut Router) {
         // wants the password.
         route.middleware(require_confirmation).group(|route| {
             route.delete("/servers/{server}", servers::destroy);
+            route
+                .middleware(Throttle::per_minute(10).bucket("droplets"))
+                .group(|route| {
+                    route.post("/servers/droplets", droplets::store);
+                    route.post("/servers/{server}/droplet", droplets::retries::store);
+                    route.put("/digitalocean", digitalocean_accounts::update);
+                });
+            route.delete("/digitalocean", digitalocean_accounts::destroy);
             route
                 .post("/servers/{server}/root-keys", server_root_keys::store)
                 .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
@@ -117,6 +126,7 @@ pub fn routes(route: &mut Router) {
 
         route.get("/servers", servers::index);
         route.get("/servers/create", servers::create);
+        route.get("/servers/create/digitalocean", droplets::create);
         route.post("/servers/connect", connections::store);
         route.post("/servers/{server}/connect", connections::update);
         route.post("/servers/{server}/connect/confirm", connections::confirmations::store);
@@ -240,6 +250,29 @@ pub fn routes(route: &mut Router) {
         route.post(
             "/notifications/channels/{channel}/test",
             notification_channel_tests::store,
+        );
+
+        route.get("/status-pages", status_pages::index);
+        route.get("/status-pages/create", status_pages::create);
+        route.post("/status-pages", status_pages::store);
+        route
+            .post("/status-pages/preview", status_pages::previews::store)
+            .middleware(Throttle::per_minute(60).bucket("status-page-previews"));
+        route.get("/status-pages/{status_page}", status_pages::show);
+        route.get("/status-pages/{status_page}/edit", status_pages::edit);
+        route.put("/status-pages/{status_page}", status_pages::update);
+        route.delete("/status-pages/{status_page}", status_pages::destroy);
+        route.put(
+            "/status-pages/{status_page}/publication",
+            status_page_publications::update,
+        );
+        route.post("/status-pages/{status_page}/incidents", incidents::store);
+        route.put("/incidents/{site_incident}", incidents::update);
+        route.delete("/incidents/{site_incident}", incidents::destroy);
+        route.post("/incidents/{site_incident}/notes", incident_notes::store);
+        route.put(
+            "/incidents/{site_incident}/notes/{incident_note}",
+            incident_notes::update,
         );
     });
 

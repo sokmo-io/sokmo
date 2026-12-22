@@ -25,6 +25,7 @@ import type {
     ProvisionStep,
     PublicId,
     ServerDetail,
+    ServerRole,
     ServerMetrics,
     ServerOption,
     ServerSummary,
@@ -32,6 +33,10 @@ import type {
     SiteRow,
     SiteStatus,
     SiteUnit,
+    SiteIncident,
+    StatusPageDetail,
+    StatusPageRow,
+    StatusSiteOption,
     StorageConnection,
     StorageOption,
     Timestamp,
@@ -113,6 +118,47 @@ export interface DeployDay {
 
 export interface ServersIndexPageProps {
     servers: ServerSummary[];
+}
+
+export interface DropletSize {
+    slug: string;
+    /** DigitalOcean's name for the kind of size, such as "Basic". */
+    family: string;
+    memory_mb: number;
+    vcpus: number;
+    disk_gb: number;
+    /** US dollars, with the digits DigitalOcean gave. */
+    price_monthly: string;
+    /** The regions that have it now. */
+    regions: string[];
+}
+
+export interface CreateDropletPageProps {
+    account: { token_hint: string | null; token_changed_at: string } | null;
+    scopes: string[];
+    /** Names this one order, so it can't create two droplets. */
+    attempt: string;
+    /** The failed droplet that this one takes the place of. */
+    again: {
+        server_id: PublicId;
+        name: string;
+        role: ServerRole;
+        postgres_version: number;
+        region: string;
+        image: string;
+    } | null;
+    postgres_versions: number[];
+    postgres_default: number;
+    /** Loads after the page; missing without an account. */
+    offer?: {
+        catalog: {
+            regions: { slug: string; name: string }[];
+            sizes: DropletSize[];
+            images: { slug: string; name: string }[];
+        } | null;
+        error: string | null;
+        token_problem: boolean;
+    };
 }
 
 export interface ServerShowPageProps {
@@ -400,6 +446,25 @@ export interface StorageIndexPageProps {
     connections: StorageConnection[];
     /** Owners and admins add, change, test and remove connections; everyone else reads. */
     can_manage: boolean;
+}
+
+export interface StatusPagesIndexPageProps {
+    pages: StatusPageRow[];
+    can_manage: boolean;
+    has_sites: boolean;
+}
+
+export interface StatusPageFormProps {
+    /** The address before the slug, such as "https://panel.example.com/status/". */
+    address: string;
+    sites: StatusSiteOption[];
+}
+
+export interface StatusPagesShowPageProps {
+    page: StatusPageDetail;
+    incidents: SiteIncident[];
+    can_manage: boolean;
+    can_deploy: boolean;
 }
 
 export interface NotificationsIndexPageProps {

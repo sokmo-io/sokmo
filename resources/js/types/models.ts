@@ -76,6 +76,8 @@ export interface ServerSummary {
     metrics_error?: string;
     open_alerts?: string[];
     command_expires_at?: Timestamp;
+    /** While the server's droplet is made at DigitalOcean. */
+    droplet_state?: DropletState | null;
     /** Provision steps finished so far, 0 to 8. */
     provision_step: number;
     cpu_percent?: number | null;
@@ -103,7 +105,34 @@ export interface FoundRootKey {
     fingerprint: string;
 }
 
+export type DropletState = 'queued' | 'checking' | 'asking' | 'created' | 'active' | 'failed';
+
+export interface DropletDetail {
+    state: DropletState;
+    problem: string | null;
+    /** What went wrong and what to do. */
+    message: string | null;
+    /** DigitalOcean's own words. */
+    detail: string | null;
+    region: string;
+    size: string;
+    price_monthly: string;
+    ip_address: string | null;
+    tag: string;
+    /** Its page at DigitalOcean, or the list of droplets. */
+    url: string;
+    created: boolean;
+    /** It exists at DigitalOcean, or might. */
+    may_still_run: boolean;
+    /** It should have connected by now. */
+    stalled: boolean;
+    /** The scopes a new token needs, when only a new token helps. */
+    scopes?: string[];
+}
+
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    /** The droplet Sokmo made for this server. */
+    droplet?: DropletDetail;
     /** Only present for owners who can install a key before setup. */
     root_key_choices?: { id: PublicId; name: string; fingerprint: string; on_root: boolean }[];
     connection?: {
@@ -431,6 +460,62 @@ export interface StorageConnection {
 
 /** A connection as a site's Environment tab offers it. */
 export type StorageOption = Pick<StorageConnection, 'id' | 'name' | 'bucket' | 'prefix'>;
+
+/** What a status page says about a site. "no_data": Sokmo did not check, so it does not know. */
+export type PublicState = 'operational' | 'degraded' | 'down' | 'no_data';
+
+export type IncidentState = 'investigating' | 'identified' | 'monitoring' | 'resolved';
+
+export interface StatusPageRow {
+    id: string;
+    name: string;
+    url: string;
+    published: boolean;
+    state: PublicState;
+    headline: string;
+    sites: number;
+}
+
+/** A site of the team that a page can list. */
+export interface StatusSiteOption {
+    id: string;
+    name: string;
+    domain: string;
+}
+
+/** A site on a page as the form holds it, in the order visitors see. */
+export interface StatusSiteChoice {
+    id: string;
+    name: string;
+    show_domain: boolean;
+}
+
+export interface StatusPageDetail extends Omit<StatusPageRow, 'sites'> {
+    indexable: boolean;
+    sites: (StatusSiteChoice & { domain: string; state: PublicState; uptime_percent: number | null })[];
+}
+
+export interface IncidentNote {
+    id: string;
+    state: IncidentState;
+    body: string;
+    /** Only in the panel. */
+    author: string;
+    created_at: Timestamp;
+}
+
+export interface SiteIncident {
+    id: string;
+    site: string;
+    title: string;
+    /** Found by the checks, so its title and times cannot be changed. */
+    automatic: boolean;
+    state: IncidentState | 'ongoing';
+    started_at: Timestamp;
+    ended_at: Timestamp | null;
+    duration: string;
+    notes: IncidentNote[];
+}
 
 export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email';
 export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed';

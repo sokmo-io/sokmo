@@ -10,13 +10,16 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 
+use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
 use crate::http::resources::{ServerCard, ServerMetrics, SiteCard};
 use crate::models::{
-    AuditLog, ConnectToken, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Project, Provider, Server,
-    ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team, User,
+    AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
+    PROVISION_STEPS, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
+    User,
 };
+use crate::services::digitalocean::SCOPES;
 use crate::services::ssh_keys;
 
 #[laravel::input(fills = Server)]
@@ -68,8 +71,58 @@ struct RootKeyRow {
     on_root: bool,
 }
 
+/// The droplet Sokmo creates or created for this server.
+#[derive(Serialize)]
+struct DropletDetail {
+    state: DropletState,
+    problem: Option<DropletProblem>,
+    message: Option<&'static str>,
+    detail: Option<String>,
+    region: String,
+    size: String,
+    price_monthly: String,
+    ip_address: Option<IpAddr>,
+    tag: String,
+    /// Its page at DigitalOcean, or the list of droplets.
+    url: String,
+    /// DigitalOcean named it, so there is one.
+    created: bool,
+    /// It exists at DigitalOcean, or might.
+    may_still_run: bool,
+    /// The droplet should have reported by now.
+    stalled: bool,
+    /// What a new token needs, when only a new token helps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scopes: Option<[&'static str; SCOPES.len()]>,
+}
+
+impl From<Droplet> for DropletDetail {
+    fn from(droplet: Droplet) -> Self {
+        let since = laravel::now().minus(STALLED_MINUTES.minutes()).timestamp();
+        Self {
+            message: droplet.problem.map(DropletProblem::message),
+            tag: droplet.tag(),
+            url: droplet.url(),
+            created: droplet.droplet_id.is_some(),
+            may_still_run: droplet.may_still_run(),
+            scopes: droplet.problem.filter(|problem| problem.needs_token()).map(|_| SCOPES),
+            stalled: matches!(droplet.state, DropletState::Created | DropletState::Active)
+                && droplet.sent_at.is_some_and(|sent| sent < since),
+            state: droplet.state,
+            problem: droplet.problem,
+            detail: droplet.detail,
+            region: droplet.region_name,
+            size: droplet.size,
+            price_monthly: droplet.price_monthly,
+            ip_address: droplet.ip_address,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct ServerDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    droplet: Option<DropletDetail>,
     project_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     root_key_choices: Option<Vec<RootKeyRow>>,
@@ -216,11 +269,20 @@ pub async fn update(
         if current.status != ServerStatus::Waiting && !(current.status == ServerStatus::Ready && provider_only) {
             invalid!(server => "Setup has started. You can no longer edit this server.");
         }
-        if input.ip_address.is_unspecified() && !role_only {
+        let has_droplet = Droplet::for_server(current.id).await?.is_some();
+        if has_droplet
+            && current.status == ServerStatus::Waiting
+            && (input.ip_address != current.ip_address || input.ssh_port != current.ssh_port)
+        {
+            invalid!(ip_address => "The address comes from DigitalOcean. You can’t change it here.");
+        }
+        if input.ip_address.is_unspecified() && !role_only && !has_droplet {
             invalid!(ip_address => "Enter the server’s IP address.");
         }
+        // A droplet runs its command by itself, so editing must not take that command away.
         if current.status == ServerStatus::Waiting
             && !role_only
+            && !has_droplet
             && let Some(mut token) = ConnectToken::for_server(current.id).await?
         {
             if provider_only {
@@ -389,13 +451,14 @@ pub async fn show(
     }
     let database_server = (!hosted_names.is_empty()).then(|| server.clone());
     let required = server.required_agent().await?;
+    let droplet = Droplet::for_server(server.id).await?.map(DropletDetail::from);
     head::merge(Head::new().title(&server.name));
 
     Ok(inertia::render(
         "Servers/Show",
         props! {
             metric_limits => server.metric_alerts.limits(config.disk_alert_percent),
-            server => ServerDetail::new(server, required, provision_started, connection, root_key_choices),
+            server => ServerDetail::new(server, required, provision_started, connection, root_key_choices, droplet),
             steps,
             sites,
             databases,
@@ -456,8 +519,10 @@ impl ServerDetail {
         provision_started: bool,
         connection: Option<ConnectionState>,
         root_key_choices: Option<Vec<RootKeyRow>>,
+        droplet: Option<DropletDetail>,
     ) -> Self {
         Self {
+            droplet,
             project_id: server.project.public_id,
             open_alerts: server.metric_alerts.open(),
             unreachable_since: server.unreachable_since(),
@@ -510,9 +575,15 @@ pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<DeleteServer>,
 ) -> laravel::Result<Redirect> {
+    let droplet = Droplet::for_server(server.id)
+        .await?
+        .is_some_and(|droplet| droplet.may_still_run());
     let removed = Box::pin(server_removal::remove(&user, &server, input.confirmation.as_deref())).await?;
     let name = &server.name;
     let message = match removed {
+        0 if droplet => format!(
+            "{name} is off the panel. Its droplet is not deleted: DigitalOcean bills you until you delete it there."
+        ),
         0 if server.unreachable_since().is_none() => format!(
             "{name} is off the panel. The server itself still runs: delete it at its provider if you are done with it."
         ),

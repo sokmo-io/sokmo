@@ -1,4 +1,5 @@
 mod host;
+mod jobs;
 mod registry;
 mod remote_db;
 mod system;
@@ -11,10 +12,8 @@ use sokmo_engine::{
     database::{account_sql, database_sql, ownership_sql, unused_role_sql},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::fs::OpenOptionsExt;
 
 use host::{Host, System, account, private_dir};
 use registry::{Record, check_files, render, validate};
@@ -93,18 +92,13 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             return Ok(());
         }
+        // Jobs have their own lock: a deploy or a removal must not wait for one.
+        ["job", rest @ ..] => return jobs::execute(rest, &data),
         ["configure"] if data.is_empty() => return system::configure(),
         ["update"] if data.is_empty() => return system::update(),
         _ => {}
     }
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open("/run/sokmo-agent.lock")?;
-    lock.lock()?;
+    let _lock = host::lock("/run/sokmo-agent.lock")?;
     let _configure = system::configure_lock()?;
     if data.is_empty() {
         match args.as_slice() {
