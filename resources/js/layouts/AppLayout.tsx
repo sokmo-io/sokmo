@@ -1,6 +1,6 @@
 import { ConfirmIdentity } from '@/components/ConfirmIdentity';
 import { Tip } from '@/components/Tip';
-import { ListOrigin } from '@/components/PageHeader';
+import { ListOrigin, ReturnLink } from '@/components/PageHeader';
 import { Link, router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useState, type ContextType, type ReactNode } from 'react';
 
@@ -16,6 +16,7 @@ import { ToastViewport } from '@/components/Toast';
 import { useSidebarCollapsed } from '@/hooks/useSidebarCollapsed';
 import { ShortcutSheet, setShortcutSheet } from '@/components/ShortcutSheet';
 import { useHotkey } from '@/hooks/useHotkeys';
+import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { isFirstVisit, markVisited, trackInputModality } from '@/lib/motion';
 import { MobileNavigation } from '@/components/MobileNavigation';
@@ -26,6 +27,9 @@ import { useShortcutLabel } from '@/components/CommandPalette';
 import { TopbarSlot, MobileBackSlot } from '@/components/TopbarSlot';
 import type { ServerDetail } from '@/types/models';
 import type { Tone } from '@/lib/status';
+
+/** Pages a site, a deploy or the new site form sends you to for one step. */
+const HELPERS = ['/storage', '/github', '/agents', '/notifications'];
 
 const DESKTOP = '(min-width: 1024px)';
 
@@ -57,6 +61,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     const title = usePageTitle();
     const [settingsOrigin, setSettingsOrigin] = useState<ContextType<typeof SettingsBackLink>>(null);
     const [origin, setOrigin] = useState<ContextType<typeof ListOrigin>>(null);
+    const [task, setTask] = useState<{ href: string; label: string; scroll: number; to: string } | null>(null);
     const path = url.split(/[?#]/)[0];
     useEffect(
         () =>
@@ -71,6 +76,16 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                         workspace,
                     });
                 }
+                setTask(
+                    HELPERS.includes(visit.url.pathname) && /^\/(sites|deployments)\/./.test(pathname)
+                        ? {
+                              href: pathname + search + hash,
+                              label: title || 'previous page',
+                              scroll: window.scrollY,
+                              to: visit.url.pathname,
+                          }
+                        : null,
+                );
                 if (
                     (pathname === '/sites' || pathname === '/servers') &&
                     visit.url.pathname.startsWith(pathname + '/')
@@ -156,7 +171,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                                     <SettingsBackLink.Provider
                                         value={settingsOrigin?.workspace === workspace ? settingsOrigin : null}
                                     >
-                                        {children}
+                                        <ReturnLink.Provider value={task?.to === path ? task : null}>
+                                            {children}
+                                        </ReturnLink.Provider>
                                     </SettingsBackLink.Provider>
                                 </ListOrigin.Provider>
                             </PageFrame>
@@ -177,6 +194,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
 /** The keys that work on every page: `?` and G-then-X. */
 function useGlobalHotkeys() {
+    const { manage } = usePermissions();
     useEffect(() => {
         window.addEventListener('keydown', dispatchHotkey);
         // Live loops (spinning and pulsing glyphs) pause while the tab is hidden.
@@ -192,6 +210,8 @@ function useGlobalHotkeys() {
     useHotkey('g o', () => router.visit('/'), { description: 'Overview', group: 'Go to' });
     useHotkey('g s', () => router.visit('/sites'), { description: 'Sites', group: 'Go to' });
     useHotkey('g v', () => router.visit('/servers'), { description: 'Servers', group: 'Go to' });
+    useHotkey('g b', () => router.visit('/storage'), { description: 'Storage', group: 'Go to' });
+    useHotkey('g h', () => router.visit('/github'), { description: 'GitHub', group: 'Go to', enabled: manage });
     useHotkey('g a', () => router.visit('/agents'), { description: 'Agents', group: 'Go to' });
     useHotkey('g d', () => router.visit('/audit'), { description: 'Diary', group: 'Go to' });
     useHotkey('g ,', () => router.visit(settingsPages[0].href), {
@@ -206,7 +226,11 @@ const pageTitles: Record<string, string> = {
     'Servers/Create': 'Add a server',
     'Sites/Index': 'Sites',
     'Sites/Create': 'Create a site',
+    'Storage/Index': 'Storage',
+    'GitHub/Show': 'GitHub',
+    'Agents/Index': 'Agents',
     'Audit/Index': 'Diary',
+    'Notifications/Index': 'Notifications',
 };
 
 /** The current page's name for the phone top bar: a site's name, a server's name, or the page. */

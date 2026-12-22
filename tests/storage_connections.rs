@@ -1,4 +1,4 @@
-//! Settings → Storage: connecting a bucket, testing it against a local S3 server, and attaching it
+//! The Storage page: connecting a bucket, testing it against a local S3 server, and attaching it
 //! to a site.
 
 mod support;
@@ -19,7 +19,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use sha2::{Digest, Sha256};
 
-const PAGE: &str = "/settings/storage";
+const PAGE: &str = "/storage";
 const ACCESS_KEY: &str = "TESTACCESSKEY0000WXYZ";
 const SECRET_KEY: &str = "test+secret/key=0123456789";
 const REGION: &str = "eu-west-1";
@@ -287,7 +287,7 @@ async fn a_new_connection_is_encrypted_tested_and_left_clean(app: Application) -
     support::assert_page_hides(&app, &owner, PAGE, &[ACCESS_KEY, SECRET_KEY, "TESTACCESSKEY"])
         .await
         .assert_inertia()
-        .component("Settings/Storage")
+        .component("Storage/Index")
         .equals("can_manage", true)
         .first("connections", |row| {
             row.equals("id", connection.public_id.to_string())

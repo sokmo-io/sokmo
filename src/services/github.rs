@@ -93,12 +93,12 @@ impl GitHub {
             .await?
         else {
             return Err(laravel::Error::msg(
-                "This team has no GitHub App yet. Register one under Settings → GitHub, then push again.",
+                "This team has no GitHub App yet. Register one on the GitHub page, then push again.",
             ));
         };
         let Some(installation_id) = release.github_installation_id.or(app.installation_id) else {
             return Err(laravel::Error::msg(format!(
-                "The GitHub App is not installed on {}. Install it from Settings → GitHub.",
+                "The GitHub App is not installed on {}. Install it from the GitHub page.",
                 site.repository
             )));
         };
@@ -180,12 +180,12 @@ impl GitHub {
             .await?
         else {
             return Err(laravel::Error::msg(
-                "This team has no GitHub App yet. Register one under Settings → GitHub first.",
+                "This team has no GitHub App yet. Register one on the GitHub page first.",
             ));
         };
         let Some(installation_id) = app.installation_id else {
             return Err(laravel::Error::msg(format!(
-                "The GitHub App is not installed on {}. Install it from Settings → GitHub.",
+                "The GitHub App is not installed on {}. Install it from the GitHub page.",
                 site.repository
             )));
         };

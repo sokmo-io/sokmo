@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { readFileSync } from 'node:fs';
 import { ActionBar } from './ActionBar';
+import { AppSidebar } from './AppSidebar';
+import { CommandPalette, openPalette } from './CommandPalette';
 import { Dialog } from './Dialog';
 import { MobileNavigation } from './MobileNavigation';
 import { SettingsNav } from './SettingsNav';
@@ -53,6 +55,8 @@ it.each([
     ['/deployments/a', 'Deploys'],
     ['/audit?q=deploy', 'Deploys'],
     ['/audit', 'More'],
+    ['/storage', 'More'],
+    ['/notifications', 'More'],
     ['/settings/profile', 'More'],
 ])('marks one active tab on %s', (url, label) => {
     page.url = url;
@@ -157,41 +161,110 @@ it.each([
     expect(document.activeElement).toBe(trigger);
 });
 
-it.each(['viewer', 'deployer', 'admin', 'owner'])(
-    'shows permitted Settings sections for role %s and navigates on selection',
-    (role) => {
-        page.url = '/settings/ssh-keys?from=menu#keys';
-        page.props.teams[0].role = role;
-        const visit = vi.spyOn(router, 'visit').mockImplementation(() => {});
-        act(() => root.render(<SettingsNav />));
-        const trigger = document.querySelector<HTMLButtonElement>('nav button')!;
-        expect(trigger.textContent).toBe('SSH keys');
-        expect(trigger.querySelectorAll('svg')).toHaveLength(2);
-        act(() => trigger.click());
-        expect(trigger.getAttribute('aria-expanded')).toBe('true');
-        const sheet = document.querySelector('dialog[open]')!;
-        const github = role === 'admin' || role === 'owner' ? ['/settings/github'] : [];
-        expect(
-            Array.from(sheet.querySelectorAll('ul'), (list) => [
-                document.getElementById(list.getAttribute('aria-labelledby')!)?.textContent,
-                Array.from(list.querySelectorAll('a'), (link) => link.getAttribute('href')),
-            ]),
-        ).toEqual([
-            ['Account', ['/settings/profile', '/settings/security', '/settings/ssh-keys']],
-            ['Workspace', ['/settings/team', '/settings/notifications', '/settings/storage', ...github, '/agents']],
-            ['Panel', ['/settings/about']],
+const roles = [
+    ['viewer', []],
+    ['deployer', []],
+    ['admin', ['GitHub']],
+    ['owner', ['GitHub']],
+] as const;
+
+function groupsOf(nav: Element) {
+    return Array.from(nav.querySelectorAll('ul'), (list) => [
+        document.getElementById(list.getAttribute('aria-labelledby') ?? '')?.textContent ??
+            list.getAttribute('aria-label'),
+        Array.from(list.querySelectorAll('a'), (link) => link.querySelector('span')?.firstChild?.textContent),
+    ]);
+}
+
+it.each(roles)('groups the sidebar, folded or not, for the role %s', (role, github) => {
+    page.url = '/';
+    page.props.teams[0].role = role;
+    for (const rail of [false, true]) {
+        act(() => root.render(<AppSidebar rail={rail} onToggleRail={() => {}} />));
+        expect(groupsOf(document.querySelector('nav[aria-label="Main"]')!)).toEqual([
+            [null, ['Overview']],
+            ['Fleet', ['Sites', 'Servers', 'Deploys']],
+            ['Connect', ['Storage', ...github, 'Agents']],
+            ['Activity', ['Diary', 'Notifications']],
+            [null, ['Settings']],
         ]);
-        const current = sheet.querySelectorAll('[aria-current="page"]');
-        expect(current).toHaveLength(1);
-        expect(current[0].textContent).toBe('SSH keys');
-        expect(current[0].querySelectorAll('svg')).toHaveLength(2);
-        act(() => sheet.querySelector<HTMLAnchorElement>('[href="/settings/team"]')!.click());
-        expect(visit).toHaveBeenCalledWith('/settings/team', expect.anything());
-        expect(sheet.hasAttribute('open')).toBe(false);
-        expect(trigger.getAttribute('aria-expanded')).toBe('false');
-        expect(document.activeElement).toBe(trigger);
-    },
-);
+    }
+});
+
+it.each([
+    ['/', 'Overview'],
+    ['/sites/shop', 'Sites'],
+    ['/servers', 'Servers'],
+    ['/deployments/a', 'Deploys'],
+    ['/audit?q=deploy', 'Deploys'],
+    ['/storage', 'Storage'],
+    ['/github?organization=acme-labs', 'GitHub'],
+    ['/agents', 'Agents'],
+    ['/audit', 'Diary'],
+    ['/notifications', 'Notifications'],
+    ['/settings/profile', 'Settings'],
+    ['/settings/about', 'Settings'],
+])('marks one item of the sidebar on %s', (url, label) => {
+    page.url = url;
+    act(() => root.render(<AppSidebar rail={false} onToggleRail={() => {}} />));
+    const current = document.querySelectorAll('nav[aria-label="Main"] [aria-current="page"]');
+    expect(current).toHaveLength(1);
+    expect(current[0].textContent).toContain(label);
+});
+
+it.each(roles)('lists the rest of the menu in More for the role %s and marks one page', (role, github) => {
+    page.url = '/settings/ssh-keys?from=menu';
+    page.props.teams[0].role = role;
+    act(() => root.render(<MobileNavigation />));
+    act(() => document.querySelector<HTMLButtonElement>('nav button')!.click());
+    const more = document.querySelector('nav[aria-label="More sections"]')!;
+    expect(
+        Array.from(more.querySelectorAll('ul'), (list) => [
+            document.getElementById(list.getAttribute('aria-labelledby')!)?.textContent,
+            Array.from(list.querySelectorAll('a'), (link) => link.lastChild?.textContent),
+        ]),
+    ).toEqual([
+        ['Connect', ['Storage', ...github, 'Agents']],
+        ['Activity', ['Diary', 'Notifications']],
+        ['Settings', ['Profile', 'Security', 'SSH keys', 'Team', 'About']],
+    ]);
+    const current = more.querySelectorAll('[aria-current="page"]');
+    expect(current).toHaveLength(1);
+    expect(current[0].textContent).toBe('SSH keys');
+});
+
+it.each(roles)('lists the menu in the same order in search for the role %s', (role, github) => {
+    page.props.teams[0].role = role;
+    act(() => root.render(<CommandPalette />));
+    act(() => openPalette());
+    const list = document.querySelector('[role="group"][aria-labelledby$="Go to"]')!;
+    expect(Array.from(list.querySelectorAll('[role="option"]'), (row) => row.getAttribute('data-command'))).toEqual(
+        ['/', '/sites', '/servers', '/audit?q=deploy', '/storage']
+            .concat(github.length ? '/github' : [], '/agents', '/audit', '/notifications', '/settings/profile')
+            .map((href) => `go-${href}`),
+    );
+});
+
+it('opens a settings section from its picker and gives focus back', () => {
+    page.url = '/settings/ssh-keys?from=menu#keys';
+    const visit = vi.spyOn(router, 'visit').mockImplementation(() => {});
+    act(() => root.render(<SettingsNav />));
+    const trigger = document.querySelector<HTMLButtonElement>('nav button')!;
+    expect(trigger.textContent).toBe('SSH keys');
+    expect(trigger.querySelectorAll('svg')).toHaveLength(2);
+    act(() => trigger.click());
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const sheet = document.querySelector('dialog[open]')!;
+    const current = sheet.querySelectorAll('[aria-current="page"]');
+    expect(current).toHaveLength(1);
+    expect(current[0].textContent).toBe('SSH keys');
+    expect(current[0].querySelectorAll('svg')).toHaveLength(2);
+    act(() => sheet.querySelector<HTMLAnchorElement>('[href="/settings/team"]')!.click());
+    expect(visit).toHaveBeenCalledWith('/settings/team', expect.anything());
+    expect(sheet.hasAttribute('open')).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+});
 
 it('follows the finger while dragged and snaps back from a short slow pull', () => {
     act(() => root.render(<MobileNavigation />));

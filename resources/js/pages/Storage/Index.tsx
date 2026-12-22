@@ -11,30 +11,30 @@ import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { Plus } from '@/components/icons';
 import { Menu } from '@/components/Menu';
+import { PageHeader } from '@/components/PageHeader';
 import { StatusChip } from '@/components/SettingsNav';
 import { Spinner } from '@/components/Spinner';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { Context, FormLayout } from '@/layouts/FormLayout';
-import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { compact } from '@/lib/validate';
 import type { StorageConnection } from '@/types/models';
-import type { SettingsStoragePageProps } from '@/types/pages';
+import type { StorageIndexPageProps } from '@/types/pages';
 
-const BASE = '/settings/storage';
+const BASE = '/storage';
 
-export default function SettingsStorage({ connections, can_manage }: SettingsStoragePageProps) {
+export default function StorageIndex({ connections, can_manage }: StorageIndexPageProps) {
     const [editing, setEditing] = useState<StorageConnection | 'new' | null>(null);
 
     return (
-        <SettingsLayout
-            title="Storage"
-            description="Connect S3-compatible buckets once, then use them on any site of this team."
-        >
+        <>
+            <PageHeader
+                title="Storage"
+                description="Connect S3-compatible buckets once, then use them on any site of this team."
+            />
             <FormLayout
-                asideAt="2xl"
                 aside={
                     <Context icon="backup" title="Keys and access">
                         <p>
@@ -108,7 +108,7 @@ export default function SettingsStorage({ connections, can_manage }: SettingsSto
 
                 {can_manage && <ConnectionDialog editing={editing} onClose={() => setEditing(null)} />}
             </FormLayout>
-        </SettingsLayout>
+        </>
     );
 }
 

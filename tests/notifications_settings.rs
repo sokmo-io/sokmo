@@ -50,10 +50,9 @@ async fn the_page_lists_channels_event_types_and_recent_deliveries(app: Applicat
     let (_, other_team) = support::owner().await?;
     slack_channel(other_team.id, vec![EventType::SiteDown]).await?;
 
-    let response =
-        support::assert_page_hides(&app, &user, "/settings/notifications", &[SLACK_URL, "slack-token-xyz"]).await;
+    let response = support::assert_page_hides(&app, &user, "/notifications", &[SLACK_URL, "slack-token-xyz"]).await;
     let page = response.assert_inertia();
-    page.component("Settings/Notifications")
+    page.component("Notifications/Index")
         .equals("can_manage", true)
         .has_count("channels", 1)
         .first("channels", |row| {
@@ -111,7 +110,7 @@ async fn viewers_see_the_page_but_cannot_change_channels(app: Application) -> la
     let (viewer, team) = support::member(app::models::TeamRole::Viewer).await?;
     let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
 
-    app.get("/settings/notifications")
+    app.get("/notifications")
         .acting_as(&viewer)
         .await
         .assert_ok()
@@ -119,7 +118,7 @@ async fn viewers_see_the_page_but_cannot_change_channels(app: Application) -> la
         .equals("can_manage", false)
         .has_count("channels", 1);
 
-    app.post("/settings/notifications/channels")
+    app.post("/notifications/channels")
         .acting_as(&viewer)
         .form([
             ("type", "email"),
@@ -129,16 +128,16 @@ async fn viewers_see_the_page_but_cannot_change_channels(app: Application) -> la
         ])
         .await
         .assert_forbidden();
-    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+    app.patch(format!("/notifications/channels/{}", channel.id))
         .acting_as(&viewer)
         .form([("name", "Renamed")])
         .await
         .assert_forbidden();
-    app.delete(format!("/settings/notifications/channels/{}", channel.id))
+    app.delete(format!("/notifications/channels/{}", channel.id))
         .acting_as(&viewer)
         .await
         .assert_forbidden();
-    app.post(format!("/settings/notifications/channels/{}/test", channel.id))
+    app.post(format!("/notifications/channels/{}/test", channel.id))
         .acting_as(&viewer)
         .await
         .assert_forbidden();
@@ -157,16 +156,16 @@ async fn another_teams_channel_is_not_found(app: Application) -> laravel::Result
     let (manager, other_team) = support::owner().await?;
     let theirs = slack_channel(other_team.id, vec![EventType::SiteDown]).await?;
 
-    app.patch(format!("/settings/notifications/channels/{}", theirs.id))
+    app.patch(format!("/notifications/channels/{}", theirs.id))
         .acting_as(&owner)
         .form([("name", "Mine now")])
         .await
         .assert_not_found();
-    app.delete(format!("/settings/notifications/channels/{}", theirs.id))
+    app.delete(format!("/notifications/channels/{}", theirs.id))
         .acting_as(&owner)
         .await
         .assert_not_found();
-    app.post(format!("/settings/notifications/channels/{}/test", theirs.id))
+    app.post(format!("/notifications/channels/{}/test", theirs.id))
         .acting_as(&owner)
         .await
         .assert_not_found();
@@ -176,22 +175,22 @@ async fn another_teams_channel_is_not_found(app: Application) -> laravel::Result
     assert_eq!(saved.updated_at, theirs.updated_at);
     app.assert_database_empty("notification_deliveries").await;
     http.assert_sent_count(0);
-    let path = format!("/settings/notifications/channels/{}", theirs.id);
+    let path = format!("/notifications/channels/{}", theirs.id);
     app.patch(&path)
         .acting_as(&manager)
         .form([("name", "Mine now")])
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
     assert_eq!(Channel::find_or_fail(theirs.id).await?.name, "Mine now");
     app.post(format!("{path}/test"))
         .acting_as(&manager)
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
     http.assert_sent_count(1);
     app.delete(&path)
         .acting_as(&manager)
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
     app.assert_model_missing(&theirs).await;
 
     Ok(())
@@ -201,7 +200,7 @@ async fn another_teams_channel_is_not_found(app: Application) -> laravel::Result
 async fn a_slack_channel_is_stored_encrypted(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
 
-    app.post("/settings/notifications/channels")
+    app.post("/notifications/channels")
         .acting_as(&user)
         .form([
             ("type", "slack"),
@@ -211,7 +210,7 @@ async fn a_slack_channel_is_stored_encrypted(app: Application) -> laravel::Resul
             ("url", SLACK_URL),
         ])
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
 
     let channel = Channel::first_where(Channel::team_id.eq(team.id))
         .await?
@@ -242,7 +241,7 @@ async fn a_webhook_gets_a_signing_secret_shown_once(app: Application) -> laravel
     let (user, team) = support::owner().await?;
 
     let created = app
-        .post("/settings/notifications/channels")
+        .post("/notifications/channels")
         .acting_as(&user)
         .form([
             ("type", "webhook"),
@@ -251,7 +250,7 @@ async fn a_webhook_gets_a_signing_secret_shown_once(app: Application) -> laravel
             ("url", WEBHOOK_URL),
         ])
         .await;
-    created.assert_redirect_to("/settings/notifications");
+    created.assert_redirect_to("/notifications");
 
     let channel = Channel::first_where(Channel::team_id.eq(team.id))
         .await?
@@ -261,7 +260,7 @@ async fn a_webhook_gets_a_signing_secret_shown_once(app: Application) -> laravel
     assert_eq!(channel.target, "https://203.0.113.50/…");
 
     let shown = app
-        .get("/settings/notifications")
+        .get("/notifications")
         .acting_as(&user)
         .with_cookies_from(&created)
         .await;
@@ -276,7 +275,7 @@ async fn a_webhook_gets_a_signing_secret_shown_once(app: Application) -> laravel
     assert_eq!(flashed, signing_secret);
     page.has_flash("success");
 
-    app.get("/settings/notifications")
+    app.get("/notifications")
         .acting_as(&user)
         .with_cookies_from(&shown)
         .await
@@ -304,9 +303,9 @@ async fn webhooks_to_private_and_local_addresses_are_refused(app: Application) -
         "ftp://example.com/hook",
         "https://user:pass@example.com/hook",
     ] {
-        app.post("/settings/notifications/channels")
+        app.post("/notifications/channels")
             .acting_as(&user)
-            .from("/settings/notifications")
+            .from("/notifications")
             .form([
                 ("type", "webhook"),
                 ("name", "Sneaky"),
@@ -332,7 +331,7 @@ fn private_urls_allowed() -> Application {
 async fn the_config_flag_allows_private_webhooks(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
 
-    app.post("/settings/notifications/channels")
+    app.post("/notifications/channels")
         .acting_as(&user)
         .form([
             ("type", "webhook"),
@@ -341,7 +340,7 @@ async fn the_config_flag_allows_private_webhooks(app: Application) -> laravel::R
             ("url", "http://10.0.0.5/hook"),
         ])
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
 
     let channel = Channel::first_where(Channel::team_id.eq(team.id))
         .await?
@@ -357,9 +356,9 @@ async fn each_type_checks_its_own_fields(app: Application) -> laravel::Result<()
     let post = |fields: Vec<(&'static str, &'static str)>| {
         let mut form = vec![("name", "Alerts"), ("events[]", "site_down")];
         form.extend(fields);
-        app.post("/settings/notifications/channels")
+        app.post("/notifications/channels")
             .acting_as(&user)
-            .from("/settings/notifications")
+            .from("/notifications")
             .form(form)
     };
 
@@ -395,9 +394,9 @@ async fn each_type_checks_its_own_fields(app: Application) -> laravel::Result<()
         .await
         .assert_redirect_back_with_errors(&["type"]);
 
-    app.post("/settings/notifications/channels")
+    app.post("/notifications/channels")
         .acting_as(&user)
-        .from("/settings/notifications")
+        .from("/notifications")
         .form([
             ("type", "email"),
             ("name", "Me"),
@@ -406,9 +405,9 @@ async fn each_type_checks_its_own_fields(app: Application) -> laravel::Result<()
         ])
         .await
         .assert_redirect_back_with_errors(&["events"]);
-    app.post("/settings/notifications/channels")
+    app.post("/notifications/channels")
         .acting_as(&user)
-        .from("/settings/notifications")
+        .from("/notifications")
         .form([("type", "email"), ("name", "Me"), ("email", "me@example.com")])
         .await
         .assert_redirect_back_with_errors(&["events"]);
@@ -423,7 +422,7 @@ async fn telegram_and_email_channels_are_saved(app: Application) -> laravel::Res
     let (user, team) = support::owner().await?;
     let token = "123456789:AAH-telegram_token_with_enough_chars_00";
 
-    app.post("/settings/notifications/channels")
+    app.post("/notifications/channels")
         .acting_as(&user)
         .form([
             ("type", "telegram"),
@@ -433,8 +432,8 @@ async fn telegram_and_email_channels_are_saved(app: Application) -> laravel::Res
             ("chat_id", "-1001234567890"),
         ])
         .await
-        .assert_redirect_to("/settings/notifications");
-    app.post("/settings/notifications/channels")
+        .assert_redirect_to("/notifications");
+    app.post("/notifications/channels")
         .acting_as(&user)
         .form([
             ("type", "email"),
@@ -443,7 +442,7 @@ async fn telegram_and_email_channels_are_saved(app: Application) -> laravel::Res
             ("email", "ops@example.com"),
         ])
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
 
     let channels = Channel::query()
         .filter(Channel::team_id.eq(team.id))
@@ -475,7 +474,7 @@ async fn renaming_and_resubscribing_keeps_the_destination(app: Application) -> l
     let (user, team) = support::owner().await?;
     let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
 
-    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+    app.patch(format!("/notifications/channels/{}", channel.id))
         .acting_as(&user)
         .form([
             ("name", "Night shift"),
@@ -483,7 +482,7 @@ async fn renaming_and_resubscribing_keeps_the_destination(app: Application) -> l
             ("events[]", "agent_deploy"),
         ])
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
 
     let channel = Channel::find_or_fail(channel.id).await?;
     assert_eq!(channel.name, "Night shift");
@@ -495,11 +494,11 @@ async fn renaming_and_resubscribing_keeps_the_destination(app: Application) -> l
             }
     );
 
-    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+    app.patch(format!("/notifications/channels/{}", channel.id))
         .acting_as(&user)
         .form([("url", "https://hooks.slack.com/services/T111/B222/new-token")])
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
 
     let channel = Channel::find_or_fail(channel.id).await?;
     assert_eq!(channel.name, "Night shift");
@@ -510,9 +509,9 @@ async fn renaming_and_resubscribing_keeps_the_destination(app: Application) -> l
             }
     );
 
-    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+    app.patch(format!("/notifications/channels/{}", channel.id))
         .acting_as(&user)
-        .from("/settings/notifications")
+        .from("/notifications")
         .form([("url", "https://evil.example/services/x")])
         .await
         .assert_redirect_back_with_errors(&["url"]);
@@ -537,26 +536,26 @@ async fn rotating_a_webhook_secret_replaces_it(app: Application) -> laravel::Res
     })
     .await?;
 
-    app.patch(format!("/settings/notifications/channels/{}", channel.id))
+    app.patch(format!("/notifications/channels/{}", channel.id))
         .acting_as(&user)
         .form([("name", "Pager 2")])
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
     let kept = Channel::find_or_fail(channel.id).await?;
     assert_eq!(kept.secrets.signing_secret(), Some("whsec_old"));
 
     let rotated = app
-        .patch(format!("/settings/notifications/channels/{}", channel.id))
+        .patch(format!("/notifications/channels/{}", channel.id))
         .acting_as(&user)
         .form([("rotate_secret", "1")])
         .await;
-    rotated.assert_redirect_to("/settings/notifications");
+    rotated.assert_redirect_to("/notifications");
 
     let channel = Channel::find_or_fail(channel.id).await?;
     let secret = channel.secrets.signing_secret().unwrap_or_default().to_owned();
     assert!(secret.starts_with("whsec_") && secret != "whsec_old");
     let page = app
-        .get("/settings/notifications")
+        .get("/notifications")
         .acting_as(&user)
         .with_cookies_from(&rotated)
         .await;
@@ -580,10 +579,10 @@ async fn removing_a_channel_removes_its_deliveries(app: Application) -> laravel:
     app::notifications::deliver(&channel, EventType::Test, &app::notifications::test_message("Ops room")).await?;
     app.assert_database_count("notification_deliveries", 1).await;
 
-    app.delete(format!("/settings/notifications/channels/{}", channel.id))
+    app.delete(format!("/notifications/channels/{}", channel.id))
         .acting_as(&user)
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
 
     app.assert_model_missing(&channel).await;
     app.assert_database_empty("notification_deliveries").await;
@@ -602,10 +601,10 @@ async fn the_test_button_sends_a_test_message(app: Application) -> laravel::Resu
     let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
     let http = client::fake().with(SLACK_URL, "ok").with("*", 500);
 
-    app.post(format!("/settings/notifications/channels/{}/test", channel.id))
+    app.post(format!("/notifications/channels/{}/test", channel.id))
         .acting_as(&user)
         .await
-        .assert_redirect_to("/settings/notifications");
+        .assert_redirect_to("/notifications");
 
     http.assert_sent_count(1);
     http.assert_sent(|request| {
@@ -635,10 +634,10 @@ async fn unreadable_channel_secrets_give_a_generic_server_error(app: Application
     use laravel::db::{self, col, values};
     let (owner, team) = support::owner().await?;
     let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
-    let path = "/settings/notifications";
+    let path = "/notifications";
     let initial = app.get(path).acting_as(&owner).await;
     let valid = initial.assert_ok().assert_inertia();
-    valid.component("Settings/Notifications");
+    valid.component("Notifications/Index");
     // Simulate damage to the encrypted column on an otherwise readable channel.
     let damaged = format!("API_KEY={}\nDATABASE_URL={}", support::SECRET, support::DATABASE_URL);
     db::table("notification_channels")

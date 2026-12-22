@@ -73,7 +73,7 @@ export function AttachStorage({ siteId, connections, existing, live, healthPath,
                 description={
                     chosen
                         ? 'Sokmo writes the bucket and its keys to the site’s .env. Anyone who can log in to the site can read them.'
-                        : 'No bucket is connected to this team yet. Connect one in Settings, then come back here.'
+                        : 'No bucket is connected to this team yet. Connect one on the Storage page, then come back here.'
                 }
             >
                 {chosen ? (
@@ -138,8 +138,8 @@ export function AttachStorage({ siteId, connections, existing, live, healthPath,
                     </form>
                 ) : (
                     <ActionBar cancel={() => setOpen(false)}>
-                        <Button href="/settings/storage" variant="primary">
-                            Open storage settings
+                        <Button href="/storage" variant="primary">
+                            Open Storage
                         </Button>
                     </ActionBar>
                 )}

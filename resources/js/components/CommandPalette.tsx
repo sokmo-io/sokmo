@@ -37,10 +37,11 @@ import { lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
 import type { PublicId, Runtime } from '@/types/models';
 import type { PaletteServer, PaletteSite } from '@/types/shared';
 
+import { useMainMenu } from './AppSidebar';
 import { Icon, type IconSource } from './Icon';
 import { copyText, sshCommand } from './Ident';
 import { Keys } from './Kbd';
-import { useSettingsPages } from './SettingsNav';
+import { settingsPages } from './SettingsNav';
 import { SiteMark } from '@/components/SiteMark';
 import { StatusMark } from './StatusLed';
 import { notify } from './Toast';
@@ -361,7 +362,7 @@ export function CommandPalette() {
     const page = usePage();
     const [{ harvest, noteVisit, seenSites, seenServers, readRecents }] = useState(workspaceHistory);
     const { manage, deploy } = usePermissions();
-    const settingsPages = useSettingsPages();
+    const menu = useMainMenu();
     useEffect(() => () => setOpen(false), []);
     const open = usePaletteOpen();
     const [theme, setTheme] = useTheme();
@@ -487,60 +488,19 @@ export function CommandPalette() {
         }
 
         list.push(
-            {
-                id: 'go-overview',
-                group: 'Go to',
-                label: 'Overview',
-                icon: 'home',
-                keywords: 'home dashboard',
-                shortcut: 'g o',
-                run: visit('/'),
-            },
-            {
-                id: 'go-sites',
-                group: 'Go to',
-                label: 'Sites',
-                icon: 'site',
-                shortcut: 'g s',
-                run: visit('/sites'),
-            },
-            {
-                id: 'go-servers',
-                group: 'Go to',
-                label: 'Servers',
-                icon: 'server',
-                shortcut: 'g v',
-                run: visit('/servers'),
-            },
-            {
-                id: 'go-agents',
-                group: 'Go to',
-                label: 'Agents',
-                icon: 'agent',
-                keywords: 'mcp tokens',
-                shortcut: 'g a',
-                run: visit('/agents'),
-            },
-            {
-                id: 'go-diary',
-                group: 'Go to',
-                label: 'Diary',
-                icon: 'history',
-                keywords: 'audit log history activity',
-                shortcut: 'g d',
-                run: visit('/audit'),
-            },
-            {
-                id: 'go-settings',
-                group: 'Go to',
-                label: 'Settings',
-                icon: 'settings',
-                keywords: settingsPages.map((p) => `${p.label} ${p.keywords}`).join(' '),
-                shortcut: 'g ,',
-                run: visit(settingsPages[0].href),
-            },
+            ...menu.flatMap(({ links }) =>
+                links.map<Command>((link) => ({
+                    id: `go-${link.href}`,
+                    group: 'Go to',
+                    label: link.label,
+                    icon: link.icon,
+                    keywords: link.keywords,
+                    shortcut: link.keys,
+                    run: visit(link.href),
+                })),
+            ),
             ...settingsPages.map<Command>((p) => ({
-                id: `go-settings-${p.href}`,
+                id: `go-${p.href}-settings`,
                 group: 'Go to',
                 label: `${p.label} settings`,
                 icon: p.icon,
@@ -580,7 +540,7 @@ export function CommandPalette() {
                 icon: Plus,
                 keywords: 'alerts slack discord telegram email webhook notify',
                 typedOnly: true,
-                run: visit('/settings/notifications#add-channel-title'),
+                run: visit('/notifications#add-channel-title'),
             },
             {
                 id: 'two-factor',
@@ -777,7 +737,7 @@ export function CommandPalette() {
             if (/^(deploy|rollback|restart)-/.test(id)) return deploy;
             return true;
         });
-    }, [open, shared, setTheme, theme, recents, teams, team, manage, deploy, settingsPages, seenServers, seenSites]);
+    }, [open, shared, setTheme, theme, recents, teams, team, manage, deploy, menu, seenServers, seenSites]);
 
     const results = useMemo(() => {
         const typed = query.trim();

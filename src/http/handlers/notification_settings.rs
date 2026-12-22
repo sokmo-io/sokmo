@@ -1,4 +1,4 @@
-//! Settings → Notifications: where Sokmo sends alerts, what each channel hears about, and how the
+//! The Notifications page: where Sokmo sends alerts, what each channel hears about, and how the
 //! latest deliveries went.
 
 use laravel::head::{self, Head};
@@ -155,7 +155,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
     head::merge(Head::new().title("Notifications"));
 
     Ok(inertia::render(
-        "Settings/Notifications",
+        "Notifications/Index",
         props! { channels, event_types, channel_types, deliveries, can_manage },
     ))
 }

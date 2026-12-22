@@ -1,4 +1,4 @@
-//! Settings → GitHub: register Sokmo's GitHub App with GitHub's manifest flow, then install it.
+//! The GitHub page: register Sokmo's GitHub App with GitHub's manifest flow, then install it.
 //!
 //! 1. `show` renders a form that posts the manifest to GitHub, with a random `state` kept in the
 //!    session.
@@ -41,7 +41,7 @@ fn now_seconds() -> u64 {
     crate::http::handlers::two_factor_challenges::now_seconds()
 }
 
-/// Back to the GitHub settings page with an error toast. The callback and install pages are
+/// Back to the GitHub page with an error toast. The callback and install pages are
 /// GitHub's redirects, so "back" would not land anywhere useful.
 fn fail(message: impl Into<String>) -> laravel::Result<Redirect> {
     inertia::flash("error", message.into())?;
@@ -148,7 +148,7 @@ pub async fn show(
     head::merge(Head::new().title("GitHub"));
 
     Ok(inertia::render(
-        "Settings/GitHub",
+        "GitHub/Show",
         props! { app, manifest, register_url, webhook_url => url("/webhooks/github"), can_manage },
     ))
 }

@@ -13,8 +13,8 @@ import { Dialog } from '@/components/Dialog';
 import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
 import { Field, Select, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { PageHeader } from '@/components/PageHeader';
 import { Time } from '@/components/Time';
-import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
@@ -183,12 +183,16 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
     );
 
     return (
-        <SettingsLayout
-            title="Agents"
-            description={
-                <>Connect an MCP client and choose its access to this workspace. Each tool call appears in the Diary.</>
-            }
-        >
+        <>
+            <PageHeader
+                title="Agents"
+                description={
+                    <>
+                        Connect an MCP client and choose its access to this workspace. Each tool call appears in the
+                        Diary.
+                    </>
+                }
+            />
             {newToken && (
                 <Card
                     as="section"
@@ -333,7 +337,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
             </Card>
 
             <ToolMatrix tools={tools} />
-        </SettingsLayout>
+        </>
     );
 }
 

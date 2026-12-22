@@ -1,4 +1,4 @@
-//! Settings → Storage: the buckets the team connected.
+//! The Storage page: the buckets the team connected.
 
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
@@ -52,7 +52,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 
     head::merge(Head::new().title("Storage"));
 
-    Ok(inertia::render("Settings/Storage", props! { connections, can_manage }))
+    Ok(inertia::render("Storage/Index", props! { connections, can_manage }))
 }
 
 #[laravel::input]

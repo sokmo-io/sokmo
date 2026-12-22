@@ -12,7 +12,7 @@ use crate::models::{Team, TeamRole, User, team_access};
 use crate::notifications::{Delivery, EventType, transport};
 
 /// Somewhere the team hears from Sokmo. The URL, token or address it needs lives in `secrets`,
-/// encrypted; `target` is a harmless hint for the settings page, such as the webhook's host.
+/// encrypted; `target` is a harmless hint for the Notifications page, such as the webhook's host.
 #[model(table = "notification_channels")]
 pub struct Channel {
     pub id: u64,
@@ -273,7 +273,7 @@ fn provider_url(raw: &str, hosts: &[&str], path: &str, what: &str) -> Result<Url
     if fits { Ok(url) } else { Err(message()) }
 }
 
-/// The part of a URL the settings page may show: the host, never the path that holds the token.
+/// The part of a URL the Notifications page may show: the host, never the path that holds the token.
 fn target_for_url(url: &Url, kind: ChannelKind) -> String {
     let host = url.host_str().unwrap_or_default();
     match kind {

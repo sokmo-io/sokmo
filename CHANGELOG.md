@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Storage, GitHub, Agents and Notifications are now in the main menu, under Connect and Activity, and Settings keeps your
+account, the team and About. The phone's More menu and search use the same groups and order. The pages moved to
+`/storage`, `/github` and `/notifications`; old links still open them. A page you open from a site, a deploy or the new
+site form shows the way back to it. New shortcuts: `G` then `B` for Storage and `G` then `H` for GitHub.
+
 Messages in the corner now stack: at most three at a time, the newest in front, and a fourth waits its turn. Longer
 messages and errors stay longer, the time stops while you point at, tap or tab into them or look at another tab, and a
 repeated message shows a count. Swipe one away on a phone; press `G` then `N` to reach them from the keyboard.

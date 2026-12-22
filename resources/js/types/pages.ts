@@ -265,7 +265,7 @@ export interface GitHubAppSummary {
     installed: boolean;
 }
 
-export interface SettingsGitHubPageProps {
+export interface GitHubShowPageProps {
     app?: GitHubAppSummary | null;
     /** The app manifest as a JSON string, posted to GitHub as the `manifest` field. */
     manifest: string;
@@ -323,13 +323,13 @@ export interface ErrorPageProps {
     request_id?: string | null;
 }
 
-export interface SettingsStoragePageProps {
+export interface StorageIndexPageProps {
     connections: StorageConnection[];
     /** Owners and admins add, change, test and remove connections; everyone else reads. */
     can_manage: boolean;
 }
 
-export interface SettingsNotificationsPageProps {
+export interface NotificationsIndexPageProps {
     channels: NotificationChannel[];
     event_types: EventTypeOption[];
     /** The latest 25 deliveries, newest first. */

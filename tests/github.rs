@@ -221,13 +221,13 @@ async fn registering_the_app_checks_the_state_and_stores_secrets_encrypted(app: 
     );
     app.swap(GitHub::fake(Arc::clone(&http)));
 
-    app.get("/settings/github")
+    app.get("/github")
         .acting_as(&user)
         .await
         .assert_ok()
         .assert_session_present("github.manifest_state")
-        // `Settings/GitHub` has no page file yet (the frontend owns it), so the component is not asserted.
         .assert_inertia()
+        .component("GitHub/Show")
         .has("register_url")
         .has("manifest")
         .has("webhook_url")
@@ -239,7 +239,7 @@ async fn registering_the_app_checks_the_state_and_stores_secrets_encrypted(app: 
         .acting_as(&user)
         .with_session(state.clone())
         .await
-        .assert_redirect_to("/settings/github");
+        .assert_redirect_to("/github");
     assert_eq!(GitHubApp::query().count().await?, 0);
     assert!(http.requests().is_empty());
 
@@ -272,13 +272,13 @@ async fn registering_the_app_checks_the_state_and_stores_secrets_encrypted(app: 
     let state = callback.header("location").unwrap().split_once("?state=").unwrap().1;
     let url = format!("/settings/github/installed?installation_id=9191&setup_action=install&state={state}");
     let done = app.get(&url).acting_as(&user).with_cookies_from(&callback).await;
-    done.assert_redirect_to("/settings/github")
+    done.assert_redirect_to("/github")
         .assert_session_missing("github.install_state");
     app.get(&url)
         .acting_as(&user)
         .with_cookies_from(&done)
         .await
-        .assert_redirect_to("/settings/github");
+        .assert_redirect_to("/github");
     api.assert_sent_count(1);
     api.assert_sent(|request| {
         request.method() == "GET"
@@ -301,13 +301,9 @@ async fn registering_the_app_checks_the_state_and_stores_secrets_encrypted(app: 
 async fn the_manifest_state_survives_a_refresh(app: Application) -> laravel::Result<()> {
     let (user, _) = support::owner().await?;
 
-    let first = app.get("/settings/github").acting_as(&user).await;
+    let first = app.get("/github").acting_as(&user).await;
     let first_url = first.assert_ok().assert_inertia().page().props["register_url"].clone();
-    let second = app
-        .get("/settings/github")
-        .acting_as(&user)
-        .with_cookies_from(&first)
-        .await;
+    let second = app.get("/github").acting_as(&user).with_cookies_from(&first).await;
     let second_url = second.assert_ok().assert_inertia().page().props["register_url"].clone();
 
     assert!(first_url.as_str().is_some_and(|url| url.contains("state=")));
@@ -324,11 +320,7 @@ async fn an_expired_manifest_state_is_replaced_and_rejected(app: Application) ->
     let (user, _) = support::owner().await?;
     let expired = json!({ "github": { "manifest_state": { "value": "old-state", "expires_at": 1 } } });
 
-    let page = app
-        .get("/settings/github")
-        .acting_as(&user)
-        .with_session(expired.clone())
-        .await;
+    let page = app.get("/github").acting_as(&user).with_session(expired.clone()).await;
     let url = page.assert_ok().assert_inertia().page().props["register_url"].clone();
     assert!(!url.as_str().unwrap_or_default().contains("old-state"));
 
@@ -337,8 +329,8 @@ async fn an_expired_manifest_state_is_replaced_and_rejected(app: Application) ->
         .acting_as(&user)
         .with_session(expired)
         .await;
-    callback.assert_redirect_to("/settings/github");
-    app.get("/settings/github")
+    callback.assert_redirect_to("/github");
+    app.get("/github")
         .acting_as(&user)
         .with_cookies_from(&callback)
         .await
@@ -358,8 +350,8 @@ async fn installing_before_registering_goes_back_to_the_settings_page(app: Appli
         .acting_as(&user)
         .from("/somewhere-else")
         .await;
-    response.assert_redirect_to("/settings/github");
-    app.get("/settings/github")
+    response.assert_redirect_to("/github");
+    app.get("/github")
         .acting_as(&user)
         .with_cookies_from(&response)
         .await
@@ -424,7 +416,7 @@ async fn installs_require_local_state_and_a_verified_app(app: Application) -> la
     let (user, team) = support::owner().await?;
     let github = support::github_app(&team).await?;
     for (id, supplied) in [(99, None), (99, Some("wrong")), (99, Some("")), (100, Some(""))] {
-        let page = app.get("/settings/github").acting_as(&user).await;
+        let page = app.get("/github").acting_as(&user).await;
         let link = page.assert_ok().assert_inertia().page().props["app"]["install_url"]
             .as_str()
             .unwrap()
@@ -439,7 +431,7 @@ async fn installs_require_local_state_and_a_verified_app(app: Application) -> la
             .acting_as(&user)
             .with_cookies_from(&page)
             .await
-            .assert_redirect_to("/settings/github")
+            .assert_redirect_to("/github")
             .assert_session_missing("github.install_state");
         assert_eq!(GitHubApp::find_or_fail(github.id).await?.installation_id, Some(77));
     }

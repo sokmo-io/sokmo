@@ -397,7 +397,7 @@ export type ChannelType = 'webhook' | 'slack' | 'discord' | 'telegram' | 'email'
 export type DeliveryStatus = 'pending' | 'sent' | 'retrying' | 'failed';
 /** A form field a channel type needs. */
 export type ChannelField = 'url' | 'bot_token' | 'chat_id' | 'email';
-/** site_down, deploy_failed, …; `test` for a message sent from the settings page. */
+/** site_down, deploy_failed, …; `test` for a message sent from the Notifications page. */
 export type NotificationEvent = string;
 
 export interface ChannelLastDelivery {

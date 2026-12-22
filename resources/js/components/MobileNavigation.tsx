@@ -2,11 +2,11 @@ import { Link, usePage } from '@inertiajs/react';
 
 import { cn } from '@/lib/cn';
 import { SignOut, ThemePicker } from './AccountMenu';
-import { isCurrent, mainTabs, useHints } from './AppSidebar';
+import { isCurrent, mainTabs, useHints, useMainMenu } from './AppSidebar';
 import { Icon } from './Icon';
 import { Menu } from './icons';
 import { MobileMenu, useMobileMenu } from './MobileMenu';
-import { useSettingsPages } from './SettingsNav';
+import { settingsPages } from './SettingsNav';
 import { TeamSwitcher } from './TeamSwitcher';
 
 const tabClass =
@@ -21,7 +21,10 @@ export function MobileNavigation() {
     const active = mainTabs.find((tab) => isCurrent(tab, path, query));
     const { hints } = useHints();
     const { trigger, open, close } = useMobileMenu();
-    const pages = useSettingsPages();
+    const groups = [
+        ...useMainMenu().filter(({ label }) => label && label !== 'Fleet'),
+        { label: 'Settings', links: settingsPages.map((page) => ({ ...page, match: [page.href] })) },
+    ];
     const user = auth?.user;
 
     return (
@@ -67,26 +70,27 @@ export function MobileNavigation() {
             </nav>
             <MobileMenu open={open} onClose={close} title="More">
                 <TeamSwitcher rail={false} />
-                <nav aria-label="More sections" className="grid grid-cols-2 gap-x-2 text-sm">
-                    <Link
-                        className="col-span-2 flex items-center gap-2 rounded-md px-2"
-                        href="/audit"
-                        aria-current={path === '/audit' && !active ? 'page' : undefined}
-                    >
-                        <Icon name="diary" />
-                        Diary
-                    </Link>
-                    <h3 className="lbl col-span-2 mt-1 border-t border-line px-2 pt-3">Settings</h3>
-                    {pages.map((page) => (
-                        <Link
-                            key={page.href}
-                            href={page.href}
-                            aria-current={path === page.href ? 'page' : undefined}
-                            className="flex items-center gap-2 rounded-md px-2 aria-[current=page]:bg-accent-muted aria-[current=page]:text-accent-fg"
-                        >
-                            <Icon name={page.icon} />
-                            {page.label}
-                        </Link>
+                <nav aria-label="More sections" className="flex flex-col gap-2 text-sm">
+                    {groups.map(({ label, links }) => (
+                        <div key={label} className="border-t border-line pt-3 first:border-0 first:pt-0">
+                            <h3 id={`more-${label}`} className="lbl px-2 pb-1">
+                                {label}
+                            </h3>
+                            <ul aria-labelledby={`more-${label}`} className="grid grid-cols-2 gap-x-2">
+                                {links.map((link) => (
+                                    <li key={link.href}>
+                                        <Link
+                                            href={link.href}
+                                            aria-current={isCurrent(link, path, query) ? 'page' : undefined}
+                                            className="flex items-center gap-2 rounded-md px-2 aria-[current=page]:bg-accent-muted aria-[current=page]:text-accent-fg"
+                                        >
+                                            <Icon name={link.icon} />
+                                            {link.label}
+                                        </Link>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
                     ))}
                 </nav>
                 <div className="border-t border-line pt-1 text-sm">
