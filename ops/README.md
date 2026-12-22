@@ -280,15 +280,16 @@ curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh
     sudo bash -s -- --version "$tag" --domain panel.example.com --email you@example.com
 ```
 
-1. Resolves the release (the latest, or `--version v0.1.0`), downloads the archive, checksums and signature from GitHub Releases, and requires a valid signature, matching tag and matching SHA-256 digest.
+1. Resolves the release (`--version v0.1.0`, or the highest published `v<major>.<minor>.<patch>` that is not a prerelease; the agent's `agent-v*` releases in the same repository are ignored), downloads the archive, checksums and signature from GitHub Releases, and requires a valid signature, matching tag and matching SHA-256 digest.
 2. Runs provision steps 01, 02, 05, 06 and 07 from the downloaded release, so the panel server gets the same packages, PostgreSQL, firewall and Caddy as app servers. Step 04 is skipped: the person installing may be logged in with a password. It prints how to run it.
 3. Creates the `sokmo-panel` user and `/home/sokmo-panel/panel/{releases,shared}`, the same layout as a site. It stops (exit 3) if any of those paths, `shared/.env` or `current` is a symlink: the panel and the apps run as `sokmo`, and a root script that followed a planted link would change the file it points to.
-4. Unpacks the release into `releases/<tag>/`, links `shared/storage`.
-5. On the first install: gets `APP_KEY` from `./sokmo key:generate --show`, writes `shared/.env` (mode 600, through `mktemp`) with `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL=https://<domain>`, then creates the `sokmo` PostgreSQL role (random password, sent to `psql` on standard input, never on its command line) and database, and only then moves `.env` into place. It refuses to make a new key if the database already exists without its `.env`, because a new key cannot decrypt the stored secrets.
-6. Runs `./sokmo migrate --force` from the new release, then switches `current`.
-7. Writes `sokmo-web.service`, `sokmo-worker.service`, `sokmo-background.service` and `/etc/cron.d/sokmo-panel`, and a Caddy site for the domain; waits up to 30 s for `/up`. If the panel does not answer, it points `current` back at the release that was live before (when there is one), restarts the units and exits 3; migrations are not reversed. On success it keeps the last five releases.
+4. Unpacks the release into `releases/<tag>-<first 12 digits of its checksum>/`, links `shared/storage`. A rebuilt archive of the same tag gets its own directory, so the running build is never replaced in place.
+5. On the first install: gets `APP_KEY` from `./sokmo key:generate --show`, writes `shared/.env.installing` (mode 600, through `mktemp`) with `APP_ENV=production`, `APP_DEBUG=false` and `APP_URL=https://<domain>`, then creates the `sokmo` PostgreSQL role (random password, sent to `psql` on standard input, never on its command line) and database, and only then renames the file to `.env`. If the install stops in between, run it again: it finds `.env.installing` and continues with the same key and password. It refuses to continue if the database already exists without either file, or holds tables without its `.env`, because another key cannot decrypt the stored secrets.
+6. Runs `./sokmo migrate --force` from the new release, records the serving release and its units in `/var/lib/sokmo-installer/previous` (root only), then switches `current`.
+7. Writes `sokmo-web.service`, `sokmo-worker.service`, `sokmo-background.service` and `/etc/cron.d/sokmo-panel`, and restarts the units. Within 30 s, `sokmo-web` must be active, run the binary of the new release, be the only program listening on `127.0.0.1:8000`, and answer `/up` with exactly `200`. If anything fails before that, or the run is stopped, it puts back the release that was live before (when there is one) with its units and restarts them; migrations are not reversed. If the run was killed outright or the server lost power, the record stays, and the next run that fails goes back to that release.
+8. Once the panel is healthy, deletes the record, writes the Caddy site for the domain and keeps the last five releases, plus the one it replaced.
 
-Rerunning it upgrades the panel: `.env`, the database and storage are kept.
+Rerunning it upgrades the panel: `.env`, the database and storage are kept. Only one run can be active at a time.
 
 ### Panel queue workers
 
@@ -320,7 +321,7 @@ The installer expects each GitHub release of Sokmo to carry:
 - `SHA256SUMS`, with a `# Sokmo <tag>` comment followed by a `sha256sum` line for that archive
 - `SHA256SUMS.sig`, a detached OpenPGP signature over the complete checksum file.
 
-`.github/workflows/release.yml` builds and publishes all three files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which `releases/latest` (and so the installer's default) skips.
+`.github/workflows/release.yml` builds and publishes all three files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which the installer skips unless it is named with `--version`. The workflow marks the highest panel version as "Latest" on GitHub. Agent releases are published by hand, with `gh release create --latest=false`.
 
 The installer uses `gpgv` with the [pinned signing key](../SECURITY.md#panel-release-signatures).
 You can also verify build provenance with `gh attestation verify sokmo-linux-x86_64.tar.gz --repo sokmo-io/sokmo`.
@@ -426,4 +427,5 @@ Use a disposable x86-64 droplet with at least 1 GB RAM and 2 GB free. Choose an 
 - The health scripts' parsing was run on macOS against fixture `df`, `/proc/meminfo`, `/proc/loadavg`, `reboot-required.pkgs` and `apt-check` output (a `/home` mount with a space, btrfs-style `-` inode counts, duplicate and malformed package names). The provision additions (unattended-upgrades check, needrestart, journald, swap, fail2ban, Caddy log check) have only been checked with ShellCheck and `bash -n`; the needrestart file was checked with `perl -c`.
 - The Caddy templates (`Caddyfile.site`, the main Caddyfile that step 7 writes with and without an email, with an empty `sites/` directory, and the installer's panel block): `caddy adapt --validate` and `caddy validate` with Caddy 2.11. A local run behind `reverse_proxy` confirmed that `?Referrer-Policy` keeps the app's own header, HSTS is added, and `Server` is removed.
 - The systemd units: `systemd-analyze verify` runs in CI on Ubuntu 24.04 against the rendered templates (it cannot run on macOS, where these were written).
+- `scripts/test-installer-recovery.sh` runs the panel installer in a temporary directory with stubbed `systemctl`, `psql`, `curl` and `caddy`. It stops a first install and an upgrade at every command, with `KILL` and with `TERM`, and checks that a rerun finishes with the same credentials and that the previous build keeps running. On Linux it also checks the health check against the real `ss` and `/proc`. CI runs it on Ubuntu 24.04 for every 5th command; it needs bash 5 and GNU coreutils and findutils.
 - None of the scripts has been run on a real server yet.

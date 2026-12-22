@@ -8,6 +8,9 @@
 # Push a tag that matches the version in Cargo.toml: `git tag v0.1.0 && git push origin v0.1.0`.
 # A tag with a hyphen (v0.2.0-rc.1) becomes a prerelease, which `install.sh` skips unless it is
 # asked for with --version.
+#
+# The server agent's releases (agent-v*) live in this repository too, and are published by hand.
+# Create them with `gh release create --latest=false`, so the newest panel release keeps that mark.
 name: Release
 
 on:
@@ -166,5 +169,11 @@ jobs:
                           --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Sokmo $TAG" \
                           --generate-notes "${flags[@]}"
                   fi
+                  # "Latest" is the highest panel version: not a prerelease, an older patch or the agent.
+                  newest=$({ echo "$TAG"; gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+                      --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName'; } |
+                      grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+                  latest=false
+                  if [ "$TAG" = "$newest" ]; then latest=true; fi
                   # Also finishes a draft left by an earlier run that stopped halfway.
-                  gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+                  gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest="$latest"
