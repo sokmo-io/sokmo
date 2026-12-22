@@ -2,7 +2,9 @@ import { router, useForm } from '@inertiajs/react';
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
-import { BackupList, KeyCard, KeyNotice, backupActive } from '@/components/Backups';
+import { notCovered, PlanDialog, planWords, suggested, suggestedWhy } from '@/components/BackupPlan';
+import { StatusPill } from '@/components/Badge';
+import { AgentNotice, BackupList, KeyCard, KeyNotice, backupActive } from '@/components/Backups';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
@@ -13,6 +15,7 @@ import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { formatBytes } from '@/lib/format';
+import { backupCoverage, coverageLabel } from '@/lib/status';
 import type { StorageOption } from '@/types/models';
 import type { SiteBackups } from '@/types/pages';
 
@@ -20,10 +23,12 @@ const reload = ['backups'];
 
 export function BackupsPanel({
     siteId,
+    siteName,
     ready,
     backups,
 }: {
     siteId: string;
+    siteName: string;
     /** The site is set up, so it has a database. */
     ready: boolean;
     backups?: SiteBackups | null;
@@ -48,13 +53,19 @@ export function BackupsPanel({
     const { rows, last_good, storage, can_start, can_manage } = backups;
     const keyProps = { backupKey: backups.backup_key, canDownload: backups.can_download_key, reload };
     const keySaved = Boolean(backups.backup_key?.downloaded_at);
-    const start = can_start && ready && keySaved && storage.length > 0 && (
+    const blocked = backups.needs_agent
+        ? `${backups.needs_agent.name} needs the Sokmo agent first`
+        : keySaved
+          ? undefined
+          : 'The backup key must be saved first';
+    const start = can_start && ready && storage.length > 0 && (
         <Button
             size="sm"
             variant="primary"
             icon="backup"
             aria-haspopup="dialog"
-            disabled={active}
+            disabled={active || Boolean(blocked)}
+            title={blocked}
             onClick={() => setAsking(true)}
         >
             Back up now
@@ -72,12 +83,16 @@ export function BackupsPanel({
                                 Sokmo does not test backups yet. Restore one by hand now and then, so you know that it
                                 works.
                             </p>
-                            <p>A backup holds the database only. Uploaded files are not in it.</p>
+                            <p>{notCovered}</p>
                         </Context>
                     </>
                 }
             >
+                {ready && backups.needs_agent && <AgentNotice servers={[backups.needs_agent]} />}
                 {ready && storage.length > 0 && <KeyNotice {...keyProps} />}
+                {ready && storage.length > 0 && !blocked && (
+                    <PlanCard siteId={siteId} siteName={siteName} backups={backups} />
+                )}
                 {rows.length > 0 ? (
                     <Card as="section" aria-labelledby="site-backups-title">
                         <CardHeader
@@ -124,6 +139,107 @@ export function BackupsPanel({
     );
 }
 
+/** The schedule. Turning it on with what Sokmo suggests is one press. */
+function PlanCard({ siteId, siteName, backups }: { siteId: string; siteName: string; backups: SiteBackups }) {
+    const [choosing, setChoosing] = useState(false);
+    const form = useForm({ sites: [siteId] });
+    const { plan, storage, can_start, can_manage } = backups;
+    const errors = form.errors as Record<string, string | undefined>;
+    const on = plan !== null && plan.every !== 'off';
+    const place = storage.find((option) => option.id === plan?.storage) ?? storage[0];
+    // Never shorter than the last choice: that would delete older backups.
+    const keep = Math.max(suggested.keep_days, plan?.keep_days ?? 0);
+
+    function turnOn() {
+        form.transform((data) => ({ ...data, every: suggested.every, keep_days: keep, storage: place.id }));
+        form.put('/backup-plans', { preserveScroll: true, preserveState: true });
+    }
+
+    return (
+        <Card as="section" aria-labelledby="site-plan-title">
+            <CardHeader
+                id="site-plan-title"
+                icon="scheduler"
+                title="Schedule"
+                actions={
+                    can_start &&
+                    (on ? (
+                        <Button size="sm" variant="default" aria-haspopup="dialog" onClick={() => setChoosing(true)}>
+                            Change
+                        </Button>
+                    ) : (
+                        <>
+                            <Button
+                                size="sm"
+                                variant="default"
+                                aria-haspopup="dialog"
+                                disabled={form.processing}
+                                onClick={() => setChoosing(true)}
+                            >
+                                Choose
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                loading={form.processing}
+                                loadingText="Turning on…"
+                                onClick={turnOn}
+                            >
+                                Turn on daily backups
+                            </Button>
+                        </>
+                    ))
+                }
+            />
+            <div className="flex flex-col gap-2 px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">
+                {on ? (
+                    <>
+                        <p className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                            <StatusPill tone={backupCoverage[plan.state].tone}>
+                                {coverageLabel(plan.state, plan.failing)}
+                            </StatusPill>
+                            <span className="text-fg-2">{planWords(plan.every, plan.keep_days)}</span>
+                            <Time at={plan.next_run_at} mode="datetime" prefix="Next " focusable />
+                            {plan.storage_name && <span>in {plan.storage_name}</span>}
+                        </p>
+                        {plan.keeps_old && plan.state === 'problem' && (
+                            <p>Until a new backup works, Sokmo deletes no old ones.</p>
+                        )}
+                    </>
+                ) : (
+                    <p>
+                        {can_start ? (
+                            <>
+                                Every day at night, kept for {keep} days in {place.name}. {suggestedWhy}
+                            </>
+                        ) : (
+                            'Backups do not run by themselves. Ask a deployer or admin of this team to turn it on.'
+                        )}
+                    </p>
+                )}
+                <p>{notCovered}</p>
+                <FormAlert messages={[errors.plan, errors.storage, errors.keep_days]} />
+            </div>
+            <PlanDialog
+                open={choosing}
+                onClose={() => setChoosing(false)}
+                sites={[
+                    {
+                        id: siteId,
+                        name: siteName,
+                        every: plan?.every ?? 'off',
+                        keep_days: plan?.keep_days ?? null,
+                        storage: plan?.storage ?? null,
+                        bytes: backups.last_good?.bytes ?? null,
+                    },
+                ]}
+                storage={storage}
+                canShorten={can_manage}
+            />
+        </Card>
+    );
+}
+
 function StartDialog({
     open,
     onClose,
@@ -156,7 +272,7 @@ function StartDialog({
             onClose={close}
             locked={form.processing}
             title="Back up now"
-            description="The site stays online. If you deploy meanwhile, the deploy goes first and the backup stops."
+            description="The site stays online. If you deploy meanwhile, the deploy goes first and the backup runs again after it."
         >
             <form onSubmit={submit} noValidate className="flex flex-col gap-5">
                 <Field

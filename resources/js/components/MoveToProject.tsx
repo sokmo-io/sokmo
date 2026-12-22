@@ -1,5 +1,5 @@
 import { useForm, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
@@ -166,46 +166,59 @@ interface SelectionBarProps {
 /** While rows are being chosen: how many, all that show, and what to do with them. */
 export function SelectionBar({ selection, kind, shown, items }: SelectionBarProps) {
     const [moving, setMoving] = useState(false);
-    const { chosen, on, set } = selection;
-    function stop() {
-        selection.stop();
-        document.querySelector<HTMLElement>('[data-select-rows]')?.focus({ preventScroll: true });
-    }
-    const hidden = [...chosen].filter((id) => !shown.includes(id)).length;
-    const all = chosen.size - hidden === shown.length;
     return (
         <>
-            {on && (
-                <ActionBar sticky>
-                    <Button variant="default" className="shrink-0" onClick={stop}>
-                        Cancel
-                    </Button>
-                    <div className="mr-auto flex min-w-0 text-ui max-sm:flex-col sm:gap-2">
-                        <span role="status" className="num text-fg-2">
-                            {formatNumber(chosen.size)} selected
-                            {hidden > 0 && <span className="text-fg-muted"> · {formatNumber(hidden)} not shown</span>}
-                        </span>
-                        <button
-                            type="button"
-                            onClick={() => set(all ? [] : [...new Set([...chosen, ...shown])])}
-                            disabled={shown.length === 0}
-                            className="tap-compact rounded-sm text-left text-accent-fg hover:underline disabled:opacity-50"
-                        >
-                            {all && chosen.size > 0 ? 'Clear' : `Select all ${formatNumber(shown.length)}`}
-                        </button>
-                    </div>
-                    <Button className="shrink-0" disabled={chosen.size === 0} onClick={() => setMoving(true)}>
-                        Move…
-                    </Button>
-                </ActionBar>
-            )}
+            <ChosenBar selection={selection} shown={shown}>
+                <Button className="shrink-0" disabled={selection.chosen.size === 0} onClick={() => setMoving(true)}>
+                    Move…
+                </Button>
+            </ChosenBar>
             <MoveToProject
                 open={moving}
                 onClose={() => setMoving(false)}
                 kind={kind}
-                items={items.filter((item) => chosen.has(item.id))}
-                onMoved={stop}
+                items={items.filter((item) => selection.chosen.has(item.id))}
+                onMoved={() => stopChoosing(selection)}
             />
         </>
+    );
+}
+
+export function stopChoosing(selection: Selection) {
+    selection.stop();
+    document.querySelector<HTMLElement>('[data-select-rows]')?.focus({ preventScroll: true });
+}
+
+interface ChosenBarProps extends Pick<SelectionBarProps, 'selection' | 'shown'> {
+    /** What to do with the chosen rows. */
+    children: ReactNode;
+}
+
+export function ChosenBar({ selection, shown, children }: ChosenBarProps) {
+    const { chosen, on, set } = selection;
+    if (!on) return null;
+    const hidden = [...chosen].filter((id) => !shown.includes(id)).length;
+    const all = chosen.size - hidden === shown.length;
+    return (
+        <ActionBar sticky>
+            <Button variant="default" className="shrink-0" onClick={() => stopChoosing(selection)}>
+                Cancel
+            </Button>
+            <div className="mr-auto flex min-w-0 text-ui max-sm:flex-col sm:gap-2">
+                <span role="status" className="num text-fg-2">
+                    {formatNumber(chosen.size)} selected
+                    {hidden > 0 && <span className="text-fg-muted"> · {formatNumber(hidden)} not shown</span>}
+                </span>
+                <button
+                    type="button"
+                    onClick={() => set(all ? [] : [...new Set([...chosen, ...shown])])}
+                    disabled={shown.length === 0}
+                    className="tap-compact rounded-sm text-left text-accent-fg hover:underline disabled:opacity-50"
+                >
+                    {all && chosen.size > 0 ? 'Clear' : `Select all ${formatNumber(shown.length)}`}
+                </button>
+            </div>
+            {children}
+        </ActionBar>
     );
 }

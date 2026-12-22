@@ -52,6 +52,11 @@ import type {
     StatusSiteOption,
     Backup,
     BackupKey,
+    BackupPlan,
+    BackupSite,
+    BackupSummary,
+    NewSitesPlan,
+    OldServer,
     StorageConnection,
     StorageOption,
     Timestamp,
@@ -271,6 +276,7 @@ export interface ProjectShowPageProps {
         created_at: Timestamp;
     }>;
     status_page: { id: PublicId; name: string; published: boolean } | null;
+    backups: BackupSummary;
     /** Sites that are down or failed to set up, except those on a server that does not answer. */
     site_problems: Array<{ id: PublicId; name: string; server: string; down: boolean; since: Timestamp | null }>;
     site_problems_total: number;
@@ -359,6 +365,10 @@ export interface SiteShowPageProps {
 }
 
 export interface SiteBackups {
+    /** Null when the site never had a schedule. */
+    plan: BackupPlan | null;
+    /** No backup can run before this server is on the Sokmo agent. */
+    needs_agent: OldServer | null;
     rows: Backup[];
     /** The newest complete backup, also when it is too old for `rows`. */
     last_good: Backup | null;
@@ -371,14 +381,26 @@ export interface SiteBackups {
 }
 
 export interface BackupsIndexPageProps {
+    view: 'sites' | 'history';
+    /** Every site with a database; empty in the history. */
+    sites: BackupSite[];
+    /** Null in the history. */
+    summary: BackupSummary | null;
+    new_sites: NewSitesPlan | null;
+    without_database: number;
+    /** The best guess for a new schedule comes first. */
+    storage: StorageOption[];
+    /** Newest first; empty in the list of sites. */
     backups: Backup[];
     newer_page: string | null;
     older_page: string | null;
     backup_key: BackupKey | null;
     /** Only the owner gets the key. */
     can_download_key: boolean;
+    /** Turn schedules on and off. */
+    can_plan: boolean;
     can_stop: boolean;
-    /** Download and delete. */
+    /** Download and delete, and keep backups for a shorter time. */
     can_manage: boolean;
 }
 

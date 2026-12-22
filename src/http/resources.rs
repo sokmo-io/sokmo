@@ -18,9 +18,9 @@ use crate::http::handlers::{
     storage_connections,
 };
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupStatus, ConnectToken, Deployment, DeploymentStatus, Droplet, DropletState,
-    GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, Provider, Runtime, Server, ServerMetric, ServerRole,
-    ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, short_sha,
+    ActorType, AuditLog, Backup, BackupEvery, BackupStatus, BackupTrigger, ConnectToken, Deployment, DeploymentStatus,
+    Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, Provider, Runtime, Server, ServerMetric,
+    ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, short_sha,
 };
 use crate::support::counted;
 
@@ -42,6 +42,12 @@ pub struct BackupRow {
     pub bucket: Option<String>,
     pub object_key: Option<String>,
     pub file_name: String,
+    pub trigger: BackupTrigger,
+    /// 2 for the second try.
+    pub attempt: i16,
+    /// How often in a row a deploy stopped it.
+    pub deploy_stops: i16,
+    pub start_after: Option<Timestamp>,
     pub created_at: Timestamp,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
@@ -66,6 +72,10 @@ impl From<&Backup> for BackupRow {
             bucket: storage.map(|storage| storage.bucket.clone()),
             object_key: backup.object_key.clone(),
             file_name: backup.file_name(),
+            trigger: backup.trigger,
+            attempt: backup.attempt,
+            deploy_stops: backup.deploy_stops,
+            start_after: backup.start_after,
             created_at: backup.created_at,
             started_at: backup.started_at,
             finished_at: backup.finished_at,
@@ -1165,7 +1175,13 @@ pub struct AuditDetail {
     /// How many sites went with a server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites: Option<u64>,
-    /// What one move took to another project, when it was more than one.
+    /// How often a backup plan runs, and how many days it keeps backups.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub every: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_days: Option<u64>,
+    /// What one change was about, when it was more than one: moved servers or sites, or sites with
+    /// a new backup plan.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1232,6 +1248,12 @@ impl AuditDetail {
                 .filter(|_| matches!(entry.action.as_str(), "server.delete" | "server.moved"))
                 .and_then(|meta| meta["sites"].as_u64())
                 .filter(|sites| *sites > 0),
+            every: meta
+                .filter(|_| entry.action == "backup.plan")
+                .and_then(|meta| text(meta.get("every"))),
+            keep_days: meta
+                .filter(|_| entry.action == "backup.plan")
+                .and_then(|meta| meta["keep_days"].as_u64()),
             names: meta
                 .and_then(|meta| meta["names"].as_array())
                 .map(|names| names.iter().filter_map(|name| text(Some(name))).collect())
@@ -1407,6 +1429,18 @@ fn describe(entry: &AuditLog) -> String {
                 site.unwrap_or("a site")
             )
         }
+        ("backup.plan", _) => {
+            let every = entry
+                .meta
+                .as_ref()
+                .and_then(|meta| BackupEvery::deserialize(&meta["every"]).ok())
+                .unwrap_or_default();
+            match every {
+                BackupEvery::Off => format!("turned off the backups of {target}{over_mcp}."),
+                _ => format!("set the backups of {target} to {}{over_mcp}.", every.words()),
+            }
+        }
+        ("backup.expire", _) => format!("deleted {target}."),
         ("backup.finish", "stopped") => format!("stopped the backup of {target}."),
         ("env.update", "queued") => format!("queued an environment update for {target}."),
         ("env.update", "failed") => format!("couldn’t apply the environment for {target}."),

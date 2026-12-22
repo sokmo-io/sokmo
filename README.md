@@ -49,7 +49,7 @@
 - Pick a repository and branch from GitHub. The site's name, such as `shop-api`, also names its folder and services.
 - Every site has its own Unix user, memory limits, web service, queue workers, scheduler and database.
 - Tabs for **Logs** (live, for the web server, workers and scheduler), **Environment** (Config values you can reveal, Secrets that stay hidden), **Database** (size, tables and an SSH tunnel) and **Queue** (pending, running and failed jobs, with retry).
-- Encrypted database backups to your own S3-compatible bucket, started by hand for now. See [`docs/backups.md`](docs/backups.md).
+- Encrypted database backups to your own S3-compatible bucket, on a schedule or by hand, with alerts when they stop working. See [`docs/backups.md`](docs/backups.md).
 - SSH access per site for team members, revoked from every server at once.
 
 **Deploys**
@@ -136,7 +136,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 |---|---|
 | [Architecture](docs/architecture.md) | The panel, the agent, the servers and a deploy |
 | [Rust, Go and PHP versions](docs/build-versions.md) | Pinning and raising the version that builds an app |
-| [Backups](docs/backups.md) | Backing up a database, the key that opens it, and restoring by hand |
+| [Backups](docs/backups.md) | Backing up databases on a schedule, what gets deleted, the key that opens a backup, and restoring by hand |
 | [Status pages](docs/status-pages.md) | Public pages with uptime and incidents, and what they never show |
 | [MCP](docs/mcp.md) | Connecting agents and the tools they can use |
 | [Notifications](docs/notifications.md) | Channels, quiet hours, the daily summary and the sign of life |
