@@ -259,6 +259,7 @@ impl Site {
                 Runtime::Go => sokmo_engine::Runtime::Go,
                 Runtime::Php => sokmo_engine::Runtime::Php,
             },
+            php: None,
             binary_name: self.binary_name.clone(),
             user: self.unix_user(),
             base_dir: self.base_dir(),

@@ -16,6 +16,8 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
         workers: 2,
         queues: vec!["high".into(), "default".into()],
         binary_name: "app".into(),
+        runtime: None,
+        php: None,
     }
 }
 
@@ -160,7 +162,7 @@ fn binds_identity_and_reserves_all_hostnames() {
 
 #[test]
 fn embeds_site_templates_without_privileged_mounts_inside_the_home() {
-    let files = render(&spec(7).target().unwrap()).unwrap();
+    let files = render(&System, &spec(7).target().unwrap()).unwrap();
     assert_eq!(files.timer.path, "/etc/systemd/system/app-7-scheduler.timer");
     assert!(
         files
@@ -242,7 +244,7 @@ fn rejected_caddy_changes_restore_the_previous_file_without_reloading() {
             bail!("invalid config")
         }
     }
-    let file = render(&spec(2).target().unwrap()).unwrap().caddy;
+    let file = render(&System, &spec(2).target().unwrap()).unwrap().caddy;
     for previous in [None, Some("old".to_owned())] {
         let host = Reject(RefCell::new(previous.clone()));
         assert!(caddy(&host, &file, true).is_err());
@@ -610,4 +612,52 @@ fn older_records_default_to_the_sites_numeric_account_and_role() -> Result<()> {
     renamed.user = Some("site_8".into());
     assert!(validate(&renamed, &[], None).is_err());
     Ok(())
+}
+
+/// Servers keep these files. A changed byte rewrites the files of every site at the next update.
+#[test]
+fn sites_without_php_keep_their_exact_files() {
+    use md5::{Digest, Md5};
+    let mut plain = spec(2);
+    plain.aliases.clear();
+    plain.queues.clear();
+    plain.www_redirect = false;
+    let sum = |spec: SiteSpec| {
+        let files = render(&System, &spec.target().unwrap()).unwrap();
+        registry::all(&files)
+            .into_iter()
+            .map(|file| {
+                let hash = Md5::digest(format!("{}\n{}", file.path, file.contents));
+                hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sum(spec(1)),
+        [
+            "160ef69a46c7051c5c86f0c8045e0819",
+            "7053d199075cebe8c12fb44dcf44b274",
+            "7832ce8bb64d3358aeb889e8308b5831",
+            "8c358c4d24b5d7e7952f3323acfb341c",
+            "11c5d5b672ff616c37bb7934da1ca2cf",
+        ]
+    );
+    assert_eq!(
+        sum(plain),
+        [
+            "974e820dfaeeb0e05a8b0ff101256209",
+            "b25807f02fe237d27f0c09720f73068a",
+            "22ad6c6549951d763dfb234135b8ab17",
+            "8efe5aeb3f7c0d99e63eb08dfc1aead9",
+            "1f094f66312b919c4057a3302e6075ec",
+        ]
+    );
+}
+
+#[test]
+fn php_processes_follow_the_memory() {
+    // What /proc/meminfo reports on servers of 1, 2, 4 and 8 GB.
+    for (memory, processes) in [(957, 4), (1963, 8), (3915, 16), (7937, 16)] {
+        assert_eq!(registry::php_processes(memory), processes, "{memory}");
+    }
 }

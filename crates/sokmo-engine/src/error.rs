@@ -39,6 +39,9 @@ pub enum ValidationError {
     /// The SSH key path is empty, relative, or looks like an option.
     #[error("the SSH key path must be an absolute path")]
     KeyPath,
+    /// A PHP site without a version, or a version for another kind of site.
+    #[error("a PHP site needs a PHP version, and no other site has one")]
+    PhpVersion,
     /// The binary name has characters a file name should not have.
     #[error("{0:?} is not a valid binary name: use letters, digits, dots, hyphens and underscores")]
     BinaryName(String),

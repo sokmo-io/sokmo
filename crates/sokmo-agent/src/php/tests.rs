@@ -22,9 +22,18 @@ struct Server {
     /// apt commands with this word fail.
     broken: Cell<&'static str>,
     calls: RefCell<Vec<String>>,
+    lock: tempfile::NamedTempFile,
 }
 
 impl Host for Server {
+    fn php_lock(&self) -> PathBuf {
+        self.lock.path().into()
+    }
+
+    fn exists(&self, path: &str) -> Result<bool> {
+        Ok(self.files.borrow().contains_key(path))
+    }
+
     fn config(&self, path: &str) -> Result<Option<String>> {
         Ok(self.files.borrow().get(path).cloned())
     }
@@ -106,6 +115,9 @@ impl Host for Server {
             assert!(self.masked.get(), "FPM would start");
             self.packages.borrow_mut().extend(named.map(|name| name.to_string()));
             self.packages.borrow_mut().insert("php8.4-common".into());
+            if args.contains(&"acl") {
+                self.files.borrow_mut().insert(SETFACL.into(), String::new());
+            }
         } else if args.contains(&"remove") {
             self.packages.borrow_mut().clear();
         }
@@ -135,6 +147,7 @@ impl Fixture {
                 busy: Cell::new(0),
                 broken: Cell::new(""),
                 calls: RefCell::default(),
+                lock: tempfile::NamedTempFile::new().unwrap(),
             },
             proc: tempfile::tempdir().unwrap(),
         }
@@ -165,7 +178,11 @@ impl Fixture {
     }
 
     fn files(&self) -> usize {
-        self.server.files.borrow().len() - 1
+        let files = self.server.files.borrow();
+        files
+            .keys()
+            .filter(|path| path.starts_with("/etc/apt/") || *path == KEY_PATH)
+            .count()
     }
 }
 
@@ -500,4 +517,20 @@ fn a_refresh_goes_on_when_nothing_holds_the_lock_of_dpkg() {
     wait_for_dpkg("/nonexistent/lock").unwrap();
     let file = tempfile::NamedTempFile::new().unwrap();
     wait_for_dpkg(file.path().to_str().unwrap()).unwrap();
+}
+
+#[test]
+fn a_removal_waits_for_a_site_that_is_being_applied_and_then_sees_it() {
+    let fixture = Fixture::new();
+    assert!(fixture.php().reserve(NOW).is_err());
+    fixture.php().install(NOW).unwrap();
+    let applying = fixture.php().reserve(NOW).unwrap();
+    assert!(host::try_lock(fixture.server.php_lock()).unwrap().is_none());
+    fixture.server.units.set("/var/lib/sokmo/sites/7.json\n");
+    drop(applying);
+    assert_eq!(reason(fixture.php().remove(NOW)), JobProblem::PhpInUse);
+    // The lock is free again after a refusal.
+    fixture.php().reserve(NOW).unwrap();
+    fixture.server.files.borrow_mut().remove(SETFACL);
+    assert!(fixture.php().reserve(NOW).is_err());
 }

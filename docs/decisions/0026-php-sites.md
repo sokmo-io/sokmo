@@ -15,6 +15,7 @@
 - **One FPM per site,** `<site>-web.service`, in the same sandbox as Rust and Go sites. Status, restart, logs, memory limits and diagnosis then work the same.
 - **The socket has its own unit,** `<site>-web.socket`, open to Caddy only. FastCGI has no login, so a port would let any process run code. FPM takes the open socket over (`FPM_SOCKETS`), so visitors wait during a restart instead of getting an error. Stopping a site must stop both units, or the next visitor starts it again.
 - **Static files.** Caddy serves them, so it must pass through the site's folders. File modes alone are not enough: a file with mode 644 would be open to it. So `releases` and `shared` carry a default ACL that denies Caddy, every new file inherits it, and only `public/` and `storage/app/public` allow reading. Over 15,515 paths Caddy could read only those two, also after the app made its files world-readable. It adds about 0.1 s to a deploy.
+- **Links.** Caddy follows a link in `public/` to any file it may read itself, and that includes the private keys of every site's certificate. ACLs do not cover those files. So PHP cannot make links: the units refuse `symlink`, also through `ln` and io_uring. Laravel makes its one link, `public/storage`, during a deploy, outside the units. **What stays open:** a command that runs as the site's user outside the units, such as a deploy step or an SSH login, can still make such a link. Slice 3 must refuse a release whose `public/` has a link out of the site.
 
 ## 2. PHP versions
 
@@ -30,8 +31,10 @@ Dates are from [php.net](https://www.php.net/supported-versions.php), packages f
 - **One source: [packages.sury.org](https://deb.sury.org/),** by the maintainer of Debian's PHP packages. Ubuntu alone would give one version per server. The older Launchpad PPA is frozen.
 - **Trust.** The agent carries the public key; it expires in February 2028. An apt pin lets in only `php8.*`, `php-common` and `libpcre2-*`, which PHP needs newer than Ubuntu's.
 - **Only when needed.** The agent installs a version when the first site asks for it, as a job ([#172](https://github.com/sokmo-io/sokmo/issues/172)). It takes 30 to 40 seconds and 30 to 40 MB. The package's own FPM service is masked.
+- **MySQL too.** The `mysql` extension is installed with the others, although Sokmo sets up only PostgreSQL. An app may use its own MySQL server elsewhere, and without the extension it could not connect.
+- **ACLs** need `setfacl`, which neither Ubuntu version has by default. The install brings Ubuntu's `acl` package.
 - **Updates** come through unattended-upgrades. Running sites keep the old PHP until the agent reloads them and restarts their workers. It finds them by the deleted files they still use.
-- **Removal.** The server page offers it when no site's units and no running process use the version. The agent checks again and refuses otherwise. Never by itself, so going back stays quick.
+- **Removal.** The server page offers it when no site's units and no running process use the version. The agent checks again and refuses otherwise. It and `site apply` share a lock, so a new site cannot slip in between the check and the removal. Never by itself, so going back stays quick.
 
 ## 3. Build
 
@@ -76,7 +79,7 @@ A change takes 1 to 2 seconds, after a trial of about 2. OPcache starts empty. T
 
 ## 7. Caddy
 
-In this order, inside one `route`: a path with a dotfile (except `/.well-known`) or any PHP file by name gets 404; an existing file is served; everything else goes to `public/index.php`. So an uploaded PHP file never runs and is never shown. Uploads are limited to 64 MB; a larger one gets 413. The app sees the visitor's address and HTTPS without a trusted-proxy setting.
+In this order, inside one `route`: a path with a dotfile (except `/.well-known` itself) or any PHP file by name, also `/index.php`, gets 404; an existing file is served; everything else goes to `public/index.php`. So an uploaded PHP file never runs and is never shown. Uploads are limited to 64 MB; a larger one gets 413. The app sees the visitor's address and HTTPS without a trusted-proxy setting.
 
 ## 8. Small servers
 

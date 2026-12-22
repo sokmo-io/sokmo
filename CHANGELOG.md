@@ -363,6 +363,17 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
 
+### 0.13.0 — 2026-12-22
+
+- `site apply` also sets up Laravel PHP sites, each on its own PHP version: PHP-FPM in the same sandbox as other sites,
+  a socket that only Caddy can open, workers and the scheduler. The panel does not offer PHP sites yet.
+- Caddy serves only `public/` and `storage/app/public` of a PHP site. PHP files by name and dotfiles always answer 404,
+  and an app cannot make links that lead out of `public/`.
+- Visitors wait during a restart of a PHP site, and no request is lost. Stopping it also stops its socket.
+- `site apply` refuses a PHP version that is not installed. A version cannot be removed while a site is being applied.
+- Installing a PHP version also installs Ubuntu's `acl` package.
+- The files of Rust and Go sites did not change.
+
 ### 0.12.0 — 2026-12-22
 
 - New kind of job: `back_up` dumps a site's database, encrypts it for the team's public key and sends it to storage in

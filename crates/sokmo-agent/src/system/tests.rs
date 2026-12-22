@@ -72,9 +72,15 @@ struct Machine {
     modern_root_login: Cell<bool>,
     guard_enabled: Cell<bool>,
     live_rules: RefCell<String>,
+    php: Cell<bool>,
+    php_lock: std::cell::OnceCell<tempfile::NamedTempFile>,
 }
 
 impl Host for Machine {
+    fn php_lock(&self) -> std::path::PathBuf {
+        let lock = self.php_lock.get_or_init(|| tempfile::NamedTempFile::new().unwrap());
+        lock.path().into()
+    }
     fn kill_user_slice(&self, _: u32) -> Result<()> {
         Ok(())
     }
@@ -88,7 +94,9 @@ impl Host for Machine {
         Ok(self.files.borrow().get(path).cloned())
     }
     fn exists(&self, path: &str) -> Result<bool> {
-        Ok(path.ends_with("pg_stat_statements.so") || self.files.borrow().contains_key(path))
+        Ok(path.ends_with("pg_stat_statements.so")
+            || (path == crate::php::SETFACL && self.php.get())
+            || self.files.borrow().contains_key(path))
     }
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
         self.calls.borrow_mut().push(format!("write {path}"));
@@ -195,6 +203,14 @@ impl Host for Machine {
             ("/usr/bin/getent", "passwd") => "site_1:x:1234:1234::/home/site_1:/bin/bash",
             ("/usr/bin/getent", "group") => "site_1:x:1234:",
             ("/usr/bin/id", _) => "site_1 sokmo-sites",
+            ("/usr/bin/dpkg-query", _) if self.php.get() => {
+                return Ok(sokmo_engine::php::PhpVersion::V8_4
+                    .packages()
+                    .iter()
+                    .map(|name| format!("{name} installed 8.4.29-1\n"))
+                    .collect());
+            }
+            ("/usr/bin/dpkg-query", _) => "",
             ("/usr/bin/cat", _) => "MemTotal: 4194304 kB",
             ("/usr/bin/df", _) => "Size\n60000000000",
             ("/usr/sbin/swapon", "--show=NAME") => self.swap.get().unwrap_or("/dev/sda2"),
@@ -409,7 +425,7 @@ fn upgrade() -> (Machine, registry::Record) {
 fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice() -> Result<()> {
     let (host, record) = upgrade();
     let site = record.site.target()?;
-    let files = registry::render(&site)?;
+    let files = registry::render(&host, &site)?;
     registry::check_files(&host, &site, &files, registry::Access::Import)?;
     configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record.clone()], None)));
     assert!(tuning_errors(&host).is_empty());
@@ -634,7 +650,7 @@ fn a_failed_registry_write_restores_cron_and_reports_one_line() -> Result<()> {
     );
     assert!(!host.timer.get());
     let site = record.site.target()?;
-    let files = registry::render(&site)?;
+    let files = registry::render(&host, &site)?;
     assert!(registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?.is_some());
     Ok(())
 }
@@ -684,7 +700,7 @@ fn failures_are_isolated_and_cleared_on_retry() -> Result<()> {
     assert_eq!(host.config(&files.web.path)?.unwrap(), "edited");
     assert!(host.exists("/etc/cron.d/sokmo-app-1")?);
     assert!(!host.exists(&files.timer.path)?);
-    assert!(host.exists(&registry::render(&site)?.timer.path)?);
+    assert!(host.exists(&registry::render(&host, &site)?.timer.path)?);
     assert!(!host.exists("/etc/cron.d/sokmo-app-2")?);
 
     host.reject.set("");
@@ -701,7 +717,7 @@ fn a_cron_site_can_be_removed_after_a_failed_upgrade() -> Result<()> {
     let (host, record) = upgrade();
     record.save(&host)?;
     let site = record.site.target()?;
-    let files = registry::render(&site)?;
+    let files = registry::render(&host, &site)?;
     host.reject.set("enable --now");
     configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record.clone()], None)));
     assert_eq!(tuning_errors(&host).len(), 1);
@@ -719,7 +735,7 @@ fn a_cron_site_can_be_removed_after_a_failed_upgrade() -> Result<()> {
 fn registered_access_requires_a_complete_known_rendering() -> Result<()> {
     let (host, mut record) = upgrade();
     let site = record.site.target()?;
-    let files = registry::render(&site)?;
+    let files = registry::render(&host, &site)?;
     let check =
         |record: &registry::Record| registry::check_files(&host, &site, &files, registry::Access::Registered(record));
     let cron = check(&record)?.unwrap();
@@ -1670,7 +1686,7 @@ fn removal_drops_only_owned_data_and_resumes_after_userdel_without_the_account()
     let mut spec = crate::tests::spec(1);
     spec.user = Some("shop".into());
     spec.database = Some("shop".into());
-    let files = registry::render(&spec.target()?)?;
+    let files = registry::render(&host, &spec.target()?)?;
     crate::apply(&host, spec, &[])?;
     let records = [registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?];
     for path in [
@@ -1767,5 +1783,98 @@ fn removal_recovers_an_account_created_before_the_first_registry_save() -> Resul
     crate::unregister(&host, &[], 1, false)?;
     assert!(!host.shop.get());
     assert!(!host.files.borrow().keys().any(|path| path.starts_with(registry::DIR)));
+    Ok(())
+}
+
+fn php_spec(id: u64) -> sokmo_engine::agent::SiteSpec {
+    let mut spec = crate::tests::spec(id);
+    spec.user = Some("shop".into());
+    spec.database = Some(if id == 1 { "shop".into() } else { format!("shop_{id}") });
+    spec.runtime = Some(sokmo_engine::Runtime::Php);
+    spec.php = Some(sokmo_engine::php::PhpVersion::V8_4);
+    spec
+}
+
+#[test]
+fn a_php_site_needs_its_version_and_no_removal_may_pass_it() -> Result<()> {
+    let host = Machine::default();
+    let refused = |host: &Machine| crate::apply(host, php_spec(1), &[]).unwrap_err().to_string();
+    assert!(refused(&host).contains("PHP 8.4 is not installed"));
+    host.php.set(true);
+    let removal = crate::host::lock(host.php_lock())?;
+    assert!(refused(&host).contains("is being removed"));
+    assert!(host.files.borrow().is_empty() && !host.shop.get());
+    drop(removal);
+    crate::apply(&host, php_spec(1), &[])?;
+    assert!(crate::host::try_lock(host.php_lock())?.is_some());
+
+    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    assert_eq!(record.installed.len(), 7);
+    let calls = host.calls.borrow().join("\n");
+    let at = |text: &str| calls.find(text).expect(text);
+    // Caddy must not serve a folder before it is closed.
+    assert!(at("setfacl") < at("caddy validate"));
+
+    let records = [record];
+    crate::registered(&host, &records, 1)?;
+    for change in [None, Some(sokmo_engine::php::PhpVersion::V8_5)] {
+        let mut other = php_spec(1);
+        other.php = change;
+        other.runtime = change.map(|_| sokmo_engine::Runtime::Php);
+        assert!(registry::validate(&other, &records, None).is_err());
+    }
+    reconcile(&host, &records[0], &records, None)
+}
+
+#[test]
+fn stopping_a_php_site_also_stops_its_socket_and_a_restart_keeps_it_open() -> Result<()> {
+    let host = Machine::default();
+    let web = "app-1-web.service";
+    let workers = "app-1-worker@1.service app-1-worker@2.service";
+    let socket = "app-1-web.socket";
+    for (spec, stop) in [
+        (php_spec(1), format!(" {socket}")),
+        (crate::tests::spec(1), String::new()),
+    ] {
+        let site = spec.target()?;
+        for (verb, kind, expected) in [
+            ("stop", "web", format!("stop {web}{stop}")),
+            ("stop", "all", format!("stop {web} {workers}{stop}")),
+            ("stop", "workers", format!("stop {workers}")),
+            ("restart", "all", format!("restart {web} {workers}")),
+            ("start", "web", format!("start {web}")),
+        ] {
+            host.calls.borrow_mut().clear();
+            crate::unit(&host, &site, verb, kind)?;
+            assert_eq!(*host.calls.borrow(), [format!("{SYSTEMCTL} {expected}")]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn removing_a_php_site_ends_its_socket_and_background_tasks() -> Result<()> {
+    let host = Machine::default();
+    host.php.set(true);
+    crate::apply(&host, php_spec(1), &[])?;
+    let read = |id| registry::Record::decode(&host.config(&registry::path(id))?.unwrap());
+    let one = [read(1)?];
+    let mut second = php_spec(2);
+    second.share_with = Some("owner-1".into());
+    crate::apply(&host, second, &one)?;
+    let both = [read(1)?, read(2)?];
+    host.calls.borrow_mut().clear();
+    crate::unregister(&host, &both, 2, false)?;
+    let calls = host.calls.borrow().join("\n");
+    let at = |text: &str| calls.find(text).expect(text);
+    assert!(at("disable --now app-2-scheduler.timer") < at("kill --kill-whom=all"));
+    assert!(at("stop app-2-scheduler.service") < at("--signal=KILL app-2-scheduler.service"));
+    assert!(at("disable --now app-2-web.socket") < at("disable --now app-2-web.service"));
+    // The other site still needs Caddy to pass through the shared home.
+    assert!(!calls.contains("u:caddy"));
+    assert!(!host.files.borrow().keys().any(|path| path.contains("app-2")));
+
+    crate::unregister(&host, &both[..1], 1, false)?;
+    assert!(!host.files.borrow().keys().any(|path| path.contains("app-1")));
     Ok(())
 }
