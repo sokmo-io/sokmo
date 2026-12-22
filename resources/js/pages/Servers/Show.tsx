@@ -12,7 +12,7 @@ import { ConfirmButton, CopyButton, RestartPostgresButton } from '@/components/A
 import { Badge, StateLabel } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { CellGrid, RangeControl, LineChart, type LinePoint, type LineTone } from '@/components/charts';
+import { CellGrid, RangeControl, LineChart, Roll, type LinePoint, type LineTone } from '@/components/charts';
 import { Dialog } from '@/components/Dialog';
 import { SshKeyFields } from '@/components/SshKeyFields';
 import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
@@ -40,6 +40,7 @@ import { Reaction, Who } from '@/components/notifications/Outages';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
+import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import {
     bytesColumn,
@@ -195,6 +196,8 @@ export default function ServersShow({
         3000,
         ['server', 'steps', 'sites', 'databases', 'fleet'],
     );
+    // A server is measured every 5 minutes; a page that stays open shows each measurement within one.
+    useLivePoll(server.status === 'ready' && !server.switching_agent, 60_000, ['metrics'], 'pause');
 
     function provision() {
         router.post(
@@ -1423,6 +1426,18 @@ function Health({
     siteCount: number;
 }) {
     const [range, setRange] = usePersistentChoice('sokmo:server-range', serverRanges, '24h');
+    const latest = metrics?.latest;
+    const measured = useRef(latest?.captured_at);
+    useEffect(() => {
+        if (measured.current === latest?.captured_at) return;
+        measured.current = latest?.captured_at;
+        const readings = [
+            ['CPU', latest?.cpu_percent],
+            ['memory', latest?.mem_used_percent],
+            ['disk', latest?.root_used_percent ?? latest?.disk_used_percent],
+        ].flatMap(([name, value]) => (typeof value === 'number' ? [`${name} ${formatPercent(value)}`] : []));
+        if (readings.length > 0) announce(`New readings: ${readings.join(', ')}.`);
+    }, [latest]);
     if (!metrics) {
         return (
             <Card as="section" aria-labelledby="health-title">
@@ -1536,7 +1551,10 @@ function Health({
                                 label="Server history"
                                 options={serverRanges}
                                 value={range}
-                                onChange={setRange}
+                                onChange={(next) => {
+                                    setRange(next);
+                                    announce(`Charts show the last ${next === '1h' ? 'hour' : '24 hours'}.`);
+                                }}
                             />
                         )
                     }
@@ -1576,7 +1594,13 @@ function Health({
                                 : ''
                         }`}
                     />
-                    <LoadTrend points={points} cpus={m.cpus} now={m.load_1m} high={loadHigh} />
+                    <LoadTrend
+                        points={points}
+                        range={zoom ? '1h' : '24h'}
+                        cpus={m.cpus}
+                        now={m.load_1m}
+                        high={loadHigh}
+                    />
                 </div>
             </Card>
 
@@ -1796,7 +1820,7 @@ function Trend({
     return (
         <TrendCell
             label={label}
-            now={typeof now === 'number' ? nowText : <Unknown label="Not measured" />}
+            now={typeof now === 'number' ? <Roll value={now} text={nowText} /> : <Unknown label="Not measured" />}
             peak={peak && finite >= 2 ? `peak ${formatPercent(peak.value)} ${formatTime(peak.time)}` : undefined}
             note={[limit ? `Alert at ${limit}%` : undefined, note].filter(Boolean).join(' · ')}
         >
@@ -1825,11 +1849,13 @@ function Trend({
 /** Load over 24 hours on its own scale, with a dashed line at the number of cores. */
 function LoadTrend({
     points,
+    range,
     cpus,
     now,
     high,
 }: {
     points: MetricsPoint[];
+    range: string;
     cpus?: number | null;
     now: number | null | undefined;
     high: boolean;
@@ -1842,7 +1868,7 @@ function LoadTrend({
     return (
         <TrendCell
             label="Load 1m"
-            now={typeof now === 'number' ? nowText : <Unknown label="Not measured" />}
+            now={typeof now === 'number' ? <Roll value={now} text={nowText} /> : <Unknown label="Not measured" />}
             peak={peak && finite >= 2 ? `peak ${formatLoad(peak.value)} ${formatTime(peak.time)}` : undefined}
             note={cpus ? `dashed = ${plural(cpus, 'core')} busy` : undefined}
         >
@@ -1862,6 +1888,7 @@ function LoadTrend({
                     height={CHART_H}
                     padTop={CHART_PAD}
                     yMin={0}
+                    range={range}
                     tone={high ? 'warn' : 'info'}
                     threshold={cpus ? { value: cpus, label: plural(cpus, 'core'), tone: 'warn' } : undefined}
                     format={formatLoad}

@@ -105,6 +105,8 @@ export function measure({ touch, width }) {
         const parent = node.parentElement;
         if (!node.data.trim() || parent.closest('svg, script, style') || !shown(parent) || forEarsOnly(parent))
             continue;
+        // Rows of a long log are drawn, and get their real height, only when they are on the screen.
+        if (!parent.checkVisibility({ contentVisibilityAuto: true })) continue;
         const range = document.createRange();
         range.selectNodeContents(node);
         const text = range.getBoundingClientRect();

@@ -54,3 +54,16 @@ export function isFirstVisit(page: string): boolean {
 export function markVisited(page: string): void {
     visited.add(page);
 }
+
+/** The curves of app.css, for the Web Animations API. */
+export const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
+
+/** Whether data that arrives may move: not with reduced motion, after a key press, or in a tab nobody sees. */
+export function canMove(): boolean {
+    return (
+        typeof document !== 'undefined' &&
+        !document.hidden &&
+        !keyboardInput() &&
+        !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    );
+}

@@ -32,6 +32,8 @@ import { SiteNameField, SiteSettingsFields, type SiteSettingsValue } from '@/com
 import { StatusMark } from '@/components/StatusLed';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useHotkey } from '@/hooks/useHotkeys';
+import { useChangedKeys } from '@/hooks/useChanges';
+import { useListMotion } from '@/hooks/useListMotion';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useUrlState } from '@/hooks/useUrlState';
@@ -55,6 +57,7 @@ import { EnvironmentPanel } from '@/pages/Sites/Environment';
 import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, type StatusLook } from '@/lib/status';
 import { releaseLook } from '@/components/Release';
 import { SshAccessCard } from '@/components/SshAccessCard';
+import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import type { Daemon, DeploymentRow, HealthCheck, RestartableDaemon, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
@@ -158,7 +161,8 @@ export default function SitesShow({
 
     // Everything a deploy changes: the step list and the kept releases too, and the top bar's
     // fleet summary, so nothing on the page is left showing the deploy as running.
-    useLivePoll(Boolean(site.removing) || deploying || setupBusy || environmentPending, 3000, [
+    const working = Boolean(site.removing) || deploying || setupBusy || environmentPending;
+    useLivePoll(working, 3000, [
         'env_keys',
         'ssh_access',
         'site',
@@ -229,6 +233,13 @@ export default function SitesShow({
 
     const [tab, setTab] = useUrlState('tab', 'overview');
     const openTab = siteTabs.find((value) => value === tab) ?? 'overview';
+    // Between deploys only the health checks move, once a minute.
+    useLivePoll(
+        !working && openTab === 'overview',
+        60_000,
+        ['pulse', 'uptime_days', 'site', 'outage', 'fleet'],
+        'pause',
+    );
     const [logSource, setLogSource] = useUrlState('source', 'web');
     const [restartSignal, setRestartSignal] = useState(0);
     const emptyDeploys = (
@@ -299,6 +310,14 @@ export default function SitesShow({
         enabled: Boolean(latest),
     });
 
+    const siteLook = lookFor(siteStatus, site.status);
+    const lastStatus = useRef(site.status);
+    useEffect(() => {
+        if (lastStatus.current === site.status) return;
+        lastStatus.current = site.status;
+        announce(`${site.name} is now ${siteLook.label.toLowerCase()}.`);
+    }, [site.status]);
+
     if (site.removing) {
         return (
             <>
@@ -310,7 +329,6 @@ export default function SitesShow({
         );
     }
 
-    const siteLook = lookFor(siteStatus, site.status);
     const lastCheck = pulse[pulse.length - 1];
     const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);
 
@@ -1056,54 +1074,65 @@ function ReleaseLineage({
     const liveId = deployments.find(
         (d) => (d.status === 'succeeded' || d.status === 'failed') && liveRelease === d.release_id,
     )?.id;
+    const looks = deployments.map((deployment) => releaseLook(deployment, deployment.id === liveId));
+    const changed = useChangedKeys(Object.fromEntries(deployments.map(({ id }, i) => [id, looks[i].word])));
+    const list = useListMotion<HTMLDivElement>(deployments.map(({ id }) => id));
     return (
-        <DataTable label="Releases" columns={releaseColumns} stack="36rem">
-            {deployments.map((deployment) => {
-                const { state, word, tone } = releaseLook(deployment, deployment.id === liveId);
-                return (
-                    <Row
-                        key={deployment.id}
-                        className={cn(
-                            'items-center gap-y-1 py-2.5 transition-colors duration-[120ms] hover:bg-hover',
-                            '@max-[36rem]:grid @max-[36rem]:grid-cols-[auto_minmax(0,1fr)_auto]',
-                            columnsFrom['36rem'],
-                            state === 'live' && 'bg-subtle shadow-[inset_2px_0_0_var(--color-accent-fg)]',
-                        )}
-                    >
-                        <Cell head title={deployment.sha} className="font-mono text-[12px] font-medium text-fg">
-                            {shortSha(deployment.sha)}
-                            {deployment.release_id && repeated?.includes(deployment.release_id) && (
-                                <small className="block text-fg-muted">#{deployment.release_id}</small>
+        <div ref={list} className="relative">
+            <DataTable label="Releases" columns={releaseColumns} stack="36rem">
+                {deployments.map((deployment, index) => {
+                    const { state, word, tone } = looks[index];
+                    return (
+                        <Row
+                            key={deployment.id}
+                            data-item={deployment.id}
+                            className={cn(
+                                'items-center gap-y-1 py-2.5 transition-colors duration-[120ms] hover:bg-hover',
+                                '@max-[36rem]:grid @max-[36rem]:grid-cols-[auto_minmax(0,1fr)_auto]',
+                                columnsFrom['36rem'],
+                                state === 'live' && 'bg-subtle shadow-[inset_2px_0_0_var(--color-accent-fg)]',
                             )}
-                        </Cell>
-                        <Cell>
-                            <StatusPill tone={tone}>{word}</StatusPill>
-                        </Cell>
-                        <Cell className="@max-[36rem]:col-span-full @max-[36rem]:row-start-2">
-                            <Link
-                                href={`/deployments/${deployment.id}`}
-                                className={cn(
-                                    'stretch-link block text-[12.5px] [overflow-wrap:anywhere] @min-[36rem]:line-clamp-2',
-                                    state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg',
+                        >
+                            <Cell head title={deployment.sha} className="font-mono text-[12px] font-medium text-fg">
+                                {shortSha(deployment.sha)}
+                                {deployment.release_id && repeated?.includes(deployment.release_id) && (
+                                    <small className="block text-fg-muted">#{deployment.release_id}</small>
                                 )}
-                                title={deployment.message}
+                            </Cell>
+                            <Cell
+                                className={cn(
+                                    'ui-flash relative rounded-full',
+                                    changed.has(deployment.id) && 'ui-changed',
+                                )}
                             >
-                                {deployment.message}
-                            </Link>
-                            <small className="block font-mono text-[11px] text-fg-subtle">
-                                {byWhom(deployment.trigger, deployment.actor)}
-                                {deployment.duration_ms !== null &&
-                                    deployment.duration_ms !== undefined &&
-                                    ` · ${formatDuration(deployment.duration_ms)}`}
-                            </small>
-                        </Cell>
-                        <Cell className="num text-right text-[11px] text-fg-subtle @max-[36rem]:col-start-3 @max-[36rem]:row-start-1">
-                            <Time at={deployment.created_at} mode="short" />
-                        </Cell>
-                    </Row>
-                );
-            })}
-        </DataTable>
+                                <StatusPill tone={tone}>{word}</StatusPill>
+                            </Cell>
+                            <Cell className="@max-[36rem]:col-span-full @max-[36rem]:row-start-2">
+                                <Link
+                                    href={`/deployments/${deployment.id}`}
+                                    className={cn(
+                                        'stretch-link block text-[12.5px] [overflow-wrap:anywhere] @min-[36rem]:line-clamp-2',
+                                        state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg',
+                                    )}
+                                    title={deployment.message}
+                                >
+                                    {deployment.message}
+                                </Link>
+                                <small className="block font-mono text-[11px] text-fg-subtle">
+                                    {byWhom(deployment.trigger, deployment.actor)}
+                                    {deployment.duration_ms !== null &&
+                                        deployment.duration_ms !== undefined &&
+                                        ` · ${formatDuration(deployment.duration_ms)}`}
+                                </small>
+                            </Cell>
+                            <Cell className="num text-right text-[11px] text-fg-subtle @max-[36rem]:col-start-3 @max-[36rem]:row-start-1">
+                                <Time at={deployment.created_at} mode="short" />
+                            </Cell>
+                        </Row>
+                    );
+                })}
+            </DataTable>
+        </div>
     );
 }
 
@@ -1435,6 +1464,7 @@ function HealthStrip({ pulse, path, tall = false }: { pulse: ChartCheck[]; path:
                     label={`Health checks: ${good} of ${checks.length} answered ok; p95 ${p95 === null ? 'not known' : formatLatency(p95)}`}
                     format={formatLatency}
                     data={checks.map((check) => ({
+                        id: check.checked_at,
                         label: String(check.status_code),
                         detail: `${path} · ${check.status_code || 'No answer'} · ${formatTime(check.checked_at)}`,
                         deploy: check.deploy,
@@ -1580,6 +1610,7 @@ function DeployDurations({ deployments }: { deployments: DeploymentRow[] }) {
                 label={`Deploy time of the last ${timed.length} deploys, ${formatDuration(avg)} on average`}
                 format={formatDuration}
                 data={timed.map((d) => ({
+                    id: d.id,
                     label: shortSha(d.sha),
                     detail: `${shortSha(d.sha)} · ${deploymentLook(d).label}`,
                     parts: [

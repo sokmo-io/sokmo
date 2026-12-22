@@ -3,6 +3,7 @@ import { Fragment, type ReactNode } from 'react';
 import { ReleaseMark, type ReleaseState } from '@/components/Release';
 import { StatusMark } from '@/components/StatusLed';
 import { StepIcon } from '@/components/Steps';
+import { useListMotion } from '@/hooks/useListMotion';
 import { cn } from '@/lib/cn';
 
 export type RailTone = 'ink' | 'step' | 'ok' | 'warn' | 'bad' | 'done' | 'pending';
@@ -67,6 +68,8 @@ export function DeployRail({
     events: RailEvent[];
     label?: string;
 }) {
+    // A new label can be wider and move the moments after it too.
+    const list = useListMotion<HTMLOListElement>(events.map((event) => `${event.key} ${event.label}`));
     return (
         <section
             aria-label={label}
@@ -91,10 +94,11 @@ export function DeployRail({
                     ))}
                 </p>
             )}
-            <ol className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+            <ol ref={list} className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5">
                 {events.map((event, index) => (
                     <li
                         key={event.key}
+                        data-item={event.key}
                         aria-current={event.current ? 'step' : undefined}
                         className={cn(
                             'inline-flex items-center gap-1.5 whitespace-nowrap',
