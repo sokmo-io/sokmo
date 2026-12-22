@@ -291,8 +291,8 @@ mod tests {
             "https://s3.example.com/?a=1",
             "https://s3.example.com/#a",
             "https://localhost:9000",
-            "https://minio",
-            "https://minio.internal",
+            "https://storage",
+            "https://storage.internal",
             "https://127.0.0.1",
             "https://2130706433",
             "https://10.0.0.5:9000",
@@ -303,7 +303,7 @@ mod tests {
         ] {
             assert!(endpoint(raw, false).is_err(), "{raw}");
         }
-        for raw in ["http://127.0.0.1:9000", "https://minio.internal", "http://minio:9000"] {
+        for raw in ["http://127.0.0.1:9000", "https://storage.internal", "http://storage:9000"] {
             assert_eq!(endpoint(raw, true), Ok(raw.to_owned()));
         }
     }

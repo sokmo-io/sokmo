@@ -42,7 +42,7 @@ export default function SettingsStorage({ connections, can_manage }: SettingsSto
                             encrypted, and the secret is never shown again.
                         </p>
                         <p>
-                            To use a bucket on a site, open the site’s Environment tab and choose Use storage. Sokmo
+                            To use a bucket on a site, open the site’s Environment tab and choose “Use storage”. Sokmo
                             writes the keys to its .env.
                         </p>
                     </Context>
@@ -170,14 +170,10 @@ function ConnectionRow({
                         {connection.bucket}
                         {connection.prefix && `/${connection.prefix}`}
                     </span>
-                    <span className="font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
-                        {connection.endpoint} · {connection.region}
-                        {connection.key_hint && (
-                            <>
-                                {' · '}
-                                <span className="whitespace-nowrap">key {connection.key_hint}</span>
-                            </>
-                        )}
+                    <span className="flex flex-wrap gap-x-3 font-mono text-[11px] text-fg-subtle">
+                        <span className="min-w-0 [overflow-wrap:anywhere]">{connection.endpoint}</span>
+                        <span className="min-w-0 [overflow-wrap:anywhere]">{connection.region}</span>
+                        {connection.key_hint && <span>key {connection.key_hint}</span>}
                     </span>
                 </div>
                 {canManage && (
@@ -272,7 +268,7 @@ function ConnectionDialog({ editing, onClose }: { editing: StorageConnection | '
             title={connection ? `Edit ${connection.name}` : 'Connect a bucket'}
             description={
                 connection
-                    ? 'Sokmo tests the bucket again after a change. Sites keep the old keys until you choose Use storage on them again.'
+                    ? 'Sokmo tests the bucket again after a change. Sites keep the old keys until you choose “Use storage” on them again.'
                     : 'After saving, Sokmo writes, reads and deletes one small file to test it.'
             }
         >
@@ -391,11 +387,14 @@ function ConnectionForm({
                     'Endpoint',
                     shorter
                         ? `This starts with the bucket name. Most services need ${shorter}`
-                        : 'The S3 address your storage service shows, without the bucket name.',
+                        : 'The S3 address your storage service shows, without the bucket.',
                     { type: 'url', inputMode: 'url', placeholder: 'https://s3.example.com' },
                 )}
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    {input('bucket', 'Bucket', undefined, { maxLength: 63, placeholder: 'acme-files' })}
+                    {input('bucket', 'Bucket', 'The exact name, not its address.', {
+                        maxLength: 63,
+                        placeholder: 'acme-files',
+                    })}
                     {input('region', 'Region', 'No region? Try auto or us-east-1.', {
                         maxLength: 64,
                         placeholder: 'eu-west-1',

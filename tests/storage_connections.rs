@@ -404,7 +404,7 @@ async fn private_endpoints_are_refused_when_saved_and_after_the_name_resolves(ap
         "https://169.254.169.254",
         "https://[::1]",
         "https://10.0.0.5",
-        "https://minio.internal",
+        "https://storage.internal",
         "https://localhost",
         "https://user:pass@s3.example.com",
         "https://s3.example.com/acme-files",
