@@ -185,7 +185,9 @@ deploy() { # <site> <release>: what a deploy will do
     php=/usr/bin/php$(version_of "$1")
     as "$1" mkdir "$release"
     as "$1" tar -xzf "$work/app.tgz" -C "$release"
-    as "$1" sh -c 'test -e "$1/.env" || cat >"$1/.env"' env "$base/shared" # makes the file with the folder's own mode
+    # Makes the file with the folder's own mode.
+    # shellcheck disable=SC2016 # the inner shell expands it
+    as "$1" sh -c 'test -e "$1/.env" || cat >"$1/.env"' env "$base/shared"
     if [[ ! -s $base/shared/.env ]]; then
         cat >"$base/shared/.env" <<EOF
 APP_ENV=production
