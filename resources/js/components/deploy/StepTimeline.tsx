@@ -7,20 +7,9 @@ import { useListMotion } from '@/hooks/useListMotion';
 import { useNow } from '@/hooks/useNow';
 import { formatDuration } from '@/lib/format';
 import { canMove } from '@/lib/motion';
-import { stepStatusLabel } from '@/lib/status';
+import { stepName, stepStatusLabel } from '@/lib/status';
 import type { DeploymentStep } from '@/types/models';
 import { Elapsed } from './Elapsed';
-
-const labels: Record<string, string> = {
-    download: 'Download',
-    link_shared: 'Link',
-    migrate: 'Migrate',
-    switch: 'Switch',
-    restart: 'Restart',
-    schedule_interrupt: 'Scheduler',
-    health_check: 'Health check',
-    rollback: 'Rollback',
-};
 
 interface TimelineProps {
     steps: DeploymentStep[];
@@ -80,7 +69,7 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                         <span className="relative z-10 grid size-6 shrink-0 place-items-center rounded-full border border-line bg-panel max-lg:size-5">
                             <StepIcon state={state} size={16} />
                         </span>
-                        <span className="font-medium lg:mt-1.5">{labels[step.key ?? ''] ?? step.label}</span>
+                        <span className="font-medium lg:mt-1.5 lg:whitespace-nowrap">{stepName(step)}</span>
                         <span
                             className={cn(
                                 'nums text-[11px] text-fg-muted max-lg:ml-auto',
@@ -113,7 +102,7 @@ export function StepTimeline({ steps, deploymentId, onSelect, hasLog }: Timeline
                         data-item={step.position}
                         className={cn(
                             changed.has(stepKey(step)) && 'ui-changed',
-                            'ui-flash relative flex-1 rounded-md before:pointer-events-none before:absolute before:bg-line-strong max-lg:before:inset-y-0 max-lg:before:left-[15.5px] max-lg:before:w-px max-lg:first:before:top-1/2 max-lg:last:before:bottom-1/2 lg:min-w-[4.75rem] lg:before:inset-x-0 lg:before:top-5 lg:before:h-px lg:first:before:left-1/2 lg:last:before:right-1/2',
+                            'ui-flash relative flex-1 rounded-md before:pointer-events-none before:absolute before:bg-line-strong max-lg:before:inset-y-0 max-lg:before:left-[15.5px] max-lg:before:w-px max-lg:first:before:top-1/2 max-lg:last:before:bottom-1/2 lg:min-w-max lg:before:inset-x-0 lg:before:top-5 lg:before:h-px lg:first:before:left-1/2 lg:last:before:right-1/2',
                         )}
                     >
                         {!selectable ? (

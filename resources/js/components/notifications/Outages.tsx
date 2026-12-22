@@ -1,7 +1,6 @@
 import { Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
-import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { StatusChip } from '@/components/SettingsNav';
@@ -9,7 +8,7 @@ import { Time } from '@/components/Time';
 import type { Outage } from '@/types/models';
 
 /** "I am on it", or the way back. While somebody is on it, no second channel is told. */
-export function Reaction({ outage }: { outage: Outage }) {
+export function Reaction({ outage, quiet = false }: { outage: Outage; quiet?: boolean }) {
     const [busy, setBusy] = useState(false);
     const taken = Boolean(outage.reacted_at);
 
@@ -30,7 +29,7 @@ export function Reaction({ outage }: { outage: Outage }) {
     return (
         <Button
             size="sm"
-            variant={taken ? 'default' : 'primary'}
+            variant={taken || quiet ? 'default' : 'primary'}
             loading={busy}
             loadingText="Saving…"
             onClick={send}
@@ -48,27 +47,6 @@ export function Who({ outage }: { outage: Outage }) {
         <>
             {outage.reacted_by ?? 'Somebody'} is on it, <Time at={outage.reacted_at} />.
         </>
-    );
-}
-
-/** Across the top of a site's page while it is down. */
-export function OutageBanner({ outage, canReact }: { outage: Outage; canReact: boolean }) {
-    return (
-        <Banner
-            tone={outage.reacted_at ? 'warn' : 'bad'}
-            icon="alert"
-            title="This site is down."
-            meta={
-                <>
-                    went down <Time at={outage.since} />
-                </>
-            }
-            actions={canReact && <Reaction outage={outage} />}
-        >
-            <span className="text-fg-2">
-                <Who outage={outage} />
-            </span>
-        </Banner>
     );
 }
 

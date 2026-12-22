@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A failed deploy now says first how your site is: up on which commit, down, or nothing live yet. Then the cause, then one
+next step as the main button, such as rolling back, adding the missing key, or the line of the log with the error. It only
+offers what can work now and what you may do; when there is no earlier healthy release to go back to, it says so. The page
+of a site has one such banner instead of two, and one line of it on the other tabs. A build that failed on GitHub no
+longer goes unnoticed: the site and Deploys show it, with the commit that is still live and a link to the build, until a
+good build comes after it. The page of a deploy shows its steps once, and on a phone they fold into one line, so the log
+is near the top. Search (`⌘K`) can restart the web server, the worker, or everything of a site.
+
 Give a status page your own domain, such as status.example.com, under Details in its editor. The panel shows the one DNS
 record to add, ready to copy, says what it sees now (not found yet, points somewhere else, behind a proxy, ready) and
 looks again by itself or with Check now. HTTPS comes by itself, and the old address then sends visitors to the new one.

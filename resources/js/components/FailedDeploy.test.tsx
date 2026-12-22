@@ -1,0 +1,214 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import DeploymentsIndex from '@/pages/Deployments/Index';
+import DeploymentShow from '@/pages/Deployments/Show';
+import SiteShow from '@/pages/Sites/Show';
+import type { DeploymentStep, FailedBuild } from '@/types/models';
+import type { SiteShowPageProps } from '@/types/pages';
+
+const mock = vi.hoisted(() => ({
+    post: vi.fn(),
+    delete: vi.fn(),
+    on: () => () => {},
+    start: vi.fn(),
+    stop: vi.fn(),
+}));
+vi.mock('@inertiajs/react', () => ({
+    Link: 'a',
+    router: mock,
+    usePage: () => ({
+        url: location.pathname + location.search,
+        flash: {},
+        props: { team: { id: 'acme' }, teams: [{ id: 'acme', name: 'Acme', role: 'owner' }] },
+    }),
+    usePoll: () => mock,
+    useForm: (data: object) => ({ data, errors: {} }),
+}));
+
+const t = '2026-12-21T10:00:00Z';
+const site = {
+    id: 'shop',
+    name: 'shop',
+    slug: 'shop',
+    base_dir: '/home/app/shop',
+    domain: 'shop.example.com',
+    runtime: 'rust',
+    status: 'down',
+    release_id: 2,
+    release_sha: 'e19c3f4',
+} as const;
+const steps: DeploymentStep[] = [
+    { position: 1, key: 'download', label: 'Download the release', status: 'ok', duration_ms: 1200 },
+    { position: 2, key: 'health_check', label: 'Check the site is up', status: 'failed', duration_ms: 900 },
+];
+const deployment = {
+    id: 'run',
+    release_id: 2,
+    sha: 'e19c3f4',
+    message: 'Cache the cart',
+    trigger: 'push',
+    actor: 'GitHub',
+    status: 'failed',
+    cause: 'app',
+    findings: null,
+    restored_healthy: null,
+    created_at: t,
+} as const;
+const build = (id: number): FailedBuild => ({
+    site: { id: `site-${id}`, name: `site-${id}` },
+    sha: 'a1b2c3d',
+    message: 'Add gift cards',
+    reason: 'failed',
+    url: `https://github.com/acme/shop/actions/runs/${id}`,
+    failed_at: t,
+    live_sha: id === 1 ? null : 'b7e21d0',
+    live_unknown: false,
+});
+
+let root: Root;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.clearAllMocks();
+    history.replaceState(null, '', '/sites/shop');
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+});
+
+function showSite(props: Partial<SiteShowPageProps> = {}) {
+    act(() =>
+        root.render(
+            <SiteShow
+                site={{ ...site }}
+                deployments={[deployment]}
+                latest_steps={steps}
+                daemons={[]}
+                pulse={[]}
+                uptime_days={[]}
+                releases_kept={2}
+                rollback_target={{ release_id: 1, live_id: 2, sha: 'b7e21d0ffff', message: 'Before' }}
+                can_manage
+                can_deploy
+                {...props}
+            />,
+        ),
+    );
+}
+const buttons = () => Array.from(document.querySelectorAll<HTMLElement>('button, a'));
+const named = (label: string) => buttons().find((item) => item.textContent?.trim() === label);
+const primary = () =>
+    buttons()
+        .filter((item) => item.className.includes('bg-accent '))
+        .map((item) => item.textContent?.trim());
+const openDialog = () => document.querySelector('dialog[open]')?.textContent ?? '';
+
+it('has one banner and one primary button on the page of a site that is down', () => {
+    showSite({
+        outage: { id: 9, kind: 'site', name: 'shop', url: '/', since: t, reacted_at: null, reacted_by: null },
+    });
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(document.querySelector('[role="alert"] b')?.textContent).toBe('This site is down.');
+    expect(primary()).toEqual(['Roll back to b7e21d0']);
+    expect(document.querySelector('[role="alert"] [aria-label="I am on it: shop"]')).not.toBeNull();
+
+    act(() => named('Roll back to b7e21d0')!.click());
+    expect(openDialog()).toContain('Roll shop back?');
+    expect(mock.post).not.toHaveBeenCalled();
+});
+
+it('keeps the banner to one line on the other tabs', () => {
+    history.replaceState(null, '', '/sites/shop?tab=settings');
+    showSite();
+    const banner = document.querySelector('[role="alert"]')!;
+    expect(banner.querySelector('p')?.textContent?.trim()).toBe('This site is down.');
+    expect(banner.querySelectorAll('button, a')).toHaveLength(1);
+});
+
+it.each([
+    ['restart-web', 'Restart the web server?', { daemon: 'web' }],
+    ['restart-worker', 'Restart the queue worker?', { daemon: 'worker' }],
+    ['restart-all', 'Restart everything of this site?', {}],
+])('asks before the restart that ⌘K hands over with %s', (confirm, question, body) => {
+    history.replaceState(null, '', `/sites/shop?confirm=${confirm}`);
+    showSite();
+    expect(openDialog()).toContain(question);
+    expect(mock.post).not.toHaveBeenCalled();
+    const restart = Array.from(document.querySelectorAll<HTMLElement>('dialog[open] button')).at(-1)!;
+    act(() => restart.click());
+    expect(mock.post.mock.lastCall?.slice(0, 2)).toEqual(['/sites/shop/restart', body]);
+});
+
+it('opens no restart for someone who may not, nor for an unknown name', () => {
+    for (const [confirm, can_deploy] of [
+        ['restart-all', false],
+        ['restart-constructor', true],
+    ] as const) {
+        history.replaceState(null, '', `/sites/shop?confirm=${confirm}`);
+        showSite({ can_deploy });
+        expect(openDialog()).toBe('');
+    }
+});
+
+it('leads every link to the error to the same line and folds the steps on a phone', () => {
+    history.replaceState(null, '', '/deployments/run');
+    const log = [
+        { n: 1, t, step_key: 'health_check', msg: 'Trying /up', kind: 'err' },
+        { n: 2, t, step_key: 'health_check', msg: 'APP_KEY isn’t set', kind: 'err' },
+    ] as const;
+    act(() =>
+        root.render(
+            <DeploymentShow
+                site={{ ...site, status: 'up', release_id: 1, release_sha: 'b7e21d0' }}
+                deployment={{ ...deployment, full_sha: 'e19c3f4' }}
+                steps={steps}
+                log={[...log]}
+                cause={{ summary: 'Check the site is up failed', detail: 'APP_KEY isn’t set' }}
+                can_deploy
+            />,
+        ),
+    );
+    expect(document.querySelector('[role="status"] b')?.textContent).toBe('The site is up on b7e21d0.');
+    expect(named('See line 2 of the log')).toBeDefined();
+    expect(named('The error· line 2')).toBeDefined();
+    expect(primary()).toEqual(['Add to environment']);
+
+    const fold = document.querySelector<HTMLElement>('[aria-controls="deploy-steps"]')!;
+    expect(fold.textContent).toBe('Stopped at Health check');
+    expect(fold.getAttribute('aria-expanded')).toBe('false');
+    act(() => fold.click());
+    expect(fold.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('#deploy-steps')?.className).not.toContain('hidden');
+});
+
+it('lists builds that failed on GitHub, a few at first, also before the first deploy', () => {
+    history.replaceState(null, '', '/deployments');
+    act(() =>
+        root.render(
+            <DeploymentsIndex
+                active={[]}
+                failed_builds={[1, 2, 3, 4, 5, 6, 7].map(build)}
+                deployments={[]}
+                newer_page={null}
+                older_page={null}
+                filters={{ site: null, result: null }}
+                sites={[]}
+                many_sites
+                site={null}
+            />,
+        ),
+    );
+    const rows = () => Array.from(document.querySelectorAll('[aria-labelledby="failed-builds-title"] li'));
+    expect(rows()).toHaveLength(3);
+    expect(rows()[0].textContent).toContain('Nothing is live yet.');
+    expect(rows()[1].textContent).toContain('b7e21d0 is still live.');
+    expect(rows()[1].querySelector('a[target="_blank"]')?.getAttribute('href')).toBe(build(2).url);
+    act(() => named('Show all 7')!.click());
+    expect(rows()).toHaveLength(7);
+    expect(document.body.textContent).not.toContain('No deploys yet');
+});

@@ -326,7 +326,7 @@ function renderSite(
 it('shows an unknown release until a failed deploy has a confirmed target', () => {
     page.url = '/sites/shop';
     renderSite('local', { release_unknown: true });
-    expect(document.body.textContent).toContain('Live release unknown');
+    expect(document.body.textContent).toContain('The live release is unknown.');
     expect(document.body.textContent).toContain('/home/app/shop/current');
 
     page.url = '/deployments/run';
@@ -370,7 +370,7 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
                 />,
             ),
         );
-        return document.querySelector('[aria-label="What happened"]')?.textContent;
+        return document.querySelector('[aria-labelledby="steps-title"]')?.textContent;
     }
     expect(show()).toContain('live release unknown');
     expect(document.body.textContent).not.toContain('still serving');
