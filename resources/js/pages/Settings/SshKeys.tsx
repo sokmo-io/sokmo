@@ -72,6 +72,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                                     <Time
                                         at={key.created_at}
                                         mode="date"
+                                        prefix="added "
                                         className="font-mono text-[11px] text-fg-muted"
                                     />
                                     <Button

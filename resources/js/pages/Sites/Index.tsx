@@ -1,11 +1,12 @@
 import { Tip } from '@/components/Tip';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Link } from '@inertiajs/react';
-import { ArrowDown, Filter, Rocket, Search, Sort } from '@/components/icons';
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Filter, Logs, Rocket, Search } from '@/components/icons';
+import { memo, useDeferredValue, useMemo, useRef } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import type { CellState } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { RuntimeMark, runtimeName } from '@/components/icons/Chips';
@@ -23,20 +24,19 @@ import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
 import { useLivePoll } from '@/hooks/useLivePoll';
-import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
+import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
-import { formatNumber, plural } from '@/lib/format';
+import { compareText, formatNumber, plural } from '@/lib/format';
 import { ariaKeys } from '@/lib/hotkeys';
+import { sortRows, timeValue, UNSORTED, type Sorting } from '@/lib/sort';
 import { lookFor, siteStatus } from '@/lib/status';
 import type { SiteRow, SiteStatus } from '@/types/models';
 import type { SitesIndexPageProps } from '@/types/pages';
 
 type StatusFilter = 'all' | SiteStatus;
-const sortKeys = ['problems', 'name', 'status', 'response', 'deploy'] as const;
-type SortKey = (typeof sortKeys)[number];
 
 const filters: Array<{ value: StatusFilter; label: string }> = [
     { value: 'all', label: 'All' },
@@ -52,21 +52,43 @@ const statusRank: Record<string, number> = { down: 0, deploying: 1, waiting: 2, 
 /** Past this many sites, the search box, filters and server select appear. */
 const SEARCH_FROM = 6;
 
-function compare(sort: SortKey, a: SiteRow, b: SiteRow): number {
-    const byName = a.name.localeCompare(b.name) || a.domain.localeCompare(b.domain);
-    switch (sort) {
-        case 'name':
-            return byName;
-        case 'response':
-            // Slowest first; no answer sorts last.
-            return (b.response_ms ?? -1) - (a.response_ms ?? -1) || byName;
-        case 'deploy':
-            // Newest first; never deployed sorts last.
-            return (b.last_deploy_at ?? '').localeCompare(a.last_deploy_at ?? '') || byName;
-        default:
-            return (statusRank[a.status] ?? 9) - (statusRank[b.status] ?? 9) || byName;
-    }
+/** The page's own order: problems first, then by name. */
+function byProblem(a: SiteRow, b: SiteRow): number {
+    return (
+        (statusRank[a.status] ?? 9) - (statusRank[b.status] ?? 9) ||
+        compareText(a.name, b.name) ||
+        compareText(a.domain, b.domain)
+    );
 }
+
+const healthFrom = '@max-[62rem]:hidden';
+
+const columns: Array<Column<SiteRow>> = [
+    { key: 'name', label: 'Site', width: 'minmax(10rem, 1fr)', value: (site) => site.name },
+    { key: 'status', label: 'Status', width: '5.5rem' },
+    { key: 'response', label: 'Response', width: '5.5rem', align: 'right', value: (site) => site.response_ms },
+    {
+        key: 'deploy',
+        label: 'Last deploy',
+        width: '22cqi',
+        value: (site) => timeValue(site.last_deploy_at),
+        resize: 'sokmo:sites-width-deploy',
+    },
+    {
+        key: 'server',
+        label: 'Server',
+        width: '7.5rem',
+        value: (site) => site.server_name,
+        resize: 'sokmo:sites-width-server',
+    },
+    { key: 'actions', label: 'Actions', width: '3.75rem', quiet: true },
+];
+const withHealth = columns.toSpliced(2, 0, {
+    key: 'health',
+    label: 'Health',
+    width: '6rem',
+    className: healthFrom,
+});
 
 export default function SitesIndex({ sites }: SitesIndexPageProps) {
     const { manage, deploy: canDeploy } = usePermissions();
@@ -76,11 +98,9 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
     const [status, setStatusRaw] = useUrlState('status', 'all');
     const [server, setServer] = useUrlState('server', '');
     const [urlSort, setUrlSort] = useUrlState('sort', '');
-    const [savedSort, saveSort] = usePersistentChoice('sokmo:sites-sort', sortKeys, 'problems');
+    const [savedSort, saveSort] = useTableSort('sokmo:sites-sort', columns);
     const deferredQuery = useDeferredValue(query);
     const searchRef = useRef<HTMLInputElement>(null);
-    const sentinel = useRef<HTMLDivElement>(null);
-    const [stuck, setStuck] = useState(false);
 
     useLivePoll(busy, 4000, ['sites', 'fleet', 'palette']);
 
@@ -92,19 +112,6 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
         },
         { description: 'Search the sites', group: 'This page', enabled: sites.length >= SEARCH_FROM },
     );
-
-    // The header gets its rule once the list scrolls under it.
-    useEffect(() => {
-        const node = sentinel.current;
-        if (!node) {
-            return;
-        }
-        const observer = new IntersectionObserver(([entry]) => setStuck(!entry.isIntersecting), {
-            rootMargin: '-57px 0px 0px 0px',
-        });
-        observer.observe(node);
-        return () => observer.disconnect();
-    }, [sites.length]);
 
     const servers = useMemo(() => [...new Set(sites.map((site) => site.server_name))].sort(), [sites]);
 
@@ -124,16 +131,17 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
 
     const statusFilter = (filters.some((f) => f.value === status) ? status : 'all') as StatusFilter;
     const statusRow = useRovingFocus(statusFilter);
-    const sortKey = urlSort ? (sortKeys.find((key) => key === urlSort) ?? 'problems') : savedSort;
+    const sorting = urlSort || savedSort;
 
-    function setSort(next: SortKey) {
-        setUrlSort(next);
+    function sort(next: Sorting) {
+        // The address says so too, or a reload would bring back an older choice from it.
+        setUrlSort(next === UNSORTED ? 'problems' : next);
         saveSort(next);
     }
 
     const shown = useMemo(() => {
         const words = deferredQuery.toLowerCase().split(/\s+/).filter(Boolean);
-        return sites
+        const matching = sites
             .filter((site) => {
                 if (statusFilter !== 'all' && site.status !== statusFilter) {
                     return false;
@@ -145,8 +153,9 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                     `${site.name} ${site.domain} ${site.server_name} ${site.runtime} ${site.release_sha ?? ''} ${site.release_message ?? ''}`.toLowerCase();
                 return words.every((word) => haystack.includes(word));
             })
-            .sort((a, b) => compare(sortKey, a, b));
-    }, [sites, deferredQuery, statusFilter, server, sortKey]);
+            .sort(byProblem);
+        return sortRows(matching, columns, sorting);
+    }, [sites, deferredQuery, statusFilter, server, sorting]);
 
     const nav = useListNav(shown.map((site) => `/sites/${site.id}`));
     const changed = useChangedKeys(
@@ -159,13 +168,6 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
         },
     );
     const hasPulse = sites.some((site) => Array.isArray(site.pulse));
-
-    const columns = cn(
-        'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4',
-        hasPulse
-            ? '@min-[50rem]:grid-cols-[minmax(0,1.1fr)_6.5rem_6rem_5.5rem_minmax(0,1fr)_7.5rem]'
-            : '@min-[50rem]:grid-cols-[minmax(0,1.1fr)_6.5rem_5.5rem_minmax(0,1fr)_7.5rem]',
-    );
 
     return (
         <>
@@ -312,62 +314,25 @@ export default function SitesIndex({ sites }: SitesIndexPageProps) {
                             No site matches the current search and filters.
                         </EmptyState>
                     ) : (
-                        <div className="@container flex flex-col">
-                            <div ref={sentinel} aria-hidden="true" />
-                            <div
-                                className={cn(
-                                    'lbl sticky top-[var(--stuck-top)] z-10 bg-panel px-4 py-2 tracking-[0.06em] lg:top-0',
-                                    columns,
-                                    stuck && 'border-b border-line',
-                                )}
-                            >
-                                <span className="flex items-baseline gap-2">
-                                    <SortHead sortKey={sortKey} onSort={setSort} value="name" label="Site" />
-                                </span>
-                                <span className="@max-[50rem]:hidden">Status</span>
-                                {hasPulse && (
-                                    <span
-                                        className="@max-[50rem]:hidden"
-                                        title="The last 24 health checks, oldest on the left"
-                                    >
-                                        Health
-                                    </span>
-                                )}
-                                <SortHead
-                                    sortKey={sortKey}
-                                    onSort={setSort}
-                                    value="response"
-                                    label="Resp. ms"
-                                    align="right"
+                        <DataTable
+                            label="Sites"
+                            columns={hasPulse ? withHealth : columns}
+                            stack="50rem"
+                            sorting={sorting}
+                            onSort={sort}
+                            order="problems first"
+                        >
+                            {shown.map((site, index) => (
+                                <SiteLine
+                                    key={site.id}
+                                    site={site}
+                                    hasPulse={hasPulse}
+                                    canDeploy={canDeploy}
+                                    changed={changed.has(String(site.id))}
+                                    {...nav.rowProps(index)}
                                 />
-                                <span className="@max-[50rem]:hidden">
-                                    <SortHead sortKey={sortKey} onSort={setSort} value="deploy" label="Last deploy" />
-                                </span>
-                                <span className="@max-[50rem]:hidden">Server</span>
-                            </div>
-                            <p className="touch-only px-4 pb-2 text-xs text-fg-muted">
-                                {sortKey === 'response'
-                                    ? 'Sorted by response time, slowest first. Tap Resp. to sort problems first.'
-                                    : 'Tap Resp. to sort by response time, slowest first.'}
-                            </p>
-                            {sortKey === 'problems' && (
-                                <p className="sr-only">Sorted with problems first, then by name.</p>
-                            )}
-                            <ul className="flex flex-col divide-y border-t border-line">
-                                {shown.map((site, index) => (
-                                    <SiteLine
-                                        key={site.id}
-                                        site={site}
-                                        columns={columns}
-                                        hasPulse={hasPulse}
-                                        canDeploy={canDeploy}
-                                        changed={changed.has(String(site.id))}
-                                        onDeploy={() => previewDeploy(site.id)}
-                                        {...nav.rowProps(index)}
-                                    />
-                                ))}
-                            </ul>
-                        </div>
+                            ))}
+                        </DataTable>
                     )}
                 </Card>
             )}
@@ -382,64 +347,20 @@ const statusDot: Record<SiteStatus, string> = {
     waiting: 'bg-fg-subtle',
 };
 
-interface SortHeadProps {
-    value: SortKey;
-    label: string;
-    align?: 'left' | 'right';
-    sortKey: SortKey;
-    onSort: (next: SortKey) => void;
-}
-
-/** A column head that sorts by it; pressing it again goes back to problems first. */
-function SortHead({ value, label, align = 'left', sortKey, onSort }: SortHeadProps) {
-    const on = sortKey === value;
-    const order = value === 'name' ? 'A to Z' : value === 'response' ? 'slowest first' : 'newest first';
-    const response = value === 'response';
-    const name = response ? 'Response time' : label;
-    const hint = on ? `Sorted ${order}. Press to sort problems first` : `Sort by ${name.toLowerCase()}, ${order}`;
-    const button = (
-        <button
-            type="button"
-            onClick={() => onSort(on ? 'problems' : value)}
-            aria-pressed={on}
-            aria-label={response ? name : undefined}
-            title={response ? undefined : hint}
-            className={cn(
-                'group/sort inline-flex items-center gap-1 -my-1.5 min-h-6 rounded-sm pointer-coarse:-my-2.5 pointer-coarse:py-2.5 tracking-[inherit] whitespace-nowrap uppercase hover:text-fg',
-                // The hidden arrow goes before the label, so the label lines up with its numbers.
-                align === 'right' && 'flex-row-reverse justify-self-end',
-                on && 'font-medium text-fg',
-            )}
-        >
-            {label}
-            {on ? (
-                <ArrowDown size={14} aria-hidden="true" className="text-accent-fg" />
-            ) : (
-                // A hint that the head sorts, shown on hover and keyboard focus only.
-                <Sort
-                    size={14}
-                    aria-hidden="true"
-                    className="@min-[50rem]:opacity-0 group-hover/sort:opacity-100 group-focus-visible/sort:opacity-100"
-                />
-            )}
-        </button>
-    );
-    return response ? <Tip text={hint}>{button}</Tip> : button;
-}
-
 interface SiteLineProps {
     site: SiteRow;
-    columns: string;
     hasPulse: boolean;
     canDeploy: boolean;
     /** Its status changed in the last poll: the row flashes once. */
     changed?: boolean;
-    onDeploy: () => void;
     'data-kbd-active'?: true;
     ref?: (node: HTMLElement | null) => void;
 }
 
-function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...keys }: SiteLineProps) {
+const action =
+    'tap-compact ui-press relative z-[1] inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 hover:bg-raised hover:text-fg pointer-coarse:size-9 @max-[50rem]:size-9 @max-[50rem]:border @max-[50rem]:border-line';
+
+const SiteLine = memo(function SiteLine({ site, hasPulse, canDeploy, changed, ...keys }: SiteLineProps) {
     const state = site.removing ? 'info' : site.removal_error ? 'bad' : siteCellState(site);
     const look = lookFor(siteStatus, site.status);
     const word = site.removing
@@ -451,138 +372,135 @@ function SiteLine({ site, columns, hasPulse, canDeploy, changed, onDeploy, ...ke
             : look.label;
     const deployable = canDeploy && !site.removing && site.status !== 'deploying';
     return (
-        <li
+        <Row
             {...keys}
             className={cn(
-                'kbd-row ui-flash group/row relative transition-colors duration-100 hover:bg-hover',
+                'kbd-row ui-flash min-h-14 items-center py-2.5 transition-colors duration-100 hover:bg-hover',
+                // Stacked, the lines under the name start where the name does: right of the icon.
+                '@max-[50rem]:flex @max-[50rem]:flex-wrap @max-[50rem]:gap-x-2.5 @max-[50rem]:gap-y-1.5 @max-[50rem]:pb-3.5 @max-[50rem]:pl-15',
+                "@max-[50rem]:before:order-2 @max-[50rem]:before:w-full @max-[50rem]:before:content-['']",
+                columnsFrom['50rem'],
                 changed && 'ui-changed',
             )}
         >
-            <div className={cn(columns, 'min-h-14 px-4 py-2.5')}>
-                <span className="flex min-w-0 items-center gap-3">
-                    <SiteTile site={site} />
-                    <span className="flex min-w-0 flex-col gap-0.5">
-                        <Link
-                            href={`/sites/${site.id}`}
-                            title={site.name}
-                            className="stretch-link truncate text-[13px] font-medium text-fg"
-                        >
-                            {site.name}
-                            <span className="sr-only @min-[50rem]:hidden">, {word}</span>
-                        </Link>
-                        <span className="truncate text-[12px] text-fg-muted" title={site.domain}>
-                            {site.domain}
-                        </span>
-                        {site.removal_error && <span className="text-xs text-danger-fg">{site.removal_error}</span>}
-                        <span className="flex min-w-0 items-center gap-1.5 pt-0.5 text-[11.5px] text-fg-muted @min-[50rem]:hidden">
-                            <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', stateDot[state])} />
-                            <span aria-hidden="true" className={cn('shrink-0 font-medium', stateText[state])}>
-                                {word}
-                            </span>
-                            <span className="truncate font-mono">
-                                {site.server_name} ·{' '}
-                                <Time at={site.last_deploy_at} mode="short" fallback="no deploys" />
-                            </span>
-                        </span>
+            <Cell
+                head
+                className="flex items-center gap-3 @max-[50rem]:-ml-11 @max-[50rem]:flex-[1_1_calc(100%-3.5rem)] @max-[50rem]:pr-1"
+            >
+                <SiteTile site={site} />
+                <span className="flex min-w-0 flex-col gap-0.5">
+                    <Link
+                        href={`/sites/${site.id}`}
+                        title={site.name}
+                        className="stretch-link text-[13px] font-medium text-fg [overflow-wrap:anywhere] @min-[50rem]:truncate"
+                    >
+                        {site.name}
+                    </Link>
+                    <span
+                        className="text-[12px] text-fg-muted [overflow-wrap:anywhere] @min-[50rem]:truncate"
+                        title={site.domain}
+                    >
+                        {site.domain}
                     </span>
+                    {site.removal_error && <span className="text-xs text-danger-fg">{site.removal_error}</span>}
                 </span>
-                <span
-                    className={cn(
-                        'inline-flex items-center gap-1.5 text-[12px] font-medium @max-[50rem]:hidden',
-                        stateText[state],
+            </Cell>
+            <Cell
+                className={cn(
+                    'flex items-center gap-1.5 text-[12px] font-medium @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]',
+                    stateText[state],
+                )}
+            >
+                <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', stateDot[state])} />
+                {word}
+            </Cell>
+            {hasPulse && (
+                <Cell className={healthFrom}>
+                    {site.pulse && site.pulse.length > 0 ? (
+                        <Pulse checks={site.pulse} slots={24} variant="compact" height={18} className="w-24" />
+                    ) : (
+                        <span className="font-mono text-[11px] text-fg-subtle">no checks</span>
                     )}
-                >
-                    <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', stateDot[state])} />
-                    {word}
-                </span>
-                {hasPulse && (
-                    <span className="@max-[50rem]:hidden">
-                        {site.pulse && site.pulse.length > 0 ? (
-                            <Pulse checks={site.pulse} slots={24} variant="compact" height={18} className="w-24" />
-                        ) : (
-                            <span className="font-mono text-[11px] text-fg-subtle">no checks</span>
+                </Cell>
+            )}
+            <Cell
+                className={cn(
+                    'num text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[11.5px] @min-[50rem]:text-right',
+                    state === 'warn' ? 'text-attention-fg' : 'text-fg-2',
+                )}
+            >
+                {typeof site.response_ms === 'number' ? (
+                    <>
+                        {formatNumber(site.response_ms)}
+                        <span className="text-fg-subtle"> ms</span>
+                    </>
+                ) : (
+                    <Unknown label="No response time yet" />
+                )}
+            </Cell>
+            <Cell className="flex flex-col gap-0.5 text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]">
+                {site.release_sha ? (
+                    <>
+                        {site.release_message && (
+                            <span className="truncate text-fg-2 @max-[50rem]:hidden" title={site.release_message}>
+                                {site.release_message}
+                            </span>
                         )}
+                        <span className="flex items-baseline gap-1.5 font-mono text-[11.5px] text-fg-muted">
+                            <Time at={site.last_deploy_at} mode="short" fallback="time unknown" />
+                            <span aria-hidden="true" className="@max-[50rem]:hidden">
+                                ·
+                            </span>
+                            <Ident
+                                kind="sha"
+                                value={site.release_sha}
+                                repo={site.repository}
+                                // No room for the icons on a tablet; the site's page has them.
+                                className="shrink-0 @max-[50rem]:hidden pointer-coarse:max-xl:[&>:is(a,button)]:hidden"
+                            />
+                        </span>
+                    </>
+                ) : (
+                    <span className="text-fg-subtle">
+                        {site.status === 'down' ? 'Live release unknown' : 'No deploys yet'}
                     </span>
                 )}
-                <span className="flex items-center justify-end gap-3">
-                    <span
-                        className={cn(
-                            'num text-right text-[12px]',
-                            state === 'warn' ? 'text-attention-fg' : 'text-fg-2',
-                        )}
+            </Cell>
+            <Cell className="font-mono text-[11.5px] text-fg-muted @max-[50rem]:order-3">
+                <Link
+                    href={`/servers/${site.server_id}`}
+                    title={site.server_name}
+                    className="tap-compact relative z-[1] block rounded-sm [overflow-wrap:anywhere] hover:text-fg hover:underline @min-[50rem]:truncate"
+                >
+                    {site.server_name}
+                </Link>
+            </Cell>
+            <Cell className="flex justify-end gap-1 pointer-coarse:gap-2 @max-[50rem]:order-1">
+                <Tip text="Latest log">
+                    <Link
+                        href={`/sites/${site.id}?open=latest`}
+                        aria-label={`Latest log of ${site.name}`}
+                        className={cn(action, '@max-[50rem]:hidden')}
                     >
-                        {typeof site.response_ms === 'number' ? (
-                            <>
-                                {formatNumber(site.response_ms)}
-                                <span className="sr-only"> ms</span>
-                            </>
-                        ) : (
-                            <Unknown label="No response time yet" />
-                        )}
-                    </span>
-                    {deployable && (
+                        <Logs size={15} aria-hidden="true" />
+                    </Link>
+                </Tip>
+                {deployable && (
+                    <Tip text="Deploy">
                         <button
                             type="button"
                             aria-label={`Deploy ${site.name}`}
-                            onClick={onDeploy}
-                            className="tap-compact ui-press relative z-[1] inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line text-fg-2 @min-[50rem]:not-pointer-coarse:hidden"
+                            onClick={() => previewDeploy(site.id)}
+                            className={action}
                         >
-                            <Rocket size={16} aria-hidden="true" />
+                            <Rocket size={15} aria-hidden="true" />
                         </button>
-                    )}
-                </span>
-                <span className="flex min-w-0 flex-col gap-0.5 text-[12px] @max-[50rem]:hidden">
-                    {site.release_sha ? (
-                        <>
-                            {site.release_message && (
-                                <span className="truncate text-fg-2" title={site.release_message}>
-                                    {site.release_message}
-                                </span>
-                            )}
-                            <span className="flex items-baseline gap-1.5 font-mono text-[11.5px] text-fg-muted">
-                                <Time at={site.last_deploy_at} mode="short" fallback="time unknown" />
-                                <span aria-hidden="true">·</span>
-                                <Ident
-                                    kind="sha"
-                                    value={site.release_sha}
-                                    repo={site.repository}
-                                    // No room for the icons on a tablet; the site's page has them.
-                                    className="shrink-0 pointer-coarse:max-xl:[&>:is(a,button)]:hidden"
-                                />
-                            </span>
-                        </>
-                    ) : (
-                        <span className="text-fg-subtle">
-                            {site.status === 'down' ? 'Live release unknown' : 'No deploys yet'}
-                        </span>
-                    )}
-                </span>
-                <span className="flex min-w-0 font-mono text-[11.5px] text-fg-muted @max-[50rem]:hidden">
-                    <Link
-                        href={`/servers/${site.server_id}`}
-                        title={site.server_name}
-                        className="relative z-[1] min-w-0 content-center truncate rounded-sm hover:text-fg hover:underline"
-                    >
-                        {site.server_name}
-                    </Link>
-                </span>
-            </div>
-            {/* Shown on hover and keyboard focus. With a finger the rocket deploys, and the site's page has the log. */}
-            <span className="pointer-events-none absolute inset-y-0 right-3 z-[2] flex items-center opacity-0 transition-opacity duration-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-data-[kbd-active]/row:pointer-events-auto group-data-[kbd-active]/row:opacity-100 @max-[50rem]:hidden pointer-coarse:hidden">
-                <span className="flex items-center gap-1 rounded-md border border-line-strong bg-raised p-0.5 shadow-popover">
-                    <Button size="sm" variant="invisible" href={`/sites/${site.id}?open=latest`}>
-                        Log
-                    </Button>
-                    {deployable && (
-                        <Button size="sm" variant="invisible" icon="rocket" onClick={onDeploy}>
-                            Deploy
-                        </Button>
-                    )}
-                </span>
-            </span>
-        </li>
+                    </Tip>
+                )}
+            </Cell>
+        </Row>
     );
-}
+});
 
 /** The site's icon in a tile. Its runtime sits on the corner, unless the runtime's mark is the icon. */
 function SiteTile({ site }: { site: SiteRow }) {

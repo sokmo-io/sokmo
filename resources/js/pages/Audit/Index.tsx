@@ -16,6 +16,7 @@ import { Unknown } from '@/components/Unknown';
 import { useNewIds } from '@/hooks/useChanges';
 import { useHotkey, useListNav } from '@/hooks/useHotkeys';
 import { useQueryParam } from '@/hooks/useQueryParam';
+import { useStuck } from '@/hooks/useStuck';
 import { cn } from '@/lib/cn';
 import { calendarDay, dayHeading, dayKey, formatNumber, plural, pluralWord } from '@/lib/format';
 import { ariaKeys } from '@/lib/hotkeys';
@@ -620,15 +621,7 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                             <Card className="px-2 pb-2">
                                 {days.map((day) => (
                                     <section key={day.key} aria-labelledby={`day-${day.key}`} className="flex flex-col">
-                                        <h2
-                                            id={`day-${day.key}`}
-                                            className="sticky top-[52px] max-lg:top-[var(--stuck-top)] max-lg:[@media(height<30rem)]:static z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5"
-                                        >
-                                            <span className="lbl">{day.label}</span>
-                                            <span className="lbl num tracking-normal normal-case">
-                                                {formatNumber(day.rows.length)}
-                                            </span>
-                                        </h2>
+                                        <DayHeading id={`day-${day.key}`} label={day.label} count={day.rows.length} />
                                         <ol className="flex flex-col">
                                             {day.rows.map(({ entry, index }) => (
                                                 <DiaryRow
@@ -659,6 +652,26 @@ export default function AuditIndex({ entries, next_page, activity: counts }: Aud
                     </section>
                 </div>
             )}
+        </>
+    );
+}
+
+function DayHeading({ id, label, count }: { id: string; label: string; count: number }) {
+    const { mark, head, stuck } = useStuck<HTMLHeadingElement>();
+    return (
+        <>
+            <div ref={mark} aria-hidden="true" />
+            <h2
+                ref={head}
+                id={id}
+                className={cn(
+                    'sticky top-[var(--stuck-top)] z-10 -mx-2 flex items-center justify-between rounded-t-lg bg-panel px-4 pt-3.5 pb-1.5 transition-shadow duration-150 max-lg:[@media(height<30rem)]:static',
+                    stuck && 'shadow-stuck',
+                )}
+            >
+                <span className="lbl">{label}</span>
+                <span className="lbl num tracking-normal normal-case">{formatNumber(count)}</span>
+            </h2>
         </>
     );
 }
