@@ -9,6 +9,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 
+use super::backup_nights::{self, TeamNights};
 use crate::actions::{backup_plans::MISSING_AFTER_DAYS, backups};
 use crate::http::resources::BackupRow;
 use crate::models::{
@@ -60,6 +61,7 @@ pub async fn index(
     // Each view loads only its own list: a team can have 400 sites.
     let (mut rows, mut newer_page, mut older_page) = (Vec::new(), None, None);
     let (mut sites, mut summary, mut without_database) = (Vec::new(), None, 0);
+    let mut nights = TeamNights::default();
     match query.view {
         View::History => {
             let page = Backup::query()
@@ -70,10 +72,11 @@ pub async fn index(
                 .await?
                 .with_query_string();
             (newer_page, older_page) = (page.previous_page_url(), page.next_page_url());
-            rows = page.into_items().iter().map(BackupRow::from).collect();
+            rows = BackupRow::list(&page.into_items()).await?;
         }
         View::Sites => {
             sites = SiteCoverage::load(Of::Team(team_id)).await?;
+            nights = backup_nights::of_team(team_id, &mut sites).await?;
             summary = Some(Summary::of(&sites, stored(team_id).await?));
             let all = Site::query()
                 .filter(Site::team_id.eq(team_id) & Site::removing_at.is_null())
@@ -96,6 +99,7 @@ pub async fn index(
         props! {
             view => query.view,
             sites,
+            nights,
             summary,
             new_sites,
             without_database,
@@ -164,14 +168,13 @@ pub struct OldServer {
 }
 
 impl OldServer {
-    /// The server that keeps this site from having backups.
-    pub async fn of(site: &Site) -> laravel::Result<Option<Self>> {
-        let server = Server::find_or_fail(site.database_server_id.unwrap_or(site.server_id)).await?;
-        Ok((!server.on_agent()).then_some(Self {
+    /// `server` holds the database, and may keep its sites from having backups.
+    pub fn from_server(server: &Server) -> Option<Self> {
+        (!server.on_agent()).then(|| Self {
             id: server.public_id,
             switching: server.switching_agent,
-            name: server.name,
-        }))
+            name: server.name.clone(),
+        })
     }
 }
 
@@ -265,6 +268,16 @@ pub struct SiteCoverage {
     pub needs_agent: Option<OldServer>,
     /// Why the last one failed, while there is a problem.
     pub reason: Option<String>,
+    /// One letter for each of the last nights, only on the Backups page.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub nights: String,
+    /// The place of a night and of its reason in the page's list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub night_reasons: Vec<(usize, usize)>,
+    #[serde(skip)]
+    pub time_zone: Option<String>,
+    #[serde(skip)]
+    pub turned_on_at: Option<Timestamp>,
 }
 
 #[derive(db::FromRow)]
@@ -280,6 +293,7 @@ struct CoverageRow {
     keep_days: Option<i16>,
     storage: Option<Uuid>,
     next_run_at: Option<Timestamp>,
+    time_zone: Option<String>,
     turned_on_at: Option<Timestamp>,
     failing_since: Option<Timestamp>,
     last_good_at: Option<Timestamp>,
@@ -304,7 +318,7 @@ impl SiteCoverage {
             "SELECT sites.public_id AS id, sites.name, sites.domain, servers.public_id AS server_id,
                 servers.name AS server,
                 projects.public_id AS project_id, projects.name AS project, plans.every, plans.keep_days, storage.public_id AS storage, plans.next_run_at,
-                plans.turned_on_at, plans.failing_since, good.finished_at AS last_good_at, good.bytes,
+                plans.time_zone, plans.turned_on_at, plans.failing_since, good.finished_at AS last_good_at, good.bytes,
                 active.status AS active, old.public_id AS old_server_id, old.name AS old_server,
                 COALESCE(old.switching_agent, false) AS old_server_switching,
                 CASE WHEN plans.failing_since IS NOT NULL THEN (
@@ -356,6 +370,10 @@ impl From<CoverageRow> for SiteCoverage {
             }),
             active: row.active,
             reason: row.reason,
+            nights: String::new(),
+            night_reasons: Vec::new(),
+            time_zone: row.time_zone,
+            turned_on_at: row.turned_on_at,
         }
     }
 }
@@ -397,6 +415,9 @@ pub async fn destroy(
 ) -> laravel::Result<Redirect> {
     if backup.status.active() {
         invalid!(backup => "This backup is still on its way. Stop it first.");
+    }
+    if backup.being_restored().await? {
+        invalid!(backup => "A restore is reading this backup. Delete it when that is done.");
     }
     backup.load(Backup::storage_connection).await?;
     match Box::pin(backups::remove(&user, &resolver, &backup, input.keep_file)).await? {

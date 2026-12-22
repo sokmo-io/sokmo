@@ -2,7 +2,7 @@
 
 A backup is a full copy of a site's database, in your own S3-compatible bucket. The server encrypts it before it leaves, and sends it straight to the bucket. It never passes through the panel and never touches the server's disk. Why it works this way is in [decision 0025](decisions/0025-backups.md).
 
-**Not there yet:** a restore button and automatic restore tests. The panel says "not tested" next to each backup. Uploaded files are not in a backup.
+**Not there yet:** automatic restore tests. The panel says "not tested" next to a backup until you restore it once. Uploaded files are not in a backup.
 
 ## Before the first one
 
@@ -27,7 +27,7 @@ If your service supports it, also add a rule to the bucket that removes unfinish
 Sites have no schedule until you turn it on.
 
 - **One site:** open it, choose **Backups**, then **Turn on daily backups**. **Choose** lets you pick everything yourself.
-- **Many sites:** open **Backups** in the menu. **Turn on for all** covers every site without a schedule. To pick some, use **Select**, then **Set schedule**. The project and server filters help: pick a project, select all, and it has one plan.
+- **Many sites:** open **Backups** in the menu. **Turn on for all** covers every site without a schedule. To pick some, use **Select**, then **Set schedule** (from 6 sites on). The project and server filters help: pick a project, select all, and it has one plan.
 - **New sites:** leave **New sites too** ticked, and a site you add later gets the same schedule by itself. The line below the list shows it and changes it. A site whose schedule you turned off stays off.
 
 | | Choices | Suggested |
@@ -41,15 +41,34 @@ Sites have no schedule until you turn it on.
 - **It failed?** Sokmo tries once more after 10 minutes. Then you get an alert, and the next one runs at its usual time.
 - **Off** stops new backups and automatic deletion. The backups you have stay.
 
-The top of the **Backups** page answers "is everything backed up?": how many sites have a good backup from the last 24 hours. A project's page shows the same for its sites. Below it stands every site with a database, problems first:
+## Is everything safe?
 
-| State | Meaning |
+**One site.** The top of its **Backups** tab says it in one sentence: when the last copy was made, how large it is and when one was last tested. If last night has no copy, it says whether that one failed or was missed, why, and what to do. Below it are the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
+
+| Mark | Meaning |
 |---|---|
-| Backups fail | The second try failed too. The reason is below the name |
-| No recent backup | The last good one is older than 2 days |
+| Green square | Saved |
+| Green square with a check | Saved, and a restore of it had every table |
+| Red diamond | Failed |
+| Amber bar | Missed: the schedule was on, but no copy was made |
+| Blue half disc | Running now |
+| Square with a dot | Still to come |
+| Dashed square | Not known: the schedule was off, or that copy is no longer kept |
+
+Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text. A site with fewer than three nights shows the way of its copy instead.
+
+**All sites.** The **Backups** page says how many sites have a copy from last night: the newest night whose time has passed. Under it stands every cause with one action, such as "35 sites have no schedule". With two or more servers, a table shows each server by night. A mark is the worst of its sites, and opens the list of them. The number beside it counts the sites without a copy, failed and missed together. A project's page counts good backups from the last 24 hours.
+
+Below that stands every site with a database, problems first. The filters count the same night in the same way, so their numbers are those of the top card:
+
+| Filter | Meaning |
+|---|---|
+| Failed | Last night's backup failed. The reason is below the name |
+| Missed | The schedule was on last night, but no copy was made |
+| Needs the agent | Its server must switch to the Sokmo agent first |
 | No schedule | Nobody turned it on |
-| First one to come | Turned on less than 2 days ago |
-| Backed up | There is a recent good backup |
+| Waiting | On, and its next copy is still to come |
+| Saved | There is a copy from last night |
 
 How much storage it needs: one backup times the days you keep, and four times that with "every 6 hours". The dialog works it out from the size of the last backups.
 
@@ -58,6 +77,7 @@ How much storage it needs: one backup times the days you keep, and four times th
 Every hour, Sokmo deletes scheduled backups that are older than you chose. It deletes only files it made itself, by their exact name, and never looks for others in the bucket. These always stay:
 
 - the last 3 good backups of a site, and the last one that passed a restore test
+- a backup that a restore is reading
 - backups that a person started
 - backups of a site that you removed, or whose schedule is off
 - all backups of a site while its backups fail, or while the last good one is older than 2 days
@@ -104,13 +124,51 @@ Anyone with this file and a backup can read your data. Each download is in the D
 | Turn a schedule on, change it or turn it off | | Yes | Yes | Yes |
 | Keep backups for a shorter time | | | Yes | Yes |
 | Download and delete a backup | | | Yes | Yes |
+| Restore, switch, go back and remove a copy | | | Yes | Yes |
 | Download the key | | | | Yes |
 
-A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup and downloading the key ask you to confirm who you are.
+A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, downloading the key, switching to a restored database and removing one ask you to confirm who you are.
+
+## Restore a backup
+
+Open the site and choose **Backups**. **Restore** at the top takes the newest copy, and says up to when it holds your data. Did you lose something before that? Then the newest copy has the loss in it too: press **Choose an older copy**, and open one from the list or from its night.
+
+1. **Restore.** First you see what happens, and how much room there is on the server's disk now. The room it needs has a reserve in it. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
+2. **Look.** Both databases stand side by side, with their sizes. A line says whether all tables are there; if their number is not the same, find out why first. Nothing has changed for the site yet.
+3. **Switch.** A line of time shows how much data will be missing, with the deploys since the backup. Type the site's name. The two databases change names, so the app needs no new setting. It has no database for a few seconds.
+4. **Look at the site.** If something is wrong, choose **Go back to the old data**. It shows what will be missing then, and asks once. If all is well, **Remove the old one** to get its disk space back. It says how much that is.
+
+What a switch means:
+
+- **Newer data is missing.** The site no longer sees what the app saved after the backup. It is still in the old database until you remove that one. When you go back, what the app saved since the switch stays in the restored one.
+- **Migrations.** If you deployed after the backup, deploy again after the switch, so the newer migrations run. The panel says how many deploys there were.
+- **Jobs and sign-ins** in the database are those of the backup. Jobs that waited then run again, such as emails.
+- **Uploaded files** are not in a backup, so they stay as they are now.
+
+Good to know:
+
+- The old database is called `shop_before_20261223_050607`, the restored one before the switch `shop_restored_20261223_040506`. The time in these names, and in the name of a backup file, is in UTC. Nobody deletes them but you. A new restore needs the last copy removed first.
+- The server needs free disk for a second copy, and Sokmo leaves 0.5 GB free. If there is too little, it says how much it needs.
+- The backup may come from the same or an older PostgreSQL, not from a newer one.
+- PostgreSQL extensions must be on the server. The panel names a missing one. One that only a superuser may add must be in the site's database already.
+- Rights that you gave other PostgreSQL users by hand are not in the restored database. Add them again.
+- A server runs one backup or restore at a time. A deploy waits for a switch, and no switch begins during a deploy.
+- If the server restarts during a restore, the restore ends and leaves nothing. During a switch, either both names changed or none.
+- If you delete a site and its database, its copies go too. If you keep the database, they stay on the server as well.
+
+**When it does not work,** the panel says why, and the site keeps the database it had:
+
+| What you read | What to do |
+|---|---|
+| The file is damaged or cut off | Restore an older backup |
+| Made with another key | The backup is from another panel or team. [Restore it by hand](#restore-by-hand) with that key |
+| The backup is no longer in the bucket | Someone or a rule of the bucket deleted it. Restore another one |
+| Not enough free disk space | Make room or resize the server, then try again |
+| Extensions are missing | Install them on the server, then try again |
 
 ## Restore by hand
 
-You need the backup, your key, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names, under **Restore by hand** in a backup's menu. You do not need the panel for them: the file in the bucket is the same one.
+For a removed site, another server, or when the panel is gone. You need the backup, your key, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names: open the backup and choose **By hand**. You do not need the panel for them: the file in the bucket is the same one.
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-20261222-020000.dump.age

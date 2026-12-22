@@ -1,7 +1,7 @@
 import { router, usePage } from '@inertiajs/react';
 
 import { notCovered } from '@/components/BackupPlan';
-import { BackupList, KeyCard, KeyNotice, backupActive } from '@/components/Backups';
+import { BackupList, KeyCard, KeyNotice, backupActive, useBackupDialogs } from '@/components/Backups';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
@@ -22,6 +22,7 @@ const views: Array<{ value: BackupsIndexPageProps['view']; label: string }> = [
 export default function BackupsIndex({
     view,
     sites,
+    nights,
     summary,
     new_sites,
     without_database,
@@ -42,9 +43,16 @@ export default function BackupsIndex({
     useLivePoll(
         sites.some((site) => site.active),
         10000,
-        ['sites', 'summary'],
+        ['sites', 'nights', 'summary'],
         'pause',
     );
+    const { ask, dialogs } = useBackupDialogs({
+        backups,
+        canManage: can_manage,
+        starting: can_plan
+            ? { storage, blocked: backup_key?.downloaded_at ? undefined : 'The backup key must be saved first' }
+            : undefined,
+    });
     const keyProps = { backupKey: backup_key, canDownload: can_download_key, reload };
 
     return (
@@ -69,10 +77,7 @@ export default function BackupsIndex({
                     <>
                         <KeyCard {...keyProps} />
                         <Context icon="help" title="Good to know">
-                            <p>
-                                Sokmo does not test backups yet. Restore one by hand now and then, so you know that it
-                                works.
-                            </p>
+                            <p>Sokmo does not test backups yet. Restore one now and then, so you know that it works.</p>
                             <p>{notCovered}</p>
                         </Context>
                     </>
@@ -82,6 +87,7 @@ export default function BackupsIndex({
                 {!history ? (
                     <SitesView
                         sites={sites}
+                        nights={nights}
                         summary={summary}
                         newSites={new_sites}
                         withoutDatabase={without_database}
@@ -112,7 +118,12 @@ export default function BackupsIndex({
                             title="All backups"
                             description="Newest first, also of sites you removed"
                         />
-                        <BackupList backups={backups} showSite canStop={can_stop} canManage={can_manage} />
+                        <BackupList
+                            backups={backups}
+                            showSite
+                            canStop={can_stop}
+                            onOpen={(backup) => ask('details', backup)}
+                        />
                     </Card>
                 )}
                 {(newer_page || older_page) && (
@@ -132,6 +143,7 @@ export default function BackupsIndex({
                     </nav>
                 )}
             </FormLayout>
+            {dialogs}
         </>
     );
 }

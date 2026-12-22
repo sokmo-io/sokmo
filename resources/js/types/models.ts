@@ -643,6 +643,42 @@ export interface Backup {
     created_at: Timestamp;
     started_at: Timestamp | null;
     finished_at: Timestamp | null;
+    /** When a restore of it last had every table. */
+    tested_at: Timestamp | null;
+    tested_tables: number | null;
+    tested_rows: number | null;
+    /** Where a failed one stopped; null when its reason does not tell. */
+    stopped_at: 'server' | 'database' | 'bucket' | null;
+    /** About how much disk a restore needs. Only on the site's own page. */
+    room_needed: number | null;
+}
+
+/** "due": later today. "unknown": nothing says whether there should be a copy. */
+export type NightState = 'saved' | 'tested' | 'failed' | 'missed' | 'running' | 'due' | 'unknown';
+
+/** One calendar day of a site's backups, with its newest copy. */
+export interface BackupNight {
+    /** "2026-12-23", in the time zone of the schedule. */
+    date: string;
+    state: NightState;
+    at: Timestamp | null;
+    bytes: number | null;
+    seconds: number | null;
+    /** How many good copies there are, and how many tries failed. */
+    copies: number;
+    failed: number;
+    reason: string | null;
+    backup_id: string | null;
+}
+
+/** The disk of the site's database, from the last reading of its server. */
+export interface BackupDisk {
+    server: string;
+    total: number;
+    free: number;
+    read_at: Timestamp;
+    /** Too old to say how full the disk is now. */
+    old: boolean;
 }
 
 export type BackupEvery = 'off' | 'daily' | 'six_hours';
@@ -673,6 +709,15 @@ export interface BackupSite {
     active: 'queued' | 'running' | null;
     /** Why the last one failed, while they fail. */
     reason: string | null;
+    /** One letter for each night: s, t, f, m, r, d or u, as in `NightState`. */
+    nights?: string;
+    /** The place of a night, and of its reason in the page's list. */
+    night_reasons?: Array<[number, number]>;
+}
+
+export interface TeamNights {
+    dates: string[];
+    reasons: string[];
 }
 
 export interface OldServer {
@@ -690,6 +735,61 @@ export interface BackupSummary {
     next_run_at: Timestamp | null;
     /** What all good backups take. Null where nobody counted. */
     stored_bytes: number | null;
+}
+
+export type RestoreStatus =
+    | 'queued'
+    | 'restoring'
+    | 'ready'
+    | 'switching'
+    | 'live'
+    | 'returning'
+    | 'removing'
+    | 'removed'
+    | 'failed'
+    | 'stopped';
+
+export type RestoreStep = 'check' | 'read' | 'index' | 'count' | 'switch' | 'remove';
+
+export interface RestoreLine {
+    at: Timestamp;
+    tone: 'step' | 'good' | 'bad';
+    text: string;
+    /** The part of the work that begins with this line. */
+    step?: RestoreStep;
+}
+
+/** A backup restored beside the site's database. */
+export interface Restore {
+    id: PublicId;
+    status: RestoreStatus;
+    actor: string;
+    /** Null once the backup is deleted. */
+    backup_id: string | null;
+    backup_at: Timestamp;
+    backup_bytes: number;
+    /** The name that the site uses, before and after a switch. */
+    database: string;
+    restored_name: string;
+    /** The site's own database, while the site uses the restored one. */
+    kept_name: string | null;
+    log: RestoreLine[];
+    /** How much of the backup was read. */
+    bytes: number | null;
+    tables: number | null;
+    rows: number | null;
+    restored_bytes: number | null;
+    /** The site's own database when the restore began. */
+    live_tables: number | null;
+    live_bytes: number | null;
+    error: string | null;
+    /** The server has not got the current job yet. */
+    waiting: boolean;
+    /** When the site was deployed after the backup. */
+    deploys: Timestamp[];
+    created_at: Timestamp;
+    switched_at: Timestamp | null;
+    finished_at: Timestamp | null;
 }
 
 /** The schedule that new sites get by themselves. */

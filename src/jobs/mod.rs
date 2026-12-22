@@ -8,6 +8,7 @@ mod delete_old_backups;
 mod deploy_workflow_run;
 mod fetch_favicon;
 mod follow_backup;
+mod move_restore;
 mod note_failed_build;
 mod provision_server;
 mod push_environment;
@@ -31,6 +32,7 @@ pub use delete_old_backups::DeleteOldBackups;
 pub use deploy_workflow_run::DeployWorkflowRun;
 pub use fetch_favicon::FetchFavicon;
 pub use follow_backup::FollowBackup;
+pub use move_restore::MoveRestore;
 pub use note_failed_build::NoteFailedBuild;
 pub use provision_server::ProvisionServer;
 pub use push_environment::PushEnvironment;
@@ -93,6 +95,7 @@ mod tests {
             DeleteOldBackups::options(),
             FetchFavicon::options(),
             FollowBackup::options(),
+            MoveRestore::options(),
             NoteFailedBuild::options(),
             StartBackup::options(),
             StartPanelUpdate::options(),

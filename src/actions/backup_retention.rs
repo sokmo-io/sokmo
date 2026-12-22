@@ -56,6 +56,7 @@ pub async fn delete_old() -> laravel::Result<()> {
 /// - Never the last three good ones, nor the last one that passed a restore test.
 /// - Nothing at all while backups fail, or when the newest good one is older than two days: then
 ///   the old ones may soon be all there is.
+/// - Never one that a restore is reading.
 async fn mark() -> laravel::Result<u64> {
     let now = laravel::now();
     let recent = now.minus(MISSING_AFTER_DAYS.days()).timestamp();
@@ -85,6 +86,9 @@ async fn mark() -> laravel::Result<u64> {
             AND good.place > {kept}
             AND NOT (backups.restore_tested_at IS NOT NULL AND good.tested_place = 1)
             AND good.newest > {recent}
+            AND NOT EXISTS (
+                SELECT FROM backup_restores WHERE backup_id = backups.id AND status IN ('queued', 'restoring')
+            )
             AND backups.status = 'succeeded'"
     )
     .update()

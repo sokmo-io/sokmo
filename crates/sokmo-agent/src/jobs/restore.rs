@@ -1,0 +1,707 @@
+//! Restores a backup into a new database, and changes databases over.
+//!
+//! The site's database is only read until [`Restore::switch`], which renames two databases in one
+//! transaction. Everything a restore makes carries the job's ID until it is complete, so
+//! [`clean`] finds it again after a kill or a server restart.
+
+use std::fs::File;
+use std::io::{Read, Seek, Write};
+use std::os::fd::AsRawFd;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+use sokmo_engine::agent::DatabaseIdentity;
+use sokmo_engine::job::{JobProblem, JobStatus, JobStep};
+use sokmo_engine::laravel_php::MAX_MISSING;
+use sokmo_engine::restore::{Download, Restored, Space};
+
+use super::PROGRESS;
+use super::download::{Got, Object, Plain, open};
+use crate::host::Host;
+use crate::remote_db::query;
+
+/// Far more than the list of a very large database.
+const LIST_LIMIT: usize = 64 * 1024 * 1024;
+/// Room that PostgreSQL and the rest of the server keep.
+const RESERVE: u64 = 512 * 1024 * 1024;
+/// A compressed dump grows about this much, with its indexes.
+const GROWTH: u64 = 4;
+const SWITCH_TRIES: usize = 3;
+
+/// The PostgreSQL programs and how to reach them.
+pub struct Programs {
+    /// What runs a program as `postgres`.
+    pub prefix: Vec<String>,
+    /// The folder of the server's own major version.
+    pub bin: String,
+    pub host: String,
+    pub port: u16,
+}
+
+impl Programs {
+    pub fn of(version: &str) -> Self {
+        Self {
+            prefix: ["/usr/sbin/runuser", "-u", "postgres", "--"].map(Into::into).into(),
+            bin: format!("/usr/lib/postgresql/{version}/bin"),
+            host: "127.0.0.1".into(),
+            port: 5432,
+        }
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let program = format!("{}/{program}", self.bin);
+        let mut command = match self.prefix.split_first() {
+            Some((first, rest)) => {
+                let mut command = Command::new(first);
+                command.args(rest).arg(program);
+                command
+            }
+            None => Command::new(program),
+        };
+        command.env("LC_ALL", "C");
+        command
+    }
+}
+
+pub struct Restore<'a, H> {
+    pub host: &'a H,
+    pub programs: Programs,
+    pub version: u16,
+    pub id: &'a str,
+    pub database: &'a DatabaseIdentity,
+}
+
+/// What the start of a dump says about the rest.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Contents {
+    /// The major version it comes from.
+    postgres: Option<u16>,
+    tables: usize,
+    extensions: Vec<String>,
+}
+
+type Tell<'t> = &'t mut dyn FnMut(&mut JobStatus) -> Result<()>;
+
+/// Ends the restore with a reason.
+macro_rules! check {
+    ($result:expr) => {
+        match $result {
+            Ok(value) => value,
+            Err(problem) => return Ok(Some(problem)),
+        }
+    };
+}
+
+impl<H: Host> Restore<'_, H> {
+    pub fn run(
+        &self,
+        status: &mut JobStatus,
+        download: &Download,
+        keep_as: Option<&str>,
+        tell: Tell<'_>,
+    ) -> Result<Option<JobProblem>> {
+        let got = Got::default();
+        self.pour(status, Object::new(download, &got), &got, download, keep_as, tell)
+    }
+
+    fn pour(
+        &self,
+        status: &mut JobStatus,
+        object: Object<'_>,
+        got: &Got,
+        download: &Download,
+        keep_as: Option<&str>,
+        tell: Tell<'_>,
+    ) -> Result<Option<JobProblem>> {
+        let mut plain = check!(open(object, download.key().context("no key")?));
+        let (head, list) = match self.read_list(&mut plain)? {
+            Ok(read) => read,
+            Err(problem) => return Ok(Some(got.problem.get().unwrap_or(problem))),
+        };
+        let contents = contents(&list);
+        status.postgres = contents.postgres;
+        if contents.postgres.is_some_and(|version| version > self.version) {
+            return Ok(Some(JobProblem::OlderPostgres));
+        }
+        let (problem, special) = self.extensions(&contents.extensions, status)?;
+        if problem.is_some() {
+            return Ok(problem);
+        }
+        let folder = query(self.host, "postgres", "SHOW data_directory;")?;
+        let folder = folder.trim();
+        if let Some(space) = self.short_of(folder, download.bytes)? {
+            status.space = Some(space);
+            return Ok(Some(JobProblem::DiskSpace));
+        }
+
+        status.step = JobStep::RestoringData;
+        tell(status)?;
+        let password = self.create(&special)?;
+        let mut child = self.pg_restore(&password, &list, &special)?;
+        let fed = self.feed(&mut child, &head, &mut plain, status, got, folder, tell);
+        let problem = match fed {
+            Ok(None) => self.wait(child, status, folder, tell)?,
+            other => {
+                terminate(&mut child)?;
+                other?
+            }
+        };
+        if problem.is_some() {
+            return Ok(problem);
+        }
+        // Only the end of the file proves that it is whole.
+        if std::io::copy(&mut plain, &mut std::io::sink()).is_err() {
+            return Ok(Some(got.problem.get().unwrap_or(JobProblem::BackupDamaged)));
+        }
+
+        status.step = JobStep::CountingRows;
+        tell(status)?;
+        let restored = check!(self.count(&contents)?);
+        self.complete(keep_as)?;
+        status.restored = Some(restored);
+        Ok(None)
+    }
+
+    /// Lets `pg_restore` read the start of the dump until it has the list. Returns both: the start
+    /// is needed again for the restore.
+    fn read_list(&self, plain: &mut Plain<'_>) -> Result<Result<(Vec<u8>, String), JobProblem>> {
+        let mut child = self
+            .programs
+            .command("pg_restore")
+            .arg("--list")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut stdin = child.stdin.take().context("no input")?;
+        let list = collect(child.stdout.take().context("no output")?, LIST_LIMIT);
+        let mut head = Vec::new();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut broken = false;
+        while head.len() < LIST_LIMIT {
+            match plain.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    head.extend_from_slice(&buffer[..read]);
+                    // It has the whole list and reads no further.
+                    if stdin.write_all(&buffer[..read]).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    broken = true;
+                    break;
+                }
+            }
+        }
+        drop(stdin);
+        let done = child.wait()?.success();
+        let list = list.join().unwrap_or_default();
+        Ok(if broken || !done {
+            Err(JobProblem::BackupDamaged)
+        } else {
+            Ok((head, list))
+        })
+    }
+
+    /// Whether the server has what the dump needs. Returns the extensions that only a superuser may
+    /// add. The site's own database must have them already: a dump alone is no reason to add one.
+    fn extensions(&self, wanted: &[String], status: &mut JobStatus) -> Result<(Option<JobProblem>, Vec<String>)> {
+        if !wanted.iter().all(|name| is_extension(name)) {
+            return Ok((Some(JobProblem::BackupDamaged), Vec::new()));
+        }
+        let trusted = "SELECT name || ' ' || bool_or(trusted) FROM pg_available_extension_versions GROUP BY name;";
+        let trusted = query(self.host, "postgres", trusted)?;
+        let live = query(self.host, &self.database.name, "SELECT extname FROM pg_extension;")?;
+        let find = |name: &str| {
+            trusted
+                .lines()
+                .filter_map(|line| line.trim().split_once(' '))
+                .find(|(known, _)| *known == name)
+        };
+        let some = |keep: &dyn Fn(&str) -> bool| -> Vec<String> {
+            wanted.iter().filter(|name| keep(name.as_str())).cloned().collect()
+        };
+        let missing = some(&|name| find(name).is_none());
+        let special = some(&|name| find(name).is_some_and(|(_, trusted)| trusted != "true"));
+        let refused: Vec<_> = special
+            .iter()
+            .filter(|name| !live.lines().any(|known| known.trim() == name.as_str()))
+            .cloned()
+            .collect();
+        for (mut names, problem) in [
+            (missing, JobProblem::MissingDatabaseExtensions),
+            (refused, JobProblem::ExtensionsNotAllowed),
+        ] {
+            if !names.is_empty() {
+                names.truncate(MAX_MISSING);
+                status.missing = names;
+                return Ok((Some(problem), Vec::new()));
+            }
+        }
+        Ok((None, special))
+    }
+
+    /// The numbers when there is no room for a second copy.
+    fn short_of(&self, folder: &str, compressed: u64) -> Result<Option<Space>> {
+        let sizes = format!(
+            "SELECT pg_database_size('{}'); \
+             SELECT greatest(0, pg_size_bytes(current_setting('max_wal_size')) \
+                 - (SELECT coalesce(sum(size), 0) FROM pg_ls_waldir()))::bigint;",
+            self.database.name
+        );
+        let sizes = query(self.host, "postgres", &sizes)?;
+        let mut sizes = sizes.lines().map(|line| line.trim().parse::<u64>());
+        let live = sizes.next().context("no size")??;
+        let log = sizes.next().context("no log size")??;
+        let data = live.max(compressed.saturating_mul(GROWTH));
+        let needed = data.saturating_add(log.min(data)).saturating_add(RESERVE);
+        let free = self.free(folder)?;
+        Ok((free < needed).then_some(Space { needed, free }))
+    }
+
+    fn free(&self, folder: &str) -> Result<u64> {
+        let free = self.host.exec("/usr/bin/df", &["-B1", "--output=avail", folder])?;
+        Ok(free.lines().last().context("no size")?.trim().parse()?)
+    }
+
+    /// Makes the empty database, and a login that has the rights of the site's role and no more.
+    /// With a superuser's login, SQL inside a dump could become superuser too.
+    fn create(&self, special: &[String]) -> Result<String> {
+        clean(self.host, self.id)?;
+        let mut random = [0; 24];
+        File::open("/dev/urandom")?.read_exact(&mut random)?;
+        let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let (name, site) = (temporary(self.id), &self.database.name);
+        let sql = format!(
+            r#"CREATE ROLE "{name}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 5 IN ROLE "{site}";
+ALTER ROLE "{name}" SET lc_messages = 'C';
+CREATE DATABASE "{name}" OWNER "{site}" TEMPLATE template0;
+REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
+GRANT ALL ON DATABASE "{name}" TO "{site}";
+"#
+        );
+        query(self.host, "postgres", &sql)?;
+        if !special.is_empty() {
+            let sql: String = special
+                .iter()
+                .map(|extension| format!("CREATE EXTENSION \"{extension}\";\n"))
+                .collect();
+            query(self.host, &name, &sql)?;
+        }
+        Ok(password)
+    }
+
+    fn pg_restore(&self, password: &str, list: &str, special: &[String]) -> Result<Child> {
+        let name = temporary(self.id);
+        let mut command = self.programs.command("pg_restore");
+        command
+            .args(["--no-owner", "--no-privileges", "--exit-on-error", "--no-password"])
+            .args(["--format=custom", "--host", &self.programs.host])
+            .args(["--port", &self.programs.port.to_string(), "--username", &name])
+            .args(["--role", &self.database.name, "--dbname", &name])
+            .env("PGPASSWORD", password)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        // The site's role may not add these, nor their comments. They are there already.
+        let file = if special.is_empty() {
+            None
+        } else {
+            let mut file = shared_file()?;
+            file.write_all(without(list, special).as_bytes())?;
+            file.rewind()?;
+            ensure!(
+                unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } == 0,
+                "Could not prepare the list"
+            );
+            command.arg(format!("--use-list=/dev/fd/{}", file.as_raw_fd()));
+            Some(file)
+        };
+        let child = command.spawn()?;
+        drop(file);
+        Ok(child)
+    }
+
+    /// Passes the dump on to its end, which only age can confirm.
+    #[expect(clippy::too_many_arguments)]
+    fn feed(
+        &self,
+        child: &mut Child,
+        head: &[u8],
+        plain: &mut Plain<'_>,
+        status: &mut JobStatus,
+        got: &Got,
+        folder: &str,
+        tell: Tell<'_>,
+    ) -> Result<Option<JobProblem>> {
+        let mut stdin = child.stdin.take().context("no input")?;
+        let mut listening = stdin.write_all(head).is_ok();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut reported = Instant::now();
+        while listening {
+            let read = match plain.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(_) => return Ok(Some(got.problem.get().unwrap_or(JobProblem::BackupDamaged))),
+            };
+            // It ended early. Its own words say why.
+            listening = stdin.write_all(&buffer[..read]).is_ok();
+            if reported.elapsed() >= PROGRESS {
+                status.bytes = got.bytes.get();
+                if let Some(problem) = self.report(status, folder, tell)? {
+                    return Ok(Some(problem));
+                }
+                reported = Instant::now();
+            }
+        }
+        status.bytes = got.bytes.get();
+        if listening {
+            status.step = JobStep::BuildingIndexes;
+        }
+        tell(status)?;
+        Ok(None)
+    }
+
+    /// Waits for `pg_restore` after its last byte, which can take long: it builds the indexes.
+    fn wait(
+        &self,
+        mut child: Child,
+        status: &mut JobStatus,
+        folder: &str,
+        tell: Tell<'_>,
+    ) -> Result<Option<JobProblem>> {
+        let errors = collect(child.stderr.take().context("no errors")?, 64 * 1024);
+        let mut reported = Instant::now();
+        let ended = loop {
+            if let Some(ended) = child.try_wait()? {
+                break ended;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            if reported.elapsed() >= PROGRESS {
+                if let Some(problem) = self.report(status, folder, tell)? {
+                    terminate(&mut child)?;
+                    return Ok(Some(problem));
+                }
+                reported = Instant::now();
+            }
+        };
+        let errors = errors.join().unwrap_or_default();
+        self.outcome(ended, &errors, status, folder)
+    }
+
+    fn outcome(
+        &self,
+        ended: ExitStatus,
+        errors: &str,
+        status: &mut JobStatus,
+        folder: &str,
+    ) -> Result<Option<JobProblem>> {
+        if ended.success() {
+            return Ok(None);
+        }
+        if errors.contains("No space left on device") {
+            status.space = None;
+            if let Ok(free) = self.free(folder) {
+                let needed = free.saturating_add(RESERVE);
+                status.space = Some(Space { needed, free });
+            }
+            return Ok(Some(JobProblem::DiskSpace));
+        }
+        Ok(Some(JobProblem::RestoreFailed))
+    }
+
+    /// Writes the status. The site's own database must never run out of disk because of a copy.
+    fn report(&self, status: &mut JobStatus, folder: &str, tell: Tell<'_>) -> Result<Option<JobProblem>> {
+        tell(status)?;
+        let free = self.free(folder)?;
+        if free < RESERVE {
+            status.space = Some(Space { needed: RESERVE, free });
+            return Ok(Some(JobProblem::DiskSpace));
+        }
+        Ok(None)
+    }
+
+    /// Reads every table once. `pg_restore` ended well before this, so a difference means that Sokmo
+    /// read the dump wrongly.
+    fn count(&self, contents: &Contents) -> Result<Result<Restored, JobProblem>> {
+        const TABLES: &str = "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' \
+             AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass \
+                 AND d.objid = c.oid AND d.deptype = 'e')";
+        let name = temporary(self.id);
+        let sql = format!(
+            "SET search_path = pg_catalog;\n\
+             SELECT count(*) {TABLES} AND c.relkind IN ('r', 'p');\n\
+             SELECT count(*) FROM pg_extension;\n\
+             SELECT format('SELECT count(*) FROM ONLY %I.%I', n.nspname, c.relname) {TABLES} AND c.relkind = 'r' \\gexec\n"
+        );
+        let said = query(self.host, &name, &sql)?;
+        let mut numbers = said.lines().map(|line| line.trim().parse::<u64>());
+        let tables = numbers.next().context("no tables")??;
+        let extensions = numbers.next().context("no extensions")??;
+        let rows = numbers.sum::<Result<u64, _>>()?;
+        // Every database has plpgsql, which a dump does not list.
+        if tables != contents.tables as u64 || extensions < contents.extensions.len() as u64 {
+            return Ok(Err(JobProblem::RestoreIncomplete));
+        }
+        // Without this the first pages after a switch are slow.
+        let sql = format!(
+            "SET SESSION AUTHORIZATION \"{}\";\nSET client_min_messages = error;\nANALYZE;",
+            self.database.name
+        );
+        query(self.host, &name, &sql)?;
+        let bytes = query(self.host, "postgres", &format!("SELECT pg_database_size('{name}');"))?;
+        Ok(Ok(Restored {
+            tables: tables.try_into()?,
+            rows,
+            bytes: bytes.trim().parse()?,
+        }))
+    }
+
+    /// Gives the database its name and its mark, and removes the login, all or nothing.
+    fn complete(&self, keep_as: Option<&str>) -> Result<()> {
+        let name = temporary(self.id);
+        let Some(keep_as) = keep_as else {
+            return clean(self.host, self.id);
+        };
+        let sql = format!(
+            "BEGIN;\nALTER DATABASE \"{name}\" RENAME TO \"{keep_as}\";\n\
+             COMMENT ON DATABASE \"{keep_as}\" IS '{}';\nDROP ROLE \"{name}\";\nCOMMIT;\n",
+            self.mark()
+        );
+        query(self.host, "postgres", &sql)?;
+        Ok(())
+    }
+
+    fn mark(&self) -> String {
+        format!("sokmo:{}:{}", self.database.owner, self.id)
+    }
+
+    /// Whether this is a copy that Sokmo made for this site.
+    fn has(&self, copy: &str) -> Result<bool> {
+        let DatabaseIdentity { name, owner } = self.database;
+        let sql = format!(
+            "SELECT count(*) FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba \
+             WHERE d.datname = '{copy}' AND r.rolname = '{name}' \
+             AND starts_with(shobj_description(d.oid, 'pg_database'), 'sokmo:{owner}:');"
+        );
+        Ok(query(self.host, "postgres", &sql)?.trim() == "1")
+    }
+
+    /// Both databases change their names, or neither does.
+    pub fn switch(&self, copy: &str, keep_as: &str) -> Result<Option<JobProblem>> {
+        if !self.has(copy)? {
+            return Ok(Some(JobProblem::CopyMissing));
+        }
+        let live = &self.database.name;
+        let sql = format!(
+            "BEGIN;\n{}\nSET LOCAL lock_timeout = '10s';\n\
+             ALTER DATABASE \"{live}\" RENAME TO \"{keep_as}\";\n\
+             ALTER DATABASE \"{copy}\" RENAME TO \"{live}\";\n\
+             COMMENT ON DATABASE \"{keep_as}\" IS '{}';\n\
+             COMMENT ON DATABASE \"{live}\" IS NULL;\nCOMMIT;\n",
+            settings_sql(live, copy),
+            self.mark(),
+        );
+        for _ in 0..SWITCH_TRIES {
+            // A rename locks the name and then waits 5 seconds for the last connection to end. New
+            // ones wait behind that lock, so what closes the old ones must run beside it.
+            let mut closer = self.close_connections(live, copy)?;
+            let result = query(self.host, "postgres", &sql);
+            closer.wait()?;
+            if result.is_ok() || switched(self.host, self.id)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(JobProblem::SwitchFailed))
+    }
+
+    fn close_connections(&self, live: &str, copy: &str) -> Result<Child> {
+        let sql = format!(
+            "DO $sokmo$
+DECLARE
+  live oid := (SELECT oid FROM pg_database WHERE datname = '{live}');
+  copy oid := (SELECT oid FROM pg_database WHERE datname = '{copy}');
+  until timestamptz := clock_timestamp() + interval '7 seconds';
+BEGIN
+  WHILE clock_timestamp() < until AND EXISTS (SELECT FROM pg_database WHERE oid = live AND datname = '{live}') LOOP
+    PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE datid IN (live, copy);
+    PERFORM pg_stat_clear_snapshot();
+    PERFORM pg_sleep(0.02);
+  END LOOP;
+END
+$sokmo$;
+"
+        );
+        let mut command = self.programs.command("psql");
+        command.args([
+            "-XAtqw",
+            "--port",
+            &self.programs.port.to_string(),
+            "--dbname",
+            "postgres",
+        ]);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        child.stdin.take().context("no input")?.write_all(sql.as_bytes())?;
+        Ok(child)
+    }
+
+    pub fn remove(&self, copy: &str) -> Result<Option<JobProblem>> {
+        if self.has(copy)? {
+            let sql = format!("DROP DATABASE \"{copy}\" WITH (FORCE);");
+            if query(self.host, "postgres", &sql).is_err() {
+                return Ok(Some(JobProblem::RemoveFailed));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Settings that belong to a database, such as its time zone, are not in a dump.
+fn settings_sql(live: &str, copy: &str) -> String {
+    format!(
+        r"DO $sokmo$
+DECLARE item record;
+BEGIN
+  FOR item IN
+    SELECT r.rolname, split_part(line, '=', 1) AS name, substr(line, strpos(line, '=') + 1) AS value
+    FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase
+    LEFT JOIN pg_roles r ON r.oid = s.setrole CROSS JOIN unnest(s.setconfig) AS line
+    WHERE d.datname = '{live}'
+  LOOP
+    CONTINUE WHEN item.name !~ '^[A-Za-z_][A-Za-z0-9_]*([.][A-Za-z_][A-Za-z0-9_]*)?$'
+      OR item.name IN ('role', 'session_authorization');
+    BEGIN
+      PERFORM pg_catalog.set_config(item.name, item.value, true);
+      IF item.rolname IS NULL THEN
+        EXECUTE format('ALTER DATABASE %I SET %s FROM CURRENT', '{copy}', item.name);
+      ELSE
+        EXECUTE format('ALTER ROLE %I IN DATABASE %I SET %s FROM CURRENT', item.rolname, '{copy}', item.name);
+      END IF;
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END;
+  END LOOP;
+END
+$sokmo$;
+SET LOCAL search_path = pg_catalog;"
+    )
+}
+
+/// The database and the login of a restore that is not complete.
+fn temporary(id: &str) -> String {
+    format!("sokmo_restore_{}", id.replace('-', ""))
+}
+
+/// Removes everything this restore made, also when it was complete.
+pub fn clean(host: &impl Host, id: &str) -> Result<()> {
+    let name = temporary(id);
+    let sql = format!(
+        "SELECT format('DROP DATABASE %I WITH (FORCE)', datname) FROM pg_database \
+         WHERE datname = '{name}' OR shobj_description(oid, 'pg_database') LIKE 'sokmo:%:{id}' \\gexec\n\
+         DROP ROLE IF EXISTS \"{name}\";\n"
+    );
+    query(host, "postgres", &sql).context("PostgreSQL could not remove an unfinished restore")?;
+    Ok(())
+}
+
+/// Whether this switch happened. The mark is written in the same transaction as the names.
+pub fn switched(host: &impl Host, id: &str) -> Result<bool> {
+    let sql =
+        format!("SELECT count(*) FROM pg_database WHERE shobj_description(oid, 'pg_database') LIKE 'sokmo:%:{id}';");
+    Ok(query(host, "postgres", &sql)?.trim() == "1")
+}
+
+fn is_extension(name: &str) -> bool {
+    (1..=63).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// One entry of the list, without its three numbers: `TABLE public users shop`.
+fn entry(line: &str) -> Option<(&str, &str)> {
+    let (_, rest) = line.split_once("; ")?;
+    let mut parts = rest.splitn(3, ' ');
+    let class = parts.next()?;
+    parts.next()?.parse::<u32>().ok()?;
+    Some((class, parts.next()?))
+}
+
+fn contents(list: &str) -> Contents {
+    let mut contents = Contents::default();
+    for line in list.lines() {
+        if let Some(said) = line.strip_prefix(";     Dumped from database version: ") {
+            contents.postgres = said
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|major| major.parse().ok());
+        }
+        // 1259 is pg_class: it tells a table from the data of one.
+        match entry(line) {
+            Some(("1259", what)) if what.starts_with("TABLE ") => contents.tables += 1,
+            Some((_, what)) => {
+                if let Some(name) = what.strip_prefix("EXTENSION - ") {
+                    contents.extensions.push(name.trim().to_owned());
+                }
+            }
+            None => {}
+        }
+    }
+    contents
+}
+
+/// The list without these extensions and their comments.
+fn without(list: &str, extensions: &[String]) -> String {
+    list.lines()
+        .filter(|line| {
+            entry(line).is_none_or(|(_, what)| {
+                let name = what
+                    .strip_prefix("EXTENSION - ")
+                    .or_else(|| what.strip_prefix("COMMENT - EXTENSION "));
+                name.is_none_or(|name| !extensions.iter().any(|known| known == name.trim().trim_matches('"')))
+            })
+        })
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
+
+/// A file in memory that `postgres` can open again by its number.
+#[cfg(target_os = "linux")]
+fn shared_file() -> Result<File> {
+    use std::os::fd::FromRawFd;
+    let fd = unsafe { libc::memfd_create(c"sokmo-restore".as_ptr(), libc::MFD_CLOEXEC) };
+    ensure!(fd >= 0, std::io::Error::last_os_error());
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn shared_file() -> Result<File> {
+    Ok(tempfile::tempfile()?)
+}
+
+/// Reads a pipe in the background, or a full one would block the program for ever.
+fn collect(mut pipe: impl Read + Send + 'static, limit: usize) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = pipe.by_ref().take(limit as u64).read_to_end(&mut said);
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        String::from_utf8_lossy(&said).into_owned()
+    })
+}
+
+/// runuser passes this on, which it cannot do with a kill.
+fn terminate(child: &mut Child) -> Result<()> {
+    drop(child.stdin.take());
+    unsafe { libc::kill(child.id().try_into()?, libc::SIGTERM) };
+    child.wait()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

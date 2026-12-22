@@ -16,6 +16,7 @@ use laravel::db;
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use tokio::sync::Mutex;
 
 /// Tables that grow with every deploy, backup and message.
 const HISTORY: [&str; 7] = [
@@ -115,6 +116,9 @@ async fn size_of(table: &str) -> laravel::Result<i64> {
     Ok(db::table(table.to_owned()).count().await?.cast_signed())
 }
 
+/// `ANALYZE` locks the tables until its test ends, so the two tests take turns.
+static TURN: Mutex<()> = Mutex::const_new(());
+
 async fn add_history(each: usize) -> laravel::Result<()> {
     seeders::fleet::add_history(each).await?;
     // A plan with several workers would count its rows elsewhere.
@@ -142,6 +146,7 @@ async fn call(app: &Application, token: &str, tool: &str, arguments: serde_json:
 
 #[laravel::test]
 async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> laravel::Result<()> {
+    let _turn = TURN.lock().await;
     let _queue = queue::fake();
     let (owner, _) = support::owner().await?;
     seeders::fleet::load().await?;
@@ -277,6 +282,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
 /// With few sites PostgreSQL is tempted to look for the last deploy of a new site from the end of the table.
 #[laravel::test]
 async fn a_new_site_beside_old_ones_does_not_read_their_history(app: Application) -> laravel::Result<()> {
+    let _turn = TURN.lock().await;
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;
     for _ in 0..3 {

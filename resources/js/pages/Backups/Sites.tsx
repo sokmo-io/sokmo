@@ -2,7 +2,9 @@ import { Link } from '@inertiajs/react';
 import { memo, useDeferredValue, useMemo, useState } from 'react';
 
 import { PlanDialog, planWords, suggestedWhy } from '@/components/BackupPlan';
-import { AgentNotice, backedUpWords } from '@/components/Backups';
+import { AgentNotice } from '@/components/Backups';
+import { NightMark, NightRow } from '@/components/backups/NightMark';
+import { ServerNights, TeamSafety } from '@/components/backups/TeamNights';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
@@ -17,63 +19,46 @@ import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useSelection } from '@/hooks/useSelection';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
+import { countGroups, covered, groupMark, groupOf, nightsOf, siteGroups, type SiteGroup } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { compareText, formatBytes, formatNumber, plural } from '@/lib/format';
 import { searchSites } from '@/lib/siteSearch';
 import { sortRows, timeValue } from '@/lib/sort';
-import { backupCoverage, coverageLabel, type Tone } from '@/lib/status';
 import type {
-    BackupCoverage,
     BackupSite,
     BackupSummary,
     NewSitesPlan,
+    NightState,
     OldServer,
     PublicId,
     StorageOption,
+    TeamNights,
 } from '@/types/models';
 import { Picker } from '@/components/Picker';
 
-/** Worst first, which is also the order of the list. */
-const states: BackupCoverage[] = ['problem', 'unplanned', 'pending', 'good'];
-
-const filterLabels: Record<BackupCoverage, string> = {
-    problem: 'Problem',
+const filterLabels: Record<SiteGroup, string> = {
+    failed: 'Failed',
+    missed: 'Missed',
+    agent: 'Needs the agent',
     unplanned: 'No schedule',
-    pending: 'First one to come',
-    good: 'Backed up',
+    first: 'Waiting',
+    covered: 'Saved',
 };
 
-/** Past this many sites, the search box and the filters appear. */
+/** From this many sites on there are a search box, filters, and a way to choose several. */
 const SEARCH_FROM = 6;
 
 const columns: Array<Column<BackupSite>> = [
-    { key: 'name', label: 'Site', width: 'minmax(10rem, 1fr)', value: (site) => site.name },
-    { key: 'state', label: 'State', width: '9rem' },
-    { key: 'good', label: 'Last good backup', width: '9rem', value: (site) => timeValue(site.last_good_at) },
-    { key: 'plan', label: 'Schedule', width: '13.5rem' },
-    { key: 'server', label: 'Server', width: '9rem', value: (site) => site.server },
-    { key: 'actions', label: 'Actions', width: '5.5rem', quiet: true },
+    { key: 'name', label: 'Site', width: 'minmax(8.5rem, 1fr)', value: (site) => site.name },
+    { key: 'nights', label: 'Last 14 nights', width: '11.25rem' },
+    { key: 'good', label: 'Last copy', width: '8.5rem', value: (site) => timeValue(site.last_good_at) },
+    { key: 'server', label: 'Server', width: 'minmax(6.5rem, 0.6fr)', value: (site) => site.server },
+    { key: 'plan', label: 'Schedule', width: '8.5rem' },
 ];
-
-const dots: Record<Tone, string> = {
-    ok: 'bg-success-fg',
-    warn: 'bg-attention-fg',
-    bad: 'bg-danger-fg',
-    info: 'bg-info-fg',
-    done: 'bg-done-fg',
-    neutral: 'bg-fg-subtle',
-};
-const inks: Record<Tone, string> = {
-    ok: 'text-success-fg',
-    warn: 'text-attention-fg',
-    bad: 'text-danger-fg',
-    info: 'text-info-fg',
-    done: 'text-done-fg',
-    neutral: 'text-fg-muted',
-};
 
 interface SitesViewProps {
     sites: BackupSite[];
+    nights: TeamNights;
     summary: BackupSummary | null;
     newSites: NewSitesPlan | null;
     withoutDatabase: number;
@@ -87,6 +72,7 @@ interface SitesViewProps {
 /** Every site with a database: which ones have no schedule, and which ones have no recent backup. */
 export function SitesView({
     sites,
+    nights,
     summary,
     newSites,
     withoutDatabase,
@@ -116,19 +102,16 @@ export function SitesView({
         () => sites.filter((site) => (!server || site.server === server) && (!project || site.project_id === project)),
         [sites, server, project],
     );
-    const counts = useMemo(() => {
-        const result: Record<string, number> = { all: inPlace.length };
-        inPlace.forEach((site) => (result[site.state] = (result[site.state] ?? 0) + 1));
-        return result;
-    }, [inPlace]);
-    const chosenState = counts[state] || state === 'all' ? state : 'all';
+    const counts = useMemo(() => countGroups(inPlace), [inPlace]);
+    const chosenState = siteGroups.find((group) => group === state && counts[group] > 0) ?? 'all';
     const stateRow = useRovingFocus(chosenState);
     const shown = useMemo(() => {
         const matching = inPlace
-            .filter((site) => chosenState === 'all' || site.state === chosenState)
+            .filter((site) => chosenState === 'all' || groupOf(site) === chosenState)
             .sort(
                 (a, b) =>
-                    states.indexOf(a.state) - states.indexOf(b.state) ||
+                    siteGroups.indexOf(groupOf(a)) - siteGroups.indexOf(groupOf(b)) ||
+                    Number(b.reason !== null) - Number(a.reason !== null) ||
                     Number(isFresh(a)) - Number(isFresh(b)) ||
                     compareText(a.name, b.name) ||
                     compareText(a.domain, b.domain),
@@ -136,8 +119,7 @@ export function SitesView({
         return sortRows(searchSites(matching, deferredQuery), columns, sorting);
     }, [inPlace, chosenState, deferredQuery, sorting]);
 
-    const unplanned = useMemo(() => sites.filter((site) => site.state === 'unplanned' && !site.needs_agent), [sites]);
-    const waiting = sites.some((site) => site.state === 'unplanned' && site.needs_agent);
+    const unplanned = useMemo(() => sites.filter((site) => groupOf(site) === 'unplanned'), [sites]);
     const oldServers = useMemo(() => {
         const found = new Map<PublicId, OldServer>();
         sites.forEach(({ needs_agent: old }) => old && found.set(old.id, old));
@@ -169,21 +151,12 @@ export function SitesView({
     }
 
     const many = sites.length >= SEARCH_FROM;
-    const toolbar = many || (canSet && sites.length > 1);
+    const manyServers = servers.length > 1;
+    const shownColumns = manyServers ? columns : columns.filter(({ key }) => key !== 'server');
     return (
         <>
-            {summary && (
-                <p className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[15px] leading-snug font-medium text-fg">
-                    {backedUpWords(summary)}
-                    <span className="num text-[12.5px] font-normal text-fg-muted">
-                        {summary.next_run_at && <Time at={summary.next_run_at} mode="datetime" prefix="Next " />}
-                        {summary.next_run_at && Boolean(summary.stored_bytes) && ' · '}
-                        {Boolean(summary.stored_bytes) && `${formatBytes(summary.stored_bytes!)} in storage`}
-                    </span>
-                </p>
-            )}
             <AgentNotice servers={oldServers} />
-            {storage.length === 0 ? (
+            {storage.length === 0 && (
                 <Banner
                     tone="warn"
                     icon="backup"
@@ -200,138 +173,117 @@ export function SitesView({
                         ? 'Backups go to an S3-compatible bucket of yours.'
                         : 'Backups go there. Ask an owner or admin of this team.'}
                 </Banner>
-            ) : (
-                ready &&
-                unplanned.length > 0 &&
-                !selection.on && (
-                    <Banner
-                        tone="warn"
-                        icon="backup"
-                        title={
-                            unplanned.length === 1
-                                ? `${unplanned[0].name} has no backup schedule.`
-                                : `${plural(unplanned.length, 'site')} ${waiting ? 'are ready for a' : 'have no'} backup schedule.`
-                        }
-                        actions={
-                            canPlan && (
-                                <Button
-                                    size="sm"
-                                    variant="primary"
-                                    aria-haspopup="dialog"
-                                    onClick={() => setPlanning(unplanned.map((site) => site.id))}
-                                >
-                                    {unplanned.length === 1
-                                        ? 'Turn on backups'
-                                        : `Turn on for all ${formatNumber(unplanned.length)}`}
-                                </Button>
-                            )
-                        }
-                    >
-                        {canPlan
-                            ? `We suggest every day, kept for 14 days. ${suggestedWhy}`
-                            : 'Ask a deployer or admin of this team to turn it on.'}
-                    </Banner>
-                )
             )}
+            <TeamSafety
+                sites={sites}
+                nights={nights}
+                summary={summary}
+                planAction={
+                    canSet &&
+                    unplanned.length > 0 && (
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            aria-haspopup="dialog"
+                            disabled={selection.on}
+                            onClick={() => setPlanning(unplanned.map((site) => site.id))}
+                        >
+                            {unplanned.length === 1
+                                ? 'Turn on backups'
+                                : `Turn on for all ${formatNumber(unplanned.length)}`}
+                        </Button>
+                    )
+                }
+                planWhy={
+                    canPlan
+                        ? `We suggest every day, kept for 14 days. ${suggestedWhy}`
+                        : 'Ask a deployer or admin of this team to turn it on.'
+                }
+            />
+            <ServerNights sites={sites} nights={nights} />
             <Card as="section" aria-label="Sites">
-                {toolbar && (
+                {many && (
                     <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
-                        {many && (
-                            <>
-                                <label className="bar-field relative flex min-w-0 flex-[1_1_160px]">
-                                    <span className="sr-only">Search sites</span>
-                                    <Search
-                                        size={14}
-                                        aria-hidden="true"
-                                        className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-2"
-                                    />
-                                    <input
-                                        type="search"
-                                        value={query}
-                                        onChange={(event) => setQuery(event.target.value)}
-                                        placeholder="Name or domain"
-                                        autoComplete="off"
-                                        autoCapitalize="none"
-                                        spellCheck={false}
-                                        className={cn(control, 'pl-8 text-ellipsis')}
-                                    />
-                                </label>
-                                <div
-                                    {...stateRow.row}
-                                    role="toolbar"
-                                    aria-label="Filter by state"
-                                    className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full"
-                                >
-                                    <Filter
-                                        size={14}
-                                        aria-hidden="true"
-                                        className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden"
-                                    />
-                                    {['all', ...states]
-                                        .filter((value) => value === 'all' || counts[value])
-                                        .map((value) => (
-                                            <button
-                                                key={value}
-                                                {...stateRow.item(value)}
-                                                type="button"
-                                                aria-pressed={chosenState === value}
-                                                onClick={() => setState(value)}
-                                                className={cn(
-                                                    'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
-                                                    chosenState === value
-                                                        ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
-                                                        : 'text-fg-muted hover:bg-hover hover:text-fg',
-                                                )}
-                                            >
-                                                {value !== 'all' && (
-                                                    <i
-                                                        aria-hidden="true"
-                                                        className={cn(
-                                                            'size-1.5 rounded-full',
-                                                            dots[backupCoverage[value as BackupCoverage].tone],
-                                                        )}
-                                                    />
-                                                )}
-                                                <span className="trim-text">
-                                                    {value === 'all' ? 'All' : filterLabels[value as BackupCoverage]}
-                                                </span>
-                                                <span className="trim-text num text-[11px] text-fg-subtle">
-                                                    {formatNumber(counts[value])}
-                                                </span>
-                                            </button>
-                                        ))}
-                                </div>
-                                {projects.length > 1 && (
-                                    <Picker
-                                        label="Project"
-                                        size="bar"
-                                        value={project}
-                                        searchPlaceholder="Find a project"
-                                        options={[
-                                            { value: '', label: 'All projects' },
-                                            ...projects.map(([value, label]) => ({ value, label })),
-                                        ]}
-                                        onChange={setProject}
-                                        className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
-                                    />
-                                )}
-                                {servers.length > 1 && (
-                                    <Picker
-                                        label="Server"
-                                        size="bar"
-                                        value={server}
-                                        searchPlaceholder="Find a server"
-                                        options={[
-                                            { value: '', label: 'All servers' },
-                                            ...servers.map((name) => ({ value: name, label: name })),
-                                        ]}
-                                        onChange={setServer}
-                                        className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
-                                    />
-                                )}
-                            </>
+                        <label className="bar-field relative flex min-w-0 flex-[1_1_140px]">
+                            <span className="sr-only">Search sites</span>
+                            <Search
+                                size={14}
+                                aria-hidden="true"
+                                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-fg-2"
+                            />
+                            <input
+                                type="search"
+                                value={query}
+                                onChange={(event) => setQuery(event.target.value)}
+                                placeholder="Name or domain"
+                                autoComplete="off"
+                                autoCapitalize="none"
+                                spellCheck={false}
+                                className={cn(control, 'pl-8 text-ellipsis')}
+                            />
+                        </label>
+                        <div
+                            {...stateRow.row}
+                            role="toolbar"
+                            aria-label="Filter by state"
+                            className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full"
+                        >
+                            <Filter size={14} aria-hidden="true" className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden" />
+                            {(['all', ...siteGroups] as const)
+                                .filter((value) => value === 'all' || counts[value] > 0)
+                                .map((value) => (
+                                    <button
+                                        key={value}
+                                        {...stateRow.item(value)}
+                                        type="button"
+                                        aria-pressed={chosenState === value}
+                                        onClick={() => setState(value)}
+                                        className={cn(
+                                            'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
+                                            chosenState === value
+                                                ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
+                                                : 'text-fg-muted hover:bg-hover hover:text-fg',
+                                        )}
+                                    >
+                                        {value !== 'all' && <NightMark state={groupMark[value]} size={8} />}
+                                        <span className="trim-text">
+                                            {value === 'all' ? 'All' : filterLabels[value]}
+                                        </span>
+                                        <span className="trim-text num text-[11px] text-fg-subtle">
+                                            {formatNumber(value === 'all' ? inPlace.length : counts[value])}
+                                        </span>
+                                    </button>
+                                ))}
+                        </div>
+                        {projects.length > 1 && (
+                            <Picker
+                                label="Project"
+                                size="bar"
+                                value={project}
+                                searchPlaceholder="Find a project"
+                                options={[
+                                    { value: '', label: 'All projects' },
+                                    ...projects.map(([value, label]) => ({ value, label })),
+                                ]}
+                                onChange={setProject}
+                                className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
+                            />
                         )}
-                        {canSet && sites.length > 1 && (
+                        {servers.length > 1 && (
+                            <Picker
+                                label="Server"
+                                size="bar"
+                                value={server}
+                                searchPlaceholder="Find a server"
+                                options={[
+                                    { value: '', label: 'All servers' },
+                                    ...servers.map((name) => ({ value: name, label: name })),
+                                ]}
+                                onChange={setServer}
+                                className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
+                            />
+                        )}
+                        {canSet && (
                             <div className="ml-auto">
                                 <SelectButton selection={selection} />
                             </div>
@@ -364,11 +316,11 @@ export function SitesView({
                 ) : (
                     <DataTable
                         label="Backups by site"
-                        columns={columns}
+                        columns={shownColumns}
                         stack="50rem"
                         sorting={sorting}
                         onSort={many ? setSorting : undefined}
-                        className={cn(!toolbar && '[&_thead]:rounded-t-lg')}
+                        className={cn(!many && '[&_thead]:rounded-t-lg')}
                         order={deferredQuery.trim() ? 'best match first' : 'problems first'}
                     >
                         {shown.map((site) => (
@@ -376,6 +328,7 @@ export function SitesView({
                                 key={site.id}
                                 site={site}
                                 canSet={canSet}
+                                server={manyServers}
                                 picked={selection.on ? selection.chosen.has(site.id) : undefined}
                                 onPick={selection.toggle}
                                 onPlan={setPlanning}
@@ -438,6 +391,8 @@ const isFresh = (site: BackupSite) => site.last_good_at !== null && Date.now() -
 interface SiteLineProps {
     site: BackupSite;
     canSet: boolean;
+    /** Name its server: there is more than one. */
+    server: boolean;
     /** Whether it is chosen, while the list is choosing. */
     picked?: boolean;
     onPick: (id: PublicId) => void;
@@ -446,20 +401,20 @@ interface SiteLineProps {
 
 const nameLine = 'stretch-link text-[13px] font-medium text-fg [overflow-wrap:anywhere] @min-[50rem]:truncate';
 
-const SiteLine = memo(function SiteLine({ site, canSet, picked, onPick, onPlan }: SiteLineProps) {
-    const look = site.active === 'running' ? null : backupCoverage[site.state];
-    const tone = look?.tone ?? 'info';
+const SiteLine = memo(function SiteLine({ site, canSet, server, picked, onPick, onPlan }: SiteLineProps) {
+    const states = nightsOf(site);
+    const plan = planWords(site.every, site.keep_days);
     return (
         <Row
             className={cn(
                 'min-h-14 items-center py-2.5 transition-colors duration-100 hover:bg-hover',
-                '@max-[50rem]:flex @max-[50rem]:flex-wrap @max-[50rem]:gap-x-3 @max-[50rem]:gap-y-1.5 @max-[50rem]:pb-3.5',
+                '@max-[50rem]:flex @max-[50rem]:flex-wrap @max-[50rem]:gap-x-3 @max-[50rem]:gap-y-2 @max-[50rem]:pb-3.5',
                 columnsFrom['50rem'],
                 picked !== undefined &&
                     'has-checked:bg-accent-muted [&_a]:pointer-events-none [&_button]:pointer-events-none',
             )}
         >
-            <Cell head className="flex items-center gap-3 @max-[50rem]:flex-[1_1_calc(100%-6.5rem)]">
+            <Cell head className="flex items-center gap-3 @max-[50rem]:flex-[1_1_calc(100%-10rem)]">
                 {picked !== undefined && (
                     <span className="grid size-6 shrink-0 place-items-center">
                         <Checkbox id={`pick-${site.id}`} checked={picked} onCheckedChange={() => onPick(site.id)} />
@@ -491,64 +446,79 @@ const SiteLine = memo(function SiteLine({ site, canSet, picked, onPick, onPlan }
                     )}
                 </span>
             </Cell>
-            <Cell
-                className={cn(
-                    'flex items-center gap-1.5 text-[12px] font-medium @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]',
-                    inks[tone],
-                )}
-            >
-                <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', dots[tone])} />
-                {look ? coverageLabel(site.state, site.reason !== null) : 'Backing up'}
+            <Cell className="@max-[50rem]:order-3 @max-[50rem]:w-full">
+                <NightRow states={states} label={rowWords(states)} />
             </Cell>
-            <Cell className="text-[12px] text-fg-2 @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]">
+            <Cell className="flex flex-col gap-0.5 text-[12px] @max-[50rem]:order-4 @max-[50rem]:flex-row @max-[50rem]:gap-2">
                 {site.last_good_at ? (
-                    <>
-                        <span className="text-fg-muted @min-[50rem]:hidden">Last good </span>
-                        <Time at={site.last_good_at} />
-                    </>
+                    <Time at={site.last_good_at} mode="near" className="text-fg-2" />
                 ) : (
                     <span className="text-fg-subtle">None yet</span>
                 )}
+                <LastWords site={site} />
             </Cell>
-            <Cell className="flex flex-col gap-0.5 text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]">
-                {site.every === 'off' ? (
-                    <span className="text-fg-subtle @max-[50rem]:hidden">Off</span>
-                ) : (
-                    <>
-                        <span className="text-fg-2">{planWords(site.every, site.keep_days)}</span>
-                        <span className="text-[11.5px] text-fg-muted @max-[50rem]:hidden">
-                            {site.active === 'queued' ? (
-                                'Waiting to start'
-                            ) : (
-                                <Time at={site.next_run_at} mode="datetime" prefix="Next " />
-                            )}
-                        </span>
-                    </>
-                )}
-            </Cell>
-            <Cell className="font-mono text-[11.5px] text-fg-muted @max-[50rem]:order-3">
-                <Link
-                    href={`/servers/${site.server_id}`}
-                    title={site.server}
-                    className="tap-compact relative z-[1] block rounded-sm [overflow-wrap:anywhere] hover:text-fg hover:underline @min-[50rem]:truncate"
-                >
-                    {site.server}
-                </Link>
-            </Cell>
-            <Cell className="flex justify-end @max-[50rem]:order-1">
-                {canSet && !site.needs_agent && (
+            {server && (
+                <Cell className="font-mono text-[11.5px] text-fg-muted @max-[50rem]:order-5">
+                    <Link
+                        href={`/servers/${site.server_id}`}
+                        title={site.server}
+                        className="tap-compact relative z-[1] block rounded-sm [overflow-wrap:anywhere] hover:text-fg hover:underline @min-[50rem]:truncate"
+                    >
+                        {site.server}
+                    </Link>
+                </Cell>
+            )}
+            <Cell className="flex @max-[50rem]:order-1 @max-[50rem]:ml-auto">
+                {canSet && !site.needs_agent ? (
                     <Button
                         size="sm"
                         variant="default"
                         aria-haspopup="dialog"
-                        aria-label={`${site.every === 'off' ? 'Turn on' : 'Change'} the backups of ${site.name}`}
+                        aria-label={
+                            site.every === 'off'
+                                ? `Turn on the backups of ${site.name}`
+                                : `Change the backups of ${site.name}: ${plan}`
+                        }
+                        title={plan}
                         className="relative z-[1]"
                         onClick={() => onPlan([site.id])}
                     >
-                        {site.every === 'off' ? 'Turn on' : 'Change'}
+                        {site.every === 'off' ? 'Turn on' : shortPlan(site)}
                     </Button>
+                ) : (
+                    <span className="text-[12px] text-fg-muted">{site.every === 'off' ? 'Off' : shortPlan(site)}</span>
                 )}
             </Cell>
         </Row>
     );
 });
+
+/** "Daily, 14 days". */
+const shortPlan = ({ every, keep_days }: BackupSite) =>
+    `${every === 'daily' ? 'Daily' : 'Every 6 h'}, ${keep_days} days`;
+
+/** The marks of a row in words. */
+function rowWords(states: NightState[]): string {
+    const count = (some: (state: NightState) => boolean) => states.filter(some).length;
+    const parts = [
+        `${plural(count(covered), 'night')} with a copy`,
+        count((state) => state === 'failed') && `${count((state) => state === 'failed')} failed`,
+        count((state) => state === 'missed') && `${count((state) => state === 'missed')} missed`,
+    ];
+    return `Last ${states.length} nights: ${parts.filter(Boolean).join(', ')}`;
+}
+
+/** Under the time of the last copy: its size, or what is wrong or still to come. */
+function LastWords({ site }: { site: BackupSite }) {
+    if (site.active === 'running') return <span className="text-info-fg">Backing up</span>;
+    const group = groupOf(site);
+    if (group === 'failed') return <span className="text-danger-fg">Failed last night</span>;
+    if (group === 'missed') return <span className="text-attention-fg">Missed last night</span>;
+    if (site.active === 'queued') return <span className="text-fg-muted">Waiting to start</span>;
+    if (group === 'first' && site.next_run_at) {
+        const which = site.last_good_at === null ? 'First ' : 'Next ';
+        return <Time at={site.next_run_at} mode="near" prefix={which} className="text-fg-muted" />;
+    }
+    if (site.bytes === null) return null;
+    return <span className="num text-fg-muted">{formatBytes(site.bytes)}</span>;
+}

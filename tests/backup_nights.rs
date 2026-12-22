@@ -1,0 +1,332 @@
+//! The last 14 nights on the Backups pages: what happened, and what nobody can know.
+
+mod support;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use app::actions::backups;
+use app::models::{
+    Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, BackupTrigger, RestoreStatus, Server,
+    ServerMetric, Site, SiteDatabase, Team,
+};
+use app::services::public_http::Resolver;
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use serde_json::Value;
+use sokmo_engine::job::JobProblem;
+use support::backups::World;
+use support::s3::local_storage;
+
+const ZONE: &str = "Asia/Kuala_Lumpur";
+
+/// A moment in December 2026 in Kuala Lumpur.
+fn at(day: i64, time: &str) -> Timestamp {
+    format!("2026-12-{day:02}T{time}:00+08:00").parse().expect("a time")
+}
+
+async fn planned(team: &Team, site: &Site, on: Timestamp, keep_days: i16) -> laravel::Result<BackupPlan> {
+    create!(BackupPlan {
+        team_id: team.id,
+        site_id: site.id,
+        every: BackupEvery::Daily,
+        keep_days,
+        time_zone: ZONE,
+        turned_on_at: Some(on),
+        next_run_at: Some(at(28, "01:00")),
+    })
+    .await
+}
+
+async fn backup(site: &Site, at: Timestamp, status: BackupStatus, error: Option<&str>) -> laravel::Result<Backup> {
+    let ended = !status.active();
+    create!(Backup {
+        team_id: site.team_id,
+        site_id: Some(site.id),
+        server_id: Some(site.server_id),
+        kind: BackupKind::Database,
+        site_name: &site.name,
+        domain: &site.domain,
+        database_name: "shop",
+        actor: "The schedule",
+        status,
+        trigger: BackupTrigger::Schedule,
+        public_key: "age1example",
+        bytes: Some(6_000_000),
+        error: error.map(str::to_owned),
+        started_at: Some(at),
+        finished_at: ended.then(|| at.plus(40.seconds())),
+        created_at: at,
+    })
+    .await
+}
+
+async fn tested(site: &Site, backup: &mut Backup, at: Timestamp) -> laravel::Result<()> {
+    update!(backup {
+        restore_tested_at: Some(at)
+    })
+    .await?;
+    create!(BackupRestore {
+        team_id: site.team_id,
+        backup_id: Some(backup.id),
+        site_id: Some(site.id),
+        server_id: Some(site.server_id),
+        site_name: &site.name,
+        domain: &site.domain,
+        database_name: "shop",
+        restored_name: "shop_restored",
+        actor: "Ada",
+        status: RestoreStatus::Removed,
+        backup_at: at,
+        backup_bytes: 6_000_000_i64,
+        tables: Some(64),
+        rows: Some(1200),
+        live_bytes: Some(900_000_000_i64),
+    })
+    .await?;
+    Ok(())
+}
+
+async fn page(world: &World, path: &str) -> Value {
+    let page = world.app.get(path).acting_as(&world.owner).await;
+    page.assert_ok();
+    json!(page.assert_inertia().page().props)
+}
+
+async fn tab(world: &World) -> Value {
+    page(world, &format!("/sites/{}?tab=backups", world.site.public_id)).await["backups"].clone()
+}
+
+fn states(tab: &Value) -> Vec<&str> {
+    let nights = tab["nights"].as_array().expect("nights");
+    nights.iter().map(|night| night["state"].as_str().unwrap()).collect()
+}
+
+#[laravel::test(app = local_storage)]
+async fn each_night_says_what_happened_or_that_nobody_knows(app: Application) -> laravel::Result<()> {
+    use BackupStatus::{Failed, Running, Stopped, Succeeded};
+    app.travel_to(at(23, "10:00"));
+    let world = World::new(app).await?;
+    let site = &world.site;
+    let mut plan = planned(&world.team, site, at(14, "12:00"), 30).await?;
+
+    // By hand, before there was a schedule. It is the 12th in Kuala Lumpur and the 11th in UTC.
+    backup(site, at(12, "02:00"), Succeeded, None).await?;
+    let mut good = backup(site, at(15, "01:13"), Succeeded, None).await?;
+    tested(site, &mut good, at(16, "09:00")).await?;
+    backup(site, at(16, "01:13"), Failed, Some("First.")).await?;
+    backup(site, at(16, "01:24"), Failed, Some("Second.")).await?;
+    backup(site, at(18, "01:13"), Failed, Some("First.")).await?;
+    backup(site, at(18, "01:24"), Succeeded, None).await?;
+    backup(site, at(19, "01:13"), Stopped, Some("A person stopped it.")).await?;
+    let gone = backup(site, at(20, "01:13"), Succeeded, None).await?;
+    let removed = backups::remove(&world.owner, &Resolver::default(), &gone, true).await?;
+    assert!(removed.is_ok());
+    backup(site, at(22, "01:13"), Succeeded, None).await?;
+    backup(site, at(23, "09:59"), Running, None).await?;
+
+    let shown = tab(&world).await;
+    assert_eq!(
+        states(&shown),
+        [
+            "unknown", "unknown", "saved", "unknown", "unknown", "tested", "failed", "missed", "saved", "missed",
+            "unknown", "missed", "saved", "running"
+        ]
+    );
+    let nights = &shown["nights"];
+    assert_eq!(nights[0]["date"], "2026-12-10");
+    assert_eq!(nights[5]["bytes"], 6_000_000);
+    assert_eq!(nights[5]["seconds"], 40);
+    assert_eq!(
+        (&nights[6]["reason"], &nights[6]["failed"]),
+        (&json!("Second."), &json!(2))
+    );
+    assert_eq!((&nights[8]["copies"], &nights[8]["failed"]), (&json!(1), &json!(1)));
+    assert_eq!(nights[9]["reason"], "A person stopped it.");
+    assert_eq!(nights[10]["reason"], "Someone deleted this copy.");
+    assert_eq!(nights[11]["reason"], Value::Null);
+    assert_eq!(shown["last_tested_at"], json!(at(16, "09:00")));
+
+    // Midnight has passed, and the run of this night is still to come.
+    world.app.travel_to(at(24, "00:30"));
+    let shown = tab(&world).await;
+    assert_eq!(states(&shown)[13], "due");
+    assert!(shown["nights"][13]["at"].is_string());
+
+    // The usual time has passed, but the plan itself still has a time for this night.
+    world.app.travel_to(at(24, "06:00"));
+    update!(plan {
+        next_run_at: Some(at(24, "07:00"))
+    })
+    .await?;
+    let shown = tab(&world).await;
+    assert_eq!(states(&shown)[13], "due");
+    assert_eq!(shown["nights"][13]["at"], json!(at(24, "07:00")));
+    update!(plan {
+        next_run_at: Some(at(28, "01:00"))
+    })
+    .await?;
+    assert_eq!(states(&tab(&world).await)[13], "missed");
+
+    // What is older than the days to keep was deleted on purpose.
+    world.app.travel_to(at(23, "10:00"));
+    update!(plan {
+        turned_on_at: Some(at(1, "12:00")),
+        keep_days: 7_i16
+    })
+    .await?;
+    let shown = tab(&world).await;
+    assert_eq!(
+        states(&shown)[..5],
+        ["unknown", "unknown", "saved", "unknown", "unknown"]
+    );
+    assert_eq!(shown["nights"][0]["reason"], "Copies this old are not kept.");
+
+    // Without a schedule nothing can be missed.
+    update!(plan {
+        every: BackupEvery::Off
+    })
+    .await?;
+    assert_eq!(states(&tab(&world).await)[11], "unknown");
+
+    // The team's page says the same in one letter each.
+    update!(plan {
+        every: BackupEvery::Daily,
+        turned_on_at: Some(at(14, "12:00")),
+        keep_days: 30_i16
+    })
+    .await?;
+    let team = page(&world, "/backups").await;
+    assert_eq!(team["sites"][0]["nights"], "uusuutfmsmumsr");
+    assert_eq!(team["nights"]["dates"][13], "2026-12-23");
+    assert_eq!(team["nights"]["reasons"], json!(["Second.", "A person stopped it."]));
+    assert_eq!(team["sites"][0]["night_reasons"], json!([[6, 0], [9, 1]]));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_copy_says_how_far_it_came_and_what_a_restore_needs(app: Application) -> laravel::Result<()> {
+    use BackupStatus::{Failed, Succeeded};
+    app.travel_to(at(23, "10:00"));
+    let world = World::new(app).await?;
+    let site = &world.site;
+    let part = async |error: &str| -> laravel::Result<Value> {
+        backup(site, at(22, "01:13"), Failed, Some(error)).await?;
+        Ok(tab(&world).await["rows"][0]["stopped_at"].clone())
+    };
+    for (error, expected) in [
+        (JobProblem::DumpFailed.message(), json!("database")),
+        (JobProblem::TableLocked.message(), json!("database")),
+        (JobProblem::UploadRefused.message(), json!("bucket")),
+        (JobProblem::UploadFailed.message(), json!("bucket")),
+        (JobProblem::TooLarge.message(), json!("bucket")),
+        ("The storage connection was removed during the backup.", json!("bucket")),
+        (JobProblem::NotStarted.message(), json!("server")),
+        (JobProblem::MemoryLimit.message(), Value::Null),
+        (JobProblem::Interrupted.message(), Value::Null),
+    ] {
+        assert_eq!(part(error).await?, expected, "{error}");
+    }
+
+    let mut good = backup(site, at(23, "01:13"), Succeeded, None).await?;
+    let shown = tab(&world).await;
+    assert_eq!(shown["disk"], Value::Null);
+    // Four times the file, as much again for PostgreSQL's log, and half a GiB.
+    assert_eq!(shown["rows"][0]["room_needed"], 48_000_000 + 512 * 1024 * 1024);
+
+    tested(site, &mut good, at(23, "09:00")).await?;
+    // Only the newest reading counts.
+    for (time, free) in [
+        ("09:53", 50_000_000_000_i64),
+        ("09:58", 30_000_000_000),
+        ("09:48", 70_000_000_000),
+    ] {
+        create!(ServerMetric {
+            server_id: site.server_id,
+            captured_at: at(23, time),
+            root_total_bytes: Some(80_000_000_000_i64),
+            root_free_bytes: Some(free),
+        })
+        .await?;
+    }
+    let shown = tab(&world).await;
+    let row = &shown["rows"][0];
+    assert_eq!((&row["tested_tables"], &row["tested_rows"]), (&json!(64), &json!(1200)));
+    // A restore has seen that the database is larger.
+    assert_eq!(row["room_needed"], 1_800_000_000_i64 + 512 * 1024 * 1024);
+    assert_eq!(shown["last_good"]["room_needed"], row["room_needed"]);
+    assert_eq!(
+        (&shown["disk"]["free"], &shown["disk"]["old"]),
+        (&json!(30_000_000_000_i64), &json!(false))
+    );
+    world.app.travel(1.hour());
+    assert_eq!(tab(&world).await["disk"]["old"], true);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn four_hundred_sites_need_no_more_queries_than_five(app: Application) -> laravel::Result<()> {
+    app.travel_to(at(23, "10:00"));
+    let world = World::new(app).await?;
+    let server = Server::find_or_fail(world.site.server_id).await?;
+    let add = async |count: i32| -> laravel::Result<()> {
+        let taken = i32::try_from(Site::query().count().await?)?;
+        for number in taken..taken + count {
+            let site = Site::factory()
+                .recycle(&world.team)
+                .recycle(&server)
+                .create()
+                .name(format!("s{number}"))
+                .slug(format!("s{number}"))
+                .domain(format!("s{number}.example.com"))
+                .port(9000 + number)
+                .await?;
+            create!(SiteDatabase {
+                site: &site,
+                name: format!("s{number}"),
+                username: format!("s{number}")
+            })
+            .await?;
+            planned(&world.team, &site, at(1, "12:00"), 14).await?;
+        }
+        let (from, to) = (at(9, "12:00"), at(23, "10:00"));
+        db::query!(
+            "INSERT INTO backups(team_id, site_id, server_id, kind, site_name, domain, database_name, actor, status, trigger, attempt, public_key, bytes, error, started_at, finished_at, created_at, updated_at)
+             SELECT team_id, id, server_id, 'database', name, domain, name, 'The schedule', CASE WHEN id % 7 = 0 THEN 'failed' ELSE 'succeeded' END, 'schedule', 1, 'age1example', 5000000,
+                CASE WHEN id % 7 = 0 THEN 'The disk is full.' END, night, night, night, night
+             FROM sites, generate_series({from}::timestamptz + interval '13 hours', {to}::timestamptz, interval '1 day') night
+             WHERE NOT EXISTS (SELECT 1 FROM backups WHERE site_id = sites.id)"
+        )
+        .statement()
+        .await?;
+        Ok(())
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&count);
+    db::listen(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+    let queries = async |path: &str| {
+        let before = count.load(Ordering::SeqCst);
+        let props = page(&world, path).await;
+        (count.load(Ordering::SeqCst) - before, props)
+    };
+    let site = format!("/sites/{}?tab=backups", world.site.public_id);
+
+    add(4).await?;
+    // The first visit also notes when they were last active.
+    page(&world, "/backups").await;
+    let (few, _) = queries("/backups").await;
+    let (few_on_site, _) = queries(&site).await;
+    add(395).await?;
+    let (many, props) = queries("/backups").await;
+    assert_eq!(many, few);
+    assert_eq!(props["sites"].as_array().unwrap().len(), 400);
+    assert_eq!(props["nights"]["reasons"], json!(["The disk is full."]));
+    let size = props.to_string().len();
+    assert!(size < 400_000, "{size} bytes of props");
+    assert_eq!(queries(&site).await.0, few_on_site);
+    Ok(())
+}

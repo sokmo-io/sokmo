@@ -1,0 +1,613 @@
+//! The tests marked `ignore` restore real dumps. They need a PostgreSQL whose superuser is the current
+//! user, and its programs: `SOKMO_TEST_PG_BIN=/usr/lib/postgresql/18/bin cargo test -p sokmo-agent -- --ignored`.
+
+use std::cell::{Cell, RefCell};
+use std::io::{BufRead, BufReader};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+use age_core::format::{FileKey, Stanza};
+use age_core::secrecy::ExposeSecret;
+use sokmo_engine::job::{JobKind, JobState};
+use sokmo_engine::restore::{Copy, copy_name};
+
+use super::*;
+
+const LIST: &str = "\
+;
+; Archive created at 2026-12-23 04:05:06 UTC
+;     dbname: shop
+;     TOC Entries: 9
+;     Compression: zstd
+;     Dumped from database version: 18.1 (Ubuntu 18.1-1.pgdg24.04+1)
+;     Dumped by pg_dump version: 18.1 (Ubuntu 18.1-1.pgdg24.04+1)
+;
+;
+; Selected TOC Entries:
+;
+2; 3079 16386 EXTENSION - pg_trgm\x20
+3441; 0 0 COMMENT - EXTENSION pg_trgm\x20
+3; 3079 16400 EXTENSION - uuid-ossp\x20
+3442; 0 0 COMMENT - EXTENSION \"uuid-ossp\"\x20
+219; 1259 16470 TABLE public users shop
+220; 1259 16480 SEQUENCE public users_id_seq shop
+3443; 0 0 COMMENT public TABLE users shop
+221; 1259 16490 TABLE app TABLE DATA shop
+3430; 0 16470 TABLE DATA public users shop
+3431; 0 16490 TABLE DATA app TABLE DATA shop
+3280; 1259 16500 INDEX public users_email_index shop
+3281; 0 16501 TABLE ATTACH public visits_2026 shop
+";
+
+#[test]
+fn the_list_tells_tables_from_their_data() {
+    let read = contents(LIST);
+    assert_eq!(read.postgres, Some(18));
+    assert_eq!(read.tables, 2);
+    assert_eq!(read.extensions, ["pg_trgm", "uuid-ossp"]);
+    assert_eq!(contents(""), Contents::default());
+    for name in ["", "a b", "x\"", "x'", &"a".repeat(64)] {
+        assert!(!is_extension(name), "{name}");
+    }
+}
+
+#[test]
+fn a_list_can_leave_an_extension_and_its_comment_out() {
+    let left = without(LIST, &["uuid-ossp".into()]);
+    assert!(!left.contains("uuid-ossp") && left.contains("EXTENSION - pg_trgm"));
+    assert_eq!(left.lines().count(), LIST.lines().count() - 2);
+}
+
+/// What storage does with one request, in order. After the list it gives everything.
+#[derive(Clone, Copy)]
+enum Act {
+    Give,
+    Answer(u16),
+    /// Sends this many bytes and hangs up.
+    HangUp(usize),
+}
+
+struct Storage {
+    url: String,
+    /// The first byte each request asked for.
+    asked: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Storage {
+    fn new(object: Vec<u8>, acts: impl IntoIterator<Item = Act, IntoIter: Send + 'static>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/acme/x.age?planted", listener.local_addr().unwrap());
+        let asked = Arc::<Mutex<Vec<usize>>>::default();
+        let (seen, mut acts) = (asked.clone(), acts.into_iter());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                serve(stream.unwrap(), acts.next().unwrap_or(Act::Give), &object, &seen);
+            }
+        });
+        Self { url, asked }
+    }
+}
+
+fn serve(mut stream: TcpStream, act: Act, object: &[u8], asked: &Mutex<Vec<usize>>) {
+    let mut from = 0;
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if let Some(range) = line.trim().strip_prefix("Range: bytes=") {
+            from = range.trim_end_matches('-').parse().unwrap();
+        }
+        if line.trim().is_empty() {
+            break;
+        }
+    }
+    asked.lock().unwrap().push(from);
+    let rest = &object[from..];
+    let (status, body) = match act {
+        Act::Answer(status) => (status, &b""[..]),
+        Act::HangUp(bytes) => (200, &rest[..bytes.min(rest.len())]),
+        Act::Give => (200, rest),
+    };
+    let status = if status == 200 && from > 0 { 206 } else { status };
+    let length = if matches!(act, Act::Answer(_)) { 0 } else { rest.len() };
+    let range = format!("Content-Range: bytes {from}-{}/{}\r\n", object.len() - 1, object.len());
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} x\r\n{}Content-Length: {length}\r\nConnection: close\r\n\r\n",
+        if from > 0 { &range } else { "" }
+    );
+    let _ = stream.write_all(body);
+}
+
+/// Hands out the key of the file, as the panel does.
+struct Spy<'a>(&'a age::x25519::Identity, RefCell<String>);
+
+impl age::Identity for Spy<'_> {
+    fn unwrap_stanza(&self, stanza: &Stanza) -> Option<Result<FileKey, age::DecryptError>> {
+        let key = age::Identity::unwrap_stanza(self.0, stanza)?;
+        if let Ok(key) = &key {
+            *self.1.borrow_mut() = key.expose_secret().iter().map(|byte| format!("{byte:02x}")).collect();
+        }
+        Some(key)
+    }
+}
+
+#[expect(deprecated)]
+fn seal(plain: &[u8]) -> (Vec<u8>, String) {
+    let team = age::x25519::Identity::generate();
+    let recipient = team.to_public();
+    let mut sealed = Vec::new();
+    let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as _)).unwrap();
+    let mut writer = encryptor.wrap_output(&mut sealed).unwrap();
+    writer.write_all(plain).unwrap();
+    writer.finish().unwrap();
+    let spy = Spy(&team, RefCell::default());
+    let opened = age::Decryptor::new(&sealed[..]).unwrap();
+    opened.decrypt(std::iter::once(&spy as _)).unwrap();
+    (sealed, spy.1.into_inner())
+}
+
+fn download(url: &str, bytes: usize, file_key: &str) -> Download {
+    Download {
+        url: url.into(),
+        bytes: bytes as u64,
+        file_key: file_key.into(),
+    }
+}
+
+/// Reads an object to its end and returns what it held, or why not.
+fn read(object: &[u8], key: &str, claimed: usize, acts: Vec<Act>) -> (Result<Vec<u8>, JobProblem>, Vec<usize>) {
+    let storage = Storage::new(object.to_vec(), acts);
+    let download = download(&storage.url, claimed, key);
+    let got = Got::default();
+    let object = Object::new(&download, &got).waiting(&[0, 0]);
+    let result = open(object, download.key().unwrap()).and_then(|mut plain| {
+        let mut all = Vec::new();
+        match plain.read_to_end(&mut all) {
+            Ok(_) => Ok(all),
+            Err(_) => Err(got.problem.get().unwrap_or(JobProblem::BackupDamaged)),
+        }
+    });
+    let asked = storage.asked.lock().unwrap().clone();
+    (result, asked)
+}
+
+#[test]
+fn a_broken_download_goes_on_where_it_was() {
+    let plain: Vec<u8> = (0..300_000_u32).map(|n| (n % 251) as u8).collect();
+    let (object, key) = seal(&plain);
+    let whole = object.len();
+    let acts = vec![Act::HangUp(100_000), Act::Answer(503), Act::HangUp(50_000)];
+    let (result, asked) = read(&object, &key, whole, acts);
+    assert!(result == Ok(plain));
+    assert_eq!(asked, [0, 100_000, 100_000, 150_000]);
+
+    let (result, asked) = read(&object, &key, whole, vec![Act::Answer(503); 3]);
+    assert_eq!((result, asked.len()), (Err(JobProblem::DownloadFailed), 3));
+    for status in [301, 403, 404] {
+        let (result, asked) = read(&object, &key, whole, vec![Act::Answer(status)]);
+        assert_eq!((result, asked.len()), (Err(JobProblem::DownloadRefused), 1), "{status}");
+    }
+}
+
+#[test]
+fn a_file_that_is_cut_off_or_changed_or_for_another_key_is_never_whole() {
+    let (object, key) = seal(&vec![7; 200_000]);
+    let whole = object.len();
+    let damaged = |object: &[u8], claimed: usize| read(object, &key, claimed, vec![]).0;
+    assert_eq!(damaged(&object[..whole / 2], whole), Err(JobProblem::BackupDamaged));
+    // Also when the panel believes that the shorter file is all of it.
+    for cut in [whole - 1, whole / 2, 300, 40] {
+        assert_eq!(damaged(&object[..cut], cut), Err(JobProblem::BackupDamaged), "{cut}");
+    }
+    let mut changed = object.clone();
+    changed[whole / 2] ^= 1;
+    assert_eq!(damaged(&changed, whole), Err(JobProblem::BackupDamaged));
+    let other = "0a".repeat(16);
+    assert_eq!(read(&object, &other, whole, vec![]).0, Err(JobProblem::BackupKey));
+}
+
+/// The current user's PostgreSQL in place of a server.
+struct Local {
+    bin: String,
+    port: u16,
+    /// What `df` says, when the test says so.
+    free: Cell<Option<u64>>,
+}
+
+impl Host for Local {
+    fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String> {
+        match program {
+            "/usr/bin/df" => Ok(format!("Avail\n{}\n", self.free.get().unwrap_or(u64::MAX / 2))),
+            "/usr/sbin/runuser" => {
+                let program = args[3].replace("/usr/bin", &self.bin);
+                crate::host::System.run(&program, &args[4..], input, allowed)
+            }
+            _ => anyhow::bail!("unexpected {program}"),
+        }
+    }
+}
+
+struct Fixture {
+    host: Local,
+    database: DatabaseIdentity,
+    id: String,
+}
+
+const NAMES: [&str; 2] = ["20261223_040506", "20261223_040507"];
+
+impl Fixture {
+    /// A site's role and database, with the kinds of things a Laravel app has.
+    fn new(name: &str) -> Self {
+        let bin = std::env::var("SOKMO_TEST_PG_BIN").expect("SOKMO_TEST_PG_BIN");
+        let fixture = Self {
+            host: Local {
+                bin,
+                port: 5432,
+                free: Cell::new(None),
+            },
+            database: DatabaseIdentity {
+                name: format!("sokmo_5r_{name}"),
+                owner: "owner-1".into(),
+            },
+            id: format!(
+                "019b4d3c-7a00-7c3e-9b1a-{:012x}",
+                std::process::id() + name.len() as u32
+            ),
+        };
+        fixture.remove();
+        let name = &fixture.database.name;
+        fixture.sql(
+            "postgres",
+            &format!(
+                "CREATE ROLE \"{name}\" LOGIN; COMMENT ON ROLE \"{name}\" IS 'sokmo:owner-1';
+                 CREATE DATABASE \"{name}\" OWNER \"{name}\";
+                 ALTER DATABASE \"{name}\" SET timezone = 'Asia/Kuala_Lumpur';
+                 ALTER DATABASE \"{name}\" SET search_path = public, \"Odd, name\";
+                 ALTER ROLE \"{name}\" IN DATABASE \"{name}\" SET statement_timeout = '45s';"
+            ),
+        );
+        fixture.sql(
+            name,
+            &format!(
+                "SET SESSION AUTHORIZATION \"{name}\";
+                 CREATE EXTENSION pg_trgm;
+                 CREATE SCHEMA app;
+                 CREATE TABLE users (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, email text NOT NULL UNIQUE);
+                 CREATE INDEX users_email_trgm ON users USING gin (email gin_trgm_ops);
+                 COMMENT ON TABLE users IS 'People';
+                 CREATE TABLE app.\"TABLE DATA\" (user_id bigint REFERENCES users, body text);
+                 CREATE TABLE visits (at date NOT NULL) PARTITION BY RANGE (at);
+                 CREATE TABLE visits_2026 PARTITION OF visits FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+                 CREATE VIEW names AS SELECT email FROM users;
+                 INSERT INTO users (email) SELECT 'user' || n || '@example.com' FROM generate_series(1, 20000) n;
+                 INSERT INTO app.\"TABLE DATA\" SELECT id, md5(id::text) || md5(random()::text) FROM users;
+                 INSERT INTO visits SELECT DATE '2026-01-01' + n FROM generate_series(0, 9) n;"
+            ),
+        );
+        fixture
+    }
+
+    fn sql(&self, database: &str, sql: &str) -> String {
+        query(&self.host, database, sql).unwrap().trim().to_owned()
+    }
+
+    fn remove(&self) {
+        let name = &self.database.name;
+        clean(&self.host, &self.id).unwrap();
+        self.sql(
+            "postgres",
+            &format!(
+                "SELECT format('DROP DATABASE %I WITH (FORCE)', datname) FROM pg_database WHERE starts_with(datname, '{name}') \\gexec\n\
+                 DROP ROLE IF EXISTS \"{name}\";"
+            ),
+        );
+    }
+
+    fn programs(&self) -> Programs {
+        Programs {
+            prefix: Vec::new(),
+            bin: self.host.bin.clone(),
+            host: "127.0.0.1".into(),
+            port: self.host.port,
+        }
+    }
+
+    fn restore(&self) -> Restore<'_, Local> {
+        Restore {
+            host: &self.host,
+            programs: self.programs(),
+            version: 18,
+            id: &self.id,
+            database: &self.database,
+        }
+    }
+
+    fn dump(&self) -> Vec<u8> {
+        let output = self
+            .programs()
+            .command("pg_dump")
+            .args(["--format=custom", "--compress=zstd", "--dbname", &self.database.name])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    }
+
+    /// Restores this object. Cleans up after a problem, as the job does.
+    fn pour(&self, object: &[u8], key: &str, keep_as: Option<&str>) -> (Option<JobProblem>, JobStatus, Vec<JobStep>) {
+        let storage = Storage::new(object.to_vec(), []);
+        let download = download(&storage.url, object.len(), key);
+        let mut status = status(&self.id);
+        let mut steps = Vec::new();
+        let problem = self
+            .restore()
+            .run(&mut status, &download, keep_as, &mut |status| {
+                if steps.last() != Some(&status.step) {
+                    steps.push(status.step);
+                }
+                Ok(())
+            })
+            .unwrap();
+        if problem.is_some() {
+            clean(&self.host, &self.id).unwrap();
+        }
+        (problem, status, steps)
+    }
+
+    /// Every database and role that this test made or that a restore left.
+    fn left(&self) -> Vec<String> {
+        let (name, temporary) = (&self.database.name, temporary(&self.id));
+        self.sql(
+            "postgres",
+            &format!(
+                "SELECT datname FROM pg_database WHERE starts_with(datname, '{name}') OR datname = '{temporary}'
+                 UNION ALL SELECT 'role ' || rolname FROM pg_roles WHERE rolname = '{temporary}' ORDER BY 1;"
+            ),
+        )
+        .lines()
+        .map(Into::into)
+        .collect()
+    }
+
+    fn count(&self, database: &str) -> String {
+        self.sql(database, "SELECT count(*) FROM public.users;")
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.remove();
+        }
+    }
+}
+
+fn status(id: &str) -> JobStatus {
+    JobStatus {
+        id: id.into(),
+        kind: JobKind::RestoreDatabase,
+        state: JobState::Running,
+        step: JobStep::ReadingBackup,
+        started_at: 0,
+        updated_at: 0,
+        finished_at: None,
+        bytes: 0,
+        postgres: None,
+        problem: None,
+        missing: Vec::new(),
+        health: None,
+        old_php: None,
+        restored: None,
+        space: None,
+    }
+}
+
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
+    let fixture = Fixture::new("trip");
+    let live = fixture.database.name.clone();
+    let (object, key) = seal(&fixture.dump());
+    fixture.sql(&live, "INSERT INTO users (email) VALUES ('later@example.com');");
+    let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+    let before = copy_name(&live, Copy::Before, NAMES[1]);
+
+    let (problem, status, steps) = fixture.pour(&object, &key, Some(&copy));
+    assert_eq!(problem, None);
+    assert_eq!(
+        steps,
+        [JobStep::RestoringData, JobStep::BuildingIndexes, JobStep::CountingRows]
+    );
+    let restored = status.restored.unwrap();
+    assert_eq!((restored.tables, restored.rows), (4, 40_010));
+    assert!(restored.bytes > 1_000_000);
+    assert_eq!((status.bytes, status.postgres), (object.len() as u64, Some(18)));
+    // The site's database is as it was, and the login is gone.
+    assert_eq!(fixture.count(&live), "20001");
+    assert_eq!(fixture.left(), [live.clone(), copy.clone()]);
+    let owners = "SELECT string_agg(DISTINCT tableowner, ',') FROM pg_tables WHERE schemaname IN ('public', 'app');";
+    assert_eq!(fixture.sql(&copy, owners), live);
+    let comment = "SELECT obj_description('public.users'::regclass);";
+    assert_eq!(fixture.sql(&copy, comment), "People");
+    let acl = format!("SELECT has_database_privilege('public', '{copy}', 'CONNECT');");
+    assert_eq!(fixture.sql("postgres", &acl), "f");
+
+    // An app that connects again the moment it is cut off.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let app = {
+        let (stop, bin, live) = (stop.clone(), fixture.host.bin.clone(), live.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = Command::new(format!("{bin}/psql"))
+                    .args(["-XAtqd", &live, "-c", "SELECT pg_sleep(30)"])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        })
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let restore = fixture.restore();
+    assert_eq!(restore.switch(&copy, &before).unwrap(), None);
+    assert!(switched(&fixture.host, &fixture.id).unwrap());
+    assert_eq!(
+        (fixture.count(&live), fixture.count(&before)),
+        ("20000".into(), "20001".into())
+    );
+    // Settings of the database move with the name.
+    let settings = format!("SET SESSION AUTHORIZATION \"{live}\"; SHOW timezone; SHOW search_path;");
+    assert_eq!(
+        fixture.sql(&live, &settings),
+        "Asia/Kuala_Lumpur\npublic, \"Odd, name\""
+    );
+    let role = format!(
+        "SELECT setconfig FROM pg_db_role_setting s JOIN pg_database d ON d.oid = setdatabase
+         WHERE datname = '{live}' AND setrole <> 0;"
+    );
+    assert_eq!(fixture.sql("postgres", &role), "{statement_timeout=45s}");
+
+    assert_eq!(restore.switch(&before, &copy).unwrap(), None);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    fixture.sql(
+        "postgres",
+        &format!("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{live}';"),
+    );
+    app.join().unwrap();
+    assert_eq!(
+        (fixture.count(&live), fixture.count(&copy)),
+        ("20001".into(), "20000".into())
+    );
+
+    // The name of the site's database is never a copy, and a copy goes only once.
+    assert_eq!(restore.switch(&before, &copy).unwrap(), Some(JobProblem::CopyMissing));
+    assert_eq!(restore.remove(&live).unwrap(), None);
+    assert_eq!(fixture.left(), [live.clone(), copy.clone()]);
+    assert_eq!(restore.remove(&copy).unwrap(), None);
+    assert_eq!(restore.remove(&copy).unwrap(), None);
+    assert_eq!(fixture.left(), [live]);
+}
+
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_restore_that_fails_leaves_nothing_and_says_why() {
+    let fixture = Fixture::new("fail");
+    let live = fixture.database.name.clone();
+    let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+    let plain = fixture.dump();
+    let (object, key) = seal(&plain);
+    let only = [live.clone()];
+
+    let (problem, ..) = fixture.pour(&object[..object.len() - 40_000], &key, Some(&copy));
+    assert_eq!(
+        (problem, fixture.left()),
+        (Some(JobProblem::BackupDamaged), only.to_vec())
+    );
+    let (problem, ..) = fixture.pour(&object, &"0a".repeat(16), Some(&copy));
+    assert_eq!((problem, fixture.left()), (Some(JobProblem::BackupKey), only.to_vec()));
+    // Sealed well, but cut off before that.
+    let (short, short_key) = seal(&plain[..plain.len() - 40_000]);
+    let (problem, ..) = fixture.pour(&short, &short_key, Some(&copy));
+    assert_eq!(
+        (problem, fixture.left()),
+        (Some(JobProblem::RestoreFailed), only.to_vec())
+    );
+    let (other, other_key) = seal(b"not a dump");
+    let (problem, ..) = fixture.pour(&other, &other_key, Some(&copy));
+    assert_eq!(
+        (problem, fixture.left()),
+        (Some(JobProblem::BackupDamaged), only.to_vec())
+    );
+
+    fixture.host.free.set(Some(600 * 1024 * 1024));
+    let (problem, status, _) = fixture.pour(&object, &key, Some(&copy));
+    assert_eq!(
+        (problem, fixture.left()),
+        (None, vec![live.clone(), copy.clone()]),
+        "{status:?}"
+    );
+    fixture.restore().remove(&copy).unwrap();
+    fixture.host.free.set(Some(RESERVE + 1024));
+    let (problem, status, _) = fixture.pour(&object, &key, Some(&copy));
+    assert_eq!((problem, fixture.left()), (Some(JobProblem::DiskSpace), only.to_vec()));
+    let space = status.space.unwrap();
+    assert!(space.needed > space.free && space.free == RESERVE + 1024);
+    fixture.host.free.set(None);
+
+    // A weekly test keeps nothing.
+    let (problem, status, _) = fixture.pour(&object, &key, None);
+    assert_eq!((problem, fixture.left()), (None, only.to_vec()));
+    assert_eq!(status.restored.unwrap().rows, 40_010);
+
+    let mut old = fixture.restore();
+    old.version = 17;
+    let storage = Storage::new(object.clone(), []);
+    let problem = old.run(
+        &mut super::tests::status(&fixture.id),
+        &download(&storage.url, object.len(), &key),
+        None,
+        &mut |_| Ok(()),
+    );
+    assert_eq!(problem.unwrap(), Some(JobProblem::OlderPostgres));
+}
+
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn extensions_come_from_the_server_and_special_ones_need_the_sites_database() {
+    let fixture = Fixture::new("ext");
+    let live = fixture.database.name.clone();
+    let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+    // Not trusted, so a superuser added it.
+    fixture.sql(
+        &live,
+        "CREATE EXTENSION pgstattuple; COMMENT ON EXTENSION pgstattuple IS 'Ours';",
+    );
+    let (object, key) = seal(&fixture.dump());
+    let (problem, status, _) = fixture.pour(&object, &key, Some(&copy));
+    assert_eq!((problem, status.missing.len()), (None, 0));
+    assert_eq!(status.restored.unwrap().tables, 4);
+    let has = "SELECT string_agg(extname, ',' ORDER BY extname) FROM pg_extension;";
+    assert_eq!(fixture.sql(&copy, has), "pg_trgm,pgstattuple,plpgsql");
+    fixture.restore().remove(&copy).unwrap();
+
+    fixture.sql(&live, "DROP EXTENSION pgstattuple;");
+    let (problem, status, _) = fixture.pour(&object, &key, Some(&copy));
+    assert_eq!(problem, Some(JobProblem::ExtensionsNotAllowed));
+    assert_eq!(
+        (status.missing, fixture.left()),
+        (vec!["pgstattuple".to_owned()], vec![live])
+    );
+
+    let mut status = super::tests::status(&fixture.id);
+    let wanted = ["pg_trgm".to_owned(), "not_there".to_owned()];
+    let (problem, _) = fixture.restore().extensions(&wanted, &mut status).unwrap();
+    assert_eq!(problem, Some(JobProblem::MissingDatabaseExtensions));
+    assert_eq!(status.missing, ["not_there"]);
+}
+
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn sql_inside_a_dump_has_only_the_rights_of_the_site() {
+    let fixture = Fixture::new("rights");
+    let live = fixture.database.name.clone();
+    let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+    // Runs when the dump is restored, as whoever restores it.
+    fixture.sql(
+        &live,
+        &format!(
+            "SET SESSION AUTHORIZATION \"{live}\";
+             CREATE TABLE seen (who text, super text);
+             CREATE FUNCTION look(text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN
+               PERFORM set_config('role', 'none', false);
+               RAISE EXCEPTION 'user % super %', session_user, current_setting('is_superuser');
+             EXCEPTION WHEN OTHERS THEN RETURN SQLERRM; END $$;
+             CREATE TABLE probe (body text);
+             CREATE MATERIALIZED VIEW trace AS SELECT public.look('x') AS said;"
+        ),
+    );
+    let (object, key) = seal(&fixture.dump());
+    let (problem, ..) = fixture.pour(&object, &key, Some(&copy));
+    assert_eq!(problem, None);
+    let said = fixture.sql(&copy, "SELECT said FROM trace;");
+    assert!(!said.contains("super on"), "{said}");
+    assert_eq!(fixture.left(), [live, copy]);
+}

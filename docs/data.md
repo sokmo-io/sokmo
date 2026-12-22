@@ -10,6 +10,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Releases (which commit, when) | 1 year after their last deploy is gone. The live one and those on the server always stay |
 | Backups | For the days you choose (7, 14, 30 or 90), and always the last 3 good ones. Copies you made yourself stay until you delete them |
 | Failed and stopped backups | 1 year. They have no file |
+| Restores, with their output | No limit. A person starts each one, so there are few |
 | Readings of a server: load, CPU, memory, disk | 7 days, one every 5 minutes |
 | Checks of a site | The last 60, then one row for each hour for 30 days and one for each day for 90 days |
 | Outages | 30 days after they ended |

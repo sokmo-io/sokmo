@@ -6,7 +6,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Server, Site, StorageConnection, Team, TeamRole, User, team_access};
+use crate::models::{BackupRestore, RestoreStatus, Server, Site, StorageConnection, Team, TeamRole, User, team_access};
 
 /// The team's age key. Servers get the public half. The private half opens every backup of the
 /// team, so the panel keeps it encrypted and the owner keeps a copy.
@@ -160,6 +160,15 @@ impl Backup {
         !Self::status.is_in([BackupStatus::Failed, BackupStatus::Stopped])
     }
 
+    /// Whether a server reads the file now, or will.
+    pub async fn being_restored(&self) -> laravel::Result<bool> {
+        BackupRestore::query()
+            .filter(BackupRestore::backup_id.eq(self.id))
+            .filter(BackupRestore::status.is_in([RestoreStatus::Queued, RestoreStatus::Restoring]))
+            .exists()
+            .await
+    }
+
     /// A name for the downloaded file that says what is in it.
     pub fn file_name(&self) -> String {
         self.object_key
@@ -193,6 +202,11 @@ impl BackupPolicy {
     }
 
     pub async fn download(user: &User, backup: &Backup) -> laravel::Result<Access> {
+        team_access(user, backup.team_id, TeamRole::can_manage).await
+    }
+
+    /// Reading a backup into a second database shows the data and fills the server's disk.
+    pub async fn restore(user: &User, backup: &Backup) -> laravel::Result<Access> {
         team_access(user, backup.team_id, TeamRole::can_manage).await
     }
 
