@@ -18,6 +18,7 @@ use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::{site_data, sites, status_pages};
 use crate::http::daily;
 use crate::http::handlers::deployments::step_timeline;
+use crate::http::handlers::site_backups::SiteBackups;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::resources::{PulseCheck, SiteDetail, pulse_strip, recent_checks, release_sha};
@@ -409,6 +410,7 @@ pub async fn show(
                     Ok(Vec::new())
                 }
             })),
+            backups => inertia::lazy(page.callback(async |page| SiteBackups::load(&page.site, &page.user).await)),
             env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
             database => inertia::optional(page.callback(async move |page| {
                 Ok::<_, laravel::Error>(site_data::database(page.with_server().await?, refresh).await.ok())

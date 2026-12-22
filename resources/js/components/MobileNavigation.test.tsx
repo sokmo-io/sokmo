@@ -186,7 +186,7 @@ it.each(roles)('groups the sidebar, folded or not, for the role %s', (role, gith
         act(() => root.render(<AppSidebar rail={rail} onToggleRail={() => {}} />));
         expect(groupsOf(document.querySelector('nav[aria-label="Main"]')!)).toEqual([
             [null, ['Overview']],
-            ['Fleet', ['Sites', 'Servers', 'Deploys', 'Projects']],
+            ['Fleet', ['Sites', 'Servers', 'Deploys', 'Backups', 'Projects']],
             ['Connect', ['Storage', ...github, 'Agents']],
             ['Activity', ['Diary', 'Notifications', 'Status pages']],
             [null, ['Settings']],
@@ -202,6 +202,7 @@ it.each([
     ['/deployments/a', 'Deploys'],
     ['/deployments?result=failed', 'Deploys'],
     ['/audit?q=deploy', 'Diary'],
+    ['/backups', 'Backups'],
     ['/storage', 'Storage'],
     ['/github?organization=acme-labs', 'GitHub'],
     ['/agents', 'Agents'],
@@ -230,7 +231,7 @@ it.each(roles)('lists the rest of the menu in More for the role %s and marks one
             Array.from(list.querySelectorAll('a'), (link) => link.lastChild?.textContent),
         ]),
     ).toEqual([
-        ['Fleet', ['Projects']],
+        ['Fleet', ['Backups', 'Projects']],
         ['Connect', ['Storage', ...github, 'Agents']],
         ['Activity', ['Diary', 'Notifications', 'Status pages']],
         ['Settings', ['Profile', 'Security', 'SSH keys', 'Team', 'About']],
@@ -246,7 +247,7 @@ it.each(roles)('lists the menu in the same order in search for the role %s', (ro
     act(() => openPalette());
     const list = document.querySelector('[role="group"][aria-labelledby$="Go to"]')!;
     expect(Array.from(list.querySelectorAll('[role="option"]'), (row) => row.getAttribute('data-command'))).toEqual(
-        ['/', '/sites', '/servers', '/deployments', '/projects', '/storage']
+        ['/', '/sites', '/servers', '/deployments', '/backups', '/projects', '/storage']
             .concat(
                 github.length ? '/github' : [],
                 '/agents',

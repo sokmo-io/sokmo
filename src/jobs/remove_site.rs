@@ -6,10 +6,10 @@ use laravel::str::Uuid;
 use serde_json::json;
 use sokmo_engine::{RemoteCommand, agent};
 
-use crate::actions::{agent_updates, databases};
+use crate::actions::{agent_updates, backups, databases};
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
-use crate::services::{commands, remote::Remote};
+use crate::services::{commands, public_http::Resolver, remote::Remote};
 
 #[derive(Queueable)]
 pub struct RemoveSite {
@@ -23,7 +23,7 @@ impl RemoveSite {
 
 #[job(name = "sites.remove", queue = "high", tries = 1, timeout = RemoveSite::TIMEOUT_MINUTES.minutes())]
 impl RemoveSite {
-    async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
+    async fn handle(self, remote: Inject<dyn Remote>, resolver: Inject<Resolver>) -> laravel::Result<()> {
         // Start the timeout clock again on claim. A delayed delivery cannot claim a retry.
         let claimed = update!(Site::query()
             .filter(Site::id.eq(self.site_id) & Site::removal_id.eq(self.removal_id))
@@ -36,6 +36,9 @@ impl RemoveSite {
             return Ok(());
         }
         let site = Site::find_or_fail(self.site_id).await?;
+        if let Err(error) = Box::pin(backups::stop_for_removal(&*remote, &resolver, &site)).await {
+            tracing::warn!(site_id = site.id, %error, "could not stop the backup before the removal");
+        }
         let result = Box::pin(remove(&*remote, &site)).await;
         Box::pin(self.finish(result, true)).await
     }

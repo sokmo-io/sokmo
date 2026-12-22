@@ -454,6 +454,40 @@ export interface StorageConnection {
     tested_at: Timestamp | null;
     /** Why the last test failed. */
     test_error: string | null;
+    /** The backups kept there. While there are any, the endpoint and the bucket stay as they are. */
+    backups: number;
+}
+
+export type BackupStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped';
+
+export interface Backup {
+    id: string;
+    /** Null once the site is removed; the names below stay. */
+    site_id: string | null;
+    site_name: string;
+    domain: string;
+    database: string;
+    status: BackupStatus;
+    /** Why it failed or stopped, or what is in its way right now. */
+    error: string | null;
+    actor: string;
+    /** The size of the encrypted file; while it runs, what was sent so far. */
+    bytes: number | null;
+    postgres_version: number | null;
+    /** The connection's name; null once the connection is removed. */
+    storage: string | null;
+    bucket: string | null;
+    object_key: string | null;
+    file_name: string;
+    created_at: Timestamp;
+    started_at: Timestamp | null;
+    finished_at: Timestamp | null;
+}
+
+/** The team's backup key. The private half is only in the file the owner downloads. */
+export interface BackupKey {
+    public_key: string;
+    downloaded_at: Timestamp | null;
 }
 
 /** A connection as a site's Environment tab offers it. */

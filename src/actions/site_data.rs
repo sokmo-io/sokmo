@@ -31,6 +31,12 @@ struct Table {
     bytes: u64,
 }
 
+impl Database {
+    pub fn bytes(&self) -> u64 {
+        self.facts.bytes
+    }
+}
+
 pub async fn database(site: &Site, refresh: bool) -> laravel::Result<Database> {
     if site.database == "none" {
         return Err(laravel::abort(404));

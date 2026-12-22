@@ -21,8 +21,8 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
 
 #[test]
 fn rejects_oversize_and_untrusted_fields() {
-    assert_eq!(input(&vec![0; 65536][..]).unwrap().len(), 65536);
-    assert!(input(&vec![0; 65537][..]).is_err());
+    assert_eq!(input(&vec![0; 65536][..], LIMIT).unwrap().len(), 65536);
+    assert!(input(&vec![0; 65537][..], LIMIT).is_err());
     for field in ["uid", "base_dir", "template", "command"] {
         let mut body = serde_json::to_value(spec(1)).unwrap();
         body[field] = "anything".into();

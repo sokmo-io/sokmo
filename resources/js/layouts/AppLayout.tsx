@@ -240,6 +240,7 @@ const pageTitles: Record<string, string> = {
     'Sites/Index': 'Sites',
     'Sites/Create': 'Create a site',
     'Deployments/Index': 'Deploys',
+    'Backups/Index': 'Backups',
     'Storage/Index': 'Storage',
     'GitHub/Show': 'GitHub',
     'Agents/Index': 'Agents',

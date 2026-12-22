@@ -1,5 +1,6 @@
 import type { FleetOverall } from '@/types/shared';
 import type {
+    BackupStatus,
     ActorType,
     DeploymentStatus,
     DeploymentTrigger,
@@ -152,6 +153,14 @@ export const deploymentStatus: Record<DeploymentStatus, StatusLook> = {
     succeeded: { label: 'Shipped', tone: 'ok', icon: 'badge-up' },
     failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
     rolled_back: { label: 'Rolled back', tone: 'warn', icon: 'badge-rolledback' },
+};
+
+export const backupStatus: Record<BackupStatus, StatusLook> = {
+    queued: { label: 'Waiting', tone: 'neutral', icon: 'pending' },
+    running: { label: 'Backing up', tone: 'info', icon: 'badge-deploying' },
+    succeeded: { label: 'Saved', tone: 'ok', icon: 'badge-up' },
+    failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
+    stopped: { label: 'Stopped', tone: 'neutral', icon: 'pause' },
 };
 
 /**

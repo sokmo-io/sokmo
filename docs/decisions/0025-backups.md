@@ -13,7 +13,7 @@
 | The cost | The panel must be up at the start and the end | The server works alone |
 
 - **The run.** The panel opens a multipart upload and sends a job with the signatures over SSH, on standard input. Data never passes through the panel or touches the server's disk.
-- **Secrets.** Storage keys never reach a server. The agent hands the job to its unit through a named pipe in `/run`, and URLs to `curl` on standard input, so neither is in a file, an argument, a unit or a log. URLs end after 24 hours.
+- **Secrets.** Storage keys never reach a server. The agent hands the job to its unit through a named pipe in `/run`, and URLs to `curl` through another pipe, so neither is in a file, an argument, a unit or a log. URLs end after 24 hours.
 - **Parts** are 16 MiB, or larger for a big database, and equal, as Cloudflare R2 requires. S3 allows 10,000. The panel signs enough for twice the database's size.
 - **A job outlives its connection.** The agent runs it as a temporary systemd unit and writes its state to `/var/lib/sokmo/jobs/<id>.json`. The panel reads that each minute. An ID runs once: a known ID only gets its status back, and one older than a day is refused.
 - **What a job may say.** The state file and the agent's answers hold only the job's ID, times, sizes and words from a fixed list. No URL, key, part of the dump or error text of another program fits in them, and a test checks it. The cost: the panel shows our own reason, not PostgreSQL's words.
@@ -49,9 +49,9 @@
 - **By hand,** without Sokmo:
 
 ```sh
-age -d -i sokmo-backup-key.txt shop.dump.age > shop.dump
+age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.dump.age
 createdb -T template0 shop_restored
-pg_restore --no-owner --exit-on-error -d shop_restored shop.dump
+pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
 ```
 
 ## 6. Alerts
