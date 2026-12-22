@@ -6,13 +6,21 @@ import { ActionBar } from '@/components/ActionBar';
 import { Field, Select, TextInput } from '@/components/Field';
 import { router, useHttp, usePage, useForm, Link } from '@inertiajs/react';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
-import { useRef, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useRef, useEffect, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 
 import { ConfirmButton, CopyButton, RestartPostgresButton } from '@/components/Actions';
 import { Badge, StateLabel } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { CellGrid, RangeControl, LineChart, Roll, type LinePoint, type LineTone } from '@/components/charts';
+import {
+    CellGrid,
+    RangeControl,
+    LineChart,
+    Roll,
+    TableToggle,
+    type LinePoint,
+    type LineTone,
+} from '@/components/charts';
 import { Dialog } from '@/components/Dialog';
 import { SshKeyFields } from '@/components/SshKeyFields';
 import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
@@ -41,6 +49,7 @@ import { Reaction, Who } from '@/components/notifications/Outages';
 import { usePermissions } from '@/hooks/usePermissions';
 import { MoveToProject } from '@/components/MoveToProject';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useOnDemand } from '@/hooks/useOnDemand';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
@@ -48,6 +57,7 @@ import {
     bytesColumn,
     exactBytes,
     formatBytes,
+    formatDateTime,
     formatDuration,
     formatList,
     formatLoad,
@@ -62,7 +72,7 @@ import { FINGERPRINT_COMMAND, isHostKeyMismatch } from '@/lib/hostKey';
 import { lookFor, provisionLabels, serverStatus, type IconName, type Tone } from '@/lib/status';
 import type {
     FoundRootKey,
-    MetricsPoint,
+    MetricsWeek,
     ProvisionStep,
     ServerDetail,
     ServerMetrics,
@@ -101,7 +111,7 @@ function authorizeCommand(key: string): string {
 /*
  * One server (direction E): its state and address in the header; while it
  * is set up, the steps as a timeline; once ready, five KPI tiles, its CPU,
- * memory, disk and load over 24 hours, the system rows with their fixes,
+ * memory, disk and load over an hour, a day or 7 days, the system rows with their fixes,
  * its sites as cells and rows, the pinned host key and the danger zone.
  */
 export default function ServersShow({
@@ -111,6 +121,7 @@ export default function ServersShow({
     databases = [],
     database_sizes,
     metrics,
+    metrics_week,
     updates,
     metric_limits,
     panel_ip_missing,
@@ -208,7 +219,13 @@ export default function ServersShow({
         ['server', 'steps', 'sites', 'databases', 'fleet'],
     );
     // A server is measured every 5 minutes; a page that stays open shows each measurement within one.
-    useLivePoll(server.status === 'ready' && !server.switching_agent, 60_000, ['metrics', 'updates'], 'pause');
+    const [metricsRange, setMetricsRange] = usePersistentChoice('sokmo:server-range', serverRanges, '24h');
+    useLivePoll(
+        server.status === 'ready' && !server.switching_agent,
+        60_000,
+        metricsRange === '7d' ? ['metrics', 'metrics_week', 'updates'] : ['metrics', 'updates'],
+        'pause',
+    );
 
     function provision() {
         router.post(
@@ -859,6 +876,9 @@ export default function ServersShow({
             {(available || (ready && metrics)) && (
                 <Health
                     metrics={metrics}
+                    week={metrics_week}
+                    range={metricsRange}
+                    setRange={setMetricsRange}
                     server={server}
                     waiting={updates}
                     limits={metric_limits}
@@ -1295,7 +1315,8 @@ function freeOf(free: number | null | undefined, total: number | null | undefine
     return `${size.format(free)} of ${size.format(total)}\u00a0${size.unit} free`;
 }
 
-const serverRanges = ['1h', '24h'] as const;
+const serverRanges = ['1h', '24h', '7d'] as const;
+const rangeWords = { '1h': 'Last hour', '24h': 'Last 24 hours', '7d': 'Last 7 days' };
 
 const kpiTone: Record<Tone, KpiTone> = {
     ok: 'ok',
@@ -1413,7 +1434,7 @@ function AlertLimits({ id, limits }: { id: string; limits: NonNullable<ServerSho
 
 /**
  * The server's latest measurements (direction E): five KPI tiles, then CPU,
- * memory, disk and load as 24-hour lines, then the system rows with the
+ * memory, disk and load over time, then the system rows with the
  * fix for each problem. Missing says "not measured", stale says so, and a
  * real zero stays a zero.
  */
@@ -1424,8 +1445,14 @@ function Health({
     limits,
     onFix,
     siteCount,
+    week,
+    range,
+    setRange,
 }: {
     metrics?: ServerMetrics | null;
+    week?: MetricsWeek;
+    range: ServerRange;
+    setRange: (next: ServerRange) => void;
     server: ServerDetail;
     waiting?: ServerUpdates | null;
     limits?: ServerShowPageProps['metric_limits'];
@@ -1433,7 +1460,11 @@ function Health({
     onFix?: (kind: FixKind) => void;
     siteCount: number;
 }) {
-    const [range, setRange] = usePersistentChoice('sokmo:server-range', serverRanges, '24h');
+    const [table, setTable] = useState(false);
+    const { failed, retry } = useOnDemand(
+        metrics && range === '7d' ? 'metrics_week' : undefined,
+        range !== '7d' || week !== undefined,
+    );
     const latest = metrics?.latest;
     const measured = useRef(latest?.captured_at);
     useEffect(() => {
@@ -1467,10 +1498,7 @@ function Health({
         );
     }
     const m = metrics.latest;
-    const recent = metrics.series.filter((p) => Date.parse(p.captured_at) >= Date.parse(m.captured_at) - 3600000);
-    const canZoom = recent.length >= 2 && recent.length < metrics.series.length;
-    const zoom = canZoom && range === '1h';
-    const points = zoom ? recent : metrics.series;
+    const view = historyOf(metrics, week, range, table);
     const disk = m.root_used_percent ?? m.disk_used_percent;
     const noSwap = m.swap_total_bytes === 0;
     const { security_updates_pending: security, updates_pending: updates, services_need_restart: restarts } = m;
@@ -1544,7 +1572,7 @@ function Health({
                 <CardHeader
                     id="trend-title"
                     level="h3"
-                    title={zoom ? 'Last hour' : 'Last 24 hours'}
+                    title={rangeWords[range]}
                     icon="history"
                     description={
                         <Time
@@ -1554,31 +1582,45 @@ function Health({
                         />
                     }
                     actions={
-                        canZoom && (
+                        <>
                             <RangeControl
                                 label="Server history"
                                 options={serverRanges}
                                 value={range}
                                 onChange={(next) => {
                                     setRange(next);
-                                    announce(`Charts show the last ${next === '1h' ? 'hour' : '24 hours'}.`);
+                                    announce(`Charts show the ${rangeWords[next].toLowerCase()}.`);
                                 }}
                             />
-                        )
+                            <TableToggle on={table} onChange={setTable} />
+                        </>
                     }
                 />
-                <div className="grid grid-cols-1 gap-px rounded-b-lg border-t border-line bg-line md:grid-cols-2">
+                {range === '7d' && week?.since && Date.parse(week.since) > Date.parse(week.from) + HOUR && (
+                    <p className="border-t border-line px-4 py-2.5 text-[12px] text-fg-muted">
+                        Readings since {formatDateTime(week.since)}. Sokmo keeps 7 days.
+                    </p>
+                )}
+                {failed && (
+                    <p className="border-t border-line px-4 py-2.5 text-[12px] text-fg-muted">
+                        Couldn’t load the last 7 days.{' '}
+                        <button type="button" onClick={retry} className="tap-compact text-accent-fg hover:underline">
+                            Try again
+                        </button>
+                    </p>
+                )}
+                <div className="grid grid-cols-1 gap-px rounded-b-lg border-t border-line bg-line md:grid-cols-2 [&>:last-child]:rounded-b-lg md:[&>:last-child]:rounded-bl-none md:[&>:nth-last-child(2)]:rounded-bl-lg">
                     <Trend
                         label="CPU load"
                         limit={limits?.cpu}
-                        points={points}
+                        view={view}
                         pick="cpu_percent"
                         tone={cpuTone}
                         now={m.cpu_percent}
                     />
                     <Trend
                         label="Memory"
-                        points={points}
+                        view={view}
                         limit={limits?.memory}
                         pick="mem_used_percent"
                         tone={memTone}
@@ -1591,7 +1633,7 @@ function Health({
                     />
                     <Trend
                         label="Disk"
-                        points={points}
+                        view={view}
                         limit={limits?.disk}
                         pick="disk_used_percent"
                         tone={meterTone(m.disk_used_percent)}
@@ -1602,13 +1644,7 @@ function Health({
                                 : ''
                         }`}
                     />
-                    <LoadTrend
-                        points={points}
-                        range={zoom ? '1h' : '24h'}
-                        cpus={m.cpus}
-                        now={m.load_1m}
-                        high={loadHigh}
-                    />
+                    <LoadTrend view={view} cpus={m.cpus} now={m.load_1m} high={loadHigh} />
                 </div>
             </Card>
 
@@ -1775,12 +1811,89 @@ function MetricKpi({
 const CHART_H = 72;
 const CHART_PAD = 8;
 
-function peakOf(values: Array<number | null | undefined>, times: string[]) {
-    let at = -1;
-    values.forEach((v, i) => {
-        if (typeof v === 'number' && (at === -1 || v > (values[at] as number))) at = i;
-    });
-    return at === -1 ? null : { value: values[at] as number, time: times[at] };
+type ServerRange = (typeof serverRanges)[number];
+type Reading = 'cpu_percent' | 'load_1m' | 'mem_used_percent' | 'disk_used_percent';
+
+const HOUR = 3_600_000;
+/** A reading comes every 5 minutes. One that is late or missing is not a hole. */
+const READING_GAP = 12.5 * 60_000;
+
+/** What all charts of the card share, and the points of one reading. */
+interface History {
+    points: (pick: Reading) => LinePoint[];
+    /** Without it the readings are on their way. */
+    ready: boolean;
+    /** A day alone is told by the time, a week needs the date too. */
+    time: (at: string) => string;
+    chart: Pick<
+        ComponentProps<typeof LineChart>,
+        'from' | 'to' | 'since' | 'every' | 'gap' | 'high' | 'range' | 'table' | 'axis' | 'grid' | 'height' | 'padTop'
+    >;
+}
+
+function historyOf(metrics: ServerMetrics, week: MetricsWeek | undefined, range: ServerRange, table: boolean): History {
+    const shared = { range, table, axis: 'time', grid: true, height: CHART_H, padTop: CHART_PAD } as const;
+    if (range === '7d') {
+        const start = Date.parse(week?.from ?? metrics.at);
+        return {
+            ready: week !== undefined,
+            time: formatDateTime,
+            points: (pick) =>
+                (week?.hours ?? []).map((hour, i) => ({
+                    t: new Date(start + i * HOUR).toISOString(),
+                    v: hour?.[pick]?.[0],
+                    lo: hour?.[pick]?.[0],
+                    hi: hour?.[pick]?.[1],
+                    missing: hour ? 'not measured' : 'no data',
+                })),
+            chart: {
+                ...shared,
+                from: week?.from,
+                to: week?.at,
+                since: week?.since,
+                every: HOUR,
+                gap: READING_GAP,
+                high: 'highest',
+            },
+        };
+    }
+    const start = Date.parse(metrics.at) - (range === '1h' ? 1 : 24) * HOUR;
+    const series = metrics.series.filter((point) => Date.parse(point.captured_at) >= start);
+    return {
+        ready: true,
+        time: formatTime,
+        points: (pick) => series.map((point) => ({ t: point.captured_at, v: point[pick], missing: 'not measured' })),
+        chart: {
+            ...shared,
+            from: new Date(start).toISOString(),
+            to: metrics.at,
+            since: metrics.since,
+            gap: READING_GAP,
+        },
+    };
+}
+
+function peakOf(points: LinePoint[]) {
+    let peak: { value: number; at: string } | null = null;
+    for (const point of points) {
+        const value = point.hi ?? point.v;
+        if (typeof value === 'number' && (!peak || value > peak.value)) peak = { value, at: point.t! };
+    }
+    return peak;
+}
+
+/** Stands in for a chart, as tall as the chart and its times. */
+function NoTrend({ view }: { view: History }) {
+    const words = !view.ready
+        ? 'Loading…'
+        : Date.parse(view.chart.since ?? '') < Date.parse(view.chart.from ?? '')
+          ? 'No readings in this time.'
+          : 'Not enough history for a trend yet.';
+    return (
+        <p className="flex items-center text-[12px] text-fg-subtle" style={{ height: CHART_H + 18 }}>
+            {words}
+        </p>
+    );
 }
 
 /** A chart cell: a tiny label and the figure now, the peak, the line, and the time axis. */
@@ -1813,111 +1926,96 @@ function TrendCell({
 function Trend({
     label,
     limit,
-    points,
+    view,
     pick,
     tone,
     now,
     note,
 }: {
     label: string;
-    points: MetricsPoint[];
+    view: History;
     limit?: number;
-    pick: 'cpu_percent' | 'mem_used_percent' | 'disk_used_percent';
+    pick: Exclude<Reading, 'load_1m'>;
     tone: Tone;
     now: number | null | undefined;
     note?: string;
 }) {
-    const values = points.map((point) => point[pick]);
-    const times = points.map((point) => point.captured_at);
-    const finite = values.filter((v) => typeof v === 'number').length;
-    const peak = peakOf(values, times);
-    const line: LinePoint[] = points.map((point) => ({
-        v: point[pick],
-        t: point.captured_at,
-        status: { ok: 'Normal', warn: 'High', bad: 'Critical', neutral: undefined }[meterTone(point[pick])],
+    const points = view.points(pick).map((point) => ({
+        ...point,
+        status: { ok: 'Normal', warn: 'High', bad: 'Critical', neutral: undefined }[meterTone(point.v)],
     }));
+    const enough = points.filter((point) => typeof point.v === 'number').length >= 2;
+    const peak = enough ? peakOf(points) : null;
     const nowText = typeof now === 'number' ? formatPercent(now) : 'not known';
     return (
         <TrendCell
             label={label}
             now={typeof now === 'number' ? <Roll value={now} text={nowText} /> : <Unknown label="Not measured" />}
-            peak={peak && finite >= 2 ? `peak ${formatPercent(peak.value)} ${formatTime(peak.time)}` : undefined}
-            note={[limit ? `Alert at ${limit}%` : undefined, note].filter(Boolean).join(' · ')}
+            peak={peak ? `peak ${formatPercent(peak.value)} ${view.time(peak.at)}` : undefined}
+            note={note}
         >
-            {finite >= 2 ? (
+            {enough ? (
                 <LineChart
-                    points={line}
-                    label={`${label} from ${formatTime(times[0])} to ${formatTime(times.at(-1))}: now ${nowText}${peak ? `, peak ${formatPercent(peak.value)} at ${formatTime(peak.time)}` : ''}.`}
-                    height={CHART_H}
-                    padTop={CHART_PAD}
+                    key={view.chart.every}
+                    {...view.chart}
+                    points={points}
+                    label={`${label}, ${rangeWords[view.chart.range as ServerRange].toLowerCase()}: now ${nowText}${peak ? `, peak ${formatPercent(peak.value)} at ${view.time(peak.at)}` : ''}.`}
                     yMin={0}
                     yMax={100}
                     tone={lineTone[tone]}
-                    threshold={limit ? { value: limit, tone: 'bad' } : undefined}
+                    threshold={limit ? { value: limit, label: `Alert at ${limit}%`, tone: 'bad' } : undefined}
                     format={formatPercent}
-                    axis={[formatTime(times[0]), formatTime(times.at(-1))]}
                 />
             ) : (
-                <p className="flex h-[72px] items-center text-[12px] text-fg-subtle">
-                    Not enough history for a trend yet.
-                </p>
+                <NoTrend view={view} />
             )}
         </TrendCell>
     );
 }
 
-/** Load over 24 hours on its own scale, with a dashed line at the number of cores. */
+/** The load on its own scale, with the number of cores as its limit. */
 function LoadTrend({
-    points,
-    range,
+    view,
     cpus,
     now,
     high,
 }: {
-    points: MetricsPoint[];
-    range: string;
+    view: History;
     cpus?: number | null;
     now: number | null | undefined;
     high: boolean;
 }) {
-    const values = points.map((point) => point.load_1m);
-    const times = points.map((point) => point.captured_at);
-    const finite = values.filter((v) => typeof v === 'number').length;
-    const peak = peakOf(values, times);
+    const points = view.points('load_1m').map((point) => ({
+        ...point,
+        status:
+            cpus && typeof point.v === 'number'
+                ? point.v > cpus
+                    ? 'Above core count'
+                    : 'Within core count'
+                : undefined,
+    }));
+    const enough = points.filter((point) => typeof point.v === 'number').length >= 2;
+    const peak = enough ? peakOf(points) : null;
     const nowText = typeof now === 'number' ? formatLoad(now) : 'not known';
     return (
         <TrendCell
             label="Load 1m"
             now={typeof now === 'number' ? <Roll value={now} text={nowText} /> : <Unknown label="Not measured" />}
-            peak={peak && finite >= 2 ? `peak ${formatLoad(peak.value)} ${formatTime(peak.time)}` : undefined}
-            note={cpus ? `dashed = ${plural(cpus, 'core')} busy` : undefined}
+            peak={peak ? `peak ${formatLoad(peak.value)} ${view.time(peak.at)}` : undefined}
         >
-            {finite >= 2 ? (
+            {enough ? (
                 <LineChart
-                    points={points.map((point) => ({
-                        v: point.load_1m,
-                        t: point.captured_at,
-                        status:
-                            cpus && typeof point.load_1m === 'number'
-                                ? point.load_1m > cpus
-                                    ? 'Above core count'
-                                    : 'Within core count'
-                                : undefined,
-                    }))}
-                    label={`Load from ${formatTime(times[0])} to ${formatTime(times.at(-1))}: now ${nowText}${peak ? `, peak ${formatLoad(peak.value)} at ${formatTime(peak.time)}` : ''}.`}
-                    height={CHART_H}
-                    padTop={CHART_PAD}
+                    key={view.chart.every}
+                    {...view.chart}
+                    points={points}
+                    label={`Load, ${rangeWords[view.chart.range as ServerRange].toLowerCase()}: now ${nowText}${peak ? `, peak ${formatLoad(peak.value)} at ${view.time(peak.at)}` : ''}.`}
                     yMin={0}
-                    range={range}
                     tone={high ? 'warn' : 'info'}
-                    threshold={cpus ? { value: cpus, label: plural(cpus, 'core'), tone: 'warn' } : undefined}
+                    threshold={cpus ? { value: cpus, label: `${plural(cpus, 'core')} busy`, tone: 'warn' } : undefined}
                     format={formatLoad}
-                    axis={[formatTime(times[0]), formatTime(times.at(-1))]}
                 />
             ) : (
-                <p className="flex h-[72px] items-center text-[12px] text-fg-subtle">
-                    Not enough history for a trend yet.
-                </p>
+                <NoTrend view={view} />
             )}
         </TrendCell>
     );

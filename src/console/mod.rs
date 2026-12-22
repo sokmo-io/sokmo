@@ -30,6 +30,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping_for(5.minutes());
 
     schedule
+        .call(health::prune_answer_hours)
+        .name("sites.prune-answer-hours")
+        .daily()
+        .without_overlapping_for(5.minutes());
+
+    schedule
         .call(retention::delete_old_history)
         .name("panel.delete-old-history")
         .daily()

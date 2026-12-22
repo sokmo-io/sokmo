@@ -227,14 +227,18 @@ it('remembers the metrics range across servers', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const root = createRoot(document.body.appendChild(document.createElement('div')));
     const ready = { ...server, status: 'ready' as const };
-    const series = ['09:00', '11:30', '12:00'].map((time) => ({ captured_at: `2026-12-21T${time}:00Z` }));
+    const series = ['09:00', '11:30', '12:00'].map((time) => ({
+        captured_at: `2026-12-21T${time}:00Z`,
+        cpu_percent: 20,
+        mem_used_percent: 40,
+    }));
     const health = (id: string) => (
         <Show
             server={{ ...ready, id }}
             sites={[]}
             steps={[]}
             metric_limits={{ cpu: 80, disk: 0, memory: 94 }}
-            metrics={{ latest: series[2], series }}
+            metrics={{ latest: series[2], series, at: series[2].captured_at, since: series[0].captured_at }}
             can_manage
         />
     );
@@ -252,6 +256,61 @@ it('remembers the metrics range across servers', () => {
         act(() => root.unmount());
         document.body.replaceChildren();
         localStorage.clear();
+        vi.unstubAllGlobals();
+    }
+});
+
+it('asks for the seven days of a server when they are chosen and says since when it has readings', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const latest = { captured_at: '2026-12-21T12:00:00Z', cpu_percent: 20 };
+    const from = '2026-12-14T13:00:00Z';
+    const week = {
+        from,
+        at: latest.captured_at,
+        since: '2026-12-20T09:05:00Z',
+        hours: Array.from({ length: 168 }, (_, i) =>
+            i < 140 || i === 150
+                ? null
+                : {
+                      cpu_percent: [20, i === 145 ? 97 : 30] as [number, number],
+                      load_1m: null,
+                      disk_used_percent: null,
+                      mem_used_percent: null,
+                  },
+        ),
+    };
+    const show = (metrics_week?: typeof week) =>
+        act(() =>
+            root.render(
+                <Show
+                    server={{ ...server, status: 'ready' }}
+                    sites={[]}
+                    steps={[]}
+                    metrics={{ latest, series: [latest], at: latest.captured_at, since: latest.captured_at }}
+                    metrics_week={metrics_week}
+                    can_manage
+                />,
+            ),
+        );
+    try {
+        show();
+        const range = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Server history"] button')];
+        act(() => range()[2].click());
+        expect(reload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ only: ['metrics_week'] }));
+        expect(document.body.textContent).toContain('Loading…');
+        show(week);
+        expect(document.body.textContent).toContain('Last 7 days');
+        expect(document.body.textContent).toContain('Readings since ');
+        // The highest reading of an hour, not only its average.
+        expect(document.body.textContent).toContain('peak 97%');
+        expect(document.body.textContent).toContain('Not enough history for a trend yet.');
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        localStorage.clear();
+        vi.restoreAllMocks();
         vi.unstubAllGlobals();
     }
 });
