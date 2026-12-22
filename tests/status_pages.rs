@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use app::actions::health;
 use app::jobs::{CheckSites, RunDeployment};
 use app::models::{
-    AuditLog, IncidentNote, IncidentState, Site, SiteIncident, StatusPage, StatusPageSite, Team, TeamRole, User,
+    AuditLog, IncidentNote, IncidentState, Project, Server, Site, SiteIncident, StatusPage, StatusPageSite, Team,
+    TeamRole, User,
 };
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -108,10 +109,10 @@ async fn visitors_need_no_session_and_get_no_cookie(app: Application) -> laravel
     }
     app.get("/status/acme")
         .await
-        .assert_see_html("<h1>All systems operational</h1>")
+        .assert_see_html("<h2>All systems operational</h2>")
         .assert_see_html("content=\"noindex\"")
         .assert_see_text_in_order(&["Acme", "Shop", "Blog", "Days and times are in UTC"])
-        .assert_see_text("No incidents in the last 90 days.")
+        .assert_see_text("No incidents ended in the last 7 days.")
         .assert_header_contains("content-security-policy", "default-src 'none'");
     app.get("/status/acme/badge.svg")
         .await
@@ -127,7 +128,7 @@ async fn an_unpublished_page_looks_like_one_that_never_existed(app: Application)
     let mut page = page_for(&team, &[&site]).await?;
     update!(page { published: false }).await?;
 
-    for end in ["", ".json", "/badge.svg"] {
+    for end in ["", ".json", "/badge.svg", "/history", "/images/0123456789abcdef.png"] {
         let unpublished = app.get(format!("/status/acme{end}")).await;
         let unknown = app.get(format!("/status/nobody{end}")).await;
         unpublished
@@ -207,7 +208,13 @@ async fn the_public_answer_holds_these_keys_and_nothing_private(app: Application
         incident.public_id.to_string(),
         "502".to_owned(),
     ];
-    for path in ["/status/acme", "/status/acme.json", "/status/acme/badge.svg"] {
+    for path in [
+        "/status/acme",
+        "/status/acme?ago=30",
+        "/status/acme/history",
+        "/status/acme.json",
+        "/status/acme/badge.svg",
+    ] {
         let body = app.get(path).await.text();
         // The health path is `/up`, which "/uptime" could hold too, so look for it as a value.
         for secret in private.iter().filter(|secret| secret.len() > 3) {
@@ -329,7 +336,7 @@ async fn the_checks_open_and_close_an_incident(app: Application) -> laravel::Res
     page_for(&team, &[&shop]).await?;
 
     minutes(&app, 2, 200).await?;
-    assert_eq!(public(&app).await["headline"], "Shop is operational");
+    assert_eq!(public(&app).await["headline"], "All systems operational");
 
     minutes(&app, 2, 502).await?;
     let answer = public(&app).await;
@@ -338,7 +345,7 @@ async fn the_checks_open_and_close_an_incident(app: Application) -> laravel::Res
 
     minutes(&app, 1, 502).await?;
     let answer = public(&app).await;
-    assert_eq!(answer["headline"], "Shop is down");
+    assert_eq!(answer["headline"], "Down now: Shop");
     assert_eq!(answer["incidents"][0]["title"], "Shop is down");
     assert_eq!(answer["incidents"][0]["state"], "ongoing");
     assert_eq!(answer["incidents"][0]["ended_at"], Value::Null);
@@ -449,7 +456,7 @@ async fn slow_answers_make_a_site_degraded(app: Application) -> laravel::Result<
         .statement()
         .await?;
     let answer = public(&app).await;
-    assert_eq!(answer["headline"], "Shop has problems");
+    assert_eq!(answer["headline"], "Problems with Shop");
     assert_eq!(answer["sites"][0]["state"], "degraded");
     Ok(())
 }
@@ -485,7 +492,7 @@ async fn members_with_deploy_rights_tell_visitors_about_an_incident(app: Applica
         .await
         .assert_redirect();
     let answer = public(&app).await;
-    assert_eq!(answer["headline"], "Shop has problems");
+    assert_eq!(answer["headline"], "Problems with Shop");
     assert_eq!(answer["incidents"][0]["title"], "Slow payments");
     assert_eq!(answer["incidents"][0]["state"], "investigating");
     app.get("/status/acme")
@@ -582,12 +589,13 @@ async fn an_owner_creates_changes_publishes_and_deletes_a_page(app: Application)
         .expect("a slug");
     assert_eq!(slug.len(), 12);
 
-    app.post("/status-pages")
+    let answer = app
+        .post("/status-pages")
         .acting_as(&user)
         .json(form(&site, &slug))
-        .await
-        .assert_redirect();
+        .await;
     let page = StatusPage::query().first_or_fail().await?;
+    answer.assert_redirect_to(format!("/status-pages/{}/edit", page.public_id));
     assert!(!page.published && !page.indexable);
     app.get(format!("/status/{slug}")).await.assert_not_found();
 
@@ -679,6 +687,10 @@ async fn the_preview_is_the_public_page_with_sites_of_the_team_only(app: Applica
         app.post("/status-pages/preview").acting_as(&user).json(json!({
             "name": "Acme",
             "sites": [{ "id": site.public_id, "name": "Shop", "show_domain": true }],
+            "look": {
+                "layout": "classic", "theme": "system",
+                "show_bars": true, "show_uptime": true, "show_past_incidents": true,
+            },
         }))
     };
     let response = preview(&site).await;
@@ -686,8 +698,8 @@ async fn the_preview_is_the_public_page_with_sites_of_the_team_only(app: Applica
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    assert!(html.contains("<h1>Shop is operational</h1>") && html.contains(&site.domain));
-    assert!(!html.contains("<script"));
+    assert!(html.contains("<h2>All systems operational</h2>") && html.contains(&site.domain));
+    assert!(!html.contains("<script") && !html.contains(" href=\"?ago") && !html.contains("/status/"));
     preview(&foreign).await.assert_invalid(&["sites"]);
     Ok(())
 }
@@ -825,5 +837,171 @@ async fn a_page_whose_sites_are_gone_says_so(app: Application) -> laravel::Resul
             response.assert_redirect();
         }
     }
+    Ok(())
+}
+
+/// The ids in a list of sites.
+fn ids(sites: &Value) -> Vec<String> {
+    let list = sites.as_array().expect("a list");
+    list.iter()
+        .map(|site| site["id"].as_str().or(site.as_str()).expect("an id").to_owned())
+        .collect()
+}
+
+#[laravel::test]
+async fn a_page_starts_from_a_project_or_a_site(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (shop, _) = support::site_with_releases(&team, 1).await?;
+    let (blog, _) = support::site_with_releases(&team, 1).await?;
+    let (wiki, _) = support::site_with_releases(&team, 1).await?;
+    let tools = create!(Project {
+        team_id: team.id,
+        name: "Tools",
+    })
+    .await?;
+    let mut server = Server::find_or_fail(wiki.server_id).await?;
+    update!(server { project_id: tools.id }).await?;
+    let main = Project::resolve(team.id, None).await?;
+    let (_, others) = support::owner().await?;
+    let (theirs, _) = support::site_with_releases(&others, 1).await?;
+    let foreign = Project::resolve(others.id, None).await?;
+
+    for (query, expected) in [
+        (String::new(), vec![]),
+        (format!("?project={}", main.public_id), vec![&shop, &blog]),
+        (format!("?project={}", tools.public_id), vec![&wiki]),
+        (format!("?server={}", server.public_id), vec![&wiki]),
+        (format!("?site={}", blog.public_id), vec![&blog]),
+        (format!("?project={}", foreign.public_id), vec![]),
+        (
+            format!("?server={}", support::server_public_id(theirs.server_id).await?),
+            vec![],
+        ),
+        (format!("?site={}", theirs.public_id), vec![]),
+    ] {
+        let page = app.get(format!("/status-pages/create{query}")).acting_as(&user).await;
+        let page = page.assert_ok().assert_inertia();
+        assert_eq!(ids(page.prop("sites").expect("sites")).len(), 3);
+        let chosen: BTreeSet<String> = ids(page.prop("chosen").expect("chosen")).into_iter().collect();
+        let expected: BTreeSet<String> = expected.iter().map(|site| site.public_id.to_string()).collect();
+        assert_eq!(chosen, expected, "{query}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_site_of_the_project_is_offered_and_never_public_by_itself(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (shop, _) = support::site_with_releases(&team, 1).await?;
+    let (blog, _) = support::site_with_releases(&team, 1).await?;
+    let mut page = page_for(&team, &[&shop, &blog]).await?;
+    let alone = create!(StatusPage {
+        team_id: team.id,
+        name: "Shop",
+        slug: "shop",
+        published: true,
+    })
+    .await?;
+    create!(StatusPageSite {
+        status_page_id: alone.id,
+        site_id: shop.id,
+        public_name: "Shop",
+        position: 0,
+    })
+    .await?;
+    app.travel(1.minute());
+    let (api, _) = support::site_with_releases(&team, 1).await?;
+
+    let offered = async |page: &StatusPage, end: &str| {
+        let answer = app
+            .get(format!("/status-pages/{}{end}", page.public_id))
+            .acting_as(&user)
+            .await;
+        ids(answer
+            .assert_ok()
+            .assert_inertia()
+            .prop("new_sites")
+            .expect("new_sites"))
+    };
+    assert_eq!(offered(&page, "").await, [api.public_id.to_string()]);
+    assert_eq!(offered(&page, "/edit").await, [api.public_id.to_string()]);
+    // This page is about one site, not about the project.
+    assert!(offered(&alone, "").await.is_empty());
+    assert_eq!(public(&app).await["sites"].as_array().map(Vec::len), Some(2));
+
+    let projects = app.get("/projects").acting_as(&user).await;
+    let rows = projects
+        .assert_ok()
+        .assert_inertia()
+        .prop("rows")
+        .expect("rows")
+        .clone();
+    assert_eq!(rows[0]["status_page"], json!(page.public_id));
+    let site = app.get(format!("/sites/{}", shop.public_id)).acting_as(&user).await;
+    let shown = site.assert_ok().assert_inertia().prop("status_page").cloned();
+    assert_eq!(shown, Some(json!(alone.public_id)));
+
+    // Two of many sites were picked by hand.
+    let mut others = Vec::new();
+    for _ in 0..3 {
+        others.push(support::site_with_releases(&team, 1).await?.0);
+    }
+    app.travel(1.minute());
+    update!(page {
+        updated_at: laravel::now()
+    })
+    .await?;
+    app.travel(1.minute());
+    support::site_with_releases(&team, 1).await?;
+    assert!(offered(&page, "").await.is_empty());
+
+    // Unless they are most of what is on one server.
+    for site in [&shop, &blog] {
+        let mut site = Site::find_or_fail(site.id).await?;
+        update!(site {
+            server_id: api.server_id
+        })
+        .await?;
+    }
+    let mut fresh = support::site_with_releases(&team, 1).await?.0;
+    update!(fresh {
+        server_id: api.server_id
+    })
+    .await?;
+    assert_eq!(offered(&page, "").await, [fresh.public_id.to_string()]);
+
+    // Saving without it is an answer too.
+    app.travel(1.minute());
+    let mut kept = form(&shop, "acme");
+    kept["sites"] = json!([{ "id": shop.public_id, "name": "Shop" }, { "id": blog.public_id, "name": "Blog" }]);
+    app.put(format!("/status-pages/{}", page.public_id))
+        .acting_as(&user)
+        .json(kept)
+        .await
+        .assert_redirect();
+    assert!(offered(&page, "").await.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_draft_can_be_saved_and_published_at_once(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let mut page = page_for(&team, &[&site]).await?;
+    update!(page { published: false }).await?;
+    app.get("/status/acme").await.assert_not_found();
+
+    let mut draft = form(&site, "acme");
+    draft["publish"] = json!(true);
+    app.put(format!("/status-pages/{}", page.public_id))
+        .acting_as(&user)
+        .json(draft)
+        .await
+        .assert_redirect();
+    app.get("/status/acme").await.assert_ok().assert_see_text("Acme status");
+    assert_eq!(
+        AuditLog::query().order_by(AuditLog::id).pluck(AuditLog::action).await?,
+        ["status_page.update", "status_page.publish"]
+    );
     Ok(())
 }

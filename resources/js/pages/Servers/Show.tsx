@@ -863,14 +863,23 @@ export default function ServersShow({
                             available &&
                             canManage &&
                             sites.length > 0 && (
-                                <Button
-                                    href={`/sites/create?server=${server.id}`}
-                                    size="sm"
-                                    variant="invisible"
-                                    icon={Plus}
-                                >
-                                    Add a site
-                                </Button>
+                                <span className="flex flex-wrap items-center gap-1">
+                                    <Button
+                                        href={`/status-pages/create?server=${server.id}`}
+                                        size="sm"
+                                        variant="invisible"
+                                    >
+                                        Create a status page
+                                    </Button>
+                                    <Button
+                                        href={`/sites/create?server=${server.id}`}
+                                        size="sm"
+                                        variant="invisible"
+                                        icon={Plus}
+                                    >
+                                        Add a site
+                                    </Button>
+                                </span>
                             )
                         }
                     />

@@ -1,52 +1,35 @@
-/* The public status page. On its own, so a visitor downloads no part of the panel. Colours are the panel's. */
+/*
+ * The public status page. On its own, so a visitor downloads no part of the panel. Colours are the
+ * panel's. The shared part is the Classic layout; Compact and Cards are the last two blocks.
+ * Sizes: 24 title, 18 section, 15 row, 13 detail.
+ */
 @import '@fontsource-variable/geist/wght.css';
 
 :root {
     color-scheme: light dark;
-    --canvas: #f3f4f6;
-    --panel: #ffffff;
-    --fg: #12151a;
-    --fg-2: #3a404c;
-    --fg-muted: #5e6573;
-    --line: #e3e5ea;
-    --ring: rgb(2 135 121 / 0.55);
-    --ok: #14753f;
-    --ok-muted: rgb(43 148 100 / 0.1);
-    --ok-line: rgb(43 148 100 / 0.32);
-    --warn: #8f5d00;
-    --warn-muted: rgb(176 123 18 / 0.11);
-    --warn-line: rgb(176 123 18 / 0.35);
-    --bad: #c4323a;
-    --bad-muted: rgb(212 67 74 / 0.09);
-    --bad-line: rgb(212 67 74 / 0.35);
-    --cell-ok: #2f9467;
-    --cell-warn: #b07b12;
-    --cell-bad: #d4434a;
-    --cell-off: #b4b9c3;
+    --canvas: light-dark(#f3f4f6, #07080a);
+    --panel: light-dark(#ffffff, #0e1014);
+    --fg: light-dark(#12151a, #d7dce7);
+    --fg-2: light-dark(#3a404c, #a6adbc);
+    --fg-muted: light-dark(#5e6573, #8b93a3);
+    --line: light-dark(#e3e5ea, #1f232b);
+    --link: var(--fg-2);
+    --ring: light-dark(#028779, #2bccb4);
+    /* State colours. A brand never changes these. */
+    --ok: light-dark(#14753f, #45cc8a);
+    --warn: light-dark(#8f5d00, #e3b055);
+    --bad: light-dark(#c4323a, #f2646a);
+    --cell-ok: light-dark(#2f9467, #2b9464);
+    --cell-warn: light-dark(#b07b12, #b98a2f);
+    --cell-bad: light-dark(#d4434a, #d04a50);
+    --cell-off: light-dark(#b4b9c3, #4a5160);
 }
-@media (prefers-color-scheme: dark) {
-    :root {
-        --canvas: #07080a;
-        --panel: #0e1014;
-        --fg: #d7dce7;
-        --fg-2: #a6adbc;
-        --fg-muted: #8b93a3;
-        --line: #1f232b;
-        --ring: rgb(43 204 180 / 0.6);
-        --ok: #45cc8a;
-        --ok-muted: rgb(69 204 138 / 0.12);
-        --ok-line: rgb(69 204 138 / 0.32);
-        --warn: #e3b055;
-        --warn-muted: rgb(227 176 85 / 0.12);
-        --warn-line: rgb(227 176 85 / 0.32);
-        --bad: #f2646a;
-        --bad-muted: rgb(242 100 106 / 0.12);
-        --bad-line: rgb(242 100 106 / 0.36);
-        --cell-ok: #2b9464;
-        --cell-warn: #b98a2f;
-        --cell-bad: #d04a50;
-        --cell-off: #4a5160;
-    }
+/* The theme the owner chose for every visitor. */
+[data-theme='light'] {
+    color-scheme: light;
+}
+[data-theme='dark'] {
+    color-scheme: dark;
 }
 
 *,
@@ -72,7 +55,7 @@ body {
     overflow-wrap: anywhere;
 }
 main {
-    max-width: 760px;
+    max-width: var(--width, 760px);
     margin: 0 auto;
     padding: 56px 24px 40px;
 }
@@ -80,106 +63,343 @@ ul,
 ol {
     list-style: none;
 }
+a {
+    color: var(--link);
+    text-underline-offset: 3px;
+    border-radius: 4px;
+}
+a:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
 .icon {
     flex: none;
 }
 
-.name {
-    color: var(--fg-2);
-    font-weight: 500;
+/* Brand */
+main:has(.masthead) {
+    padding-top: 24px;
 }
-.now {
+.masthead {
     display: flex;
     align-items: center;
-    gap: 14px;
-    margin-top: 12px;
-    padding: 20px;
-    border: 1px solid;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 44px;
+    margin-bottom: 44px;
+}
+.logo {
+    display: flex;
+}
+.logo img {
+    display: block;
+    width: auto;
+    height: 36px;
+    max-width: 220px;
+    object-fit: contain;
+    object-position: left;
+}
+/* A logo that would be lost on the page stands on a plate. */
+@media (prefers-color-scheme: light) {
+    :root:not([data-theme]) .plate-light {
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: #12151a;
+    }
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) .plate-dark {
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: #fff;
+    }
+}
+[data-theme='light'] .plate-light {
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: #12151a;
+}
+[data-theme='dark'] .plate-dark {
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: #fff;
+}
+.links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0 20px;
+    font-size: 14px;
+}
+.links a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    text-decoration: none;
+}
+.links a:hover {
+    text-decoration: underline;
+}
+.links li:first-child {
+    order: 1;
+}
+/* 36px to look at, 44px to touch. */
+.links .button {
+    position: relative;
+    min-height: 36px;
+    padding: 0 14px;
+    border-radius: 8px;
+    background: var(--brand, var(--fg));
+    box-shadow: inset 0 0 0 1px rgb(127 127 127 / 0.25);
+    color: var(--on-brand, var(--canvas));
+    font-weight: 500;
+}
+.links .button::after {
+    content: '';
+    position: absolute;
+    inset: -4px 0;
+}
+.links .button:hover {
+    text-decoration: none;
+}
+.intro {
+    color: var(--fg-muted);
+    max-width: 60ch;
+    text-wrap: pretty;
+}
+
+h1 {
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+}
+h2 {
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+}
+h3 {
+    font-size: 15px;
+    font-weight: 600;
+}
+.intro {
+    margin-top: 4px;
+}
+
+/* The state now: one line and one sentence. */
+.now {
+    --tone: var(--fg-muted);
+    display: flex;
+    gap: 12px;
+    margin-top: 24px;
+    padding: 14px 18px 15px;
+    border: 1px solid color-mix(in srgb, var(--tone) 32%, transparent);
     border-radius: 12px;
+    background: linear-gradient(color-mix(in srgb, var(--tone) 9%, transparent) 0 0) var(--panel);
 }
 .now .icon {
-    width: 28px;
-    height: 28px;
+    width: 18px;
+    height: 18px;
+    margin-top: 3px;
+    color: var(--tone);
 }
-h1 {
-    color: var(--fg);
-    font-size: 26px;
-    font-weight: 600;
-    line-height: 1.2;
-    letter-spacing: -0.02em;
-    text-wrap: balance;
+.now h2 {
+    font-size: 17px;
+}
+.now p {
+    margin-top: 1px;
+    color: var(--fg-2);
+    text-wrap: pretty;
 }
 .now-operational {
-    color: var(--ok);
-    background: var(--ok-muted);
-    border-color: var(--ok-line);
+    --tone: var(--ok);
 }
 .now-degraded {
-    color: var(--warn);
-    background: var(--warn-muted);
-    border-color: var(--warn-line);
+    --tone: var(--warn);
 }
 .now-down {
-    color: var(--bad);
-    background: var(--bad-muted);
-    border-color: var(--bad-line);
-}
-.now-no_data {
-    color: var(--fg-muted);
-    background: var(--panel);
-    border-color: var(--line);
-}
-.updated {
-    margin-top: 10px;
-    color: var(--fg-muted);
-    font-size: 13px;
+    --tone: var(--bad);
 }
 
 section {
-    margin-top: 36px;
+    margin-top: 52px;
 }
-h2 {
-    margin-bottom: 10px;
-    font-size: 15px;
-    font-weight: 600;
+.head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 44px;
+    margin: -10px 0 6px;
 }
-h3 {
+section > h2 {
+    margin-bottom: 12px;
+}
+.count,
+.when,
+.upto {
+    color: var(--fg-muted);
+    font-size: 13px;
+}
+.count {
+    flex: none;
+}
+summary h3 {
     min-width: 0;
-    font-size: 15px;
-    font-weight: 500;
+    text-wrap: balance;
 }
-.card {
+.more {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 44px;
+    font-size: 14px;
+    font-weight: 500;
+    text-decoration: none;
+}
+.more:hover {
+    text-decoration: underline;
+}
+.more .icon {
+    width: 14px;
+    height: 14px;
+}
+
+/* The period: earlier and later are plain links. */
+.period {
+    display: flex;
+    align-items: center;
+    margin-right: -14px;
+    color: var(--fg-2);
+    font-size: 14px;
+}
+.step {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    color: var(--fg-2);
+}
+span.step {
+    color: var(--fg-muted);
+    opacity: 0.35;
+}
+a.step:hover {
+    color: var(--fg);
+}
+
+/* Sites, in panels that can fold */
+.group,
+.incidents {
     background: var(--panel);
     border: 1px solid var(--line);
     border-radius: 12px;
 }
-.card > li {
-    padding: 18px 20px;
+.group + .group {
+    margin-top: 12px;
 }
-.card > li + li {
+summary {
+    list-style: none;
+    cursor: pointer;
+}
+summary::-webkit-details-marker {
+    display: none;
+}
+summary:focus-visible,
+.bar:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: 6px;
+}
+.chevron {
+    align-self: center;
+    width: 14px;
+    height: 14px;
+    color: var(--fg-muted);
+}
+details[open] > summary .chevron {
+    transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .chevron {
+        transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    .links .button {
+        transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    .links .button:active {
+        transform: scale(0.97);
+    }
+}
+.group > summary {
+    padding: 12px 20px;
+}
+.group[open] > summary .bar {
+    display: none;
+}
+.group[open] > .sites {
+    border-top: 1px solid var(--line);
+}
+.group[open] > summary {
+    border-radius: 11px 11px 0 0;
+    background: color-mix(in srgb, var(--line) 28%, transparent);
+}
+.site {
+    padding: 14px 20px 10px;
+}
+.site + .site,
+.incident + .incident {
     border-top: 1px solid var(--line);
 }
 .row {
     display: flex;
     align-items: baseline;
-    justify-content: space-between;
-    gap: 16px;
+    gap: 10px;
+}
+.row .state {
+    margin-left: auto;
+}
+.row .site-name {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+.site-name {
+    font-weight: 500;
+}
+.row .title {
+    flex: none;
+    max-width: 100%;
 }
 .domain {
-    margin-left: 6px;
+    overflow: hidden;
     color: var(--fg-muted);
     font-size: 13px;
     font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.uptime {
+    flex: none;
+    color: var(--fg-muted);
+    font-size: 14px;
 }
 .state {
     display: inline-flex;
     flex: none;
-    align-items: center;
+    align-items: baseline;
     gap: 6px;
+    color: var(--fg-muted);
     font-size: 13px;
     font-weight: 500;
 }
 .state .icon {
+    align-self: center;
     width: 14px;
     height: 14px;
 }
@@ -187,42 +407,40 @@ h3 {
 .state-resolved {
     color: var(--ok);
 }
-.state-degraded,
-.state-ongoing {
+.state-degraded {
     color: var(--warn);
 }
 .state-down {
     color: var(--bad);
 }
-.state-no_data {
-    color: var(--fg-muted);
-}
 
-/* A worse day is a shorter bar, so the colour is never the only sign. */
-.history {
-    position: relative;
-    margin-top: 12px;
-}
+/* 30 days. A worse day is a shorter bar, so the colour is never the only sign. */
 .bar {
     display: flex;
     align-items: flex-end;
-    gap: 2px;
-    height: 34px;
+    justify-content: space-between;
+    height: 44px;
+    padding: 9px 0 10px;
+    touch-action: pan-y;
 }
-.bar .day {
-    flex: 1;
+.day {
+    position: relative;
     display: flex;
     align-items: flex-end;
+}
+.bar {
+    gap: 2px;
+}
+.bar .day {
+    flex: 0 1 12px;
     height: 100%;
 }
 .day::before {
     content: '';
     display: block;
     width: 100%;
-    border-radius: 2px;
-}
-.day-operational::before {
     height: 100%;
+    border-radius: 3px;
     background: var(--cell-ok);
 }
 .day-degraded::before {
@@ -237,36 +455,55 @@ h3 {
     height: 3px;
     background: var(--cell-off);
 }
-.scale {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    margin-top: 8px;
-    color: var(--fg-muted);
-    font-size: 12px;
-    line-height: 18px;
-}
-/* The day under the pointer takes the place of the line below the bars. */
-.bar .day:hover::after {
+
+/* What happened on a day. Without the script the mouse still shows it. */
+html:not(.js) .bar .day:hover::after,
+.day.shown::after {
     content: attr(data-day);
     position: absolute;
-    inset: auto 0 0;
-    background: var(--panel);
-    color: var(--fg);
-    font-size: 12px;
-    line-height: 18px;
-    text-align: center;
+    z-index: 2;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    translate: -50%;
+    width: max-content;
+    max-width: 250px;
+    padding: 7px 11px;
+    border-radius: 8px;
+    background: light-dark(#12151a, #e8ebf1);
+    color: light-dark(#fff, #12151a);
+    font-size: 13px;
+    line-height: 1.45;
+    white-space: pre-line;
+    pointer-events: none;
 }
-.bar .day:hover::before {
-    filter: brightness(1.2);
+.bar .day:nth-child(-n + 10)::after {
+    left: 0 !important;
+    translate: 0 !important;
+}
+.bar .day:nth-child(n + 21)::after {
+    right: 0;
+    left: auto !important;
+    translate: 0 !important;
+}
+.day.shown::before {
+    outline: 2px solid var(--fg);
+    outline-offset: 1px;
+}
+
+.under {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 20px;
+    margin-top: 12px;
 }
 .legend {
     display: flex;
     flex-wrap: wrap;
     gap: 6px 18px;
-    margin-top: 12px;
     color: var(--fg-muted);
-    font-size: 12px;
+    font-size: 13px;
 }
 .legend li {
     display: flex;
@@ -274,19 +511,22 @@ h3 {
     gap: 7px;
 }
 .legend .day {
-    display: flex;
-    align-items: flex-end;
     width: 5px;
     height: 14px;
 }
-.narrow {
-    display: none;
-}
 
+/* Incidents */
+.incident {
+    padding: 16px 20px 18px;
+}
+.incident .row {
+    justify-content: space-between;
+}
+.incident .domain {
+    margin-left: 6px;
+}
 .when {
     margin-top: 2px;
-    color: var(--fg-muted);
-    font-size: 13px;
 }
 .notes {
     margin-top: 14px;
@@ -309,35 +549,44 @@ h3 {
     margin-top: 2px;
     color: var(--fg-2);
     white-space: pre-line;
+    text-wrap: pretty;
+}
+.earlier summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    margin-bottom: -14px;
+    color: var(--fg-muted);
+    font-size: 13px;
+}
+.earlier .notes {
+    margin-top: 6px;
 }
 .quiet {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 18px 20px;
-    color: var(--fg-2);
+    padding: 16px 20px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    color: var(--fg-muted);
 }
-.quiet .icon {
-    color: var(--ok);
-}
-
 footer {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     column-gap: 10px;
-    margin-top: 28px;
+    margin-top: 44px;
     color: var(--fg-muted);
     font-size: 13px;
 }
 footer a {
-    padding: 12px 0;
-    border-radius: 4px;
-    color: var(--fg-2);
-    text-underline-offset: 3px;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    color: var(--link);
 }
-footer a:focus-visible {
-    outline: 2px solid var(--ring);
+.back {
+    margin: -8px 0 8px;
 }
 .spoken {
     position: absolute;
@@ -355,34 +604,287 @@ footer a:focus-visible {
     color: var(--fg-muted);
 }
 
+/* The owner can leave out the bars and the numbers. */
+.no-bars .site {
+    padding: 12px 20px;
+}
+.no-bars details .site-name {
+    padding-left: 24px;
+}
+
+/* Phones, for every layout */
 @container (max-width: 559px) {
     main {
         padding: 28px 16px 32px;
     }
+    main:has(.masthead) {
+        padding-top: 12px;
+    }
+    /* The logo and the button share the first line, the other links get the second. */
+    .masthead {
+        flex-wrap: wrap;
+        justify-content: flex-start;
+        gap: 0 20px;
+        margin-bottom: 24px;
+    }
+    .masthead nav,
+    .links {
+        display: contents;
+    }
+    .links {
+        font-size: 14px;
+    }
+    .masthead::before {
+        content: '';
+        order: 2;
+        flex-basis: 100%;
+    }
+    .links li {
+        order: 3;
+    }
+    .links li:first-child {
+        margin-left: auto;
+    }
+    .logo img {
+        height: 32px;
+        max-width: 150px;
+    }
     h1 {
-        font-size: 21px;
+        font-size: 22px;
+    }
+    section {
+        margin-top: 42px;
     }
     .now {
-        padding: 16px;
+        padding: 13px 16px 14px;
     }
-    .card > li,
-    .quiet {
-        padding: 16px;
+    .group > summary,
+    .no-bars .site {
+        padding-inline: 16px;
     }
-    .bar {
-        gap: 3px;
+    .site {
+        padding: 14px 16px 10px;
     }
-    .bar .day:nth-child(-n + 60) {
-        display: none;
-    }
-    .wide {
-        display: none;
-    }
-    .narrow {
-        display: inline;
+    .incident {
+        padding: 14px 16px 16px;
     }
     .incident .row {
         flex-wrap: wrap;
         gap: 2px 12px;
+    }
+    .incident .state {
+        margin-left: 0;
+    }
+}
+
+/* Where a row is narrow, a working site says so with its icon and a hidden word. */
+@container (max-width: 559px) {
+    .layout-classic:not(.no-bars) .site .state-operational .word {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    .layout-classic:not(.no-bars) .site .state-operational {
+        translate: 0 2px;
+    }
+}
+.layout-cards .site .state-operational .word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+.layout-cards .site .state-operational {
+    translate: 0 2px;
+}
+
+/* Compact: one table for all groups, one line per site. */
+.layout-compact {
+    --width: 920px;
+    .group[open] > summary {
+        border-radius: 0;
+    }
+    .group[open]:first-child > summary {
+        border-radius: 11px 11px 0 0;
+    }
+    .groups {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+    }
+    .group {
+        background: none;
+        border: 0;
+        border-radius: 0;
+    }
+    .group + .group {
+        margin-top: 0;
+        border-top: 1px solid var(--line);
+    }
+    .group > summary,
+    .site {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 210px 62px 100px;
+        align-items: center;
+        gap: 0 20px;
+        min-height: 48px;
+        padding: 0 20px;
+    }
+    .group > summary .row,
+    .site .row {
+        display: contents;
+    }
+    .group > summary h3 {
+        grid-column: 1;
+        grid-row: 1;
+        padding-left: 24px;
+    }
+    .group > summary .chevron {
+        grid-column: 1;
+        grid-row: 1;
+        justify-self: start;
+    }
+    .group > summary .count {
+        grid-column: 3;
+        grid-row: 1;
+        justify-self: end;
+    }
+    .row .state {
+        grid-column: 4;
+        grid-row: 1;
+        margin: 0;
+    }
+    .bar {
+        grid-column: 2;
+        grid-row: 1;
+        height: 42px;
+        padding: 12px 0;
+    }
+    .site {
+        min-height: 42px;
+    }
+    .site + .site {
+        border-top-color: color-mix(in srgb, var(--line) 55%, transparent);
+    }
+    details .site-name {
+        padding-left: 24px;
+    }
+    .site .uptime {
+        grid-column: 3;
+        grid-row: 1;
+        justify-self: end;
+    }
+    @container (max-width: 699px) {
+        .group > summary,
+        .site {
+            grid-template-columns: minmax(0, 1fr) auto 100px;
+            gap: 0 14px;
+            padding: 0 16px;
+        }
+        .bar,
+        .site .domain,
+        .legend {
+            display: none;
+        }
+        .group > summary .count,
+        .site .uptime {
+            grid-column: 2;
+        }
+        .row .state {
+            grid-column: 3;
+        }
+    }
+}
+
+/* Cards: a wide grid. Every row is full, whatever the number of sites. */
+.layout-cards {
+    --width: 1168px;
+    .group[open] > summary {
+        background: none;
+    }
+    .group {
+        background: none;
+        border: 0;
+        border-radius: 0;
+    }
+    .group + .group {
+        margin-top: 24px;
+    }
+    .group > summary {
+        padding: 11px 0;
+    }
+    .group[open] > .sites {
+        border: 0;
+    }
+    .group:not([open]) {
+        border-bottom: 1px solid var(--line);
+    }
+    .sites {
+        display: grid;
+        gap: 16px;
+    }
+    .site {
+        padding: 14px 18px 9px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: var(--panel);
+    }
+    .site .uptime {
+        margin-left: auto;
+    }
+    .row .uptime + .state {
+        margin-left: 0;
+    }
+    @container (max-width: 639px) {
+        .sites {
+            gap: 10px;
+        }
+        .site {
+            padding: 12px 16px 8px;
+        }
+    }
+    @container (min-width: 640px) and (max-width: 999px) {
+        .sites {
+            grid-template-columns: 1fr 1fr;
+        }
+        .site:nth-child(odd):last-child {
+            grid-column: 1 / -1;
+        }
+    }
+    @container (min-width: 1000px) {
+        .sites {
+            grid-template-columns: repeat(6, minmax(0, 1fr));
+        }
+        .site {
+            grid-column: span 2;
+        }
+        .sites:has(> :nth-child(3n + 1):last-child) > :nth-last-child(-n + 4),
+        .sites:has(> :nth-child(3n + 2):last-child) > :nth-last-child(-n + 2) {
+            grid-column: span 3;
+        }
+        .sites:has(> :only-child:last-child) > :only-child {
+            grid-column: 1 / -1;
+        }
+    }
+    @container (min-width: 800px) {
+        .incident {
+            display: grid;
+            grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+            gap: 32px;
+        }
+        .incident .row {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 2px;
+        }
+        .incident .state {
+            margin: 0;
+        }
+        .incident .notes {
+            margin-top: 0;
+        }
     }
 }
