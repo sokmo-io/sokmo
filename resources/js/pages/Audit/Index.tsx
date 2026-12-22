@@ -1,4 +1,5 @@
 import { Link, router, usePage, useRemember } from '@inertiajs/react';
+import { planWords } from '@/components/BackupPlan';
 import { ChevronRight, Search } from '@/components/icons';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
@@ -169,6 +170,8 @@ const verbs: Record<string, Verb> = {
     'backup.finish': verb('backed up', 'back up'),
     'backup.download': verb('downloaded a backup of', 'download a backup of'),
     'backup.delete': verb('deleted a backup of', 'delete a backup of'),
+    'backup.expire': verb('deleted', 'delete'),
+    'backup.plan': verb('changed the backup schedule of', 'change the backup schedule of'),
     'backup_key.download': { done: () => 'downloaded the backup key', tried: () => 'download the backup key' },
     'project.created': verb('created the project', 'create the project'),
     'project.renamed': verb('renamed the project', 'rename the project'),
@@ -347,6 +350,11 @@ function sentence(entry: AuditEntry): string {
     }
     if (entry.action === 'backup.finish' && entry.result === 'stopped') {
         return `stopped the backup of ${target}.`;
+    }
+    if (entry.action === 'backup.plan' && entry.meta?.every) {
+        return entry.meta.every === 'off'
+            ? `turned off the backups of ${target}${over}.`
+            : `set the backups of ${target} to ${planWords(entry.meta.every, entry.meta.keep_days ?? null).toLowerCase()}${over}.`;
     }
     if (!known) {
         const what = `ran ${entry.action}${target ? ` on ${target}` : ''}`;
@@ -931,7 +939,7 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
         });
     }
     if (meta.names) {
-        rows.push({ label: 'Moved', value: meta.names.join(', ') });
+        rows.push({ label: entry.action.startsWith('backup.') ? 'Sites' : 'Moved', value: meta.names.join(', ') });
     }
     if (meta.required_scope || meta.held_scope) {
         rows.push({

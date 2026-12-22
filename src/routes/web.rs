@@ -5,9 +5,9 @@ use laravel::prelude::*;
 use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_runs, backups, confirmations, connections,
-    deployments, digitalocean_accounts, droplets, first_runs, github_settings, invitations, oauth, overview,
-    owner_setup, panel_releases, panel_updates, passkey_sessions, passkeys, project_hints, projects,
+    access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs, backups,
+    confirmations, connections, deployments, digitalocean_accounts, droplets, first_runs, github_settings, invitations,
+    oauth, overview, owner_setup, panel_releases, panel_updates, passkey_sessions, passkeys, project_hints, projects,
     remembered_devices, search, server_agents, server_host_keys, server_maintenance, server_metric_limits,
     server_projects, server_provisions, server_root_keys, servers, sessions, settings, site_backups, site_deployments,
     site_environments, site_favicons, site_logs, site_projects, site_queue, site_restarts, site_rollbacks, site_setups,
@@ -190,6 +190,7 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(10).bucket("site-backups"));
 
         route.get("/backups", backups::index);
+        route.put("/backup-plans", backup_plans::update);
         route
             .post("/backups/{backup}/download", backup_downloads::store)
             .middleware(Throttle::per_minute(20).bucket("backup-downloads"));

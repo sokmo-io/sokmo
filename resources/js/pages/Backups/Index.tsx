@@ -1,34 +1,70 @@
-import { usePage } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 
+import { notCovered } from '@/components/BackupPlan';
 import { BackupList, KeyCard, KeyNotice, backupActive } from '@/components/Backups';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
+import { Segmented } from '@/components/Segmented';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import type { BackupsIndexPageProps } from '@/types/pages';
 
+import { SitesView } from './Sites';
+
 const reload = ['backup_key'];
+const views: Array<{ value: BackupsIndexPageProps['view']; label: string }> = [
+    { value: 'sites', label: 'Sites' },
+    { value: 'history', label: 'History' },
+];
 
 export default function BackupsIndex({
+    view,
+    sites,
+    summary,
+    new_sites,
+    without_database,
+    storage,
     backups,
     newer_page,
     older_page,
     backup_key,
     can_download_key,
+    can_plan,
     can_stop,
     can_manage,
 }: BackupsIndexPageProps) {
     const { url } = usePage();
     const paged = new URLSearchParams(url.split('?')[1]).has('cursor');
+    const history = view === 'history';
     useLivePoll(backups.some(backupActive), 3000, ['backups', 'newer_page', 'older_page'], 'pause');
+    useLivePoll(
+        sites.some((site) => site.active),
+        10000,
+        ['sites', 'summary'],
+        'pause',
+    );
     const keyProps = { backupKey: backup_key, canDownload: can_download_key, reload };
 
     return (
         <>
-            <PageHeader title="Backups" description="Encrypted copies of your sites’ databases, in your own storage." />
+            <PageHeader
+                title="Backups"
+                description="Encrypted copies of your sites’ databases, in your own storage."
+                actions={
+                    <Segmented
+                        label="View"
+                        options={views}
+                        value={view}
+                        filter={false}
+                        onChange={(next) => router.get(next === 'sites' ? '/backups' : `/backups?view=${next}`)}
+                    />
+                }
+            />
             <FormLayout
+                // The list of sites needs the width.
+                asideAt="2xl"
                 aside={
                     <>
                         <KeyCard {...keyProps} />
@@ -37,32 +73,43 @@ export default function BackupsIndex({
                                 Sokmo does not test backups yet. Restore one by hand now and then, so you know that it
                                 works.
                             </p>
-                            <p>A backup holds the database only. Uploaded files are not in it.</p>
+                            <p>{notCovered}</p>
                         </Context>
                     </>
                 }
             >
                 <KeyNotice {...keyProps} />
-                {backups.length === 0 ? (
+                {!history ? (
+                    <SitesView
+                        sites={sites}
+                        summary={summary}
+                        newSites={new_sites}
+                        withoutDatabase={without_database}
+                        storage={storage}
+                        ready={Boolean(backup_key?.downloaded_at)}
+                        canPlan={can_plan}
+                        canManage={can_manage}
+                    />
+                ) : backups.length === 0 ? (
                     <EmptyState
                         art={paged ? 'search' : 'storage'}
                         title={paged ? 'There are no backups this far back' : 'No backups yet'}
                         action={
-                            <EmptyStateAction href={paged ? '/backups' : '/sites'}>
-                                {paged ? 'View the newest' : 'Open your sites'}
+                            <EmptyStateAction href={paged ? '/backups?view=history' : '/backups'}>
+                                {paged ? 'View the newest' : 'See your sites'}
                             </EmptyStateAction>
                         }
                     >
                         {paged
                             ? 'Newer ones are on the first page.'
-                            : 'Open a site and choose Backups to make the first one.'}
+                            : 'Turn on a schedule, or open a site and back it up now.'}
                     </EmptyState>
                 ) : (
                     <Card as="section" aria-labelledby="backups-title">
                         <CardHeader
                             id="backups-title"
                             icon="history"
-                            title="All sites"
+                            title="All backups"
                             description="Newest first, also of sites you removed"
                         />
                         <BackupList backups={backups} showSite canStop={can_stop} canManage={can_manage} />

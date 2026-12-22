@@ -1,6 +1,6 @@
 import { HttpResponseError } from '@inertiajs/core';
 import { Link, router } from '@inertiajs/react';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { StatusPill } from '@/components/Badge';
@@ -14,11 +14,12 @@ import { FormAlert } from '@/components/FormAlert';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
+import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
-import { exactBytes, formatBytes, formatDuration } from '@/lib/format';
+import { exactBytes, formatBytes, formatDuration, formatNumber, plural } from '@/lib/format';
 import { panelJson } from '@/lib/panelHttp';
 import { backupStatus, lookFor } from '@/lib/status';
-import type { Backup, BackupKey } from '@/types/models';
+import type { Backup, BackupKey, BackupSummary, OldServer } from '@/types/models';
 
 export const backupActive = (backup: Backup) => backup.status === 'queued' || backup.status === 'running';
 
@@ -112,7 +113,6 @@ export function KeyCard({ backupKey, canDownload, reload }: KeyProps) {
             <CardHeader
                 icon="ssh-key"
                 title="Backup key"
-                description={<Time at={backupKey.downloaded_at} prefix="Downloaded " />}
                 actions={canDownload && <KeyButton first={false} reload={reload} />}
             />
             <div className="grid gap-2 px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">
@@ -120,10 +120,100 @@ export function KeyCard({ backupKey, canDownload, reload }: KeyProps) {
                     One key opens every backup of this team. Sokmo keeps a copy, encrypted. If you lose this panel and
                     your own copy, nobody can open the backups.
                 </p>
+                <p>
+                    <Time at={backupKey.downloaded_at} prefix="Last downloaded " />.
+                </p>
                 <code className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-2">{backupKey.public_key}</code>
             </div>
         </Card>
     );
+}
+
+/** Says that a server cannot make backups yet, with the way to change that. */
+export function AgentNotice({ servers }: { servers: OldServer[] }) {
+    const { manage } = usePermissions();
+    const [starting, setStarting] = useState(false);
+    if (servers.length === 0) return null;
+    const [server] = servers;
+    const one = servers.length === 1;
+    return (
+        <Banner
+            tone="warn"
+            icon="server"
+            title={
+                one
+                    ? `Backups need the Sokmo agent on ${server.name}.`
+                    : `Backups need the Sokmo agent on ${plural(servers.length, 'server')}.`
+            }
+            actions={
+                one &&
+                manage && (
+                    <Button
+                        size="sm"
+                        variant="primary"
+                        loading={server.switching || starting}
+                        loadingText="Switching…"
+                        onClick={() =>
+                            router.post(
+                                `/servers/${server.id}/agent`,
+                                {},
+                                { onStart: () => setStarting(true), onFinish: () => setStarting(false) },
+                            )
+                        }
+                    >
+                        Switch to the agent
+                    </Button>
+                )
+            }
+        >
+            {!manage ? (
+                'Ask an owner or admin to switch.'
+            ) : one ? (
+                'Sokmo connects there as root. Switching replaces its root key with a restricted one, and SSH then accepts keys only.'
+            ) : (
+                <>
+                    Switch them on their pages:{' '}
+                    {servers.map(({ id, name }, index) => (
+                        <Fragment key={id}>
+                            {index > 0 && ', '}
+                            <Link href={`/servers/${id}`} className="tap-compact text-accent-fg hover:underline">
+                                {name}
+                            </Link>
+                        </Fragment>
+                    ))}
+                    .
+                </>
+            )}
+        </Banner>
+    );
+}
+
+/** "2 of 3 sites have a good backup from the last 24 hours." */
+export function backedUpWords({ sites, fresh }: BackupSummary): string {
+    const what = 'good backup from the last 24 hours.';
+    if (sites === 1) return `Your site has ${fresh === 1 ? 'a' : 'no'} ${what}`;
+    if (fresh === sites) return `All ${formatNumber(sites)} sites have a ${what}`;
+    if (fresh === 0) return `None of ${formatNumber(sites)} sites has a ${what}`;
+    return `${formatNumber(fresh)} of ${formatNumber(sites)} sites have a ${what}`;
+}
+
+/** Why a backup has not started yet. */
+function waitingFor(backup: Backup) {
+    if (backup.deploy_stops >= 2) {
+        return 'Deploys stopped it twice. It waits until the site had no deploy for 30 minutes.';
+    }
+    if (backup.deploy_stops === 1) {
+        return 'A deploy stopped it. It runs again when the deploy is done.';
+    }
+    if (backup.attempt > 1) {
+        return (
+            <>
+                The first try failed. The second one starts{' '}
+                {backup.start_after ? <Time at={backup.start_after} mode="datetime" prefix="after " /> : 'soon'}.
+            </>
+        );
+    }
+    return 'Starts soon. A deploy or another backup on the same server goes first.';
 }
 
 interface BackupListProps {
@@ -250,7 +340,9 @@ function BackupRow({
                         {took && <span className="num">took {took}</span>}
                         {backup.postgres_version !== null && <span>PostgreSQL {backup.postgres_version}</span>}
                         <span className="[overflow-wrap:anywhere]">{showSite ? backup.domain : backup.database}</span>
-                        <span className="[overflow-wrap:anywhere]">by {backup.actor}</span>
+                        <span className="[overflow-wrap:anywhere]">
+                            {backup.trigger === 'schedule' ? 'by the schedule' : `by ${backup.actor}`}
+                        </span>
                     </span>
                     {saved && backup.object_key && (
                         <span className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-subtle">
@@ -279,10 +371,9 @@ function BackupRow({
                     )}
                 </div>
             </div>
-            {backup.status === 'queued' && (
-                <p className="text-[12px] text-fg-muted">
-                    Starts soon. A deploy or another backup on the same server goes first.
-                </p>
+            {backup.status === 'queued' && <p className="text-[12px] text-fg-muted">{waitingFor(backup)}</p>}
+            {backup.status === 'expired' && !backup.error && (
+                <p className="text-[12px] text-fg-muted">Past its time. Its file is being deleted.</p>
             )}
             {backup.error && (
                 <p
@@ -377,7 +468,7 @@ function DeleteDialog({ backup, onClose }: { backup: Backup | null; onClose: () 
     const [keepFile, setKeepFile] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    const saved = shown?.status === 'succeeded';
+    const saved = shown?.status === 'succeeded' || shown?.status === 'expired';
     const reachable = shown?.storage !== null;
     const listOnly = saved && (keepFile || !reachable);
 

@@ -3,6 +3,7 @@ pub mod agents;
 pub mod audit_logs;
 pub mod backup_downloads;
 pub mod backup_keys;
+pub mod backup_plans;
 pub mod backup_runs;
 pub mod backups;
 pub mod confirmations;

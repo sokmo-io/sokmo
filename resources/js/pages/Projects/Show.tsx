@@ -1,6 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
+import { backedUpWords } from '@/components/Backups';
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -24,6 +25,7 @@ const liveProps = [
     'sites',
     'deployments',
     'status_page',
+    'backups',
     'site_problems',
     'site_problems_total',
     'fleet',
@@ -105,7 +107,8 @@ const row = 'relative flex min-h-12 items-center gap-3 px-4 py-2 text-ui transit
 
 /** One product or client: what is wrong with it, then what it is made of. */
 export default function ProjectShow(props: ProjectShowPageProps) {
-    const { project, counts, servers, sites, deployments, status_page, site_problems, site_problems_total } = props;
+    const { project, counts, servers, sites, deployments, status_page, backups, site_problems, site_problems_total } =
+        props;
     const { projects = [] } = usePage().props;
     const { manage } = usePermissions();
     const [renaming, setRenaming] = useState(false);
@@ -343,6 +346,36 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                             <ServerList servers={servers} />
                         )}
                     </Card>
+
+                    {backups.sites > 0 && (
+                        <Card as="section" aria-labelledby="backups-title">
+                            <CardHeader
+                                id="backups-title"
+                                title="Backups"
+                                icon="backup"
+                                actions={
+                                    <Link
+                                        href={'/backups' + (several ? query : '')}
+                                        className="text-accent-fg hover:underline"
+                                    >
+                                        See all
+                                        <span className="sr-only"> backups of {project.name}</span>
+                                    </Link>
+                                }
+                            />
+                            <div className="grid gap-1 px-4 pb-4 text-ui text-fg-muted">
+                                <p className="text-fg">{backedUpWords(backups)}</p>
+                                {backups.unplanned > 0 && (
+                                    <p>{`${plural(backups.unplanned, 'site')} without a schedule.`}</p>
+                                )}
+                                {backups.next_run_at && (
+                                    <p>
+                                        <Time at={backups.next_run_at} mode="datetime" prefix="Next " />
+                                    </p>
+                                )}
+                            </div>
+                        </Card>
+                    )}
 
                     {(status_page || (manage && total > 0)) && (
                         <Card as="section" aria-labelledby="status-page-title">

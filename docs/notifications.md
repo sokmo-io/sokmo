@@ -19,6 +19,8 @@ own settings, so a quiet room and a loud one can live side by side. Press **Send
 "Back to normal" counts as important as the alert it ends. A channel for problems only still hears that a site is back,
 as long as "Site recovered" is ticked.
 
+Channels that hear "Site down" also hear "Backup failed" and "No good backup". See [backups](backups.md#alerts).
+
 ## Quiet hours
 
 Pick a start, an end and a time zone. They may run over midnight, and summer time is taken care of. Messages that come in

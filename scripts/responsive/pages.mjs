@@ -10,8 +10,50 @@ const before = new Date(Date.now() - 9e6).toISOString();
 const longText =
     'The service answered 403 AccessDenied for https://s3.eu-central-003.storage.example.com/acme-logistics';
 
+const backupSetup = {
+    storage: [
+        {
+            id: 'a',
+            name: 'Acme Logistics Europe customer uploads and backups',
+            bucket: 'acme-logistics-europe',
+            prefix: 'production',
+        },
+    ],
+    backup_key: { public_key: `age1${'q'.repeat(58)}`, downloaded_at: before },
+    can_download_key: true,
+    can_manage: true,
+};
+const backupRows = [
+    { status: 'queued', deploy_stops: 2 },
+    { status: 'succeeded', bytes: 734_003_200 },
+    { status: 'failed', attempt: 2, error: longText },
+    { status: 'expired', bytes: 734_003_200 },
+].map((row, id) => ({
+    id: String(id),
+    site_id: null,
+    site_name: 'Acme Logistics Europe customer support',
+    domain: 'customer-support.europe.acme-logistics.example.com',
+    database: 'customer_support_europe_acme_logistics',
+    error: null,
+    actor: 'The schedule',
+    bytes: null,
+    postgres_version: 18,
+    storage: 'Acme Logistics Europe customer uploads and backups',
+    bucket: 'acme-logistics-europe',
+    object_key: 'production/sokmo/backups/customer-support.europe.acme-logistics.example.com/2026.dump.age',
+    file_name: 'customer-support.europe.acme-logistics.example.com-2026.dump.age',
+    trigger: 'schedule',
+    attempt: 1,
+    deploy_stops: 0,
+    start_after: null,
+    created_at: before,
+    started_at: before,
+    finished_at: before,
+    ...row,
+}));
+
 export function pages({ longSite, shop, longServer, longProject, server, provisioning, failed, longDeploy, deploy }) {
-    const tabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'queue', 'settings'];
+    const tabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'backups', 'queue', 'settings'];
     return [
         { name: 'login', path: '/login', guest: true },
         { name: 'owner-setup', path: '/login', guest: true, component: 'Auth/Owner' },
@@ -115,6 +157,72 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         { name: 'deployments', path: '/deployments' },
         { name: 'deployment-long', path: `/deployments/${longDeploy}` },
         { name: 'deployment-rolled-back', path: `/deployments/${deploy}` },
+        { name: 'backups-none', path: '/backups' },
+        {
+            name: 'backups',
+            path: '/backups',
+            open: ['Turn on', 'Change', 'Select'],
+            props: {
+                view: 'sites',
+                sites: ['problem', 'unplanned', 'pending', 'good', 'good', 'good', 'unplanned'].map((state, id) => ({
+                    id: String(id),
+                    name: `Acme Logistics Europe customer support ${id}`,
+                    domain: `customer-support-${id}.europe.acme-logistics.example.com`,
+                    server_id: String(id % 2),
+                    server: `production-frankfurt-web-server-${id % 2}`,
+                    project_id: String(id % 2),
+                    project: `Acme Logistics Europe customer support ${id % 2}`,
+                    state,
+                    every: state === 'unplanned' ? 'off' : 'six_hours',
+                    keep_days: state === 'unplanned' ? null : 90,
+                    storage: 'a',
+                    next_run_at: state === 'unplanned' ? null : soon,
+                    last_good_at: state === 'good' || state === 'problem' ? before : null,
+                    bytes: 734_003_200,
+                    needs_agent:
+                        id === 6 ? { id: 'a', name: 'production-frankfurt-web-server-1', switching: false } : null,
+                    active: null,
+                    reason: state === 'problem' ? longText : null,
+                })),
+                summary: { sites: 7, fresh: 3, unplanned: 2, next_run_at: soon, stored_bytes: 734_003_200 },
+                new_sites: { every: 'six_hours', keep_days: 90, storage: 'a' },
+                without_database: 3,
+                ...backupSetup,
+                can_plan: true,
+            },
+        },
+        {
+            name: 'backups-history',
+            path: '/backups?view=history',
+            open: ['Delete', 'Restore by hand'],
+            props: { view: 'history', backups: backupRows, ...backupSetup, can_stop: true },
+        },
+        {
+            name: 'site-backups-planned',
+            path: `/sites/${longSite}?tab=backups`,
+            open: ['Change', 'Back up now'],
+            props: {
+                backups: {
+                    plan: {
+                        every: 'six_hours',
+                        keep_days: 90,
+                        storage: 'a',
+                        storage_name: 'Acme Logistics Europe customer uploads and backups',
+                        time_zone: 'Europe/Berlin',
+                        next_run_at: soon,
+                        turned_on_by: 'Alexandra Featherstone-Richardson',
+                        state: 'problem',
+                        failing: true,
+                        keeps_old: true,
+                    },
+                    rows: backupRows,
+                    last_good: backupRows[1],
+                    needs_agent: null,
+                    can_start: true,
+                    ...backupSetup,
+                },
+            },
+        },
         { name: 'storage-none', path: '/storage', open: ['Connect storage', 'Add storage'] },
         {
             name: 'storage',

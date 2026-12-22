@@ -12,8 +12,11 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::actions::storage::{self, Destination};
-use crate::models::{AuditLog, Backup, StorageConnection, StorageConnectionPolicy, User};
+use crate::models::{
+    AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, StorageConnection, StorageConnectionPolicy, User,
+};
 use crate::services::public_http::Resolver;
+use crate::support::counted;
 
 #[derive(Serialize)]
 struct ConnectionRow {
@@ -245,6 +248,23 @@ pub async fn destroy(
             .await?;
         if let Some(held) = held(&connection).await? {
             invalid!(storage => format!("{held} in {name}. Delete them first."));
+        }
+        let planned = BackupPlan::query()
+            .filter(BackupPlan::storage_connection_id.eq(connection.id) & BackupPlan::every.ne(BackupEvery::Off))
+            .count()
+            .await?;
+        if planned > 0 {
+            invalid!(storage => format!(
+                "The backups of {} go to {name}. Choose another place for them, or turn them off first.",
+                counted(planned, "site")
+            ));
+        }
+        if BackupDefault::query()
+            .filter(BackupDefault::storage_connection_id.eq(connection.id))
+            .exists()
+            .await?
+        {
+            invalid!(storage => format!("The backups of new sites go to {name}. Choose another place for them first."));
         }
         // What is left are backups that failed. They stay in the list without a place.
         update!(Backup::query().filter(Backup::storage_connection_id.eq(connection.id)) {

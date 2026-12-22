@@ -254,6 +254,11 @@ pub enum AgentPhase {
 }
 
 impl Server {
+    /// Whether Sokmo works through its agent there. Backups need it.
+    pub fn on_agent(&self) -> bool {
+        self.ssh_user == sokmo_engine::agent::USER
+    }
+
     pub fn can_switch_agent(&self) -> bool {
         self.status == ServerStatus::Ready
             && (self.ssh_user == "root" || self.agent_phase == Some(AgentPhase::Verified))

@@ -194,7 +194,8 @@ impl ToolName {
                 "Show one site in detail: the live release, the latest deployment and its \
                  status, the state of each systemd unit (web, worker, scheduler), scheduler last_run_at \
                  and stopped_at when known, the latest \
-                 /up check, and the releases kept on disk that rollback_site can switch to. \
+                 /up check, how its database backups are doing, and the releases kept on disk that \
+                 rollback_site can switch to. \
                  Read-only."
             }
             Self::DeployLog => {

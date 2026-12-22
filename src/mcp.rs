@@ -21,8 +21,9 @@ use sokmo_mcp::{
 
 use crate::actions;
 use crate::actions::deployments::{Actor, SiteBusy};
+use crate::http::handlers::backups::{Coverage, Of, SiteCoverage};
 use crate::models::{
-    AccessToken, ActorType, AuditLog, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
+    AccessToken, ActorType, AuditLog, BackupEvery, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
     DeploymentStep, HealthCheck, OAuthGrant, Project, Release, Runtime, Server, ServerMetric, ServerRole, ServerStatus,
     Site, SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
 };
@@ -196,6 +197,30 @@ fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site
         },
         current_release_sha: site.current_release.as_ref().map(|release| release.sha.clone()),
         last_check: site.latest_check.as_ref().map(check),
+    }
+}
+
+fn backups(coverage: SiteCoverage) -> sokmo_mcp::Backups {
+    sokmo_mcp::Backups {
+        state: match coverage.state {
+            Coverage::Problem => sokmo_mcp::BackupState::Problem,
+            Coverage::Unplanned => sokmo_mcp::BackupState::Unplanned,
+            Coverage::Pending => sokmo_mcp::BackupState::Pending,
+            Coverage::Good => sokmo_mcp::BackupState::Good,
+        },
+        schedule: match coverage.every {
+            BackupEvery::Off => "off",
+            BackupEvery::Daily => "daily",
+            BackupEvery::SixHours => "six_hours",
+        }
+        .to_owned(),
+        keep_days: coverage.keep_days.filter(|_| coverage.every != BackupEvery::Off),
+        next_run_at: coverage.next_run_at.map(time),
+        last_good_at: coverage.last_good_at.map(time),
+        error: coverage.reason.or_else(|| {
+            let server = coverage.needs_agent?;
+            Some(actions::backup_plans::needs_agent(&[server.name]))
+        }),
     }
 }
 
@@ -968,8 +993,10 @@ impl PanelApi for Panel {
                     .map_err(internal)?;
                 let daemons = site.daemons().order_by(Daemon::id).get().await.map_err(internal)?;
                 let kept = kept_releases(&site).await?;
+                let coverage = SiteCoverage::load(Of::Site(site.id)).await.map_err(internal)?;
 
                 Ok(sokmo_mcp::SiteStatus {
+                    backups: coverage.into_iter().next().map(backups),
                     database_server: match site.database_server_id {
                         Some(host) => Some(team_server(&caller, signed(host)).await?.name),
                         None if site.database == "local" => Some(site.server.name.clone()),

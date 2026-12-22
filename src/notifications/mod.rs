@@ -32,11 +32,13 @@ pub(crate) use delivery::retry_unqueued;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
 pub use digest::send_digests;
 pub use escalation::{OutageEscalation, escalate_outages};
+pub(crate) use events::{
+    FailedBackups, backups_failed, backups_missing, backups_recovered, metric_notice, server_down, server_recovered,
+};
 pub use events::{
     deploy_finished, deploy_start_failed, environment_failed, provision_finished, scheduler_status, site_down,
     site_recovered, site_removal_failed, test_message,
 };
-pub(crate) use events::{metric_notice, server_down, server_recovered};
 pub use heartbeat::{PanelHeartbeat, heartbeat_url, send_heartbeat};
 pub use held::release_held;
 pub use monitor::{SiteMonitor, observe};
@@ -70,6 +72,10 @@ pub enum EventType {
     DiskRecovered,
     /// A deploy or rollback an AI agent started through MCP, whatever its outcome.
     AgentDeploy,
+    /// Scheduled backups failed twice, or work again.
+    BackupFailed,
+    /// There is no good backup for two days, or there is one again.
+    BackupMissing,
     /// A message sent from the Notifications page to check a channel. Nothing subscribes to it.
     Test,
     // These three follow from a channel's own settings, so nothing subscribes to them either.
@@ -82,7 +88,7 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the Notifications page lists them.
-    pub const SUBSCRIBABLE: [EventType; 19] = [
+    pub const SUBSCRIBABLE: [EventType; 21] = [
         Self::SiteDown,
         Self::SiteRecovered,
         Self::SchedulerStopped,
@@ -102,6 +108,8 @@ impl EventType {
         Self::DiskLow,
         Self::DiskRecovered,
         Self::AgentDeploy,
+        Self::BackupFailed,
+        Self::BackupMissing,
     ];
 
     pub fn label(self) -> &'static str {
@@ -125,6 +133,8 @@ impl EventType {
             Self::DiskLow => "Disk low",
             Self::DiskRecovered => "Disk recovered",
             Self::AgentDeploy => "Agent deploy",
+            Self::BackupFailed => "Backup failed",
+            Self::BackupMissing => "No good backup",
             Self::Test => "Test message",
             Self::StillDown => "Still down",
             Self::DailyDigest => "Daily summary",
@@ -155,6 +165,8 @@ impl EventType {
             Self::DiskLow => "Disk space stays low for about 5 minutes.",
             Self::DiskRecovered => "The server has enough disk space again.",
             Self::AgentDeploy => "An AI agent deployed or rolled back a site through MCP.",
+            Self::BackupFailed => "A scheduled backup failed twice in a row, or works again.",
+            Self::BackupMissing => "A site with a schedule has no good backup for 2 days, or has one again.",
             Self::Test => "A test message from the Notifications page.",
             Self::StillDown => "A site or server stays down and nobody is on it.",
             Self::DailyDigest => "One message a day about how things stand.",

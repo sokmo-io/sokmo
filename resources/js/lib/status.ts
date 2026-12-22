@@ -1,5 +1,6 @@
 import type { FleetOverall } from '@/types/shared';
 import type {
+    BackupCoverage,
     BackupStatus,
     ActorType,
     DeploymentStatus,
@@ -161,6 +162,18 @@ export const backupStatus: Record<BackupStatus, StatusLook> = {
     succeeded: { label: 'Saved', tone: 'ok', icon: 'badge-up' },
     failed: { label: 'Failed', tone: 'bad', icon: 'badge-failed' },
     stopped: { label: 'Stopped', tone: 'neutral', icon: 'pause' },
+    expired: { label: 'Deleting', tone: 'neutral', icon: 'pending' },
+};
+
+/** A problem has two kinds: `failing` tells them apart. */
+export const coverageLabel = (state: BackupCoverage, failing: boolean) =>
+    failing ? 'Backups fail' : backupCoverage[state].label;
+
+export const backupCoverage: Record<BackupCoverage, StatusLook> = {
+    problem: { label: 'No recent backup', tone: 'bad', icon: 'badge-failed' },
+    unplanned: { label: 'No schedule', tone: 'warn', icon: 'pause' },
+    pending: { label: 'First one to come', tone: 'neutral', icon: 'pending' },
+    good: { label: 'Backed up', tone: 'ok', icon: 'badge-up' },
 };
 
 /**
