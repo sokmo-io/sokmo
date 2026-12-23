@@ -43,7 +43,9 @@ pub use backup::{
     Backup, BackupKey, BackupKeyPolicy, BackupKind, BackupPolicy, BackupStatus, BackupTrigger, StopCause,
 };
 pub use backup_plan::{BackupDefault, BackupEvery, BackupPlan, KEEP_DAYS, KEEP_DAYS_DEFAULT};
-pub use backup_restore::{BackupRestore, BackupRestorePolicy, LineTone, RestoreLine, RestoreStatus, RestoreStep};
+pub use backup_restore::{
+    BackupRestore, BackupRestorePolicy, LineTone, RestoreLine, RestorePurpose, RestoreStatus, RestoreStep,
+};
 pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use deployment::{

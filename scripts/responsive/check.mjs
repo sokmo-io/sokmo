@@ -213,6 +213,14 @@ function rewrite(html, page) {
     );
 }
 
+/** The same for a page that asks again for a part of its data, as a tab does when it opens. */
+function rewritePart(json, page) {
+    const data = JSON.parse(json);
+    const asked = Object.entries(page.props ?? {}).filter(([key]) => key in (data.props ?? {}));
+    merge(data.props ?? {}, structuredClone(Object.fromEntries(asked)));
+    return JSON.stringify(data);
+}
+
 /** Runs in the page: marks the buttons that open something, one for each kind of thing. */
 function markOpeners(named) {
     const seen = new Set();
@@ -284,7 +292,12 @@ async function checkPage(tab, page, view, found) {
     tab.page = changed ? page : null;
     const asked = Object.keys(page.answers ?? {}).map((part) => ({ urlPattern: `*${part}*`, requestStage: 'Request' }));
     await tab.send(changed ? 'Fetch.enable' : 'Fetch.disable', {
-        ...(changed && { patterns: [{ resourceType: 'Document', requestStage: 'Response' }, ...asked] }),
+        ...(changed && {
+            patterns: [
+                ...['Document', 'XHR', 'Fetch'].map((resourceType) => ({ resourceType, requestStage: 'Response' })),
+                ...asked,
+            ],
+        }),
     });
     await tab.send('Network.clearBrowserCookies');
     if (!page.guest)
@@ -360,7 +373,8 @@ const found = [];
 
 async function work(number) {
     const tab = await browser(`${process.env.AGENT_BROWSER_SESSION ?? 'sokmo-responsive'}-${number}`);
-    tab.on('Fetch.requestPaused', async ({ requestId, request, responseStatusCode, responseHeaders }) => {
+    tab.on('Fetch.requestPaused', async (paused) => {
+        const { requestId, request, resourceType, responseStatusCode, responseHeaders = [] } = paused;
         const answer = Object.entries(tab.page?.answers ?? {}).find(([part]) => request.url.includes(part));
         if (answer && !responseStatusCode)
             return tab.send('Fetch.fulfillRequest', {
@@ -369,13 +383,15 @@ async function work(number) {
                 responseHeaders: [{ name: 'content-type', value: 'application/json' }],
                 body: Buffer.from(JSON.stringify(answer[1])).toString('base64'),
             });
+        const part = responseHeaders.some(({ name }) => name.toLowerCase() === 'x-inertia');
+        if (resourceType !== 'Document' && !part) return tab.send('Fetch.continueRequest', { requestId });
         const { body, base64Encoded } = await tab.send('Fetch.getResponseBody', { requestId });
         const html = base64Encoded ? Buffer.from(body, 'base64').toString() : body;
         await tab.send('Fetch.fulfillRequest', {
             requestId,
             responseCode: responseStatusCode,
             responseHeaders: responseHeaders.filter(({ name }) => !/^content-(length|encoding)$/i.test(name)),
-            body: Buffer.from(tab.page ? rewrite(html, tab.page) : html).toString('base64'),
+            body: Buffer.from(tab.page ? (part ? rewritePart : rewrite)(html, tab.page) : html).toString('base64'),
         });
     });
     try {

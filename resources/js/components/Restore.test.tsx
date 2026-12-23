@@ -98,7 +98,7 @@ function show(restore: Restore | null, more: Partial<SiteBackups> = {}) {
         rows,
         total: rows.length,
         nights: [],
-        last_tested_at: null,
+        tests: { passed: null, last: null, running: null, next_at: null, weeks: [], overdue: false },
         disk: null,
         restore,
         last_good: saved,

@@ -1732,6 +1732,9 @@ fn describe(entry: &AuditLog) -> String {
         ("backup.finish", "stopped") => format!("stopped the backup of {target}."),
         ("restore.finish", "succeeded") => format!("restored a backup of {target} into a new database."),
         ("restore.finish", "stopped") => format!("stopped the restore of {target}."),
+        ("restore.tested", "succeeded") => format!("tested the newest backup of {target}, and it restores."),
+        ("restore.tested", "failed") => format!("tested the newest backup of {target}, and it does not restore."),
+        ("restore.tested", _) => format!("did not finish the restore test of {target}."),
         ("env.update", "queued") => format!("queued an environment update for {target}."),
         ("env.update", "failed") => format!("couldn’t apply the environment for {target}."),
         ("env.update", _) if entry.meta.as_ref().is_some_and(|m| m["restarted"] == true) => {
@@ -1868,6 +1871,7 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "backup.delete" => ("deleted a backup of", "delete a backup of"),
         "restore.start" => ("asked to restore a backup of", "ask to restore a backup of"),
         "restore.finish" => ("restored a backup of", "restore a backup of"),
+        "restore.test" => ("asked for a restore test of", "ask for a restore test of"),
         "restore.stop" => ("stopped the restore of a backup of", "stop the restore of a backup of"),
         "restore.switch" => (
             "asked to switch to the restored database of",

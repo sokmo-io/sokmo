@@ -2,7 +2,7 @@
 
 A backup is a full copy of a site's database, in your own S3-compatible bucket. The server encrypts it before it leaves, and sends it straight to the bucket. It never passes through the panel and never touches the server's disk. Why it works this way is in [decision 0025](decisions/0025-backups.md).
 
-**Not there yet:** automatic restore tests. The panel says "not tested" next to a backup until you restore it once. Uploaded files are not in a backup.
+Once a week Sokmo [restores the newest one as a test](#the-weekly-restore-test). Uploaded files are not in a backup.
 
 ## Before the first one
 
@@ -43,7 +43,7 @@ Sites have no schedule until you turn it on.
 
 ## Is everything safe?
 
-**One site.** The top of its **Backups** tab says it in one sentence: when the last copy was made, how large it is and when one was last tested. If last night has no copy, it says whether that one failed or was missed, why, and what to do. Below it are the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
+**One site.** The top of its **Backups** tab says it in one sentence: when the last copy was made, and how large it is. If last night has no copy, it says whether that one failed or was missed, why, and what to do. Below it are the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
 
 | Mark | Meaning |
 |---|---|
@@ -55,9 +55,9 @@ Sites have no schedule until you turn it on.
 | Square with a dot | Still to come |
 | Dashed square | Not known: the schedule was off, or that copy is no longer kept |
 
-Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text. A site with fewer than three nights shows the way of its copy instead.
+Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text. A site with fewer than three nights shows the way of its copy instead. Below the nights stands the [restore test](#the-weekly-restore-test).
 
-**All sites.** The **Backups** page says how many sites have a copy from last night: the newest night whose time has passed. Under it stands every cause with one action, such as "35 sites have no schedule". With two or more servers, a table shows each server by night. A mark is the worst of its sites, and opens the list of them. The number beside it counts the sites without a copy, failed and missed together. A project's page counts good backups from the last 24 hours.
+**All sites.** The **Backups** page says how many sites have a copy from last night: the newest night whose time has passed. Under it stands every cause with one action, such as "35 sites have no schedule" or "2 sites have a copy that does not restore". With two or more servers, a table shows each server by night. A mark is the worst of its sites, and opens the list of them. The number beside it counts the sites without a copy, failed and missed together. A project's page counts good backups from the last 24 hours.
 
 Below that stands every site with a database, problems first. The filters count the same night in the same way, so their numbers are those of the top card:
 
@@ -71,6 +71,29 @@ Below that stands every site with a database, problems first. The filters count 
 | Saved | There is a copy from last night |
 
 How much storage it needs: one backup times the days you keep, and four times that with "every 6 hours". The dialog works it out from the size of the last backups.
+
+## The weekly restore test
+
+A backup is only good if it can be restored. So once a week Sokmo takes the newest good backup of each site with a schedule, restores it into a temporary database on the site's database server, looks for every table, counts the rows and removes it again. The site and its database are not touched. There is nothing to turn on.
+
+- **When.** Each site has its own day and minute, between 01:00 and 05:00 in the time zone of its schedule, two hours away from its backup.
+- **Everything else goes first.** A server runs one test at a time, and none during a backup, a restore, a deploy or the setup of a site. A deploy or a restore that you start stops a running test, and the test runs again later. A backup waits for the test that runs.
+- **Test now** on the site's **Backups** tab starts one at any time. **Stop** ends it.
+- **Your own restore counts too.** If you restore the newest backup within 3 days before the test, that is the test of this week.
+- **It reads the whole backup** from your bucket each time. Some storage services charge for that.
+
+The tab says when a test last passed, what it found and how long it took, with a mark for each of the last 8 weeks:
+
+| The test | Meaning | What happens |
+|---|---|---|
+| Passed | Every table came back | The next one is in a week |
+| Did not restore | The backup is bad: damaged, made with another key, gone from the bucket, or it needs a PostgreSQL extension or version that the server does not have | You get an alert, and Sokmo tests again the next night, then every week |
+| Skipped | The server has too little free disk for a second copy | The next one is in a week. No alert |
+| Could not run | The server was away or busy, or something else stopped the work. This says nothing about the backup | Sokmo tries again the next night. No alert |
+
+If PostgreSQL refuses a part of the backup, Sokmo tests it a second time before it says that the backup is bad, because a restart of PostgreSQL looks the same. After 3 weeks without a test, the tab says so.
+
+When a backup does not restore: read the reason, fix it, and press **Test now**. For a missing extension, install it on the server. For a damaged file, press **Back up now** first. Until a test passes, Sokmo keeps the last backup that passed.
 
 ## What gets deleted
 
@@ -86,12 +109,13 @@ If the bucket does not answer, the backup stays in the list and Sokmo tries agai
 
 ## Alerts
 
-Every notification channel that hears "Site down" also hears these two. You can change that per channel under [Notifications](notifications.md).
+Every notification channel that hears "Site down" also hears these three. You can change that per channel under [Notifications](notifications.md).
 
 | Event | When |
 |---|---|
 | Backup failed | The second try failed too |
 | No good backup | A site with a schedule has had no good backup for 2 days |
+| Restore test failed | The newest backup of a site with a schedule [does not restore](#the-weekly-restore-test) |
 
 You get one message when it starts and one when it works again, not one per night. When several sites fail together, one message names them. A panel that is off cannot send alerts.
 
@@ -121,6 +145,7 @@ Anyone with this file and a backup can read your data. Each download is in the D
 |---|---|---|---|---|
 | See the list | Yes | Yes | Yes | Yes |
 | Start and stop a backup | | Yes | Yes | Yes |
+| Start and stop a restore test | | Yes | Yes | Yes |
 | Turn a schedule on, change it or turn it off | | Yes | Yes | Yes |
 | Keep backups for a shorter time | | | Yes | Yes |
 | Download and delete a backup | | | Yes | Yes |
@@ -152,7 +177,7 @@ Good to know:
 - The backup may come from the same or an older PostgreSQL, not from a newer one.
 - PostgreSQL extensions must be on the server. The panel names a missing one. One that only a superuser may add must be in the site's database already.
 - Rights that you gave other PostgreSQL users by hand are not in the restored database. Add them again.
-- A server runs one backup or restore at a time. A deploy waits for a switch, and no switch begins during a deploy.
+- A server runs one backup or restore at a time. A restore test makes way for yours. A deploy waits for a switch, and no switch begins during a deploy.
 - If the server restarts during a restore, the restore ends and leaves nothing. During a switch, either both names changed or none.
 - If you delete a site and its database, its copies go too. If you keep the database, they stay on the server as well.
 

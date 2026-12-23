@@ -59,6 +59,7 @@ import type {
     BackupNight,
     BackupSite,
     Restore,
+    RestoreTests,
     BackupSummary,
     TeamNights,
     NewSitesPlan,
@@ -536,8 +537,7 @@ export interface SiteBackups {
     total: number;
     /** The last 14, oldest first. */
     nights: BackupNight[];
-    /** When one of the copies was last restored with every table. */
-    last_tested_at: string | null;
+    tests: RestoreTests;
     /** Null when the server never sent a reading. */
     disk: BackupDisk | null;
     /** The second database of the site, or why there is none. */

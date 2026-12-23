@@ -28,7 +28,7 @@ import { useScrub } from './Scrub';
 import { niceRange, niceTop, valueTicks } from './domain';
 import { useWidth } from './hooks';
 import { useMorph, type Frame, type Series } from './morph';
-import { covers, middle, moment, says, splitRuns, timeTicks, usualGap, type Clock, type Hole } from './time';
+import { covers, middle, moment, says, splitRuns, timeLabels, usualGap, type Clock, type Hole } from './time';
 
 export interface LinePoint {
     v: number | null | undefined;
@@ -187,15 +187,6 @@ function stretch(from: number, to: number, long: boolean): string {
     if (!long) return `${formatTime(start)} to ${formatTime(end)}`;
     const sameDay = formatDate(start) === formatDate(end);
     return `${formatDateTime(start)} to ${sameDay ? formatTime(end) : formatDateTime(end)}`;
-}
-
-/** One time alone gives no scale: with less than two that fit, the steps get smaller. */
-function timeLabels(clock: Clock, fits: (time: number) => boolean, most: number): number[] {
-    for (let count = most; count < most + 4; count++) {
-        const labels = timeTicks(clock.from, clock.to, count).filter(fits);
-        if (labels.length > 1) return labels;
-    }
-    return timeTicks(clock.from, clock.to, most).filter(fits);
 }
 
 /** What the pointer or the arrow keys stop at: a point, or a hole without any point in it. */
@@ -646,14 +637,7 @@ export function LineChart({
                     <div aria-hidden="true" className="nums relative mt-1.5 h-3.5 text-[11px] text-fg-subtle">
                         {width > 0 &&
                             timed &&
-                            timeLabels(
-                                clock,
-                                (time) => {
-                                    const left = ((time - clock.from) / (clock.to - clock.from)) * plot;
-                                    return left > 18 && left < width - 18;
-                                },
-                                Math.max(2, Math.floor(plot / 66)),
-                            ).map((time) => {
+                            timeLabels(clock, plot, width).map((time) => {
                                 const iso = new Date(time).toISOString();
                                 const midnight = formatTime(iso) === '00:00';
                                 return (

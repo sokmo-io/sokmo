@@ -28,9 +28,22 @@
 ## 3. Is it good?
 
 1. **Stored:** `pg_dump` ended well, storage accepted each part's MD5, and the object has the expected size. Only then does the panel complete the upload, so half a dump never becomes a backup.
-2. **Restored:** once a week the agent downloads the newest backup, restores it into a scratch database, counts tables and rows, and drops it. Without room for a copy, the test is skipped and the page says why. The page also says that each test downloads the whole backup, which some storage providers charge for. The test can be turned off; the page then says "not tested".
+2. **Restored:** once a week the agent downloads the newest backup, restores it into a scratch database, counts tables and rows, and drops it. Without room for a copy, the test is skipped and the page says why. The guide says that each test downloads the whole backup, which some storage providers charge for.
 
 `pg_restore --list` is not a check: it accepted a file cut in half. The site shows **Last good backup** and **Last tested restore**, with date, size and duration.
+
+**Settled while building slice 5:**
+
+- There is no switch for the test alone. It runs while the schedule of the site is on, and a site without a schedule can use **Test now**. A second switch would mostly be used to hide a problem. The guide says that each test reads the whole backup.
+- It is the same agent job as a restore, without a name to keep, so the agent did not change. The agent removes the temporary database at the end, after a stop, and after a lost process or a reboot when it looks at its jobs again.
+- **Only an answer about the backup is a failure:** a damaged file, another key, a file that is gone, a missing extension, a newer PostgreSQL or tables that did not come back. Too little disk is "skipped". All else, such as a server that is away, a limit of time or a job that was cut off, is "could not run". These two never alert.
+- "PostgreSQL refused a part" is also what the agent says when PostgreSQL restarts in the middle. So such a test runs a second time before it counts, and it does not count at all while nothing of the backup was given to PostgreSQL yet.
+- A test makes way: a deploy, a rollback, the setup of a site and a person's restore stop it, and it goes back in line. A backup waits for it instead, because a test ends soon and a backup would start at zero again.
+- A test starts within 4 hours of its time or not at all, so none runs in the day after a night when the panel was off. It works for at most 3 hours.
+- After a failure or a test that could not run, the next one is a night later. Two failures in a row go on weekly.
+- A person's restore of the newest backup, up to 3 days before the test, is the test of that week.
+- Tests are rows of `backup_restores` with a `purpose`. They go after 90 days, except the last one of a site that passed.
+- A failed **Test now** alerts as well while the schedule is on: the backup is as bad as it would be at night.
 
 ## 4. Schedule and retention
 
@@ -97,4 +110,4 @@ New commands: `job start`, `job status` and `job stop`, on app and database serv
 5. **Weekly restore test.**
 6. **Restore over the current one,** and a backup before a site is deleted.
 
-The first release is slices 1 to 5. Until 5 is in, the page says "not tested" for a backup that nobody restored.
+The first release is slices 1 to 5.

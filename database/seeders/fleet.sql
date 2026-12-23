@@ -224,7 +224,7 @@ SELECT t.id, s.id FROM t0, access_tokens t JOIN my_sites s ON t.limited_to_sites
 
 -- Channels, storage, status pages
 INSERT INTO notification_channels(team_id, kind, name, target, secrets, events, created_at, updated_at)
-SELECT team, 'email', v, lower(replace(v, ' ', '-')) || '@example.com', '{{channel}}', '["site_down","site_recovered","deploy_failed","deploy_rolled_back","server_down","server_recovered","disk_low","backup_failed","backup_missing"]', n, n
+SELECT team, 'email', v, lower(replace(v, ' ', '-')) || '@example.com', '{{channel}}', '["site_down","site_recovered","deploy_failed","deploy_rolled_back","server_down","server_recovered","disk_low","backup_failed","backup_missing","restore_test_failed"]', n, n
 FROM t0, unnest(ARRAY['On call','Storefront team','Client sites team','Harbour Dental owner','Grand Northern Hotel IT desk','Data platform','Management summary','Night shift','Deploy log','Contractors','Security','Finance tools']) WITH ORDINALITY t(v, i);
 INSERT INTO notification_deliveries(team_id, channel_id, event, title, message, status, attempts, response_code, error, sent_at, created_at, updated_at)
 SELECT team, c.id, 'site_down', s.name || ' is down', jsonb_build_object('title', s.name || ' is down', 'text', s.domain || ' does not answer.', 'severity', 'danger', 'url', null, 'facts', '[]'::jsonb),
@@ -239,18 +239,19 @@ SELECT s.*, c.id AS connection, d.name AS db, CASE WHEN r <= 3 THEN 'failing' WH
   date_trunc('day', n + interval '7 hours') - interval '7 hours' + (r % 240 || ' minutes')::interval AS slot
 FROM (SELECT *, row_number() OVER (ORDER BY md5(name)) AS r FROM my_sites WHERE status <> 'waiting' AND name NOT LIKE '%staging%') s
 JOIN site_databases d ON d.site_id = s.id, t0, storage_connections c WHERE c.team_id = team AND c.name = 'Backups';
-INSERT INTO backup_plans(team_id, site_id, storage_connection_id, every, keep_days, time_zone, next_run_at, turned_on_at, turned_on_by, failing_since, created_at, updated_at)
+INSERT INTO backup_plans(team_id, site_id, storage_connection_id, every, keep_days, time_zone, next_run_at, next_test_at, test_failing_since, test_failed_told_at, turned_on_at, turned_on_by, failing_since, created_at, updated_at)
 SELECT team, id, connection, CASE WHEN r % 9 = 0 THEN 'six_hours' ELSE 'daily' END, CASE WHEN r % 5 = 0 THEN 30 ELSE 14 END, 'Asia/Singapore',
-  CASE WHEN slot > n THEN slot ELSE slot + interval '1 day' END, CASE WHEN look = 'new' THEN n - interval '5 minutes' ELSE n - interval '30 days' END, 'Mei Tan', CASE WHEN look = 'failing' THEN slot - interval '1 day' END, n, n
+  CASE WHEN slot > n THEN slot ELSE slot + interval '1 day' END, slot + interval '2 hours' + (1 + r % 7) * interval '1 day',
+  CASE WHEN r IN (16, 17) THEN slot - interval '1 day' END, CASE WHEN r IN (16, 17) THEN slot - interval '1 day' END, CASE WHEN look = 'new' THEN n - interval '5 minutes' ELSE n - interval '30 days' END, 'Mei Tan', CASE WHEN look = 'failing' THEN slot - interval '1 day' END, n, n
 FROM backed_up, t0;
 INSERT INTO backup_defaults(team_id, storage_connection_id, every, keep_days, time_zone, chosen_by, created_at, updated_at)
 SELECT team, c.id, 'daily', 14, 'Asia/Singapore', 'Mei Tan', n, n FROM t0, storage_connections c WHERE c.team_id = team AND c.name = 'Backups';
-INSERT INTO backups(team_id, site_id, server_id, storage_connection_id, kind, site_name, domain, database_name, actor, status, trigger, attempt, public_key, object_key, bytes, postgres_version, error, started_at, finished_at, restore_tested_at, created_at, updated_at)
+INSERT INTO backups(team_id, site_id, server_id, storage_connection_id, kind, site_name, domain, database_name, actor, status, trigger, attempt, public_key, object_key, bytes, postgres_version, error, started_at, finished_at, created_at, updated_at)
 SELECT team, b.id, server_id, connection, 'database', name, domain, db, 'The schedule', x.status, 'schedule', CASE WHEN x.status = 'failed' THEN 2 ELSE 1 END, 'age1example',
   'sokmo/backups/' || domain || '/' || to_char(x.at, 'YYYYMMDD-HH24MISS') || '.dump.age',
   CASE WHEN x.status = 'succeeded' THEN ((4e6 + (b.id * 1037389) % 900000000) * (1.2 - g * 0.01) * CASE WHEN b.r % 10 = 3 AND g < 4 THEN 2.4 ELSE 1 END)::bigint END, 18,
   CASE WHEN x.status = 'failed' AND g = 6 THEN 'The server could not send the backup to storage, also after several tries.' WHEN x.status = 'failed' THEN 'pg_dump stopped with an error. Check that PostgreSQL is running.' END,
-  x.at, x.at + (20 + b.r % 90 || ' seconds')::interval, CASE WHEN x.status = 'succeeded' AND b.r % 4 = 1 AND g = 3 THEN x.at + interval '9 hours' END, x.at, n
+  x.at, x.at + (20 + b.r % 90 || ' seconds')::interval, x.at, n
 FROM backed_up b, t0, generate_series(13, 0, -1) g, LATERAL (SELECT slot - ((g + CASE WHEN slot > n THEN 1 ELSE 0 END) || ' days')::interval AS at,
   CASE WHEN look = 'failing' AND g < 2 OR g = 6 AND b.server_id = (SELECT min(server_id) FROM backed_up) OR (b.r * 13 + g * 7) % 401 = 0 THEN 'failed' ELSE 'succeeded' END AS status) x
 WHERE look <> 'new' AND NOT (look = 'late' AND g < 3) AND (b.r * 11 + g * 5) % 997 <> 0 ORDER BY x.at;
@@ -266,6 +267,19 @@ SELECT team, k.id, b.id, k.server_id, b.name, b.domain, b.db, 'Mei Tan', CASE b.
   CASE WHEN b.r < 15 THEN n - interval '24 minutes' END, CASE WHEN b.r = 14 THEN n - interval '12 minutes' END, n - CASE WHEN b.r = 15 THEN interval '90 seconds' ELSE interval '28 minutes' END, n
 FROM t0, backed_up b CROSS JOIN LATERAL (SELECT * FROM backups WHERE site_id = b.id AND status = 'succeeded' ORDER BY id DESC LIMIT 1) k, LATERAL (SELECT to_char(n, 'YYYYMMDD_HH24MISS') AS day) d
 WHERE b.r IN (13, 14, 15);
+-- A restore test every week: 2 that fail, a full disk that skips them for a month, and now and then a server that is away
+INSERT INTO backup_restores(team_id, backup_id, site_id, server_id, site_name, domain, database_name, actor, purpose, status, backup_at, backup_bytes, restored_name, bytes, tables, rows, seconds, restored_bytes, error, sent_at, ready_at, finished_at, created_at, updated_at)
+SELECT team, k.id, b.id, b.server_id, b.name, b.domain, b.db, 'The schedule', 'weekly_test', x.status, x.at - interval '2 hours', size.bytes, '', size.bytes,
+  CASE WHEN x.status = 'passed' THEN 12 + b.r % 90 END, CASE WHEN x.status = 'passed' THEN 4000 + b.r * 7919 END, 20 + b.r % 400, CASE WHEN x.status = 'passed' THEN size.bytes * 6 END,
+  CASE x.status WHEN 'failed' THEN 'The backup needs PostgreSQL extensions that this server does not have. Install them, then try again. Missing: postgis.'
+    WHEN 'skipped' THEN 'The server does not have enough free disk space for a second copy of the database. It needs about 48.2 GB free and has 9.7 GB.'
+    WHEN 'not_run' THEN 'Sokmo could not reach the server.' END,
+  x.at, CASE WHEN x.status = 'passed' THEN x.at + interval '2 minutes' END, x.at + interval '2 minutes', x.at, n
+FROM backed_up b, t0, generate_series(7, 0, -1) g, LATERAL (SELECT slot + interval '2 hours' - (1 + (6 - b.r % 7) + g * 7) * interval '1 day' AS at,
+  CASE WHEN b.r IN (16, 17) AND g = 0 THEN 'failed' WHEN b.r % 40 = 1 AND g < 4 THEN 'skipped' WHEN (b.r * 7 + g * 3) % 61 = 0 THEN 'not_run' ELSE 'passed' END AS status) x
+  LEFT JOIN LATERAL (SELECT id FROM backups WHERE site_id = b.id AND status = 'succeeded' AND started_at < x.at AND started_at > x.at - interval '1 day' ORDER BY id DESC LIMIT 1) k ON true,
+  LATERAL (SELECT (4e6 + (b.id * 1037389) % 900000000)::bigint AS bytes) size
+WHERE look IN ('good', 'failing') ORDER BY x.at;
 UPDATE backups SET restore_tested_at = r.ready_at FROM backup_restores r, t0 WHERE r.backup_id = backups.id AND r.team_id = team AND r.ready_at IS NOT NULL;
 INSERT INTO status_pages(team_id, name, slug, published, created_at, updated_at)
 SELECT team, v, lower(replace(v, ' ', '-')) || '-x', i % 3 <> 0, n, n FROM t0, unnest(ARRAY['Acme Store','Client sites','Harbour Dental','Grand Northern Hotel','Internal tools','Data platform','Atlas Logistics','Summit Law']) WITH ORDINALITY t(v, i);

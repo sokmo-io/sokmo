@@ -31,16 +31,27 @@ pub fn back_up(site: &Site, upload: Upload) -> JobRequest {
     }
 }
 
-/// A new job that restores a backup into a second database of the site.
-pub fn restore_database(site: &Site, download: Download, keep_as: &str) -> JobRequest {
+/// So a test that begins at night is over before most people work.
+const TEST_SECONDS: u32 = 3 * 60 * 60;
+
+/// A new job that restores a backup into a second database of the site. Without a name to keep, it
+/// is a test: the server removes the database after it counted the rows.
+pub fn restore_database(site: &Site, download: Download, keep_as: Option<&str>) -> JobRequest {
+    let limits = match keep_as {
+        Some(_) => JobLimits::RESTORE,
+        None => JobLimits {
+            seconds: TEST_SECONDS,
+            ..JobLimits::RESTORE
+        },
+    };
     JobRequest {
         id: laravel::str::uuid7().to_string(),
         work: JobWork::RestoreDatabase {
             database: site.database_identity(),
             download,
-            keep_as: Some(keep_as.to_owned()),
+            keep_as: keep_as.map(str::to_owned),
         },
-        limits: JobLimits::RESTORE,
+        limits,
     }
 }
 

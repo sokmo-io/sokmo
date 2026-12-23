@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vite-p
 
 import BackupsIndex from '@/pages/Backups/Index';
 import { BackupsPanel } from '@/pages/Sites/Backups';
-import type { Backup, BackupNight, BackupPlan, BackupSite } from '@/types/models';
+import type { Backup, BackupNight, BackupPlan, BackupSite, RestoreTests } from '@/types/models';
 import type { BackupsIndexPageProps, SiteBackups } from '@/types/pages';
 import { choices, pick, picker } from './pickerTesting';
 
@@ -77,7 +77,7 @@ const tab: SiteBackups = {
     rows: [],
     total: 0,
     nights: [],
-    last_tested_at: null,
+    tests: { passed: null, last: null, running: null, next_at: null, weeks: [], overdue: false },
     disk: null,
     restore: null,
     last_good: null,
@@ -390,6 +390,96 @@ it('answers whether every site is safe, and puts the ones with the same cause to
     expect(document.querySelector('#server-nights-title')).toBeNull();
     show([sites[0], { ...sites[0], id: 'other' }]);
     expect(text()).toContain('All 2 sites have a copy from last night.');
+});
+
+it('names the sites whose copy does not restore, also when last night was good', () => {
+    const nights = { dates, reasons: [] };
+    const broken = { ...daily, nights: 'ssssssssssssss', test_failed: 'It needs postgis.' };
+    const sites = [site(1, broken), site(2, broken), site(3, { ...daily, nights: 'ssssssssssssss' })];
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} nights={nights} />));
+    expect(text()).toContain('All 3 sites have a copy from last night.');
+    const causes = Array.from(document.querySelectorAll('[aria-label="What needs a look"] > li'));
+    expect(causes.map((cause) => cause.textContent)).toEqual([
+        '2 sites have a copy that does not restoreIt needs postgis.Show the sites',
+    ]);
+    act(() => button('Show the sites')!.click());
+    expect(dialog()!.textContent).toContain('Site 2');
+    expect(dialog()!.textContent).not.toContain('saved');
+});
+
+const passed = {
+    at: '2026-12-22T03:00:00Z',
+    backup_at: '2026-12-22T01:00:00Z',
+    seconds: 48,
+    tables: 12,
+    rows: 3400,
+};
+const noTests: RestoreTests = { passed: null, last: null, running: null, next_at: null, weeks: [], overdue: false };
+const showTests = (tests: Partial<RestoreTests>, more: Partial<SiteBackups> = {}) => {
+    const backups = { ...tab, rows: [saved], total: 1, last_good: saved, tests: { ...noTests, ...tests }, ...more };
+    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={backups} />));
+    return document.querySelector('[aria-labelledby="restore-test-title"]');
+};
+
+it('says what the last restore test found, and mixes up no two ends of it', () => {
+    expect(showTests({})!.textContent).toContain('No copy was tested yet.');
+    const good = showTests({ passed })!;
+    expect(good.textContent).toMatch(/12 tables and 3,400 rows in 48\ss\./);
+    expect(good.querySelector('.text-danger-fg')).toBeNull();
+
+    const ended = { at: passed.at, backup_at: passed.backup_at, reason: 'The reason.' };
+    for (const [status, words] of [
+        ['skipped', 'The last test was skipped'],
+        ['not_run', 'The last test could not run'],
+    ] as const) {
+        const quiet = showTests({ passed, last: { ...ended, status } })!;
+        expect(quiet.textContent).toContain(words);
+        expect(quiet.textContent).toContain('The reason.');
+        expect(quiet.querySelector('.text-danger-fg')).toBeNull();
+    }
+    const bad = showTests({ passed, last: { ...ended, status: 'failed' } })!;
+    expect(bad.querySelector('.text-danger-fg')!.textContent).toContain('did not restore. The reason.');
+    expect(bad.textContent).toContain('The last test that passed was');
+    expect(document.querySelector('#safety-title')!.textContent).toMatch(/^A copy did not restore\. Last copy: /);
+    expect(showTests({ passed, overdue: true })!.textContent).toContain('No copy was tested for more than 3 weeks.');
+    // Without any copy there is nothing to test.
+    expect(showTests({}, { rows: [], total: 0, last_good: null })).toBeNull();
+});
+
+it('marks the weeks, and says each of them to a screen reader', () => {
+    const week = (from: string, state: 'passed' | 'skipped') => ({ from, state, at: null, reason: null });
+    expect(showTests({ passed, weeks: [week('2026-12-21', 'passed')] })!.querySelector('ol')).toBeNull();
+    const weeks = [week('2026-12-14', 'skipped'), week('2026-12-21', 'passed')];
+    const marks = showTests({ passed, weeks })!.querySelectorAll('ol li .sr-only');
+    expect(Array.from(marks, (mark) => mark.textContent)).toEqual([
+        'Week of 14 Dec: skipped',
+        'Week of 21 Dec: passed',
+    ]);
+});
+
+it('tests now, and stops a test that runs', () => {
+    const visit = vi.spyOn(router, 'visit').mockImplementation(() => {});
+    showTests({});
+    act(() => button('Test now')!.click());
+    expect(visit.mock.calls[0][0]).toBe('/sites/site-1/restore-tests');
+    expect(visit.mock.calls[0][1]).toMatchObject({ method: 'post' });
+
+    const running = {
+        id: 'r1',
+        waiting: false,
+        step: 'read' as const,
+        bytes: 1_000_000,
+        backup_bytes: 5_000_000,
+        note: null,
+    };
+    expect(showTests({ running })!.textContent).toMatch(/1\sMB of 5\sMB read/);
+    expect(button('Test now')).toBeUndefined();
+    act(() => button('Stop')!.click());
+    expect(visit.mock.calls[1][0]).toBe('/restores/r1/run');
+    expect(visit.mock.calls[1][1]).toMatchObject({ method: 'delete' });
+
+    showTests({ running }, { can_start: false });
+    expect(button('Stop')).toBeUndefined();
 });
 
 it('shows every server by its nights, the ones with trouble first, and leads to the sites', () => {

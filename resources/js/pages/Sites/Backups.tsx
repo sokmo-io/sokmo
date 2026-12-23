@@ -13,6 +13,7 @@ import {
 } from '@/components/Backups';
 import { NightMark } from '@/components/backups/NightMark';
 import { NightStrip } from '@/components/backups/NightStrip';
+import { RestoreTest } from '@/components/backups/RestoreTest';
 import { BackupWay, FirstWay } from '@/components/backups/Way';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -57,7 +58,10 @@ export function BackupsPanel({
 }) {
     useEffect(() => router.reload({ only: reload }), [siteId]);
     const active = backups?.rows.some(backupActive) ?? false;
-    useLivePoll(active || restoreMoving(backups?.restore ?? null), 3000, reload, 'pause');
+    const testing = backups?.tests.running ?? null;
+    const working = active || restoreMoving(backups?.restore ?? null) || testing?.waiting === false;
+    // A test can wait for hours until the server is free.
+    useLivePoll(working || testing !== null, working ? 3000 : 10000, reload, 'pause');
 
     if (!backups) {
         return (
@@ -136,8 +140,8 @@ function LoadedPanel({
                         <KeyCard {...keyProps} />
                         <Context icon="help" title="Good to know">
                             <p>
-                                Sokmo does not test backups by itself yet. Restore one now and then to see that it
-                                works. It goes into a new database, so the site is not touched.
+                                Once a week, at a quiet hour, Sokmo restores the newest copy into a database of its own
+                                on the server, counts what is in it and removes it. The site is not touched.
                             </p>
                             <p>{notCovered}</p>
                         </Context>
@@ -199,6 +203,17 @@ function LoadedPanel({
                                   ? 'Press Back up now to make one.'
                                   : 'Ask a deployer or admin of this team to make one now.'
                         }
+                        test={
+                            last_good || backups.tests.passed || backups.tests.last ? (
+                                <RestoreTest
+                                    siteId={siteId}
+                                    tests={backups.tests}
+                                    planned={on}
+                                    canTest={can_start && last_good !== null}
+                                    blocked={backups.needs_agent ? blocked : undefined}
+                                />
+                            ) : null
+                        }
                         foot={
                             canBackUp && on && !blocked ? (
                                 <PlanLine siteId={siteId} siteName={siteName} backups={backups} />
@@ -250,6 +265,7 @@ function SafetyCard({
     known,
     actions,
     next,
+    test,
     foot,
     onOpen,
 }: {
@@ -258,11 +274,12 @@ function SafetyCard({
     actions: ReactNode;
     /** What to do about a copy that is not there. */
     next: string | null;
+    test: ReactNode;
     foot: ReactNode;
     onOpen: (id: string) => void;
 }) {
     const [table, setTable] = useState(false);
-    const { rows, plan, last_good, last_tested_at, storage } = backups;
+    const { rows, plan, last_good, tests, storage } = backups;
     // A copy that is no longer in the list cannot be opened.
     const nights = useMemo(
         () =>
@@ -282,7 +299,9 @@ function SafetyCard({
     const why = without > 0 ? nightNote(last) : firstFailed && !running ? rows[0].error : null;
     const keepsOld = plan?.keeps_old && plan.state === 'problem';
     const good: NightState = last_good ? (last_good.tested_at ? 'tested' : 'saved') : 'unknown';
-    const state = running ? 'running' : (trouble ?? good);
+    // A copy that does not restore is as bad as none.
+    const broken = tests.last?.status === 'failed';
+    const state = running ? 'running' : (trouble ?? (broken ? 'failed' : good));
     const tone = trouble && toneText[nightWords[trouble].tone];
 
     return (
@@ -293,6 +312,7 @@ function SafetyCard({
                     <div className="flex min-w-0 flex-col gap-1">
                         <h2 id="safety-title" className="text-[15px] leading-6 font-medium text-pretty text-fg">
                             {without > 1 && <span className={cn(tone)}>No copy for {plural(without, 'night')}. </span>}
+                            {broken && without <= 1 && <span className={toneText.bad}>A copy did not restore. </span>}
                             {last_good ? (
                                 <>
                                     Last copy: <Time at={last_good.started_at ?? last_good.created_at} mode="near" />,{' '}
@@ -318,19 +338,6 @@ function SafetyCard({
                                 {next} {keepsOld && 'Until a new backup works, Sokmo deletes no old ones.'}
                             </p>
                         )}
-                        <p className="text-[12.5px] leading-relaxed text-fg-muted">
-                            {last_good?.tested_at ? (
-                                <>
-                                    Tested <Time at={last_good.tested_at} />.
-                                </>
-                            ) : last_tested_at ? (
-                                <>
-                                    An older copy was tested <Time at={last_tested_at} />.
-                                </>
-                            ) : (
-                                last_good && 'No copy was tested yet. A restore tests one.'
-                            )}
-                        </p>
                     </div>
                 </div>
                 <div className="ml-auto flex items-center gap-2">{actions}</div>
@@ -352,6 +359,7 @@ function SafetyCard({
                     )}
                 </div>
             )}
+            {test}
             {foot && <div className="-mb-4 border-t border-line px-4 py-2.5">{foot}</div>}
         </Card>
     );

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Backup, Server, Site, Team, TeamRole, User, team_access};
 
-/// A backup that was restored beside the site's database, until its copy is removed. The site has at
-/// most one, because each needs room for a second database.
+/// A backup that was restored beside the site's database. A person's copy stays until they remove
+/// it, and the site has at most one. That of a test is gone before the test ends.
 #[model(route_key = "public_id")]
 pub struct BackupRestore {
     pub id: u64,
@@ -25,6 +25,11 @@ pub struct BackupRestore {
     pub database_name: String,
     /// Who asked for it.
     pub actor: String,
+    #[default]
+    pub purpose: RestorePurpose,
+    /// A test that PostgreSQL refused runs a second time before it counts.
+    #[default]
+    pub attempt: i16,
     pub status: RestoreStatus,
     /// When the backup began. What the app wrote later is not in it.
     pub backup_at: Timestamp,
@@ -43,6 +48,8 @@ pub struct BackupRestore {
     pub tables: Option<i32>,
     pub rows: Option<i64>,
     pub restored_bytes: Option<i64>,
+    /// How long the server took to make the copy and count it.
+    pub seconds: Option<i32>,
     /// The site's own database when the restore began.
     pub live_tables: Option<i32>,
     pub live_bytes: Option<i64>,
@@ -54,6 +61,7 @@ pub struct BackupRestore {
     pub sent_at: Option<Timestamp>,
     pub ready_at: Option<Timestamp>,
     pub switched_at: Option<Timestamp>,
+    /// Set when it is over, and only then.
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -97,6 +105,24 @@ pub enum LineTone {
     Bad,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum RestorePurpose {
+    /// A person wants the copy.
+    #[default]
+    Keep,
+    /// The schedule tests whether the newest backup restores.
+    WeeklyTest,
+    /// A person asked for that test.
+    TestNow,
+}
+
+impl RestorePurpose {
+    pub fn is_test(self) -> bool {
+        self != Self::Keep
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum RestoreStatus {
@@ -116,8 +142,16 @@ pub enum RestoreStatus {
     Removing,
     /// Only the database the site uses is left.
     Removed,
+    /// For a test: the backup is bad.
     Failed,
     Stopped,
+    // How else a test ends.
+    /// Every table was there. The copy is gone again.
+    Passed,
+    /// There was no room for a second database.
+    Skipped,
+    /// It says nothing about the backup: a server was away, or the test was cut off.
+    NotRun,
 }
 
 impl RestoreStatus {
@@ -129,7 +163,6 @@ impl RestoreStatus {
         Self::Returning,
         Self::Removing,
     ];
-    pub const OVER: [Self; 3] = [Self::Removed, Self::Failed, Self::Stopped];
     /// For some seconds the site's database can be away.
     pub const SWITCHES: [Self; 2] = [Self::Switching, Self::Returning];
 }
@@ -160,5 +193,15 @@ impl BackupRestorePolicy {
     /// It changes which data the site has, so it is for those who may also delete the site.
     pub async fn change(user: &User, restore: &BackupRestore) -> laravel::Result<Access> {
         team_access(user, restore.team_id, TeamRole::can_manage).await
+    }
+
+    /// Whoever may start a test may stop it.
+    pub async fn stop(user: &User, restore: &BackupRestore) -> laravel::Result<Access> {
+        let role = if restore.purpose.is_test() {
+            TeamRole::can_deploy
+        } else {
+            TeamRole::can_manage
+        };
+        team_access(user, restore.team_id, role).await
     }
 }

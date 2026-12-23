@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use super::backup_nights::{self, Night};
 use super::backups::{Coverage, KeyState, OldServer};
+use super::restore_tests::RestoreTests;
 use crate::actions::{backup_retention, backups, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
@@ -69,8 +70,7 @@ pub struct SiteBackups {
     total: u64,
     /// The last 14 nights, oldest first.
     nights: Vec<Night>,
-    /// When one of the copies that are left was last restored with every table.
-    last_tested_at: Option<Timestamp>,
+    tests: RestoreTests,
     /// `None` when its server never sent a reading.
     disk: Option<Disk>,
     /// The restored database beside the site's, or why there is none.
@@ -124,6 +124,7 @@ impl SiteBackups {
             .map(|connection| connection.public_id);
         storage.sort_by_key(|option| Some(option.id) != used);
         let nights = backup_nights::of_site(site, plan.as_ref()).await?;
+        let tests = RestoreTests::load(site, plan.as_ref()).await?;
         let plan = plan.map(|plan| {
             let connection = plan.storage_connection.as_ref();
             PlanState {
@@ -146,13 +147,6 @@ impl SiteBackups {
             }
             None => None,
         };
-        let last_tested_at = of_site()
-            .filter(Backup::restore_tested_at.is_not_null())
-            .unordered()
-            .order_by(Backup::restore_tested_at.desc())
-            .first()
-            .await?
-            .and_then(|backup| backup.restore_tested_at);
         // The database may have grown since an old backup, and only a restore has measured it.
         let live_bytes = BackupRestore::query()
             .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::live_bytes.is_not_null())
@@ -169,7 +163,7 @@ impl SiteBackups {
         Ok(Some(Self {
             plan,
             nights,
-            last_tested_at,
+            tests,
             restore,
             total: Backup::query().filter(Backup::site_id.eq(site.id)).count().await?,
             rows,

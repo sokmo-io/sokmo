@@ -90,12 +90,14 @@ impl RunDeployment {
         let result = match ready {
             Err(error) => Err(error),
             Ok(connection) if is_rollback => {
+                Box::pin(actions::restore_tests::make_way_for(&*remote, &site)).await;
                 Box::pin(rollback(connection, &*remote, &config, &site, &release, &mut sink)).await
             }
             Ok(connection) => {
                 if let Err(error) = Box::pin(actions::backups::give_way(&*remote, &resolver, &site)).await {
                     tracing::warn!(site_id = site.id, %error, "could not stop the backup before the deploy");
                 }
+                Box::pin(actions::restore_tests::make_way_for(&*remote, &site)).await;
                 Box::pin(deploy(
                     connection,
                     &*remote,

@@ -22,7 +22,7 @@ is sent there until you [set one up](mail.md). The other kinds work at once.
 "Back to normal" counts as important as the alert it ends. A channel for problems only still hears that a site is back,
 as long as "Site recovered" is ticked.
 
-Channels that hear "Site down" also hear "Backup failed" and "No good backup". See [backups](backups.md#alerts).
+Channels that hear "Site down" also hear "Backup failed", "No good backup" and "Restore test failed". See [backups](backups.md#alerts).
 
 ## Quiet hours
 

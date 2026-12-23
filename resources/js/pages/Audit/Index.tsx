@@ -172,6 +172,17 @@ const verbs: Record<string, Verb> = {
     'backup.delete': verb('deleted a backup of', 'delete a backup of'),
     'backup.expire': verb('deleted', 'delete'),
     'backup.plan': verb('changed the backup schedule of', 'change the backup schedule of'),
+    'restore.start': verb('asked to restore a backup of', 'ask to restore a backup of'),
+    'restore.finish': verb('restored a backup of', 'restore a backup of'),
+    'restore.stop': verb('stopped the restore of a backup of', 'stop the restore of a backup of'),
+    'restore.switch': verb('asked to switch to the restored database of', 'switch to the restored database of'),
+    'restore.switched': verb('switched to the restored database of', 'switch to the restored database of'),
+    'restore.back': verb('asked to go back to the database from before on', 'go back to the database from before on'),
+    'restore.returned': verb('went back to the database from before on', 'go back to the database from before on'),
+    'restore.remove': verb('asked to remove the second database of', 'remove the second database of'),
+    'restore.removed': verb('removed the second database of', 'remove the second database of'),
+    'restore.test': verb('asked for a restore test of', 'ask for a restore test of'),
+    'restore.tested': verb('tested the newest backup of', 'test the newest backup of'),
     'backup_key.download': { done: () => 'downloaded the backup key', tried: () => 'download the backup key' },
     'project.created': verb('created the project', 'create the project'),
     'project.renamed': verb('renamed the project', 'rename the project'),
@@ -375,6 +386,15 @@ function sentence(entry: AuditEntry): string {
     }
     if (entry.action === 'backup.finish' && entry.result === 'stopped') {
         return `stopped the backup of ${target}.`;
+    }
+    if (entry.action === 'restore.finish') {
+        if (entry.result === 'succeeded') return `restored a backup of ${target} into a new database.`;
+        if (entry.result === 'stopped') return `stopped the restore of ${target}.`;
+    }
+    if (entry.action === 'restore.tested') {
+        if (entry.result === 'succeeded') return `tested the newest backup of ${target}, and it restores.`;
+        if (entry.result === 'failed') return `tested the newest backup of ${target}, and it does not restore.`;
+        return `did not finish the restore test of ${target}.`;
     }
     if (entry.action === 'backup.plan' && entry.meta?.every) {
         return entry.meta.every === 'off'

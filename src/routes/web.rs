@@ -19,7 +19,7 @@ use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
-use crate::http::handlers::{outage_reactions, panel_heartbeats, restores};
+use crate::http::handlers::{outage_reactions, panel_heartbeats, restore_tests, restores};
 use crate::http::handlers::{site_branches, site_domains, site_health_paths, site_main_domain};
 use crate::http::middleware::require_confirmation;
 
@@ -220,6 +220,10 @@ pub fn routes(route: &mut Router) {
         route
             .post("/sites/{site}/backups", site_backups::store)
             .middleware(Throttle::per_minute(10).bucket("site-backups"));
+
+        route
+            .post("/sites/{site}/restore-tests", restore_tests::store)
+            .middleware(Throttle::per_minute(10).bucket("restores"));
 
         route.get("/backups", backups::index);
         route.put("/backup-plans", backup_plans::update);
