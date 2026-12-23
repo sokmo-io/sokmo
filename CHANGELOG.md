@@ -20,6 +20,11 @@ workflow and adds translations needs one more line, which is in the [guide](ops/
 which one it is. Before, such a version was installed and tried first, and then refused. The progress of a change comes into
 view when it starts.
 
+While PHP is installed, for a new site or for a change of version, the page shows what the server prints: each package that is
+unpacked and set up, and the error when one fails. Servers need sokmo-agent 0.15.0 for this. When a change of version fails,
+the site's settings say that the new version is still on the server and nothing uses it, and **Remove PHP 8.5** takes it away
+with one press.
+
 Deleting a site takes two steps, as for a server. The first is a picture of what is deleted for good and what stays, and the
 database moves from one side to the other when you choose to delete it too. The second asks for the site's name. Rolling
 back shows the release that serves now beside the one that comes back. Deleting a project shows that its servers and sites
@@ -40,6 +45,8 @@ A site that is down no longer calls its release "Serving". Tables and logs are r
 
 On a phone the top of a site's page takes less room: one line says what it runs on and which server has it, and **Details**
 opens the rest. A PHP site now shows the PHP version it runs on, not the one its release was built with.
+On a computer the same facts stand on one line: what the site runs on, its server and its repository. The port is beside the
+web server under **Processes**.
 
 Saving the environment of a Laravel PHP site, going back, or deploying the live release again no longer gives a visitor an
 error now and then. Installing a PHP version waits while Ubuntu updates its own packages. Servers need sokmo-agent 0.15.0.
@@ -668,6 +675,8 @@ is older than the version it needs and records each update in the Diary.
   for this and gave up after 10 seconds.
 - `optimize` in a release that serves visitors no longer deletes the caches first. Laravel does, and a request in that
   moment got an error. The new files take the places of the old ones when they are ready, and stay away when it fails.
+- A job that installs or removes PHP passes on what apt and dpkg print while they work. Only lines of a known shape leave the
+  server: packages, sums and errors, at most 100 short lines, without what a package's own script prints.
 
 ### 0.14.0 — 2026-12-23
 

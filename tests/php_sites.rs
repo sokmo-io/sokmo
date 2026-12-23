@@ -7,16 +7,16 @@ use app::actions::deployments::{Actor, SiteBusy};
 use app::actions::{deployments, environments, php_versions};
 use app::jobs::SetUpSite;
 use app::models::{
-    AccessToken, AuditLog, Membership, PHP_PROGRAM, PhpChangeState, Release, Runtime, Server, SetupStatus, Site,
-    SitePhpChange, Team, TeamRole, TokenScope, Trigger, User,
+    AccessToken, AuditLog, LineTone, Membership, PHP_PROGRAM, PhpChangeState, PhpLeftover, Release, Runtime, Server,
+    SetupStatus, Site, SitePhpChange, Team, TeamRole, TokenScope, Trigger, User,
 };
 use app::services::github::GitHub;
 use app::services::ssh_keys;
-use laravel::model::{joined, update};
+use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use serde_json::Value;
-use sokmo_engine::job::{JobRequest, JobWork};
+use sokmo_engine::job::{JobProblem, JobRequest, JobWork};
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::{FakeResponse, FakeRunner};
 use sokmo_github::FakeHttpClient;
@@ -221,6 +221,56 @@ async fn the_setup_installs_the_php_version_first_and_shows_it(app: Application)
     // The site works now, so the page shows no output of the setup.
     assert!(php_versions::install_output(&site).await.is_empty());
     support::assert_page_hides(&app, &user, &format!("/sites/{}", site.public_id), &["postgres://"]).await;
+    Ok(())
+}
+
+/// What a job answers about its output: the lines it still has, after `before` older ones.
+fn output(before: usize, lines: &[&str]) -> Value {
+    json!({ "output": { "before": before, "lines": lines } })
+}
+
+#[laravel::test]
+async fn the_setup_shows_each_line_of_the_installation_once(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = new_site(&team).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("agent.version", FakeResponse::ok().stdout(AGENT));
+    runner.on_key("php.status", versions(&["8.5"], None));
+    let first = output(0, &["Unpacking php8.4-cli (8.4.29-1) ..."]);
+    runner.on_key("job.start", job("install_php", "running", "installing", first));
+    let mut last = output(
+        0,
+        &[
+            "Unpacking php8.4-cli (8.4.29-1) ...",
+            "E: Sub-process returned an error code (1)",
+        ],
+    );
+    last["problem"] = json!("packages_failed");
+    runner.on_key("job.status", job("install_php", "failed", "installing", last));
+
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+
+    let lines = php_versions::install_output(&Site::find_or_fail(site.id).await?).await;
+    let said: Vec<_> = lines
+        .iter()
+        .filter(|line| line.tone == LineTone::Output)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Unpacking php8.4-cli (8.4.29-1) ...",
+            "E: Sub-process returned an error code (1)"
+        ]
+    );
+    app.get(format!("/sites/{}", site.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .has_count("setup_php", 4)
+        .equals("setup_php.2.tone", "output");
     Ok(())
 }
 
@@ -439,6 +489,316 @@ async fn a_version_that_does_not_work_leaves_the_site_as_it_was(app: Application
         .equals("php.change.to", "8.5");
     // Another try is allowed.
     ask(&app, &owner, &site, "8.6").await.assert_redirect();
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_keeps_the_newest_output_of_apt_in_its_log(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    ask(&app, &owner, &site, "8.5").await.assert_redirect();
+    let change = SitePhpChange::query().first_or_fail().await?;
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+    let (mut change, _) = step(&change, &runner).await?;
+
+    let outputs = |change: &SitePhpChange| -> Vec<String> {
+        let lines = change.log.iter().filter(|line| line.tone == LineTone::Output);
+        lines.map(|line| line.text.clone()).collect()
+    };
+    let all: Vec<String> = (0..500).map(|line| format!("Setting up a{line} (1) ...")).collect();
+    for before in [0, 0, 50, 400] {
+        let lines: Vec<&str> = all[before..before + 100].iter().map(String::as_str).collect();
+        let runner = FakeRunner::new();
+        let answer = job("change_php", "running", "installing", output(before, &lines));
+        runner.on_key("job.status", answer);
+        change = step(&change, &runner).await?.0;
+        if before == 0 {
+            assert_eq!(outputs(&change), all[..100]);
+        }
+    }
+    let kept = outputs(&change);
+    assert_eq!(kept.len(), 200);
+    assert_eq!((&kept[99], &kept[100], &kept[199]), (&all[149], &all[400], &all[499]));
+    // Our own sentences stay, and an older agent sends no output.
+    let own = change.log.len() - kept.len();
+    let runner = FakeRunner::new();
+    runner.on_key("job.status", job("change_php", "running", "trying", json!({})));
+    let (change, _) = step(&change, &runner).await?;
+    assert_eq!((outputs(&change).len(), change.log.len()), (200, 200 + own + 1));
+    Ok(())
+}
+
+/// A change of `site` to PHP 8.5 that failed on a server that had `had` and has `has` now.
+async fn failed(
+    app: &Application,
+    owner: &User,
+    site: &Site,
+    had: &[&str],
+    has: FakeResponse,
+) -> laravel::Result<SitePhpChange> {
+    ask(app, owner, site, "8.5").await.assert_redirect();
+    let change = SitePhpChange::query().latest(SitePhpChange::id).first_or_fail().await?;
+    let runner = support::backups::server("0.14.0");
+    runner.on_key("php.status", versions(had, Some((site.id, "8.4"))));
+    runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+    let (change, _) = step(&change, &runner).await?;
+    let runner = FakeRunner::new();
+    runner.on_key("php.status", has);
+    let problem = json!({ "problem": "trial_failed", "health": 500 });
+    runner.on_key("job.status", job("change_php", "failed", "trying", problem));
+    let (change, again) = step(&change, &runner).await?;
+    assert!(!again && change.state == PhpChangeState::Failed);
+    Ok(change)
+}
+
+async fn remove(app: &Application, user: &User, site: &Site) -> laravel::testing::TestResponse {
+    app.delete(format!("/sites/{}/php-leftover", site.public_id))
+        .acting_as(user)
+        .from(&format!("/sites/{}/settings", site.public_id))
+        .json(json!({}))
+        .await
+}
+
+async fn refusal(app: &Application, user: &User, site: &Site) -> String {
+    let response = remove(app, user, site).await;
+    response.assert_status(422);
+    let errors = response.json();
+    errors["errors"]["leftover"][0].as_str().unwrap_or_default().to_owned()
+}
+
+#[laravel::test]
+async fn a_version_is_only_offered_for_removal_when_the_failed_try_brought_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.14.0").await?;
+    let on = Some((site.id, "8.4"));
+    let both = ["8.4", "8.5"];
+    let with = |more: Value| {
+        let mut one = json!({ "version": "8.5", "release": "8.5.14", "ready": true, "sites": [], "in_use": false });
+        let mut status = json!({ "versions": [], "terminal": null, "suggested": null });
+        for (key, value) in more.as_object().into_iter().flatten() {
+            let place = if key == "terminal" { &mut status } else { &mut one };
+            place[key] = value.clone();
+        }
+        status["versions"] = json!([one]);
+        FakeResponse::ok().stdout(status.to_string())
+    };
+    for (why, had, has, offered) in [
+        ("the server had it", &both[..], versions(&both, on), false),
+        ("apt could not install it", &both[..1], versions(&both[..1], on), false),
+        ("a site uses it", &both[..1], with(json!({ "sites": [99] })), false),
+        ("a process uses it", &both[..1], with(json!({ "in_use": true })), false),
+        (
+            "the terminal uses it",
+            &both[..1],
+            with(json!({ "terminal": "8.5" })),
+            false,
+        ),
+        ("the server does not say", &both[..1], FakeResponse::exit(1), false),
+        ("the try brought it", &both[..1], versions(&both, on), true),
+        ("an earlier try brought it", &both[..], versions(&both, on), true),
+    ] {
+        // Ten requests a minute are allowed.
+        app.travel(1.minute());
+        let change = failed(&app, &owner, &site, had, has).await?;
+        assert_eq!(change.leftover, offered.then_some(PhpLeftover::Offered), "{why}");
+        let page = app
+            .get(format!("/sites/{}", site.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_inertia();
+        if offered {
+            page.equals("php.change.leftover", json!({ "state": "offered", "error": null }));
+        } else {
+            page.missing("php.change.leftover");
+            assert_eq!(
+                refusal(&app, &owner, &site).await,
+                "There is no PHP version left to remove."
+            );
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_version_that_a_failed_try_left_is_removed_with_one_press(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.14.0").await?;
+    let has = versions(&["8.4", "8.5"], Some((site.id, "8.4")));
+    failed(&app, &owner, &site, &["8.4"], has).await?;
+
+    for role in [TeamRole::Deployer, TeamRole::Viewer] {
+        let user = User::factory().create().current_team_id(team.id).await?;
+        user.teams().attach((team.id, joined!(Membership { role }))).await?;
+        remove(&app, &user, &site).await.assert_forbidden();
+    }
+    let (stranger, _) = support::owner().await?;
+    remove(&app, &stranger, &site).await.assert_not_found();
+
+    // The job of the change ended, and nothing runs jobs here that would let go of its lock.
+    app.travel(1.hour());
+    remove(&app, &owner, &site).await.assert_redirect();
+    // A second press changes nothing.
+    remove(&app, &owner, &site).await.assert_redirect();
+    queue.assert_pushed_times::<app::jobs::ChangeSitePhp>(2);
+    let change = SitePhpChange::query().first_or_fail().await?;
+    assert_eq!(change.leftover, Some(PhpLeftover::Queued));
+    assert!(
+        reason(&app, &owner, &site, "8.6")
+            .await
+            .contains("is removing a PHP version")
+    );
+
+    let runner = support::backups::server("0.14.0");
+    runner.on_key("job.start", job("remove_php", "running", "starting", json!({})));
+    let (change, again) = step(&change, &runner).await?;
+    assert!(again && change.leftover == Some(PhpLeftover::Removing));
+    let request = sent(&runner);
+    assert_eq!(request.id, change.removal_job_id.unwrap().to_string());
+    assert!(matches!(
+        request.work,
+        JobWork::RemovePhp {
+            version: PhpVersion::V8_5
+        }
+    ));
+
+    // The panel stops and starts: the minute that follows asks the server again.
+    let runner = support::FakeRemote::new().install(&app);
+    let line = "Removing php8.5-cli (8.5.14-1) ...";
+    runner.on_key(
+        "job.status",
+        job("remove_php", "running", "removing", output(0, &[line])),
+    );
+    app.travel(1.hour());
+    php_versions::move_along().await?;
+    queue.assert_pushed_times::<app::jobs::ChangeSitePhp>(3);
+    let (change, again) = step(&change, &runner).await?;
+    assert!(again && change.log.last().unwrap().text == line);
+
+    let runner = FakeRunner::new();
+    runner.on_key(
+        "job.status",
+        job("remove_php", "succeeded", "removing", output(0, &[line])),
+    );
+    let (change, again) = step(&change, &runner).await?;
+    assert!(!again);
+    assert_eq!(
+        change.log.last().unwrap().text,
+        format!(
+            "PHP 8.5 is removed from {}",
+            Server::find_or_fail(site.server_id).await?.name
+        )
+    );
+    let diary = AuditLog::query()
+        .filter(AuditLog::action.eq("server.php_remove"))
+        .order_by(AuditLog::id)
+        .pluck(AuditLog::result)
+        .await?;
+    assert_eq!(diary, ["started", "succeeded"]);
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.action", "server.php_remove")
+        .equals("entries.0.meta", json!({ "version": "8.5" }));
+    app.get(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("php.change.state", "failed")
+        .equals("php.change.leftover", json!({ "state": "removed", "error": null }));
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_reason_why_a_version_stays_is_shown_and_another_try_is_allowed(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.14.0").await?;
+    let has = versions(&["8.4", "8.5"], Some((site.id, "8.4")));
+    let mut change = failed(&app, &owner, &site, &["8.4"], has).await?;
+
+    for problem in [JobProblem::PhpInUse, JobProblem::PhpInTerminal] {
+        remove(&app, &owner, &site).await.assert_redirect();
+        let runner = support::backups::server("0.14.0");
+        runner.on_key("job.start", job("remove_php", "running", "starting", json!({})));
+        change = step(&change, &runner).await?.0;
+        let runner = FakeRunner::new();
+        let refused = json!({ "problem": problem });
+        runner.on_key("job.status", job("remove_php", "failed", "removing", refused));
+        let (now, again) = step(&change, &runner).await?;
+        assert!(!again);
+        change = now;
+        app.get(format!("/sites/{}", site.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals(
+                "php.change.leftover",
+                json!({ "state": "kept", "error": problem.message() }),
+            );
+    }
+    // A server that runs something else.
+    remove(&app, &owner, &site).await.assert_redirect();
+    let runner = support::backups::server("0.14.0");
+    let busy = json!({ "answer": "busy", "running": "x" });
+    runner.on_key("job.start", FakeResponse::ok().stdout(busy.to_string()));
+    let (change, again) = step(&change, &runner).await?;
+    assert!(!again && change.leftover == Some(PhpLeftover::Kept));
+    assert!(change.removal_error.unwrap().contains("busy with another job"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_removal_waits_for_other_work_and_ends_when_a_site_uses_the_version(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.14.0").await?;
+    let has = versions(&["8.4", "8.5"], Some((site.id, "8.4")));
+    failed(&app, &owner, &site, &["8.4"], has).await?;
+    let shown = async || {
+        app.get(format!("/sites/{}", site.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+    };
+
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let mut other = Site::factory().recycle(&team).recycle(&server).create().await?;
+    update!(other {
+        runtime: Runtime::Php,
+        php_version: "8.4"
+    })
+    .await?;
+    let mut moving = create!(SitePhpChange {
+        site_id: other.id,
+        actor: "Alex",
+        from_version: "8.4",
+        to_version: "8.6",
+    })
+    .await?;
+    assert!(refusal(&app, &owner, &site).await.contains("Another site on"));
+    // Another site is on its way to the version, and then runs it.
+    update!(moving { to_version: "8.5" }).await?;
+    assert!(refusal(&app, &owner, &site).await.contains("uses PHP 8.5 now"));
+    shown().await.missing("php.change.leftover");
+    update!(moving {
+        state: PhpChangeState::Done
+    })
+    .await?;
+    update!(other { php_version: "8.5" }).await?;
+    assert!(refusal(&app, &owner, &site).await.contains("uses PHP 8.5 now"));
+    shown().await.missing("php.change.leftover");
+    update!(other { php_version: "8.4" }).await?;
+    shown().await.has("php.change.leftover");
+
+    update!(server { switching_agent: true }).await?;
+    assert!(refusal(&app, &owner, &site).await.starts_with("Wait until"));
+    update!(server { switching_agent: false }).await?;
+    remove(&app, &owner, &site).await.assert_redirect();
     Ok(())
 }
 

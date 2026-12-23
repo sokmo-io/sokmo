@@ -51,7 +51,7 @@ const RULES: Array<[RegExp, (match: string, line: string) => string | undefined]
     [/(?<!-)\b(?:WARN|WARNING|Warning|warning)\b(?!-)/y, () => 'text-attention-fg font-medium'],
     // What apt does on every line is quiet, so the package stands out.
     [
-        /^(?:(?:Get|Hit|Ign):\d+|Setting up|Unpacking|Preparing to unpack|Selecting previously unselected package|Processing triggers for)(?= )/y,
+        /^(?:(?:Get|Hit|Ign):\d+|Setting up|Unpacking|Preparing to unpack|Selecting previously unselected package|Processing triggers for)(?= )|^Removing(?= [\w.+-]+ \(\d)/y,
         () => 'text-code-muted',
     ],
     [/\(\d[\w.:+~-]*\)(?= (?:\.\.\.|over))/y, () => 'text-code-muted'],

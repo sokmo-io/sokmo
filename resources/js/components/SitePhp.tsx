@@ -1,4 +1,4 @@
-import { useForm } from '@inertiajs/react';
+import { router, useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
@@ -23,6 +23,16 @@ export function phpMoves(php: SitePhp | null | undefined): boolean {
     return php?.change?.state === 'queued' || php?.change?.state === 'running';
 }
 
+function phpRemoves(php: SitePhp | null | undefined): boolean {
+    const state = php?.change?.leftover?.state;
+    return state === 'queued' || state === 'removing';
+}
+
+/** Whether the server works on a PHP version for this site. */
+export function phpWorks(php: SitePhp | null | undefined): boolean {
+    return phpMoves(php) || phpRemoves(php);
+}
+
 export function phpHelp({ state }: SitePhp): string {
     const all = 'The web part, workers, scheduler and terminal all run it.';
     if (state === 'ended') return `${all} It gets no security fixes any more.`;
@@ -39,7 +49,7 @@ const words: Record<SitePhp['state'], string> = {
 };
 
 /** What a person has to know about the version: a change that goes on or failed, and a build for another one. */
-export function PhpNews({ php, site }: { php: SitePhp; site: SiteDetail }) {
+export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDetail; canManage: boolean }) {
     const now = useNow(60_000);
     const { change, built_for: built, version } = php;
     const moving = phpMoves(php);
@@ -47,7 +57,9 @@ export function PhpNews({ php, site }: { php: SitePhp; site: SiteDetail }) {
     useEffect(() => {
         if (moving) progress.current?.scrollIntoView({ block: 'nearest' });
     }, [moving]);
-    const failed = change?.state === 'failed' && now - Date.parse(change.finished_at ?? change.started_at) < FAILED_FOR;
+    const removes = phpRemoves(php);
+    const recent = now - Date.parse(change?.finished_at ?? change?.started_at ?? '') < FAILED_FOR;
+    const failed = change?.state === 'failed' && (recent || removes);
     if (!moving && !failed && !built) return null;
     return (
         <div ref={progress} className="flex scroll-mb-24 flex-col gap-3 border-t border-line-muted px-4 py-3">
@@ -70,7 +82,10 @@ export function PhpNews({ php, site }: { php: SitePhp; site: SiteDetail }) {
                     <Banner tone="danger" title={`The site did not move to PHP ${change.to}`}>
                         {change.error}
                     </Banner>
-                    <OutputLines lines={change.log} live={false} />
+                    {change.leftover && (
+                        <Leftover version={change.to} leftover={change.leftover} site={site} canManage={canManage} />
+                    )}
+                    <OutputLines lines={change.log} live={removes} />
                 </>
             )}
             {built && !moving && (
@@ -86,6 +101,67 @@ export function PhpNews({ php, site }: { php: SitePhp; site: SiteDetail }) {
                 </Banner>
             )}
         </div>
+    );
+}
+
+/** The version that a failed change installed. Nothing is wrong with it, so it is said calmly. */
+function Leftover({
+    version,
+    leftover: { state, error },
+    site,
+    canManage,
+}: {
+    version: string;
+    leftover: NonNullable<NonNullable<SitePhp['change']>['leftover']>;
+    site: SiteDetail;
+    canManage: boolean;
+}) {
+    const [sending, setSending] = useState(false);
+    const [refused, setRefused] = useState<string>();
+    const server = site.server_name ?? 'the server';
+    const removes = state === 'queued' || state === 'removing';
+    const why = refused ?? error;
+
+    function remove() {
+        router.delete(`/sites/${site.id}/php-leftover`, {
+            preserveScroll: true,
+            onStart: () => {
+                setSending(true);
+                setRefused(undefined);
+            },
+            onError: (errors) => setRefused(Object.values(errors)[0] ?? 'Couldn’t start the removal.'),
+            onFinish: () => setSending(false),
+        });
+    }
+
+    return (
+        <Banner
+            role="status"
+            tone={state === 'removed' ? 'success' : 'info'}
+            actions={
+                canManage &&
+                state !== 'removed' && (
+                    <Button
+                        size="sm"
+                        variant="default"
+                        onClick={remove}
+                        loading={sending || removes}
+                        loadingText="Removing…"
+                    >
+                        Remove PHP {version}
+                    </Button>
+                )
+            }
+        >
+            {state === 'removed'
+                ? `PHP ${version} is removed from ${server}.`
+                : removes
+                  ? `Removing PHP ${version} from ${server}. You can leave this page.`
+                  : state === 'kept'
+                    ? `PHP ${version} is still on ${server}.`
+                    : `PHP ${version} is still on ${server}, and nothing uses it.`}
+            {why && <span className="mt-0.5 block text-fg-2">{why}</span>}
+        </Banner>
     );
 }
 

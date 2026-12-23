@@ -349,7 +349,8 @@ export interface ServerOption {
 /** One line of what the server does. */
 export interface OutputLine {
     at: Timestamp;
-    tone: 'step' | 'good' | 'bad';
+    /** `output`: what a program on the server printed, not our words. */
+    tone: 'step' | 'good' | 'bad' | 'output';
     text: string;
 }
 
@@ -374,6 +375,12 @@ export interface SitePhp {
         error: string | null;
         started_at: Timestamp;
         finished_at: Timestamp | null;
+        /** The version is still on the server after a failed change, and no site uses it. */
+        leftover?: {
+            /** `kept`: the removal did not work, and `error` says why. */
+            state: 'offered' | 'queued' | 'removing' | 'removed' | 'kept';
+            error: string | null;
+        };
     };
 }
 
@@ -629,6 +636,8 @@ export interface AuditMeta {
     /** Only the panel’s records went, because the server did not answer. */
     panel_only?: boolean;
     sites?: number;
+    /** The PHP version that was removed from a server. */
+    version?: string;
     /** A backup schedule. */
     every?: BackupEvery;
     keep_days?: number;

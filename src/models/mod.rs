@@ -73,7 +73,7 @@ pub use site_database::SiteDatabase;
 pub use site_domain_change::{DomainChangeState, DomainRole, SiteDomainChange};
 pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentPolicy};
-pub use site_php_change::{PhpChangeState, PhpLine, SitePhpChange};
+pub use site_php_change::{PhpChangeState, PhpLeftover, PhpLine, SitePhpChange};
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};
 pub use status_page::{
     DomainState, ImageKind, ImageVersion, PageLayout, PageLink, PageTheme, StatusPage, StatusPageImage,

@@ -10,6 +10,7 @@ use tempfile::NamedTempFile;
 
 use crate::fastcgi::{self, Page};
 use crate::follow;
+use crate::listen::{self, Hear};
 use crate::registry::{self, Record};
 
 pub trait Host {
@@ -152,9 +153,10 @@ pub trait Host {
         follow::supervise(program, args, longest)
     }
 
-    /// Runs apt or dpkg without questions. Returns whether it ended well, and its errors in English.
-    fn packages(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
-        outcome(
+    /// Runs apt or dpkg without questions, and lets `hear` hear what it prints. Returns whether it
+    /// ended well, and its errors in English.
+    fn packages(&self, program: &str, args: &[&str], hear: Hear) -> Result<(bool, String)> {
+        listen::run(
             Command::new(program)
                 .args(args)
                 .env("LC_ALL", "C.UTF-8")
@@ -162,6 +164,7 @@ pub trait Host {
                 .env("UCF_FORCE_CONFFOLD", "1")
                 // Only list services that use old libraries. The next automatic update restarts them.
                 .env("NEEDRESTART_MODE", "l"),
+            hear,
         )
     }
 

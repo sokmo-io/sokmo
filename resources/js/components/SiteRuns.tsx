@@ -9,7 +9,7 @@ import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Picker } from '@/components/Picker';
-import { ChangePhp, phpHelp, phpMoves, PhpNews } from '@/components/SitePhp';
+import { ChangePhp, phpHelp, PhpNews, phpWorks } from '@/components/SitePhp';
 import { workflowFile } from '@/components/SiteSource';
 import { panelJson } from '@/lib/panelHttp';
 import { checkPath } from '@/lib/validate';
@@ -51,11 +51,11 @@ export function SiteRunsCard({ site, php, canManage }: { site: SiteDetail; php?:
                 </Row>
                 {php && (
                     <Row label="PHP version" value={php.version} help={php.problem ?? phpHelp(php)}>
-                        {!php.problem && !phpMoves(php) && change('php', 'PHP version')}
+                        {!php.problem && !phpWorks(php) && change('php', 'PHP version')}
                     </Row>
                 )}
             </dl>
-            {php && <PhpNews php={php} site={site} />}
+            {php && <PhpNews php={php} site={site} canManage={canManage} />}
             {open === 'branch' && <ChangeBranch site={site} close={close} />}
             {open === 'health' && <ChangeHealthPath site={site} close={close} />}
             {open === 'php' && php && <ChangePhp site={site} php={php} close={close} />}

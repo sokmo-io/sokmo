@@ -90,6 +90,15 @@ pub fn install_php(version: PhpVersion) -> JobRequest {
     }
 }
 
+/// The job that removes a PHP version. The server refuses when something uses it.
+pub fn remove_php(id: &str, version: PhpVersion) -> JobRequest {
+    JobRequest {
+        id: id.to_owned(),
+        work: JobWork::RemovePhp { version },
+        limits: JobLimits::PACKAGES,
+    }
+}
+
 /// The job that changes the PHP version of a live site. It installs the version first when the
 /// server lacks it.
 pub fn change_php(id: &str, site: &Site, version: PhpVersion) -> JobRequest {

@@ -6,8 +6,8 @@ use laravel::queue::{Queueable, job};
 use crate::actions::php_versions;
 use crate::services::remote::Remote;
 
-/// Moves a site to another PHP version: sends the job to its server, and asks how it is going. Every
-/// minute it gets another chance.
+/// Moves a site to another PHP version, or removes the version that a failed try left: sends the job to
+/// the server, and asks how it is going. Every minute it gets another chance.
 #[derive(Queueable)]
 pub struct ChangeSitePhp {
     pub change_id: u64,

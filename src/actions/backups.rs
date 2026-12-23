@@ -279,6 +279,7 @@ async fn claim(id: u64) -> laravel::Result<Option<Backup>> {
             || site.removing()
             || site.setup_status == SetupStatus::Running
             || php_versions::site_busy(&site).await?
+            || php_versions::removing(server.id).await?
             || waits_for_quiet(&backup).await?
             // This one is not taken: that was looked at above.
             || busy(server.id).await?

@@ -34,7 +34,7 @@ Dates are from [php.net](https://www.php.net/supported-versions.php), packages f
 - **MySQL too.** The `mysql` extension is installed with the others, although Sokmo sets up only PostgreSQL. An app may use its own MySQL server elsewhere, and without the extension it could not connect.
 - **ACLs** need `setfacl`, which neither Ubuntu version has by default. The install brings Ubuntu's `acl` package.
 - **Updates** come through unattended-upgrades. Running sites keep the old PHP until the agent reloads them and restarts their workers. It finds them by the deleted files they still use.
-- **Removal.** The server page offers it when no site's units and no running process use the version. The agent checks again and refuses otherwise. It and `site apply` share a lock, so a new site cannot slip in between the check and the removal. Never by itself, so going back stays quick.
+- **Removal.** The server page offers it when no site's units and no running process use the version. The agent checks again and refuses otherwise. It and `site apply` share a lock, so a new site cannot slip in between the check and the removal. Never by itself, so going back stays quick. The settings of a site offer it too, after a change that failed, for a version that came with that try and that nothing uses.
 
 ## 3. Build
 

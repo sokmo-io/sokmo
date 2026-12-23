@@ -5,8 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import type { SiteDetail, SitePhp } from '@/types/models';
 
-import { ChangePhp } from './SitePhp';
+import { ChangePhp, PhpNews, phpWorks } from './SitePhp';
 
+const remove = vi.hoisted(() => vi.fn());
+vi.mock('@inertiajs/react', async (original) => ({
+    ...(await original<typeof import('@inertiajs/react')>()),
+    router: { delete: remove },
+}));
 const panelJson = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/panelHttp', () => ({ panelJson, responseStatus: () => 502 }));
 
@@ -14,6 +19,7 @@ let root: Root;
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     panelJson.mockReset();
+    remove.mockReset();
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
@@ -66,4 +72,70 @@ it('offers every version when the repository cannot be read', async () => {
     expect(radio('8.3').disabled).toBe(false);
     expect(radio('8.5').checked).toBe(true);
     expect(submit().disabled).toBe(false);
+});
+
+type Leftover = NonNullable<NonNullable<SitePhp['change']>['leftover']>;
+function news(leftover?: Leftover, { canManage = true, hours = 0 } = {}) {
+    const ended = new Date(Date.now() - hours * 3_600_000).toISOString();
+    const php: SitePhp = {
+        version: '8.4',
+        state: 'supported',
+        choices: [],
+        change: {
+            from: '8.4',
+            to: '8.5',
+            state: 'failed',
+            log: [
+                { at: ended, tone: 'step', text: 'Installing PHP 8.5' },
+                { at: ended, tone: 'output', text: 'Setting up php8.5-cli (8.5.14-1) ...' },
+            ],
+            error: 'The site did not answer.',
+            started_at: ended,
+            finished_at: ended,
+            leftover,
+        },
+    };
+    act(() => root.render(<PhpNews php={php} site={site} canManage={canManage} />));
+    return { php, text: document.body.textContent ?? '' };
+}
+const button = () => document.querySelector<HTMLButtonElement>('button');
+
+it('offers to remove what a failed change left, and starts it with one press', () => {
+    const { php, text } = news({ state: 'offered', error: null });
+    expect(text).toContain('PHP 8.5 is still on web-1, and nothing uses it.');
+    expect(phpWorks(php)).toBe(false);
+    act(() => button()!.click());
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove.mock.calls[0]![0]).toBe('/sites/shop/php-leftover');
+    // The panel can refuse, and the button stays.
+    const options = remove.mock.calls[0]![1];
+    act(() => void options.onStart());
+    act(() => {
+        options.onError({ leftover: 'web-1 is busy with a backup.' });
+        options.onFinish();
+    });
+    expect(document.body.textContent).toContain('web-1 is busy with a backup.');
+    expect(button()!.textContent).toContain('Remove PHP 8.5');
+});
+
+it('says nothing about a version that was there before, or to someone who cannot remove it', () => {
+    expect(news().text).not.toContain('still on web-1');
+    news({ state: 'offered', error: null }, { canManage: false });
+    expect(button()).toBeNull();
+});
+
+it('shows the removal and how it ended', () => {
+    const { php, text } = news({ state: 'removing', error: null }, { hours: 30 });
+    expect(phpWorks(php)).toBe(true);
+    expect(text).toContain('Removing PHP 8.5 from web-1.');
+    expect(document.querySelector('details')!.open).toBe(true);
+    // The step goes on while the server prints lines under it.
+    expect(text).toContain('Installing PHP 8.5…');
+    expect(text).not.toContain('...…');
+    expect(news({ state: 'kept', error: 'A site or a service uses it.' }).text).toContain(
+        'PHP 8.5 is still on web-1.A site or a service uses it.',
+    );
+    expect(button()!.textContent).toContain('Remove PHP 8.5');
+    expect(news({ state: 'removed', error: null }).text).toContain('PHP 8.5 is removed from web-1.');
+    expect(button()).toBeNull();
 });

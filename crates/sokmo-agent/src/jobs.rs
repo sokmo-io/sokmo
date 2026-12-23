@@ -2,9 +2,11 @@
 //!
 //! `start` runs one job in a temporary systemd unit, which calls `run` for the work and `finish`
 //! however it ends. The status file is all that is kept, and [`JobStatus`] has no room for a URL,
-//! a key or data. The request goes to the unit through a named pipe: arguments, unit files and
-//! the journal can be read by others.
+//! a key or data. Of what apt says it takes only the last lines, and only those of a known shape.
+//! The request goes to the unit through a named pipe: arguments, unit files and the journal can be
+//! read by others.
 
+use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -17,7 +19,7 @@ use anyhow::{Context, Result, bail, ensure};
 use restore::{Programs, Restore};
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::job::{
-    JOB_ID_VALID, JobAnswer, JobKind, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, Upload,
+    JOB_ID_VALID, JobAnswer, JobKind, JobOutput, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, Upload,
     job_id_time,
 };
 use upload::{Parts, Sent};
@@ -40,6 +42,8 @@ const LOCK: &str = "/run/sokmo-jobs.lock";
 const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const HANDOVER: Duration = Duration::from_secs(15);
 const PROGRESS: Duration = Duration::from_secs(5);
+/// How often new lines of apt are written. The panel looks every 2 seconds.
+const OUTPUT_PAUSE: Duration = Duration::from_secs(1);
 /// Far below the time limit of such a job, so it can still do its work after the wait.
 const APT_WAIT: Duration = Duration::from_secs(10 * 60);
 
@@ -119,6 +123,7 @@ impl<H: Host> Jobs<'_, H> {
             old_php: None,
             restored: None,
             space: None,
+            output: JobOutput::default(),
         };
         self.write(&mut status)?;
         if self.launch(&request, data).is_err() {
@@ -168,10 +173,10 @@ impl<H: Host> Jobs<'_, H> {
         let problem = match &request.work {
             JobWork::MeasureDump { database } => self.dump(&mut status, database, None)?,
             JobWork::BackUp { database, upload } => self.dump(&mut status, database, Some(upload))?,
-            JobWork::InstallPhp { version } => problem(Php::new(self.host, APT_WAIT).install(*version))?,
-            JobWork::RemovePhp { version } => problem(Php::new(self.host, APT_WAIT).remove(*version))?,
+            JobWork::InstallPhp { version } => self.packages(&mut status, |php| php.install(*version))?,
+            JobWork::RemovePhp { version } => self.packages(&mut status, |php| php.remove(*version))?,
             work @ JobWork::ChangePhp { version, .. } => {
-                match problem(Php::new(self.host, APT_WAIT).install(*version))? {
+                match self.packages(&mut status, |php| php.install(*version))? {
                     None => {
                         php::go_on()?;
                         let wanted = wanted(work).context("Not a change")?;
@@ -192,6 +197,25 @@ impl<H: Host> Jobs<'_, H> {
             JobState::Succeeded
         };
         self.end(&mut status, state, problem)
+    }
+
+    /// Works with packages, and keeps the last lines that apt said in the status meanwhile.
+    fn packages(
+        &self,
+        status: &mut JobStatus,
+        work: impl FnOnce(&Php<'_, H>) -> Result<()>,
+    ) -> Result<Option<JobProblem>> {
+        let watched = RefCell::new((status, Instant::now(), false));
+        let hear = |line: Option<&str>| {
+            let (status, written, news) = &mut *watched.borrow_mut();
+            *news |= line.is_some_and(|line| status.output.push(line));
+            if *news && written.elapsed() >= OUTPUT_PAUSE {
+                // Without room on the disk apt still has to finish.
+                let _ = self.write(status);
+                (*written, *news) = (Instant::now(), false);
+            }
+        };
+        problem(work(&Php::new(self.host, APT_WAIT).heard_by(&hear)))
     }
 
     fn tell(&self, status: &mut JobStatus, told: Told) -> Result<()> {

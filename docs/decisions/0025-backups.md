@@ -16,7 +16,7 @@
 - **Secrets.** Storage keys never reach a server. The agent hands the job to its unit through a named pipe in `/run`, and URLs to `curl` through another pipe, so neither is in a file, an argument, a unit or a log. URLs end after 24 hours.
 - **Parts** are 16 MiB, or larger for a big database, and equal, as Cloudflare R2 requires. S3 allows 10,000. The panel signs enough for twice the database's size.
 - **A job outlives its connection.** The agent runs it as a temporary systemd unit and writes its state to `/var/lib/sokmo/jobs/<id>.json`. The panel reads that each minute. An ID runs once: a known ID only gets its status back, and one older than a day is refused.
-- **What a job may say.** The state file and the agent's answers hold only the job's ID, times, sizes and words from a fixed list. No URL, key, part of the dump or error text of another program fits in them, and a test checks it. The cost: the panel shows our own reason, not PostgreSQL's words.
+- **What a job may say.** The state file and the agent's answers hold only the job's ID, times, sizes and words from a fixed list. No URL, key, part of the dump or error text of another program fits in them, and a test checks it. The cost: the panel shows our own reason, not PostgreSQL's words. A job for PHP packages also passes on known lines of apt and dpkg ([architecture](../architecture.md#jobs-on-a-server)); it handles no data of a site.
 
 ## 2. The programs
 

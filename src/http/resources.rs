@@ -1457,6 +1457,9 @@ pub struct AuditDetail {
     /// How many sites went with a server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites: Option<u64>,
+    /// The PHP version that was removed from a server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// How often a backup plan runs, and how many days it keeps backups.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub every: Option<String>,
@@ -1541,6 +1544,9 @@ impl AuditDetail {
                 .filter(|_| matches!(entry.action.as_str(), "server.delete" | "server.moved"))
                 .and_then(|meta| meta["sites"].as_u64())
                 .filter(|sites| *sites > 0),
+            version: meta
+                .filter(|_| entry.action == "server.php_remove")
+                .and_then(|meta| text(meta.get("version"))),
             every: meta
                 .filter(|_| entry.action == "backup.plan")
                 .and_then(|meta| text(meta.get("every"))),
@@ -1684,6 +1690,15 @@ fn describe(entry: &AuditLog) -> String {
         ("server.agent", "succeeded") => format!("switched {target} to the Sokmo agent."),
         ("server.agent", "failed") => format!("couldn’t switch {target} to the Sokmo agent."),
         ("server.agent", _) => format!("requested the Sokmo agent on {target}."),
+        ("server.php_remove", result) => {
+            let version = entry.meta.as_ref().and_then(|meta| meta["version"].as_str());
+            let what = format!("PHP {} from {target}", version.unwrap_or("version"));
+            match result {
+                "started" => format!("asked to remove {what}."),
+                "failed" => format!("couldn’t remove {what}."),
+                _ => format!("removed {what}."),
+            }
+        }
         ("server.provision", "succeeded") => format!("finished setting up {target}."),
         ("server.provision", "failed") => format!("couldn't finish setting up {target}."),
         ("server.provision", _) => format!("is setting up {target}."),
