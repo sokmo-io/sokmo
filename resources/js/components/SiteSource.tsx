@@ -1,5 +1,4 @@
 import { panelJson, responseStatus } from '@/lib/panelHttp';
-import { ActionBar } from '@/components/ActionBar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
@@ -8,14 +7,9 @@ import { TextInput } from '@/components/Field';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
-import type { PackageManager } from '@/lib/findings';
 import { formatList } from '@/lib/format';
 import { checkDomain } from '@/lib/validate';
 import type { DnsFacts } from '@/types/models';
-import type { Runtime } from '@/types/models';
-import rust from '../../../ops/github-actions/deploy-rust.yml?raw';
-import go from '../../../ops/github-actions/deploy-go.yml?raw';
-import php from '../../../ops/github-actions/deploy-php.yml?raw';
 
 export interface Repository {
     full_name: string;
@@ -337,87 +331,5 @@ export function RecordsToAdd({ name, records }: Pick<Answer, 'name' | 'records'>
                 </li>
             ))}
         </ul>
-    );
-}
-
-interface Build {
-    repository: string;
-    branch: string;
-    runtime: Runtime;
-    binary_name: string;
-    /** Only for Laravel PHP. */
-    php_version?: string | null;
-    command?: string | null;
-    /** What the app installs its frontend with. The file uses npm. Null: it has no package.json. */
-    packages?: PackageManager | null;
-}
-
-/** The steps that only an app with a package.json needs. */
-const nodeSteps = /            - uses: actions\/setup-node@[\s\S]*?(?=            - name: Check the build)/;
-
-export function workflowFile({ runtime, branch, binary_name, php_version, command, packages }: Build) {
-    if (!/^[a-zA-Z0-9._/-]{1,200}$/.test(branch)) return '';
-    if (runtime === 'php') {
-        if (!/^\d\.\d$/.test(php_version ?? '')) return '';
-        const file = php
-            .replace('branches: [main]', "branches: ['" + branch + "']")
-            .replace(/PHP_VERSION: '[\d.]+'/, `PHP_VERSION: '${php_version}'`);
-        return packages === null ? file.replace(nodeSteps, '').replace(/ *NPM_BUILD_SCRIPT: build\n/, '') : file;
-    }
-    if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$/.test(binary_name)) return '';
-    const file = runtime === 'rust' ? rust : go;
-    const release = file
-        .replace('branches: [main]', "branches: ['" + branch + "']")
-        .replace(/BINARY_NAME: (example-app|app)\n/, "BINARY_NAME: '" + binary_name + "'\n");
-    return runtime === 'go' && command && /^[a-zA-Z0-9_-]+$/.test(command)
-        ? release.replace(
-              'go build -trimpath -o "$BINARY_NAME" .',
-              'go build -trimpath -o "$BINARY_NAME" ./cmd/' + command,
-          )
-        : release;
-}
-
-export function WorkflowHelp(props: Build) {
-    const file = workflowFile(props);
-    const url =
-        'https://github.com/' + props.repository + '/new/' + props.branch + '?filename=.github/workflows/sokmo.yml';
-    return (
-        <Card as="section">
-            <CardHeader icon="github" title="This repo needs a build workflow" />
-            <div className="flex flex-col gap-3 border-t border-line p-4 text-[12.5px] leading-relaxed text-fg-muted">
-                <p>You can create the site now. The first deploy waits for a build.</p>
-                {file ? (
-                    <>
-                        <p>
-                            Copy this file and commit it to{' '}
-                            <code className="text-fg [overflow-wrap:anywhere]">{props.branch}</code> on GitHub.
-                        </p>
-                        {props.packages && props.packages !== 'npm' && (
-                            <p>
-                                It builds with npm and your app uses {props.packages}: change the npm lines before you
-                                commit.
-                            </p>
-                        )}
-                        <ActionBar>
-                            <CopyButton value={file} />
-                            <Button external newTab href={url}>
-                                Open on GitHub
-                            </Button>
-                        </ActionBar>
-                        <details>
-                            <summary className="cursor-pointer font-mono text-xs text-fg">
-                                .github/workflows/sokmo.yml
-                            </summary>
-                            <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-sunken p-3 text-xs">{file}</pre>
-                        </details>
-                    </>
-                ) : (
-                    <p>
-                        Check the {props.runtime === 'php' ? 'PHP version' : 'binary name'} and branch to get the
-                        workflow file.
-                    </p>
-                )}
-            </div>
-        </Card>
     );
 }

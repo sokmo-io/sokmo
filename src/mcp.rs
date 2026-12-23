@@ -32,6 +32,8 @@ use crate::services::site_data::{JobId, QueueAction};
 use crate::support::redact::Redactor;
 use crate::support::writes::once;
 
+mod new_sites;
+
 type Result<T> = std::result::Result<T, PanelError>;
 
 pub struct Panel {
@@ -185,11 +187,7 @@ fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site
         server_name: site.server.name.clone(),
         repository: site.repository.clone(),
         branch: site.branch.clone(),
-        runtime: match site.runtime {
-            Runtime::Rust => sokmo_mcp::Runtime::Rust,
-            Runtime::Go => sokmo_mcp::Runtime::Go,
-            Runtime::Php => sokmo_mcp::Runtime::Php,
-        },
+        runtime: new_sites::runtime(site.runtime),
         php_version: site.php_version.clone(),
         status: match site.status {
             SiteStatus::Up => sokmo_mcp::SiteState::Up,
@@ -788,6 +786,19 @@ impl PanelApi for Panel {
             .await
     }
 
+    async fn inspect_repository(
+        &self,
+        caller: &Caller,
+        repository: &str,
+        branch: Option<&str>,
+        folder: Option<&str>,
+    ) -> Result<sokmo_mcp::RepositoryApp> {
+        self.context
+            .clone()
+            .scope(new_sites::inspect(caller, repository, branch, folder))
+            .await
+    }
+
     async fn create_site(&self, caller: &Caller, site: sokmo_mcp::NewSite) -> Result<sokmo_mcp::SiteCreated> {
         use crate::actions::sites::NewSite;
         use crate::models::SitePolicy;
@@ -800,11 +811,7 @@ impl PanelApi for Panel {
                 if !user.can(SitePolicy::create, ()).await.map_err(internal)? {
                     return Err(admin_required());
                 }
-                let server = team_server(caller, site.server_id).await?;
-                if server.status != ServerStatus::Ready {
-                    return Err(PanelError::Conflict("Choose a ready server.".into()));
-                }
-                let project_id = match site.project {
+                let project_id = match &site.project {
                     Some(name) => Some(
                         Project::for_team(team(caller))
                             .get()
@@ -821,13 +828,10 @@ impl PanelApi for Panel {
                     ),
                     None => None,
                 };
-                let runtime = match site.runtime.as_str() {
-                    "rust" => Runtime::Rust,
-                    "go" => Runtime::Go,
-                    "php" => Runtime::Php,
-                    _ => return Err(PanelError::InvalidInput("Use rust, go or php.".into())),
-                };
-                let suggested = || sokmo_engine::php::PhpVersion::SUGGESTED.to_string();
+                let whole = Box::pin(new_sites::fill_in(caller, &site)).await?;
+                if whole.server.status != ServerStatus::Ready {
+                    return Err(PanelError::Conflict("Choose a ready server.".into()));
+                }
                 let input = NewSite {
                     project_id,
                     database: site.database.map(|choice| match choice {
@@ -835,22 +839,22 @@ impl PanelApi for Panel {
                         sokmo_mcp::DatabaseChoice::Server => "server".into(),
                         sokmo_mcp::DatabaseChoice::None => "none".into(),
                     }),
-                    database_server_id: match site.database_server_id {
+                    database_server_id: match whole.database_server_id {
                         Some(id) => Some(team_server(caller, id).await?.public_id),
                         None => None,
                     },
                     user_name: None,
                     share_with: None,
-                    server_id: server.public_id,
-                    name: site.name.trim().to_owned(),
+                    server_id: whole.server.public_id,
+                    name: whole.name,
                     domain: site.domain.to_ascii_lowercase(),
                     repository: site.repository,
-                    branch: site.branch,
-                    runtime,
-                    php_version: site.php_version.or_else(|| (runtime == Runtime::Php).then(suggested)),
-                    binary_name: site.binary_name,
+                    branch: whole.branch,
+                    runtime: whole.runtime,
+                    php_version: whole.php_version,
+                    binary_name: whole.binary_name,
                     port: site.port,
-                    health_path: site.health_path,
+                    health_path: whole.health_path,
                     aliases: site
                         .aliases
                         .into_iter()
@@ -881,6 +885,14 @@ impl PanelApi for Panel {
                     .map_err(invalid)?;
                 Ok(sokmo_mcp::SiteCreated {
                     site_id: signed(site.id),
+                    server_id: signed(site.server_id),
+                    runtime: new_sites::runtime(site.runtime),
+                    binary_name: (site.runtime != Runtime::Php).then_some(site.binary_name),
+                    php_version: site.php_version,
+                    name: site.name,
+                    branch: site.branch,
+                    health_path: site.health_path,
+                    to_do: whole.to_do,
                 })
             })
             .await

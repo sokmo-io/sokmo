@@ -36,7 +36,7 @@ import { ProviderChip, ProviderMark, providerName } from './icons/Chips';
 import { Flag } from './icons/Flag';
 import { meterTone, MiniMeter } from './Meters';
 import { ServerUpdatesNote } from './ServerUpdates';
-import { SiteMark, SiteTile } from './SiteMark';
+import { SiteKind, SiteMark, SiteTile } from './SiteMark';
 import { Time } from './Time';
 import { Unknown } from './Unknown';
 
@@ -152,8 +152,11 @@ export function RackUnit({ site, server, told }: { site: SiteUnit; server?: stri
                     <SiteTile site={site} />
                 </span>
                 <span className="flex min-w-0 flex-auto flex-col gap-0.5">
-                    <span className="truncate text-[13px] font-medium text-fg" title={site.name}>
-                        {site.name}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-[13px] font-medium text-fg" title={site.name}>
+                            {site.name}
+                        </span>
+                        <SiteKind site={site} />
                     </span>
                     <span
                         className={cn('truncate text-[12px] text-fg-muted', noted && 'max-sm:hidden')}

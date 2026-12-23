@@ -1,6 +1,6 @@
 mod support;
 
-use app::models::{Server, TeamRole};
+use app::models::{PHP_PROGRAM, Runtime, Server, Site, TeamRole};
 use app::services::{dns::Resolver, github::GitHub};
 use laravel::model::update;
 use laravel::testing::prelude::*;
@@ -120,7 +120,7 @@ async fn repository_and_branch_pages_are_scoped_cached_and_refreshable(app: Appl
         .await;
     source
         .assert_ok()
-        .assert_json(json!({"runtime":"rust","binary":"release","workflow":true}));
+        .assert_json(json!({"runtime":"rust","binary":"release","workflow":true,"build_files":[]}));
     assert!(
         http.requests()[10]
             .url
@@ -188,8 +188,27 @@ async fn a_repository_says_what_the_app_is(app: Application) -> laravel::Result<
             "unread": ["composer.lock"],
         },
     }));
+    let source: serde_json::Value = {
+        http.respond(201, TOKEN)
+            .respond(200, names(&[("file", "composer.json")]))
+            .respond(200, composer)
+            .respond(404, "");
+        app.get(SOURCE).acting_as(&user).await.json()
+    };
+    // The file to add is written for this app and this branch.
+    let files = source["build_files"].as_array().cloned().unwrap_or_default();
+    assert_eq!(files.len(), 1, "{source}");
+    assert_eq!(files[0]["runtime"], "php");
+    let text = files[0]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("branches: ['trunk']") && text.contains("8.4") && !text.contains("setup-node"),
+        "{text}"
+    );
     // The names at the top, the one file that matters, and the workflows.
-    let asked: Vec<_> = http.requests()[3..].iter().map(|request| request.url.clone()).collect();
+    let asked: Vec<_> = http.requests()[3..6]
+        .iter()
+        .map(|request| request.url.clone())
+        .collect();
     assert_eq!(asked.len(), 3);
     assert!(asked[0].ends_with("/repos/acme/shop/contents?ref=trunk"));
     assert!(asked[1].ends_with("/contents/composer.json?ref=trunk"));
@@ -316,6 +335,7 @@ async fn an_app_in_a_folder_is_found_and_read(app: Application) -> laravel::Resu
         .assert_ok()
         .assert_json_path("project.kind.value", "laravel_php")
         .assert_json_path("project.php.asked.value", "^8.4")
+        .assert_json_path("build_files", json!([]))
         .assert_json_path("apps", serde_json::Value::Null);
     let asked = http.requests();
     assert!(asked[8].url.ends_with("/repos/acme/shop/contents/apps/shop?ref=trunk"));
@@ -341,6 +361,44 @@ async fn an_app_in_a_folder_is_found_and_read(app: Application) -> laravel::Resu
             .assert_ok()
             .assert_json_path("apps", json!({"list":[],"more":0,"unread":true}));
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_branch_without_a_workflow_gets_the_file_for_its_site(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    connected(&http);
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        repository: "acme/shop",
+        runtime: Runtime::Php,
+        php_version: "8.4",
+        binary_name: PHP_PROGRAM
+    })
+    .await?;
+    let url = format!("/sites/{}/branch?branch=next", site.public_id);
+    http.respond(201, TOKEN)
+        .respond(404, "")
+        .respond(200, names(&[("file", "composer.json")]))
+        .respond(200, r#"{"require":{"laravel/framework":"^13.0"}}"#);
+    let answer = app.get(&url).acting_as(&user).await;
+    answer.assert_ok().assert_json_path("workflow", false);
+    // The version of the site, not the one Sokmo would suggest for a new one.
+    let file = answer.json()["build_file"].as_str().unwrap_or_default().to_owned();
+    assert!(file.contains("branches: ['next']") && file.contains("8.4"), "{file}");
+
+    http.respond(201, TOKEN)
+        .respond(200, r#"[{"type":"file","name":"build.yml"}]"#)
+        .respond(200, include_str!("../ops/github-actions/deploy-php.yml"));
+    app.get(&url)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("workflow", true)
+        .assert_json_path("build_file", serde_json::Value::Null);
     Ok(())
 }
 

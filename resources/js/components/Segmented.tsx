@@ -1,6 +1,9 @@
+import { useContext } from 'react';
+
 import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
 
+import { FilterTiles, InFilterSheet } from './FilterTiles';
 import { Filter } from './icons';
 
 /** E's segmented control: a sunken track, the chosen option raised with a hairline. */
@@ -19,6 +22,8 @@ export function Segmented<T extends string>({
     filter?: boolean;
 }) {
     const { row, item } = useRovingFocus(options.some((option) => option.value === value) ? value : options[0].value);
+    if (useContext(InFilterSheet))
+        return <FilterTiles label={label} options={options} value={value} onChange={onChange} />;
     return (
         <div
             {...row}

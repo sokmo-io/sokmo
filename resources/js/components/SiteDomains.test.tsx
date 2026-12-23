@@ -119,7 +119,12 @@ it('says what the next push to another branch does', () => {
         render(<BuildOfBranch site={site} branch="staging" build={answer} />);
     expect(build({ workflow: true, file: 'sokmo.yml', builds_branch: true })).toContain('and deployed');
     expect(build({ workflow: true, file: 'sokmo.yml', builds_branch: false })).toContain('branches: [main, staging]');
-    expect(build({ workflow: false, file: null, builds_branch: null })).toContain('has no build workflow');
+    const none = { workflow: false, file: null, builds_branch: null };
+    expect(build({ ...none, build_file: 'name: x' })).toMatch(
+        /has no build workflow.*?Copy the file.*?\/new\/staging\?filename=[^"]*value=name%3A\+x"/s,
+    );
+    // Without a file that fits, there is no button that would copy nothing.
+    expect(build(none)).not.toContain('Copy the file');
     for (const unsure of [undefined, { workflow: true, file: 'sokmo.yml', builds_branch: null }])
         expect(build(unsure)).toContain('could not see');
 });

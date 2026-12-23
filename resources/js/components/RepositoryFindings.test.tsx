@@ -278,7 +278,7 @@ it('says plainly that a folder cannot be deployed without a workflow of its own'
     draw();
     expect(radio('apps/shop').checked).toBe(true);
     expect(box.textContent).toContain('Sokmo cannot deploy from a folder yet');
-    expect(box.textContent).not.toContain('needs a build workflow');
+    expect(box.textContent).not.toContain('Add the build file');
     expect(box.textContent).not.toContain('Create site');
     press('Use my own workflow');
     expect(box.textContent).toContain('Create site');

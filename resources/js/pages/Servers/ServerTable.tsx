@@ -7,6 +7,7 @@ import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/Dat
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { GroupSection } from '@/components/GroupSection';
 import { ProviderMark, providerName } from '@/components/icons/Chips';
+import { StateDot } from '@/components/FilterTiles';
 import { ListToolbar } from '@/components/ListToolbar';
 import { MeterBar, meterTone } from '@/components/Meters';
 import { SelectionBar } from '@/components/MoveToProject';
@@ -217,8 +218,18 @@ export function ServerTable({ servers, counts, project, selection }: ServerTable
                         ),
                 ]}
                 onStatus={setStatus}
-                folds
-                filters={Number(state !== null)}
+                active={
+                    state
+                        ? [
+                              {
+                                  label: state.label,
+                                  mark: state.dot && <StateDot className={state.dot} />,
+                                  off: () => setStatus('all'),
+                              },
+                          ]
+                        : []
+                }
+                left={plural(shown.length, 'server')}
                 grouping={grouping}
                 groupings={groupings}
                 onGrouping={groupBy}

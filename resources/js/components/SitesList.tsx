@@ -2,7 +2,7 @@ import { Tip } from '@/components/Tip';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Link, usePage } from '@inertiajs/react';
 import { Logs, Rocket } from '@/components/icons';
-import { memo, useDeferredValue, useMemo, type ComponentProps } from 'react';
+import { memo, useCallback, useDeferredValue, useMemo, type ComponentProps } from 'react';
 
 import { Card } from '@/components/Card';
 import { Checkbox } from '@/components/Checkbox';
@@ -11,9 +11,10 @@ import { Cell, cellFrom, columnsFrom, DataTable, Row, type Column } from '@/comp
 import type { CellState } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { GroupSection } from '@/components/GroupSection';
-import { SiteTile } from '@/components/SiteMark';
+import { SiteKind, SiteTile } from '@/components/SiteMark';
 import { Ident } from '@/components/Ident';
-import { ListToolbar } from '@/components/ListToolbar';
+import { StateDot } from '@/components/FilterTiles';
+import { ListToolbar, type ActiveFilter } from '@/components/ListToolbar';
 import { lookLines, NeedsALook } from '@/components/NeedsALook';
 import { Pulse } from '@/components/Pulse';
 import { SortPicker } from '@/components/SortPicker';
@@ -39,9 +40,11 @@ import { searchSites } from '@/lib/siteSearch';
 import { sortRows, timeValue, UNSORTED, type Sorting } from '@/lib/sort';
 import { lookFor, siteStatus } from '@/lib/status';
 import { failing, troubles } from '@/lib/troubles';
-import type { PublicId, SiteRow, SiteStatus } from '@/types/models';
+import { kindName } from '@/lib/kinds';
+import type { PublicId, Runtime, SiteRow, SiteStatus } from '@/types/models';
 import type { UnreachableServer } from '@/types/pages';
 import type { Project } from '@/types/shared';
+import { RuntimeMark } from '@/components/icons/Chips';
 import { Picker } from '@/components/Picker';
 
 /** Links from other lists lead to these; they are no choices of their own. */
@@ -169,6 +172,8 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
     const [status, setStatusRaw] = useUrlState('status', 'all');
     const [urlServer, setServer] = useUrlState('server', '');
     const server = home ? '' : urlServer;
+    const [urlKind, setKind] = useUrlState('kind', '');
+    const kind = Object.hasOwn(kindName, urlKind) ? (urlKind as Runtime) : '';
     const [urlSort, setUrlSort] = useUrlState('sort', '');
     const [savedSort, saveSort] = useTableSort('sokmo:sites-sort', sortable);
     const deferredQuery = useDeferredValue(query);
@@ -177,13 +182,24 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
 
     const servers = useMemo(() => [...new Set(sites.map((site) => site.server_name))].sort(), [sites]);
 
+    /** One kind is no choice, unless the address asks for another one. */
+    const kinds = useMemo(() => {
+        const count = new Map<Runtime, number>();
+        for (const { runtime } of sites) count.set(runtime, (count.get(runtime) ?? 0) + 1);
+        if (kind && !count.has(kind)) count.set(kind, 0);
+        const list = [...count].sort(([a], [b]) => compareText(kindName[a], kindName[b]));
+        return list.length > 1 || kind ? list : [];
+    }, [sites, kind]);
+    const wanted = useCallback(
+        (site: SiteRow) => (!server || site.server_name === server) && (!kind || site.runtime === kind),
+        [server, kind],
+    );
+
     const linked = linkedFilter(status);
     const counts = useMemo(() => {
         const result = Object.fromEntries(stateFilters.map(({ value }) => [value, 0])) as Record<StateFilter, number>;
         sites.forEach((site) => {
-            if (server && site.server_name !== server) {
-                return;
-            }
+            if (!wanted(site)) return;
             result.all += 1;
             const state = stateOf(site);
             if (state in result) {
@@ -191,10 +207,9 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
             }
         });
         return result;
-    }, [sites, server]);
+    }, [sites, wanted]);
 
     const statusFilter = (linked || stateFilters.some((f) => f.value === status) ? status : 'all') as StatusFilter;
-    const filters = Number(statusFilter !== 'all') + Number(server !== '');
     const sorting = urlSort || savedSort;
 
     function sort(next: Sorting) {
@@ -237,14 +252,15 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
             .filter(
                 (site) =>
                     (linked ? linked.matches(site) : statusFilter === 'all' || stateOf(site) === statusFilter) &&
-                    (!server || site.server_name === server),
+                    wanted(site),
             )
             .sort(grouped ? byGroup : byProblem);
         return sortRows(searchSites(matching, deferredQuery), shownColumns, sorting);
-    }, [sites, deferredQuery, statusFilter, server, sorting, grouped, byGroup, shownColumns]);
+    }, [sites, deferredQuery, statusFilter, wanted, sorting, grouped, byGroup, shownColumns]);
 
     const words = deferredQuery.trim();
-    const filter = words || server || statusFilter !== 'all' ? [words, server, statusFilter].join('\n') : null;
+    const filtering = words || server || kind || statusFilter !== 'all';
+    const filter = filtering ? [words, server, kind, statusFilter].join('\n') : null;
     const openGroups = useOpenGroups('sokmo:sites-groups', startsOpen(sites.length), filter);
     const groups = useMemo(
         () => (grouped ? groupSites(shown, grouping, projects) : null),
@@ -324,6 +340,28 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
     /** A link can open a short list with a filter: it says so, and how to get out of it. */
     const bar = sites.length >= SEARCH_FROM || filter !== null;
     const headless = bar && !roomy;
+    const state = linked ?? stateFilters.find(({ value }) => value === statusFilter);
+    const active: ActiveFilter[] = [
+        ...(state && statusFilter !== 'all'
+            ? [
+                  {
+                      label: state.label,
+                      mark: <StateDot className={linked ? 'bg-danger-fg' : statusDot[statusFilter as SiteState]} />,
+                      off: () => setStatusRaw('all'),
+                  },
+              ]
+            : []),
+        ...(server ? [{ label: server, off: () => setServer('') }] : []),
+        ...(kind
+            ? [
+                  {
+                      label: kindName[kind as Runtime],
+                      mark: <RuntimeMark runtime={kind as Runtime} size={15} />,
+                      off: () => setKind(''),
+                  },
+              ]
+            : []),
+    ];
 
     return (
         <Card
@@ -351,17 +389,15 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                                   {
                                       value: statusFilter,
                                       label: linked.label,
-                                      count: sites.filter(
-                                          (site) => linked.matches(site) && (!server || site.server_name === server),
-                                      ).length,
+                                      count: sites.filter((site) => linked.matches(site) && wanted(site)).length,
                                       dot: 'bg-danger-fg',
                                   },
                               ]
                             : []),
                     ]}
                     onStatus={setStatusRaw}
-                    folds={groupings.length > 0 || headless}
-                    filters={filters}
+                    active={active}
+                    left={plural(shown.length, 'site')}
                     grouping={grouping}
                     groupings={groupings}
                     onGrouping={groupBy}
@@ -378,7 +414,24 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                                 ...servers.map((name) => ({ value: name, label: name })),
                             ]}
                             onChange={setServer}
-                            className="max-w-56 max-sm:w-full max-sm:max-w-none"
+                            className="max-w-56"
+                        />
+                    )}
+                    {kinds.length > 0 && (
+                        <Picker
+                            label="Framework"
+                            size="bar"
+                            value={kind}
+                            options={[
+                                { value: '', label: 'All frameworks' },
+                                ...kinds.map(([runtime, count]) => ({
+                                    value: runtime,
+                                    label: kindName[runtime],
+                                    hint: formatNumber(count),
+                                    icon: <RuntimeMark runtime={runtime} size={15} />,
+                                })),
+                            ]}
+                            onChange={setKind}
                         />
                     )}
                     {headless && (
@@ -403,6 +456,7 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                                 setQuery('');
                                 setStatusRaw('all');
                                 setServer('');
+                                setKind('');
                             }}
                         >
                             Clear the filters
@@ -505,7 +559,7 @@ const action =
     'tap-compact ui-press relative z-[1] inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 hover:bg-raised hover:text-fg @max-[50rem]:size-8 pointer-coarse:size-9! @max-[50rem]:border @max-[50rem]:border-line';
 
 const nameLine =
-    'stretch-link text-[13px] font-medium text-fg [overflow-wrap:anywhere] max-sm:truncate @min-[50rem]:truncate';
+    'stretch-link min-w-0 text-[13px] font-medium text-fg [overflow-wrap:anywhere] max-sm:truncate @min-[50rem]:truncate';
 
 const SiteLine = memo(function SiteLine({
     site,
@@ -560,15 +614,18 @@ const SiteLine = memo(function SiteLine({
                     </span>
                 )}
                 <span className="flex min-w-0 flex-col gap-0.5">
-                    {picked === undefined ? (
-                        <Link href={`/sites/${site.id}`} title={site.name} className={nameLine}>
-                            {site.name}
-                        </Link>
-                    ) : (
-                        <label htmlFor={`pick-${site.id}`} className={cn(nameLine, 'cursor-pointer')}>
-                            {site.name}
-                        </label>
-                    )}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                        {picked === undefined ? (
+                            <Link href={`/sites/${site.id}`} title={site.name} className={nameLine}>
+                                {site.name}
+                            </Link>
+                        ) : (
+                            <label htmlFor={`pick-${site.id}`} className={cn(nameLine, 'cursor-pointer')}>
+                                {site.name}
+                            </label>
+                        )}
+                        <SiteKind site={site} />
+                    </span>
                     <span
                         className={cn(
                             'text-[12px] text-fg-muted [overflow-wrap:anywhere] max-sm:truncate @min-[50rem]:truncate',

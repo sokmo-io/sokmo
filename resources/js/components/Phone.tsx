@@ -1,11 +1,12 @@
 import { useState, type ComponentPropsWithRef, type ReactNode } from 'react';
 
-import { useRoomy } from '@/hooks/useWide';
+import { useRoomy, useWide } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 
 import { Button } from './Button';
 import { Dialog } from './Dialog';
+import { InFilterSheet } from './FilterTiles';
 import { Icon, type IconSource } from './Icon';
 import { ChevronDown, ChevronRight, Filter } from './icons';
 
@@ -151,6 +152,9 @@ export function FilterSheet({
     about,
     on,
     summary,
+    tablet = false,
+    done = 'Done',
+    onClear,
     children,
 }: {
     title: string;
@@ -159,10 +163,17 @@ export function FilterSheet({
     on: number;
     /** What the list shows now, in a few words. With it the button takes the rest of the line. */
     summary?: string;
+    /** Also in a sheet on a tablet, for more filters than fit in one line there. */
+    tablet?: boolean;
+    /** On the button that closes the sheet, such as "Show 14 sites". */
+    done?: string;
+    onClear?: () => void;
     children: ReactNode;
 }) {
     const [open, setOpen] = useState(false);
-    if (useRoomy()) return <>{children}</>;
+    const roomy = useRoomy();
+    const wide = useWide();
+    if (tablet ? wide : roomy) return <>{children}</>;
     const close = () => setOpen(false);
     return (
         <>
@@ -190,9 +201,17 @@ export function FilterSheet({
                 )}
             </Button>
             <Dialog open={open} onClose={close} title={title} description={about} closeButton>
-                <div className="flex flex-col gap-4">{children}</div>
-                <div className="flex justify-end">
-                    <Button onClick={close}>Done</Button>
+                <InFilterSheet value>
+                    <div className="-mx-4 flex flex-col sm:-mx-5">{children}</div>
+                </InFilterSheet>
+                {/* In reach also when a small phone has to scroll the filters. */}
+                <div className="sticky bottom-0 -mx-4 -mt-4 -mb-4 flex justify-end gap-2 border-t border-line bg-overlay px-4 py-3 sm:-mx-5 sm:-mb-5 sm:px-5">
+                    {on > 0 && onClear && (
+                        <Button variant="default" onClick={onClear}>
+                            Clear
+                        </Button>
+                    )}
+                    <Button onClick={close}>{done}</Button>
                 </div>
             </Dialog>
         </>

@@ -18,8 +18,8 @@ use crate::panel::{Caller, DaemonKind, FailureKind, MAX_APP_LOG_LINES, PanelApi,
 use crate::scope::authorize;
 use crate::tools::{
     AppLogArguments, BranchArguments, DEFAULT_APP_LOG_LINES, DeployLogArguments, DeploySiteArguments, DnsArguments,
-    ListSitesArguments, NoArguments, RestartDaemonArguments, RollbackSiteArguments, SearchArguments, SiteArguments,
-    ToolName, is_commit_sha,
+    InspectArguments, ListSitesArguments, NoArguments, RestartDaemonArguments, RollbackSiteArguments, SearchArguments,
+    SiteArguments, ToolName, is_commit_sha,
 };
 
 /// The JSON-RPC error code of a call the token's scope does not allow.
@@ -33,7 +33,7 @@ const MAX_UNKNOWN_TOOL_NAME: usize = 64;
 const INSTRUCTIONS: &str = "Sokmo runs this team's servers and sites. Find ids with list_servers \
 and list_sites, check a site with site_status, deploy_log and app_log, and ship with deploy_site, \
 then follow deploy_log until the deploy finishes. list_env shows names and types. server_metrics reads stored measurements. list_members shows who is in the team. get_env, set_env and create_database require admin scope. deploy_site, \
-rollback_site, restart_daemon, run_command and retry_failed_job need a token with the deploy scope. Use list_repositories, list_branches and dns_status before create_site (admin only). Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
+rollback_site, restart_daemon, run_command and retry_failed_job need a token with the deploy scope. Use list_repositories, inspect_repository and dns_status before create_site (admin only): it needs only a repository and a domain, and asks when a person has to choose. Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
 
 /// Sokmo's MCP server.
 ///
@@ -132,6 +132,15 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
             ToolName::ListBranches => {
                 let input: BranchArguments = parse(arguments)?;
                 to_json(&panel.list_branches(caller, &input.repository).await?)
+            }
+            ToolName::InspectRepository => {
+                let input: InspectArguments = parse(arguments)?;
+                let (branch, folder) = (input.branch.as_deref(), input.folder.as_deref());
+                to_json(
+                    &panel
+                        .inspect_repository(caller, &input.repository, branch, folder)
+                        .await?,
+                )
             }
             ToolName::DnsStatus => {
                 let input: DnsArguments = parse(arguments)?;

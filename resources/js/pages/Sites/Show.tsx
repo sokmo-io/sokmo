@@ -12,7 +12,7 @@ import { Reaction, Who } from '@/components/notifications/Outages';
 import { AnswerTimes, useAnswerRange } from '@/components/AnswerTimes';
 import { Bars, Heatmap } from '@/components/charts';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
-import { RuntimeChip } from '@/components/icons/Chips';
+import { PartMark, RuntimeChip, RuntimeMark } from '@/components/icons/Chips';
 import { Kpi, latencyTile } from '@/components/Kpi';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -631,12 +631,21 @@ export default function SitesShow({
                                         !facts && 'max-sm:[&>span]:truncate',
                                     )}
                                 />
-                                <RuntimeChip
-                                    runtime={site.runtime}
-                                    runs={site.php_version}
-                                    builtWith={site.built_with}
-                                    className={cn('shrink-0 text-[11.5px]', !facts && 'max-sm:hidden!')}
-                                />
+                                <span className="inline-flex shrink-0 items-center gap-1.5">
+                                    <PartMark part="laravel" size={15} />
+                                    <span className={cn(!facts && 'max-sm:sr-only')}>Laravel</span>
+                                    <RuntimeChip
+                                        runtime={site.runtime}
+                                        runs={site.php_version}
+                                        builtWith={site.built_with}
+                                        className={cn('ml-1 text-[11.5px]', !facts && 'max-sm:hidden!')}
+                                    />
+                                    {!facts && (
+                                        <span className="inline-flex sm:hidden">
+                                            <RuntimeMark runtime={site.runtime} size={17} />
+                                        </span>
+                                    )}
+                                </span>
                                 {site.repository && (
                                     <span
                                         data-more=""

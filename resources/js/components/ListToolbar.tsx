@@ -1,12 +1,14 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 
-import { Button } from '@/components/Button';
 import { control } from '@/components/Field';
-import { ChevronsUpDown, Filter, Search } from '@/components/icons';
+import { filterRow, FilterTiles, StateDot } from '@/components/FilterTiles';
+import { ChevronsUpDown, Filter, Search, X } from '@/components/icons';
 import { Keys } from '@/components/Kbd';
+import { FilterSheet } from '@/components/Phone';
 import { Tip } from '@/components/Tip';
 import { useHotkey } from '@/hooks/useHotkeys';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
+import { useWide } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import type { Grouping } from '@/lib/groups';
 import { ariaKeys } from '@/lib/hotkeys';
@@ -25,6 +27,15 @@ const groupingLabels: Record<Grouping, string> = {
     server: 'Group by server',
     none: 'No groups',
 };
+/** The same beside the word "Groups". */
+const groupingWords: Record<Grouping, string> = { project: 'By project', server: 'By server', none: 'None' };
+
+/** A filter that is on, as the list says it on a phone. */
+export interface ActiveFilter {
+    label: string;
+    mark?: ReactNode;
+    off: () => void;
+}
 
 interface ListToolbarProps {
     /** What the list holds, such as "sites". */
@@ -36,9 +47,10 @@ interface ListToolbarProps {
     /** Without any there is only the search. */
     statuses?: StatusOption[];
     onStatus?: (next: string) => void;
-    /** On a phone the filters wait behind a button that counts the ones that are on. */
-    folds?: boolean;
-    filters?: number;
+    /** On a phone and a tablet the filters are in a sheet. The ones that are on stand below the search. */
+    active?: ActiveFilter[];
+    /** How many rows are left, such as "14 sites". */
+    left?: string;
     grouping?: Grouping;
     groupings?: Grouping[];
     onGrouping?: (next: Grouping) => void;
@@ -57,8 +69,8 @@ export function ListToolbar({
     status = '',
     statuses = [],
     onStatus,
-    folds = false,
-    filters = 0,
+    active = [],
+    left,
     grouping = 'none',
     groupings = [],
     onGrouping,
@@ -67,7 +79,7 @@ export function ListToolbar({
 }: ListToolbarProps) {
     const search = useRef<HTMLInputElement>(null);
     const statusRow = useRovingFocus(status);
-    const [filtersOpen, setFiltersOpen] = useState(false);
+    const wide = useWide();
     const toggleLabel = groups?.open ? 'Close all groups' : 'Open all groups';
 
     useHotkey(
@@ -79,9 +91,59 @@ export function ListToolbar({
         { description: `Search the ${noun}`, group: 'This page' },
     );
 
+    const states = wide ? (
+        <div
+            {...statusRow.row}
+            role="toolbar"
+            aria-label="Filter by status"
+            className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5"
+        >
+            <Filter size={14} aria-hidden="true" className="mx-1.5 shrink-0 text-fg-2" />
+            {statuses.map(({ value, label, count, dot }) => (
+                <button
+                    key={value}
+                    {...statusRow.item(value)}
+                    type="button"
+                    aria-pressed={status === value}
+                    onClick={() => onStatus?.(value)}
+                    className={cn(
+                        'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 pointer-coarse:h-[30px]',
+                        status === value
+                            ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
+                            : 'text-fg-muted hover:bg-hover hover:text-fg',
+                    )}
+                >
+                    {dot && <StateDot className={dot} />}
+                    <span className="trim-text">{label}</span>
+                    <span className="trim-text num text-[11px] text-fg-subtle">{count}</span>
+                </button>
+            ))}
+        </div>
+    ) : (
+        <FilterTiles
+            label="Status"
+            value={status}
+            options={statuses.map(({ dot, ...option }) => ({
+                ...option,
+                mark: dot && <StateDot className={dot} />,
+            }))}
+            onChange={(next) => onStatus?.(next)}
+        />
+    );
+
+    const groupMenu = groupings.length > 0 && (
+        <Picker
+            label="Groups"
+            size="bar"
+            value={grouping}
+            options={groupings.map((way) => ({ value: way, label: (wide ? groupingLabels : groupingWords)[way] }))}
+            onChange={(way) => onGrouping?.(way as Grouping)}
+        />
+    );
+
     return (
         <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
-            <label className={cn('bar-field relative flex min-w-0 flex-[1_1_240px]', folds && 'max-sm:basis-32')}>
+            <label className="bar-field relative flex min-w-0 flex-[1_1_210px] max-lg:basis-32">
                 <span className="sr-only">Search {noun}</span>
                 <Search
                     size={14}
@@ -110,80 +172,69 @@ export function ListToolbar({
                     className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 pointer-coarse:hidden max-sm:hidden"
                 />
             </label>
-            {folds && (
-                <Button
-                    variant="default"
-                    icon={Filter}
-                    aria-expanded={filtersOpen}
-                    aria-controls="list-filters"
-                    className="sm:hidden"
-                    onClick={() => setFiltersOpen(!filtersOpen)}
+            {statuses.length > 0 && (
+                <FilterSheet
+                    tablet
+                    title={`Filter the ${noun}`}
+                    on={active.length}
+                    done={left && `Show ${left}`}
+                    onClear={() => active.forEach(({ off }) => off())}
                 >
-                    Filter
-                    {filters > 0 && (
-                        <span className="num ml-1.5 text-accent-fg">
-                            {filters}
-                            <span className="sr-only"> on</span>
-                        </span>
-                    )}
-                </Button>
-            )}
-            <div id="list-filters" className={cn('contents', folds && !filtersOpen && 'max-sm:hidden')}>
-                {statuses.length > 0 && (
-                    <div
-                        {...statusRow.row}
-                        role="toolbar"
-                        aria-label="Filter by status"
-                        className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3.5 max-sm:w-full"
-                    >
-                        <Filter size={14} aria-hidden="true" className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden" />
-                        {statuses.map(({ value, label, count, dot }) => (
-                            <button
-                                key={value}
-                                {...statusRow.item(value)}
-                                type="button"
-                                aria-pressed={status === value}
-                                onClick={() => onStatus?.(value)}
-                                className={cn(
-                                    'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
-                                    status === value
-                                        ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
-                                        : 'text-fg-muted hover:bg-hover hover:text-fg',
-                                )}
-                            >
-                                {dot && <i aria-hidden="true" className={cn('size-1.5 rounded-full', dot)} />}
-                                <span className="trim-text">{label}</span>
-                                <span className="trim-text num text-[11px] text-fg-subtle">{count}</span>
-                            </button>
-                        ))}
-                    </div>
-                )}
-                {children}
-                {groupings.length > 0 && (
-                    <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
-                        <Picker
-                            label="Groups"
-                            size="bar"
-                            value={grouping}
-                            options={groupings.map((way) => ({ value: way, label: groupingLabels[way] }))}
-                            onChange={(way) => onGrouping?.(way as Grouping)}
-                            className="max-sm:flex-1"
-                        />
-                        {groups && (
-                            <Tip text={toggleLabel}>
-                                <button
-                                    type="button"
-                                    aria-label={toggleLabel}
-                                    onClick={groups.onToggle}
-                                    className="tap-compact ui-press inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-strong text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-9"
-                                >
-                                    <ChevronsUpDown size={15} aria-hidden="true" />
+                    {states}
+                    {wide ? (
+                        // Without room for all of them, they go to the next line together.
+                        <div className="flex flex-wrap items-center gap-2 empty:hidden">
+                            {children}
+                            {groupMenu && (
+                                <div className="flex shrink-0 items-center gap-2">
+                                    {groupMenu}
+                                    {groups && (
+                                        <Tip text={toggleLabel}>
+                                            <button
+                                                type="button"
+                                                aria-label={toggleLabel}
+                                                onClick={groups.onToggle}
+                                                className="tap-compact ui-press inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-strong text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-9"
+                                            >
+                                                <ChevronsUpDown size={15} aria-hidden="true" />
+                                            </button>
+                                        </Tip>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    ) : (
+                        <>
+                            {children}
+                            {groupMenu}
+                            {groups && (
+                                <button type="button" onClick={groups.onToggle} className={filterRow}>
+                                    <span className="mr-auto">{toggleLabel}</span>
+                                    <ChevronsUpDown size={16} aria-hidden="true" className="shrink-0 text-fg-2" />
                                 </button>
-                            </Tip>
-                        )}
-                    </div>
-                )}
-            </div>
+                            )}
+                        </>
+                    )}
+                </FilterSheet>
+            )}
+            {!wide && active.length > 0 && (
+                <ul aria-label="Filters that are on" className="flex w-full flex-wrap gap-2">
+                    {active.map(({ label, mark, off }) => (
+                        <li key={label} className="flex max-w-full min-w-0">
+                            <button
+                                type="button"
+                                aria-label={`Take off the filter ${label}`}
+                                onClick={off}
+                                className="tap-compact ui-press inline-flex h-8 max-w-full min-w-0 items-center gap-2 rounded-full border border-accent-line bg-accent-muted pr-2.5 pl-3 text-[12.5px] text-fg"
+                            >
+                                {mark}
+                                <span className="-my-1 min-w-0 truncate py-1">{label}</span>
+                                <X size={12} aria-hidden="true" className="shrink-0 text-fg-2" />
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            )}
         </div>
     );
 }

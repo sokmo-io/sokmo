@@ -1,3 +1,4 @@
+import type { BuildFile } from '@/lib/buildFile';
 import type { Runtime } from '@/types/models';
 
 export type Certainty = 'found' | 'guessed' | 'not_found';
@@ -124,6 +125,8 @@ export interface Detection {
     project?: Project | null;
     /** Only when the top of the repository is no app that Sokmo runs. */
     apps?: FolderApps | null;
+    /** Without a workflow: the one to add. Several when Sokmo could not read what the app is. */
+    build_files?: BuildFile[];
 }
 
 export interface Finding {

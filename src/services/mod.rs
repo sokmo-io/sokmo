@@ -1,4 +1,5 @@
 pub mod backup_files;
+pub mod build_file;
 pub mod commands;
 pub mod confirmation;
 pub mod digitalocean;
