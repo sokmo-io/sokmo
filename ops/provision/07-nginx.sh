@@ -469,6 +469,8 @@ order() { # <name>
     if ((wait > 360)); then wait=360; fi
     if ((wait > 0)) && (($(minutes_since "$tried") < wait)); then return 0; fi
     if output=$(certbot certonly --config /etc/letsencrypt/sokmo.ini --cert-name "$name" -d "$name" 2>&1); then
+        # certbot runs the hook only for a new one. This one can be left from a site of before.
+        [[ -s $certificates/$name.pem ]] || RENEWED_LINEAGE=/etc/letsencrypt/live/$name "$0" install
         echo "$name has its certificate"
         rm -f "$tried"
     elif [[ $output != *'Another instance of Certbot'* ]]; then
@@ -476,6 +478,11 @@ order() { # <name>
         echo $((times + 1)) >"$tried"
     fi
 }
+
+# systemd does not tell about a change of the folder while this runs. A file is written under another
+# name first, so the change that started this may come before the site.
+sleep 0.3
+before=$(stat -c %y "$sites")
 
 mkdir -p "$state/tried" "$state/gone"
 # While the panel does not answer, the names of the last time stay.
@@ -508,6 +515,7 @@ if ((${#missing[@]})); then
         wait
     )
     for name in "${missing[@]}"; do order "$name"; done
+    rm -f "$probe"
 fi
 
 # Not at once: a change of a site that fails takes its names away for a moment.
@@ -527,6 +535,7 @@ for file in "$certificates"/*.pem "$state"/tried/*; do
         echo "$name has no site any more, so its certificate is gone"
     fi
 done
+[[ $(stat -c %y "$sites") == "$before" ]] || exec "$0"
 EOF
 
 write /etc/systemd/system/sokmo-certificates.service 644 <<'EOF' && units=1
