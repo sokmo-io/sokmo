@@ -41,6 +41,7 @@ export function Trend({
     figure,
     note,
     foot,
+    empty = false,
     children,
 }: {
     id: string;
@@ -50,12 +51,19 @@ export function Trend({
     note?: ReactNode;
     /** The one that stands out, in a line under the chart. */
     foot?: ReactNode;
+    /** There is nothing to draw: on a phone the sentence for it is all there is. */
+    empty?: boolean;
     children: ReactNode;
 }) {
     return (
         <Card as="section" aria-labelledby={id} className={cn('flex flex-col', !foot && 'pb-3.5')}>
             <CardHeader id={id} title={title} description={range} beside />
-            <p className="flex items-baseline gap-2 px-4 pb-3 text-[12px] text-fg-muted">
+            <p
+                className={cn(
+                    'flex items-baseline gap-2 px-4 pb-3 text-[12px] text-fg-muted',
+                    empty && 'max-sm:hidden',
+                )}
+            >
                 <span className="display text-[20px] leading-7 text-fg">{figure}</span>
                 {note}
             </p>
@@ -73,7 +81,7 @@ export function Trend({
 function Quiet({ children }: { children: ReactNode }) {
     return (
         <p
-            className="grid flex-1 place-items-center rounded-md border border-dashed border-line px-4 text-center text-[12px] text-pretty text-fg-muted"
+            className="grid flex-1 place-items-center rounded-md border border-dashed border-line px-4 text-center text-[12px] text-pretty text-fg-muted max-sm:min-h-0! max-sm:place-items-start max-sm:border-0 max-sm:px-0 max-sm:text-left max-sm:text-ui"
             style={{ minHeight: HEIGHT + AXIS }}
         >
             {children}
@@ -103,6 +111,7 @@ export function AnswerTimeCard({ times, sites, foot }: { times?: AnswerTimes; si
             foot={foot}
             title="Answer time"
             range="last hour"
+            empty={Boolean(times) && typical === null}
             figure={typical === null ? (times ? 'None' : ' ') : formatLatency(Math.round(typical))}
             note={
                 typical !== null &&
@@ -156,16 +165,18 @@ export function DeploysCard({ days, foot }: { days: DeployDay[]; foot?: ReactNod
         any('went_back') && { name: 'went back', colour: 'bg-cell-warn' },
         any('failed') && { name: 'failed', colour: 'bg-cell-bad' },
     ].filter((entry) => entry !== false);
+    const empty = !any('succeeded') && legend.length === 0;
     return (
         <Trend
             id="deploys-title"
             foot={foot}
+            empty={empty}
             title="Deploys"
             range={`${days.length} days`}
             figure={count > 0 ? `${formatNumber(count)} today` : 'None today'}
             note={notes.join(', ')}
         >
-            {!any('succeeded') && legend.length === 0 ? (
+            {empty ? (
                 <Quiet>No deploy in the last {days.length} days.</Quiet>
             ) : (
                 <Plot>

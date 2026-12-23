@@ -8,8 +8,10 @@ import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { OpenRow, PlainRow } from '@/components/PhoneRows';
 import { Picker } from '@/components/Picker';
 import { workflowFile } from '@/components/SiteSource';
+import { useRoomy } from '@/hooks/useWide';
 import { panelJson } from '@/lib/panelHttp';
 import { siteTabHref } from '@/lib/siteParts';
 import { checkPath } from '@/lib/validate';
@@ -28,6 +30,7 @@ export interface BranchBuild {
 export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage: boolean }) {
     const [open, setOpen] = useState<'branch' | 'health' | null>(null);
     const close = () => setOpen(null);
+    const roomy = useRoomy();
     const change = (what: 'branch' | 'health', label: string) =>
         canManage && (
             <Button size="sm" variant="default" aria-haspopup="dialog" onClick={() => setOpen(what)}>
@@ -37,26 +40,61 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
     return (
         <Card as="section" aria-labelledby="site-runs-title">
             <CardHeader id="site-runs-title" title="What it runs" icon="git-branch" />
-            <dl className="divide-y divide-line-muted border-t border-line-muted">
-                <Row label="Repository" value={site.repository} />
-                <Row label="Branch" value={site.branch} help="A push to it is built and deployed.">
-                    {change('branch', 'the branch')}
-                </Row>
-                <Row
-                    label="Health path"
-                    value={site.health_path}
-                    help="Sokmo opens it every minute and after each deploy."
-                >
-                    {change('health', 'the health path')}
-                </Row>
-                {site.runtime === 'php' && (
-                    <Row label="PHP version" value={site.php_version ?? undefined} help="With its memory and limits.">
-                        <Button size="sm" variant="default" href={siteTabHref(site.id, 'php')}>
-                            Open<span className="sr-only"> PHP</span>
-                        </Button>
+            {!roomy && (
+                <div className="divide-y divide-line-muted">
+                    <PlainRow name="Repository" value={site.repository} mono />
+                    {canManage ? (
+                        <OpenRow name="Branch" value={site.branch} mono="value" onClick={() => setOpen('branch')} />
+                    ) : (
+                        <PlainRow name="Branch" value={site.branch} mono />
+                    )}
+                    {canManage ? (
+                        <OpenRow
+                            name="Health path"
+                            value={site.health_path}
+                            mono="value"
+                            onClick={() => setOpen('health')}
+                        />
+                    ) : (
+                        <PlainRow name="Health path" value={site.health_path} mono />
+                    )}
+                    {site.runtime === 'php' && (
+                        <OpenRow
+                            name="PHP version"
+                            value={site.php_version}
+                            mono="value"
+                            href={siteTabHref(site.id, 'php')}
+                        />
+                    )}
+                    {site.server_name && <PlainRow name="Server" value={site.server_name} mono />}
+                </div>
+            )}
+            {roomy && (
+                <dl className="divide-y divide-line-muted border-t border-line-muted">
+                    <Row label="Repository" value={site.repository} />
+                    <Row label="Branch" value={site.branch} help="A push to it is built and deployed.">
+                        {change('branch', 'the branch')}
                     </Row>
-                )}
-            </dl>
+                    <Row
+                        label="Health path"
+                        value={site.health_path}
+                        help="Sokmo opens it every minute and after each deploy."
+                    >
+                        {change('health', 'the health path')}
+                    </Row>
+                    {site.runtime === 'php' && (
+                        <Row
+                            label="PHP version"
+                            value={site.php_version ?? undefined}
+                            help="With its memory and limits."
+                        >
+                            <Button size="sm" variant="default" href={siteTabHref(site.id, 'php')}>
+                                Open<span className="sr-only"> PHP</span>
+                            </Button>
+                        </Row>
+                    )}
+                </dl>
+            )}
             {open === 'branch' && <ChangeBranch site={site} close={close} />}
             {open === 'health' && <ChangeHealthPath site={site} close={close} />}
         </Card>
@@ -154,6 +192,9 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
                         )
                     }
                 </Field>
+                <p className="text-fg-muted [overflow-wrap:anywhere] sm:hidden">
+                    Now: <Name>{site.branch}</Name>. A push to it is built and deployed.
+                </p>
                 {changed && (
                     <div aria-live="polite" className="flex flex-col gap-3 leading-relaxed text-fg-muted">
                         <p className="[overflow-wrap:anywhere]">
@@ -272,6 +313,7 @@ function ChangeHealthPath({ site, close }: { site: SiteDetail; close: () => void
                 }}
                 className="flex flex-col gap-4 text-[12.5px]"
             >
+                <p className="text-fg-muted sm:hidden">Sokmo opens it every minute and after each deploy.</p>
                 <Field label="Health path" hint="It has to answer with HTTP 200." error={errors.health_path}>
                     {({ id, describedBy, invalid }) => (
                         <TextInput

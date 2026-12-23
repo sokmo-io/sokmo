@@ -9,6 +9,7 @@ import { Field } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import type { StorageOption } from '@/types/models';
 import { named, Picker } from '@/components/Picker';
+import { OpenRow } from '@/components/PhoneRows';
 
 const KEYS = [
     'FILESYSTEM_DISK',
@@ -29,10 +30,20 @@ interface AttachStorageProps {
     live: boolean;
     healthPath: string;
     disabled?: boolean;
+    /** A row under the keys, on a phone. */
+    row?: boolean;
 }
 
 /** Points a site at one of the team's buckets: one choice, and Sokmo writes the .env keys. */
-export function AttachStorage({ siteId, connections, existing, live, healthPath, disabled }: AttachStorageProps) {
+export function AttachStorage({
+    siteId,
+    connections,
+    existing,
+    live,
+    healthPath,
+    disabled,
+    row = false,
+}: AttachStorageProps) {
     const [open, setOpen] = useState(false);
     const form = useForm({ connection: connections[0]?.id ?? '', restart: live });
     const chosen = connections.find((connection) => connection.id === form.data.connection) ?? connections[0];
@@ -56,16 +67,20 @@ export function AttachStorage({ siteId, connections, existing, live, healthPath,
 
     return (
         <>
-            <Button
-                size="sm"
-                variant="default"
-                icon="backup"
-                className="tap-compact pointer-coarse:h-8!"
-                aria-haspopup="dialog"
-                onClick={show}
-            >
-                Use storage
-            </Button>
+            {row ? (
+                <OpenRow name="Use storage" onClick={show} />
+            ) : (
+                <Button
+                    size="sm"
+                    variant="default"
+                    icon="backup"
+                    className="tap-compact pointer-coarse:h-8!"
+                    aria-haspopup="dialog"
+                    onClick={show}
+                >
+                    Use storage
+                </Button>
+            )}
             <Dialog
                 open={open}
                 onClose={() => setOpen(false)}

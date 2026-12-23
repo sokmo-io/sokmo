@@ -24,7 +24,7 @@ export function Segmented<T extends string>({
             {...row}
             role="toolbar"
             aria-label={label}
-            className="flex max-w-full items-center gap-[3px] max-lg:gap-y-3 pointer-coarse:gap-y-3 flex-wrap rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
+            className="flex max-w-full items-center gap-[3px] max-lg:gap-y-3 pointer-coarse:gap-y-3 max-sm:gap-y-4! flex-wrap rounded-[7px] border border-line bg-sunken p-[3px] [scrollbar-width:none] max-sm:w-full"
         >
             {filter && <Filter size={14} aria-hidden="true" className="mx-1 shrink-0 text-fg-2 max-sm:hidden" />}
             {options.map((option) => (

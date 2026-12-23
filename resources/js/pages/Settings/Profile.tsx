@@ -49,7 +49,7 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                             </p>
                         </Context>
                         {activity.length > 0 && (
-                            <Context icon="history" title="Recent sessions">
+                            <Context icon="history" title="Recent sessions" fold="Last activity on your account">
                                 <p>Last activity for up to five sessions on your account.</p>
                                 <ul className="nums divide-y divide-line-muted">
                                     {activity.map(([at, ip], i) => (

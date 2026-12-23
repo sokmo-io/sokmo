@@ -4,8 +4,13 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 
+import { Dialog } from './Dialog';
+import { Icon, type IconSource } from './Icon';
+import { openPicker, type PickOpen } from './PickSurface';
+
 export interface MenuItem {
     label: string;
+    icon: IconSource;
     /** One line under the label saying what it does ("Sites are down for about 40 s"). */
     detail?: string;
     onSelect: () => void;
@@ -26,14 +31,61 @@ interface MenuProps {
     className?: string;
 }
 
+/** What an action looks like in a menu and in a sheet. One that is off still says why. */
+export function MenuItemText({ item, lit = false, sheet = false }: { item: MenuItem; lit?: boolean; sheet?: boolean }) {
+    const { label, detail, icon, danger, disabled } = item;
+    const colour = danger ? 'text-danger-fg' : lit ? 'text-accent-fg' : 'text-fg-2';
+    return (
+        <>
+            <Icon
+                name={icon}
+                size={sheet ? 18 : 16}
+                aria-hidden="true"
+                className={cn(
+                    detail && 'self-start',
+                    !sheet && detail && 'mt-px',
+                    disabled ? 'text-fg-subtle' : colour,
+                )}
+            />
+            <span className="flex min-w-0 flex-col gap-0.5">
+                <span
+                    className={cn(
+                        'font-medium',
+                        sheet ? 'text-[14px] leading-5' : 'text-[12.5px] leading-[18px]',
+                        disabled ? 'text-fg-subtle' : danger ? 'text-danger-fg' : 'text-fg',
+                    )}
+                >
+                    {label}
+                </span>
+                {detail && (
+                    <span
+                        className={cn(
+                            '[overflow-wrap:anywhere] text-fg-muted',
+                            sheet ? 'text-[12.5px] leading-[18px]' : 'text-[11.5px] leading-4',
+                        )}
+                    >
+                        {detail}
+                    </span>
+                )}
+            </span>
+        </>
+    );
+}
+
 /**
  * A ⋯ button with a small menu of actions (WAI-ARIA menu button): Enter,
  * Space or ↓ opens it on the first item, ↑ ↓ Home End move, Esc and a click
- * outside close it and focus goes back to the trigger.
+ * outside close it and focus goes back to the trigger. On a phone it is a sheet from the bottom.
  */
 export function Menu({ label, items, trigger, align = 'end', size = 'sm', className }: MenuProps) {
-    const [open, setOpen] = useState(false);
+    const [shown, setShown] = useState<PickOpen>(null);
+    const open = shown === 'menu';
+    /** Once a sheet has been open, it stays in the page, so that it can slide back out. */
+    const hadSheet = useRef(false);
+    if (shown === 'sheet') hadSheet.current = true;
     const [active, setActive] = useState(0);
+    /** Only a key or the pointer marks an item: a menu that just opened has nothing chosen. */
+    const [marked, setMarked] = useState(false);
     const buttonRef = useRef<HTMLButtonElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
     const id = useId();
@@ -53,7 +105,7 @@ export function Menu({ label, items, trigger, align = 'end', size = 'sm', classN
         const onDown = (event: PointerEvent) => {
             const target = event.target as Node;
             if (!menuRef.current?.contains(target) && !buttonRef.current?.contains(target)) {
-                setOpen(false);
+                setShown(null);
             }
         };
         document.addEventListener('pointerdown', onDown);
@@ -61,7 +113,7 @@ export function Menu({ label, items, trigger, align = 'end', size = 'sm', classN
     }, [open]);
 
     function close(refocus = true) {
-        setOpen(false);
+        setShown(null);
         if (refocus) {
             buttonRef.current?.focus();
         }
@@ -81,6 +133,7 @@ export function Menu({ label, items, trigger, align = 'end', size = 'sm', classN
                 role="menu"
                 aria-label={label}
                 onKeyDown={(event) => {
+                    setMarked(true);
                     if (event.key === 'ArrowDown') {
                         event.preventDefault();
                         move(1);
@@ -102,7 +155,7 @@ export function Menu({ label, items, trigger, align = 'end', size = 'sm', classN
                     }
                 }}
                 className={cn(
-                    'ui-popover absolute top-[calc(100%+4px)] z-40 flex min-w-56 max-w-80 flex-col rounded-lg border border-line-strong bg-overlay p-1 shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]',
+                    'ui-popover absolute top-[calc(100%+4px)] z-40 flex w-max min-w-56 max-w-80 flex-col rounded-lg border border-line-strong bg-overlay p-1 shadow-[0_8px_24px_-6px_var(--s-shadow-strong)]',
                     align === 'end' ? 'right-0' : 'left-0',
                 )}
             >
@@ -113,20 +166,21 @@ export function Menu({ label, items, trigger, align = 'end', size = 'sm', classN
                         role="menuitem"
                         tabIndex={index === active ? 0 : -1}
                         disabled={item.disabled}
-                        onMouseMove={() => !item.disabled && setActive(index)}
+                        onMouseMove={() => {
+                            setMarked(!item.disabled);
+                            if (!item.disabled) setActive(index);
+                        }}
+                        onMouseLeave={() => setMarked(false)}
                         onClick={() => {
                             close();
                             item.onSelect();
                         }}
                         className={cn(
-                            'flex flex-col items-start justify-center gap-0.5 rounded-md px-2.5 py-1.5 text-left outline-none focus-visible:bg-selected focus-visible:shadow-[inset_2px_0_0_var(--color-accent-fg)] disabled:opacity-45',
-                            index === active && (item.danger ? 'bg-danger-muted' : 'bg-selected'),
+                            'flex min-h-8 items-center gap-2.5 rounded-md px-2.5 py-[7px] text-left outline-none pointer-coarse:min-h-11',
+                            marked && index === active && (item.danger ? 'bg-danger-muted' : 'bg-selected'),
                         )}
                     >
-                        <span className={cn('text-[12.5px] font-medium', item.danger ? 'text-danger-fg' : 'text-fg')}>
-                            {item.label}
-                        </span>
-                        {item.detail && <span className="text-[11.5px] text-fg-muted">{item.detail}</span>}
+                        <MenuItemText item={item} lit={marked && index === active} />
                     </button>
                 ))}
             </div>
@@ -139,20 +193,22 @@ export function Menu({ label, items, trigger, align = 'end', size = 'sm', classN
             <button
                 ref={buttonRef}
                 type="button"
-                aria-haspopup="menu"
-                aria-expanded={open}
+                aria-haspopup={shown === 'sheet' ? 'dialog' : 'menu'}
+                aria-expanded={shown !== null}
                 aria-controls={open ? id : undefined}
                 aria-label={trigger ? undefined : label}
                 title={trigger ? undefined : label}
-                onClick={() => {
+                onClick={(event) => {
                     setActive(enabled[0] ?? 0);
-                    setOpen(!open);
+                    setMarked(event.detail === 0);
+                    setShown(shown ? null : openPicker());
                 }}
                 onKeyDown={(event) => {
                     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                         event.preventDefault();
                         setActive(event.key === 'ArrowDown' ? (enabled[0] ?? 0) : (enabled.at(-1) ?? 0));
-                        setOpen(true);
+                        setMarked(true);
+                        setShown(openPicker());
                     }
                 }}
                 className={cn(
@@ -165,6 +221,27 @@ export function Menu({ label, items, trigger, align = 'end', size = 'sm', classN
                 {trigger ?? <MoreHorizontal size={14} aria-hidden="true" />}
             </button>
             {menu}
+            {hadSheet.current && (
+                <Dialog open={shown === 'sheet'} onClose={() => setShown(null)} title={label} closeButton>
+                    <ul className="-mx-2 -mt-1 flex flex-col">
+                        {items.map((item) => (
+                            <li key={item.label}>
+                                <button
+                                    type="button"
+                                    disabled={item.disabled}
+                                    onClick={() => {
+                                        setShown(null);
+                                        item.onSelect();
+                                    }}
+                                    className="focus-inset flex min-h-12 w-full items-center gap-3 rounded-md px-2.5 py-2.5 text-left transition-colors duration-[120ms] active:bg-hover"
+                                >
+                                    <MenuItemText item={item} sheet />
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                </Dialog>
+            )}
         </span>
     );
 }

@@ -16,6 +16,7 @@ import {
 import { Icon } from '@/components/Icon';
 import { meterTone } from '@/components/Meters';
 import { Time } from '@/components/Time';
+import { useRoomy } from '@/hooks/useWide';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import {
@@ -51,6 +52,8 @@ const lineTone: Record<Tone, LineTone> = {
 };
 
 const CHART_H = 68;
+/** Four of them and what follows fit one phone screen. */
+const PHONE_CHART_H = 44;
 
 const CHART_PAD = 6;
 
@@ -113,11 +116,17 @@ interface History {
         | 'area'
         | 'height'
         | 'padTop'
-    >;
+    > & { height: number };
 }
 
-function historyOf(metrics: ServerMetrics, week: MetricsWeek | undefined, range: ServerRange, table: boolean): History {
-    const shared = { range, table, axis: 'time', grid: true, area: true, height: CHART_H, padTop: CHART_PAD } as const;
+function historyOf(
+    metrics: ServerMetrics,
+    week: MetricsWeek | undefined,
+    range: ServerRange,
+    table: boolean,
+    height: number,
+): History {
+    const shared = { range, table, axis: 'time', grid: true, area: true, height, padTop: CHART_PAD } as const;
     if (range === '7d') {
         const start = Date.parse(week?.from ?? metrics.at);
         return {
@@ -185,7 +194,7 @@ function NoTrend({ view }: { view: History }) {
           ? 'No readings in this time.'
           : 'Not enough history for a trend yet.';
     return (
-        <p className="flex items-center text-[12px] text-fg-subtle" style={{ height: CHART_H + 20 }}>
+        <p className="flex items-center text-[12px] text-fg-subtle" style={{ height: view.chart.height + 20 }}>
             {words}
         </p>
     );
@@ -201,6 +210,7 @@ function Level({
     percent,
     of,
     amount,
+    extra = false,
     says,
     notes = [],
     view,
@@ -216,6 +226,8 @@ function Level({
     /** A number that is no share: how it is written, and where it is full. */
     of?: { format: (value: number) => string; full?: number | null; words: string };
     amount?: string;
+    /** A phone shows the amount only with the table. */
+    extra?: boolean;
     /** What the readings mean. Without it: the highest one. */
     says?: string;
     /** More numbers, for who asks for the table. One that matters now shows always. */
@@ -264,7 +276,13 @@ function Level({
                     >
                         {typeof percent === 'number' ? <Roll value={percent} text={format(percent)} /> : 'Not measured'}
                     </span>
-                    {amount && <span className="nums text-ui text-fg-muted">{amount}</span>}
+                    {amount && (
+                        <span
+                            className={cn('nums text-ui text-fg-muted', extra && !view.chart.table && 'max-sm:hidden')}
+                        >
+                            {amount}
+                        </span>
+                    )}
                 </p>
                 {then && (
                     <p
@@ -305,6 +323,8 @@ function Level({
                 className={cn(
                     'col-span-full flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[12px] leading-[18px] text-fg-muted',
                     view.chart.table ? 'mt-auto' : 'md:col-span-1 md:flex-col md:items-stretch md:text-right',
+                    // On a phone the table has the peaks and limits. The chart says it when one is close.
+                    !view.chart.table && !near && !says && more.length === 0 && 'max-sm:hidden',
                 )}
             >
                 <p className="nums relative min-w-0">
@@ -413,7 +433,8 @@ export function Usage({
         ].filter(Boolean);
         if (readings.length > 0) announce(`New readings: ${readings.join(', ')}.`);
     }, [m]);
-    const view = historyOf(metrics, week, range, table);
+    const roomy = useRoomy();
+    const view = historyOf(metrics, week, range, table, roomy ? CHART_H : PHONE_CHART_H);
     const stale = isStale(m.captured_at);
     const shared = { view, limitsHref: manage ? `${tabHref(serverId, 'settings')}#limits` : undefined };
 
@@ -467,7 +488,8 @@ export function Usage({
                 }
             />
             {stale && said !== 'old' && (
-                <p className="border-t border-attention-line bg-attention-muted px-4 py-2 text-[12.5px] text-attention-fg">
+                // A phone says it once: in the time beside the title.
+                <p className="border-t border-attention-line bg-attention-muted px-4 py-2 text-[12.5px] text-attention-fg max-sm:hidden">
                     Sokmo couldn’t measure this server for a while, so these numbers may be out of date.
                 </p>
             )}
@@ -486,6 +508,7 @@ export function Usage({
                         percent={m.load_1m}
                         of={{ format: loadOf, full: m.cpus, words: m.cpus ? plural(m.cpus, 'core') : '' }}
                         amount={loads.join(' · ')}
+                        extra
                         pick="load_1m"
                         limitsHref={undefined}
                         tone={plain(meterTone(m.cpu_percent))}

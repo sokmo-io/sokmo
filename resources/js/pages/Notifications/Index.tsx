@@ -4,7 +4,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
-import { Hash, Mail, MessageSquare, Send, Webhook, type GlyphComponent } from '@/components/icons';
+import { Hash, Mail, MessageSquare, Pencil, Send, Trash, Webhook, type GlyphComponent } from '@/components/icons';
 
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
@@ -17,6 +17,7 @@ import { NextStep } from '@/components/FirstRun';
 import { Icon } from '@/components/Icon';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
+import { Fact, Facts, PhoneList, PhoneRow } from '@/components/Phone';
 import { Spinner } from '@/components/Spinner';
 import { Time } from '@/components/Time';
 import {
@@ -38,6 +39,7 @@ import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useShownBusy } from '@/hooks/useShownBusy';
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import type {
@@ -52,6 +54,8 @@ import type {
     NotificationDelivery,
 } from '@/types/models';
 import type { NotificationsIndexPageProps } from '@/types/pages';
+
+const about = 'Choose where the team receives alerts about servers, sites and deploys.';
 
 const BASE = '/notifications';
 /** How long the page keeps asking for news after a test is sent. */
@@ -179,6 +183,7 @@ export default function NotificationsIndex({
 }: NotificationsIndexPageProps) {
     const unreached = mail_ready ? 0 : channels.filter((channel) => channel.type === 'email').length;
     const { deploy: canReact } = usePermissions();
+    const roomy = useRoomy();
     const { secret: flashedSecret } = useFlash();
     const [secret, setSecret] = useState(flashedSecret);
     useEffect(() => {
@@ -251,16 +256,18 @@ export default function NotificationsIndex({
 
     return (
         <>
-            <PageHeader
-                title="Notifications"
-                description="Choose where the team receives alerts about servers, sites and deploys."
-            />
+            <PageHeader title="Notifications" description={roomy && about} />
             <FormLayout
                 aside={
                     (channels.length > 0 || heartbeat) && (
                         <>
                             {channels.length > 0 && (
-                                <Context icon="bell" title="Alert routing">
+                                <Context
+                                    icon="bell"
+                                    title="Alert routing"
+                                    fold={`${plural(channels.length, 'channel')} configured`}
+                                >
+                                    {!roomy && <p>{about}</p>}
                                     <p>{plural(channels.length, 'channel')} configured for this team.</p>
                                     <p>
                                         Choose events for each destination. Send a test after changing a channel and
@@ -309,7 +316,7 @@ export default function NotificationsIndex({
 
                 <NextStep after="notifications" />
                 {!can_manage && (
-                    <Banner tone="info" title="Read only">
+                    <Banner folded tone="info" title="Read only">
                         You can see where alerts go. Only team owners and admins can add, change or test channels.
                     </Banner>
                 )}
@@ -371,7 +378,13 @@ export default function NotificationsIndex({
                                     </NoMailServer>
                                 </div>
                             )}
-                            <ul className="flex flex-col px-2 pb-2">
+                            <ul
+                                className={
+                                    roomy
+                                        ? 'flex flex-col px-2 pb-2'
+                                        : 'divide-y divide-line-muted border-t border-line'
+                                }
+                            >
                                 {channels.map((channel) => (
                                     <ChannelCard
                                         key={channel.id}
@@ -424,6 +437,8 @@ interface ChannelCardProps {
 
 function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, onTested }: ChannelCardProps) {
     const unreached = channel.type === 'email' && !mailReady;
+    const roomy = useRoomy();
+    const [open, setOpen] = useState(false);
     const [editing, setEditing] = useState(false);
     const [busy, setBusy] = useState<'test' | 'delete' | 'rotate' | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -473,6 +488,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
     const menuItems: MenuItem[] = [
         {
             label: editing ? 'Close the editor' : 'Edit',
+            icon: Pencil,
             onSelect: () => setEditing((open) => !open),
             disabled: locked,
         },
@@ -480,6 +496,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
             ? [
                   {
                       label: 'New secret',
+                      icon: 'token' as const,
                       detail: 'The old one stops working at once',
                       onSelect: () => setAsking('rotate'),
                       disabled: locked,
@@ -488,6 +505,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
             : []),
         {
             label: 'Delete',
+            icon: Trash,
             onSelect: () => setAsking('delete'),
             danger: true,
             disabled: locked,
@@ -504,6 +522,148 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
             setAsking(null);
         }
     }, [busy, asking]);
+
+    const hears = (
+        <div className="flex flex-col gap-1.5 sm:pl-10">
+            <span className="lbl" title={hearsAll ? shownEvents.join(', ') : undefined}>
+                {hearsAll
+                    ? `Hears about every event (${eventTypes.length})`
+                    : `Hears about ${shownEvents.length} of ${eventTypes.length}`}
+            </span>
+            {hearsAll ? null : shownEvents.length > 0 ? (
+                <ul className="flex flex-wrap gap-1" aria-label={`Events ${channel.name} hears about`}>
+                    {shownEvents.map((name) => (
+                        <li
+                            key={name}
+                            className="inline-flex h-[20px] items-center rounded-[3px] border border-line-strong/70 px-1.5 text-[11px] text-fg-2"
+                        >
+                            {name}
+                        </li>
+                    ))}
+                </ul>
+            ) : (
+                <p className="text-[11.5px] text-fg-muted">
+                    {rules.length > 0 ? 'No single events, only what is set below.' : 'Nothing yet.'}
+                </p>
+            )}
+            {rules.length > 0 && <p className="text-[12px] leading-normal text-fg-2">{rules.join(' · ')}</p>}
+        </div>
+    );
+    const outcome = (
+        <div aria-live="polite" className="flex flex-col gap-1 sm:pl-10">
+            {testWaiting ? (
+                <p className="flex min-h-[22px] items-center gap-2 text-[12px] text-info-fg">
+                    <Spinner size={14} /> The test is on its way. Waiting for {typeLabel} to answer…
+                </p>
+            ) : testAnswer ? (
+                <DeliveryLine delivery={testAnswer} label={label} prefix="Test" />
+            ) : last ? (
+                <DeliveryLine delivery={last} label={label} prefix="Last" />
+            ) : (
+                <p className="font-mono text-[11px] text-fg-subtle">nothing sent here yet</p>
+            )}
+        </div>
+    );
+    const problem = <FormAlert messages={[error]} className="sm:ml-10" />;
+    const editor = canManage && editing && (
+        <EditChannel
+            channel={channel}
+            fields={types.find((type) => type.value === channel.type)?.fields ?? []}
+            eventTypes={eventTypes}
+            unreached={unreached}
+            onDone={() => setEditing(false)}
+        />
+    );
+    const question = canManage && (
+        <Dialog
+            open={asking !== null}
+            onClose={() => setAsking(null)}
+            locked={busy !== null}
+            title={asking === 'rotate' ? `Give “${channel.name}” a new signing secret?` : `Delete “${channel.name}”?`}
+            description={
+                asking === 'rotate'
+                    ? 'The old secret stops working at once: your endpoint rejects Sokmo’s requests until you paste the new one there. The new secret is shown once.'
+                    : `Alerts stop going to ${channel.target} at once. You can add it again any time.`
+            }
+        >
+            <ActionBar cancel={() => setAsking(null)} busy={busy !== null} focusCancel>
+                <Button
+                    variant="destructive"
+                    loading={busy !== null}
+                    loadingText={asking === 'rotate' ? 'Rotating…' : 'Deleting…'}
+                    onClick={() => {
+                        if (asking) {
+                            sent.current = true;
+                            request(asking);
+                        }
+                    }}
+                >
+                    {asking === 'rotate' ? 'Make a new secret' : 'Delete channel'}
+                </Button>
+            </ActionBar>
+        </Dialog>
+    );
+    if (!roomy) {
+        const look = last && (deliveryLook[last.status] ?? deliveryLook.pending);
+        return (
+            <li>
+                <PhoneRow
+                    lead={<TypeMark type={channel.type} bad={last?.status === 'failed'} />}
+                    title={channel.name}
+                    end={typeLabel}
+                    line={unreached ? <span className="text-attention-fg">needs a mail server</span> : channel.target}
+                    lineEnd={look && <StatusChip tone={look.tone}>{look.label}</StatusChip>}
+                    onClick={() => setOpen(true)}
+                />
+                <Dialog
+                    open={open}
+                    onClose={() => {
+                        setOpen(false);
+                        setEditing(false);
+                    }}
+                    title={channel.name}
+                    description={`${typeLabel} · ${channel.target}`}
+                    closeButton
+                >
+                    {editor || (
+                        <>
+                            {unreached && (
+                                <p className="text-[13px] text-attention-fg">This channel needs a mail server.</p>
+                            )}
+                            {hears}
+                            {outcome}
+                            {problem}
+                            {canManage && (
+                                <div className="flex flex-wrap justify-end gap-2">
+                                    <Button variant="danger" disabled={locked} onClick={() => setAsking('delete')}>
+                                        Delete
+                                    </Button>
+                                    {channel.type === 'webhook' && (
+                                        <Button variant="default" disabled={locked} onClick={() => setAsking('rotate')}>
+                                            New secret
+                                        </Button>
+                                    )}
+                                    <Button variant="default" disabled={locked} onClick={() => setEditing(true)}>
+                                        Edit
+                                    </Button>
+                                    <Button
+                                        icon={Send}
+                                        onClick={() => request('test')}
+                                        loading={busy === 'test'}
+                                        loadingText="Sending…"
+                                        disabled={locked && busy !== 'test'}
+                                    >
+                                        Send test
+                                    </Button>
+                                </div>
+                            )}
+                        </>
+                    )}
+                </Dialog>
+                {question}
+            </li>
+        );
+    }
 
     return (
         <li
@@ -547,90 +707,11 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
                 )}
             </div>
 
-            <div className="flex flex-col gap-1.5 sm:pl-10">
-                <span className="lbl" title={hearsAll ? shownEvents.join(', ') : undefined}>
-                    {hearsAll
-                        ? `Hears about every event (${eventTypes.length})`
-                        : `Hears about ${shownEvents.length} of ${eventTypes.length}`}
-                </span>
-                {hearsAll ? null : shownEvents.length > 0 ? (
-                    <ul className="flex flex-wrap gap-1" aria-label={`Events ${channel.name} hears about`}>
-                        {shownEvents.map((name) => (
-                            <li
-                                key={name}
-                                className="inline-flex h-[20px] items-center rounded-[3px] border border-line-strong/70 px-1.5 text-[11px] text-fg-2"
-                            >
-                                {name}
-                            </li>
-                        ))}
-                    </ul>
-                ) : (
-                    <p className="text-[11.5px] text-fg-muted">
-                        {rules.length > 0 ? 'No single events, only what is set below.' : 'Nothing yet.'}
-                    </p>
-                )}
-                {rules.length > 0 && <p className="text-[12px] leading-normal text-fg-2">{rules.join(' · ')}</p>}
-            </div>
-
-            <div aria-live="polite" className="flex flex-col gap-1 sm:pl-10">
-                {testWaiting ? (
-                    <p className="flex min-h-[22px] items-center gap-2 text-[12px] text-info-fg">
-                        <Spinner size={14} /> The test is on its way. Waiting for {typeLabel} to answer…
-                    </p>
-                ) : testAnswer ? (
-                    <DeliveryLine delivery={testAnswer} label={label} prefix="Test" />
-                ) : last ? (
-                    <DeliveryLine delivery={last} label={label} prefix="Last" />
-                ) : (
-                    <p className="font-mono text-[11px] text-fg-subtle">nothing sent here yet</p>
-                )}
-            </div>
-
-            <FormAlert messages={[error]} className="sm:ml-10" />
-
-            {canManage && editing && (
-                <EditChannel
-                    channel={channel}
-                    fields={types.find((type) => type.value === channel.type)?.fields ?? []}
-                    eventTypes={eventTypes}
-                    unreached={unreached}
-                    onDone={() => setEditing(false)}
-                />
-            )}
-
-            {canManage && (
-                <Dialog
-                    open={asking !== null}
-                    onClose={() => setAsking(null)}
-                    locked={busy !== null}
-                    title={
-                        asking === 'rotate'
-                            ? `Give “${channel.name}” a new signing secret?`
-                            : `Delete “${channel.name}”?`
-                    }
-                    description={
-                        asking === 'rotate'
-                            ? 'The old secret stops working at once: your endpoint rejects Sokmo’s requests until you paste the new one there. The new secret is shown once.'
-                            : `Alerts stop going to ${channel.target} at once. You can add it again any time.`
-                    }
-                >
-                    <ActionBar cancel={() => setAsking(null)} busy={busy !== null} focusCancel>
-                        <Button
-                            variant="destructive"
-                            loading={busy !== null}
-                            loadingText={asking === 'rotate' ? 'Rotating…' : 'Deleting…'}
-                            onClick={() => {
-                                if (asking) {
-                                    sent.current = true;
-                                    request(asking);
-                                }
-                            }}
-                        >
-                            {asking === 'rotate' ? 'Make a new secret' : 'Delete channel'}
-                        </Button>
-                    </ActionBar>
-                </Dialog>
-            )}
+            {hears}
+            {outcome}
+            {problem}
+            {editor}
+            {question}
         </li>
     );
 }
@@ -1057,7 +1138,7 @@ function EditChannel({
             ref={formRef}
             onSubmit={submit}
             noValidate
-            className="flex flex-col gap-4 rounded-md border border-line bg-sunken p-4 sm:ml-10"
+            className="flex flex-col gap-4 rounded-md border border-line bg-sunken p-4 max-sm:border-0 max-sm:bg-transparent max-sm:p-0 sm:ml-10"
         >
             {unreached && <NoMailServer>Nothing you choose here reaches {channel.target} yet.</NoMailServer>}
             <Field label="Name" error={errors.name}>
@@ -1114,6 +1195,9 @@ const isFailed = (delivery: NotificationDelivery) => delivery.status === 'failed
 
 function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[]; label: (event: string) => string }) {
     const [failedOnly, setFailedOnly] = useState(false);
+    const roomy = useRoomy();
+    // One sheet for every row of a phone.
+    const [picked, setPicked] = useState<NotificationDelivery | null>(null);
     const failedCount = deliveries.filter(isFailed).length;
     const shown = failedOnly ? deliveries.filter(isFailed) : deliveries;
 
@@ -1171,6 +1255,24 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                 <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-2.5 text-[12px] text-fg-subtle">
                     None of the last {plural(deliveries.length, 'message')} failed.
                 </p>
+            ) : !roomy ? (
+                <PhoneList rows={shown} noun="message">
+                    {(delivery) => {
+                        const look = deliveryLook[delivery.status] ?? deliveryLook.pending;
+                        return (
+                            <li key={delivery.id}>
+                                <PhoneRow
+                                    lead={<TypeMark type={delivery.channel_type} bad={delivery.status === 'failed'} />}
+                                    title={delivery.title}
+                                    end={<Time at={delivery.sent_at ?? delivery.created_at} mode="short" />}
+                                    line={`${delivery.channel_name} · ${label(delivery.event)}`}
+                                    lineEnd={<StatusChip tone={look.tone}>{look.label}</StatusChip>}
+                                    onClick={() => setPicked(delivery)}
+                                />
+                            </li>
+                        );
+                    }}
+                </PhoneList>
             ) : (
                 <ul className="flex flex-col px-2 pb-2">
                     {shown.map((delivery) => {
@@ -1222,6 +1324,44 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                     })}
                 </ul>
             )}
+            <DeliverySheet delivery={picked} label={label} onClose={() => setPicked(null)} />
         </Card>
+    );
+}
+
+function DeliverySheet({
+    delivery,
+    label,
+    onClose,
+}: {
+    delivery: NotificationDelivery | null;
+    label: (event: string) => string;
+    onClose: () => void;
+}) {
+    const look = delivery && (deliveryLook[delivery.status] ?? deliveryLook.pending);
+    return (
+        <Dialog open={delivery !== null} onClose={onClose} title={delivery?.title} closeButton>
+            {delivery && look && (
+                <>
+                    {delivery.error && delivery.status !== 'sent' && (
+                        <p className="font-mono text-[12px] [overflow-wrap:anywhere] text-danger-fg">
+                            {delivery.error}
+                        </p>
+                    )}
+                    <Facts>
+                        <Fact name="State">
+                            <StatusChip tone={look.tone}>{look.label}</StatusChip>
+                        </Fact>
+                        <Fact name="Channel">{delivery.channel_name}</Fact>
+                        <Fact name="Event">{label(delivery.event)}</Fact>
+                        <Fact name="When">
+                            <Time at={delivery.sent_at ?? delivery.created_at} mode="date" />
+                        </Fact>
+                        {delivery.response_code && <Fact name="Answer">HTTP {delivery.response_code}</Fact>}
+                        <Fact name="Tries">{delivery.attempts}</Fact>
+                    </Facts>
+                </>
+            )}
+        </Dialog>
     );
 }

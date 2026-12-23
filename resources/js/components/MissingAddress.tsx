@@ -11,7 +11,7 @@ export function MissingAddress({ address }: { address: PanelAddress }) {
     const here = typeof window !== 'undefined' && window.location.protocol === 'https:' ? window.location.origin : null;
     const setting = `APP_URL=${here ?? 'https://panel.example.com'}`;
     return (
-        <Banner tone="warning" title="Give this panel an HTTPS address first">
+        <Banner folded tone="warning" title="Give this panel an HTTPS address first">
             <p>
                 A new server calls this panel back, and only over https://. The address is now{' '}
                 <code className="font-mono">{address.current || 'empty'}</code>.

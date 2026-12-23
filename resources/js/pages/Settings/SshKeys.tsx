@@ -7,7 +7,9 @@ import { useRef, useState, type FormEvent } from 'react';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
+import { Fact, Facts, SheetRow } from '@/components/Phone';
 import { SshKeyFields } from '@/components/SshKeyFields';
+import { useRoomy } from '@/hooks/useWide';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Time } from '@/components/Time';
 import { plural, pluralWord } from '@/lib/format';
@@ -24,6 +26,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
     };
     const [removing, setRemoving] = useState<SshKeyRow | null>(null);
     const [busy, setBusy] = useState(false);
+    const roomy = useRoomy();
     const remove = (key: SshKeyRow) =>
         router.delete(`/settings/ssh-keys/${key.id}`, {
             preserveScroll: true,
@@ -39,7 +42,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
             <FormLayout
                 asideAt="2xl"
                 aside={
-                    <Context icon="terminal" title="Site access">
+                    <Context icon="terminal" title="Site access" fold="A key here doesn’t grant server access">
                         <p>
                             Adding a key here doesn’t grant server access. An owner or admin grants it under the site’s
                             SSH access settings.
@@ -57,34 +60,71 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                         </p>
                     ) : (
                         <ul className="divide-y divide-line-muted border-t border-line">
-                            {keys.map((key) => (
-                                <li key={key.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5">
-                                    <div className="min-w-0 flex-[1_1_150px] max-lg:basis-full">
-                                        <div className="text-[13px]">{key.name}</div>
-                                        <div
-                                            title={key.fingerprint}
-                                            className="lg:truncate font-mono text-[11px] text-fg-muted"
-                                        >
-                                            {key.fingerprint}
+                            {keys.map((key) =>
+                                roomy ? (
+                                    <li key={key.id} className="flex flex-wrap items-center gap-3 px-4 py-2.5">
+                                        <div className="min-w-0 flex-[1_1_150px] max-lg:basis-full">
+                                            <div className="text-[13px]">{key.name}</div>
+                                            <div
+                                                title={key.fingerprint}
+                                                className="lg:truncate font-mono text-[11px] text-fg-muted"
+                                            >
+                                                {key.fingerprint}
+                                            </div>
                                         </div>
-                                    </div>
-                                    <span className="text-[12px] text-fg-muted">{plural(key.sites, 'site')}</span>
-                                    <Time
-                                        at={key.created_at}
-                                        mode="date"
-                                        prefix="added "
-                                        className="font-mono text-[11px] text-fg-muted"
-                                    />
-                                    <Button
-                                        className="ml-auto"
-                                        size="sm"
-                                        variant="danger"
-                                        onClick={() => setRemoving(key)}
-                                    >
-                                        Remove
-                                    </Button>
-                                </li>
-                            ))}
+                                        <span className="text-[12px] text-fg-muted">{plural(key.sites, 'site')}</span>
+                                        <Time
+                                            at={key.created_at}
+                                            mode="date"
+                                            prefix="added "
+                                            className="font-mono text-[11px] text-fg-muted"
+                                        />
+                                        <Button
+                                            className="ml-auto"
+                                            size="sm"
+                                            variant="danger"
+                                            onClick={() => setRemoving(key)}
+                                        >
+                                            Remove
+                                        </Button>
+                                    </li>
+                                ) : (
+                                    <li key={key.id}>
+                                        <SheetRow
+                                            title={key.name}
+                                            end={plural(key.sites, 'site')}
+                                            line={key.fingerprint}
+                                        >
+                                            {(close) => (
+                                                <>
+                                                    <Facts>
+                                                        <Fact name="Fingerprint">
+                                                            <span className="font-mono text-[12px]">
+                                                                {key.fingerprint}
+                                                            </span>
+                                                        </Fact>
+                                                        <Fact name="Works on">{plural(key.sites, 'site')}</Fact>
+                                                        <Fact name="Added">
+                                                            <Time at={key.created_at} mode="date" />
+                                                        </Fact>
+                                                    </Facts>
+                                                    <div className="flex justify-end">
+                                                        <Button
+                                                            variant="danger"
+                                                            onClick={() => {
+                                                                close();
+                                                                setRemoving(key);
+                                                            }}
+                                                        >
+                                                            Remove
+                                                        </Button>
+                                                    </div>
+                                                </>
+                                            )}
+                                        </SheetRow>
+                                    </li>
+                                ),
+                            )}
                         </ul>
                     )}
                 </Card>

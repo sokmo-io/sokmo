@@ -21,9 +21,11 @@ import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextArea, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { HowThisWorks } from '@/components/PhoneRows';
 import { plural } from '@/lib/format';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
+import { useRoomy } from '@/hooks/useWide';
 import { useTableSort } from '@/hooks/useTableSort';
 import { sortRows } from '@/lib/sort';
 import { looksLikeEnv } from '@/lib/env';
@@ -267,6 +269,7 @@ export function EnvironmentPanel({
 }: SiteEnvironmentPageProps) {
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
+    const roomy = useRoomy();
     const asked = useQueryParam('key') ?? '';
     const form = useForm<EnvForm>({ key: asked.toUpperCase(), value: '', type: null });
     const [sorting, setSorting] = useTableSort('sokmo:environment-sort', columns);
@@ -404,7 +407,20 @@ export function EnvironmentPanel({
             live={live}
             healthPath={healthPath}
             disabled={locked}
+            row={!roomy && keys.length > 0}
         />
+    );
+    const explains = (
+        <p className="prose-width text-[12.5px] text-fg-muted">
+            Config values can be shown, and each look goes in the Diary, except for plain settings like APP_ENV. Secret
+            values are never shown again. The app reads changes when it restarts.
+            {canManage && (
+                <span className="touch-only">
+                    {' '}
+                    Tap the eye to show or hide a Config value. The copy button appears while the value is visible.
+                </span>
+            )}
+        </p>
     );
     const inventory = (
         <section
@@ -442,7 +458,7 @@ export function EnvironmentPanel({
                         actions={
                             canManage && (
                                 <>
-                                    {attachStorage}
+                                    {roomy && attachStorage}
                                     <Button
                                         size="sm"
                                         variant="default"
@@ -484,6 +500,7 @@ export function EnvironmentPanel({
                             />
                         ))}
                     </DataTable>
+                    {canManage && !roomy && <div className="border-t border-line">{attachStorage}</div>}
                     {canManage && hidden.length > 0 && (
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line px-4 py-3 text-xs text-fg-muted">
                             <p className="min-w-0 flex-[1_1_16rem]">
@@ -521,17 +538,7 @@ export function EnvironmentPanel({
     return (
         <>
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                <p className="prose-width text-[12.5px] text-fg-muted">
-                    Config values can be shown, and each look goes in the Diary, except for plain settings like APP_ENV.
-                    Secret values are never shown again. The app reads changes when it restarts.
-                    {canManage && (
-                        <span className="touch-only">
-                            {' '}
-                            Tap the eye to show or hide a Config value. The copy button appears while the value is
-                            visible.
-                        </span>
-                    )}
-                </p>
+                {roomy ? explains : <HowThisWorks>{explains}</HowThisWorks>}
                 {(canManage || deploy) && live && !pending && !failed && !saved && (
                     <ConfirmButton
                         icon="settings"

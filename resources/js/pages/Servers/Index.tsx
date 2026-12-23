@@ -15,6 +15,7 @@ import { useListNav } from '@/hooks/useHotkeys';
 import { useSelection, type Selection } from '@/hooks/useSelection';
 import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { useUrlState } from '@/hooks/useUrlState';
+import { useRoomy } from '@/hooks/useWide';
 import { whoCan } from '@/lib/firstRun';
 import { formatNumber, plural } from '@/lib/format';
 import { listedLooks, listedOf } from '@/lib/serverState';
@@ -30,6 +31,7 @@ export default function ServersIndex({ servers, sites, site_counts: counts, proj
     const { manage } = usePermissions();
     const { projects = [] } = usePage().props;
     const run = useFirstRun();
+    const roomy = useRoomy();
     const settingUp = servers.some((server) => server.status === 'provisioning');
 
     useSitesPoll(settingUp, 4000, ['servers', 'site_counts', 'fleet']);
@@ -52,11 +54,12 @@ export default function ServersIndex({ servers, sites, site_counts: counts, proj
                         ? `${plural(servers.length, 'server')} · ${plural(total, 'site')}${down > 0 ? ` · ${down} down` : ''}`
                         : undefined
                 }
+                actionsClassName="max-sm:w-auto"
                 actions={
                     manage &&
                     servers.length > 0 && (
                         <>
-                            {canMove && <SelectButton selection={selection} />}
+                            {canMove && roomy && <SelectButton selection={selection} />}
                             <Button
                                 href={'/servers/create' + (project ? `?project=${project.id}` : '')}
                                 icon="server"
@@ -69,7 +72,14 @@ export default function ServersIndex({ servers, sites, site_counts: counts, proj
                 }
             />
 
-            <ProjectFilter project={project} />
+            {canMove && !roomy ? (
+                <div className="flex gap-2">
+                    <ProjectFilter project={project} className="max-w-none min-w-0 flex-1" />
+                    <SelectButton selection={selection} />
+                </div>
+            ) : (
+                <ProjectFilter project={project} />
+            )}
 
             {servers.length === 0 ? (
                 <EmptyState
@@ -111,6 +121,7 @@ function ServerCards({
     project?: Project | null;
     selection: Selection;
 }) {
+    const roomy = useRoomy();
     const [status, setStatus] = useUrlState('status', 'all');
     const state = chosenState(status);
     const all = useRack(servers, sites);
@@ -138,12 +149,14 @@ function ServerCards({
                 id="servers-title"
                 title={project ? 'Servers' : 'All servers'}
                 icon="server"
+                beside
                 description="Problems first"
                 actions={
-                    servers.length > 1 && (
+                    servers.length > 1 &&
+                    roomy && (
                         <SegBar
                             label="Servers by state"
-                            className="w-56 max-sm:hidden"
+                            className="w-56"
                             height={5}
                             segments={listedLooks.toReversed().map(({ value, label, tone }) => ({
                                 key: value,

@@ -5,6 +5,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
 import { Bars, type BarDatum } from '@/components/charts';
 import { DiaryChip, noBreakIdents } from '@/components/DiaryList';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
@@ -13,6 +14,7 @@ import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { Ident } from '@/components/Ident';
 import { NewPill } from '@/components/NewPill';
 import { PageHeader } from '@/components/PageHeader';
+import { FilterSheet, PhoneRow } from '@/components/Phone';
 import { Segmented } from '@/components/Segmented';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
@@ -23,6 +25,7 @@ import { useLiveHold } from '@/hooks/useLiveHold';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { useStuck } from '@/hooks/useStuck';
+import { useRoomy } from '@/hooks/useWide';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import { calendarDay, dayHeading, dayKey, formatNumber, plural, pluralWord } from '@/lib/format';
@@ -478,6 +481,18 @@ function metaLine(entry: AuditEntry): string {
         .join(' · ');
 }
 
+/** What the button in the sheet of an entry says. */
+const openWord: Record<string, string> = {
+    site: 'Open the site',
+    server: 'Open the server',
+    deployment: 'Open the deploy',
+    status_page: 'Open the status page',
+    token: 'Open AI clients',
+};
+
+const about =
+    'Everything that happened here: people, AI clients over MCP, GitHub pushes and Sokmo itself. Newest first.';
+
 const DAYS = 14;
 
 /** Entries per day for the last 14 days, ending today, failed or denied in red. */
@@ -531,6 +546,9 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
     const { entries: known, next } = useDiary(url, { entries: page, next: next_page });
     useSpokenArrivals(url, known);
     const run = useFirstRun();
+    const roomy = useRoomy();
+    // One sheet for every row of a phone: the list can be hundreds long.
+    const [shownEntry, showEntry] = useState<AuditEntry | null>(null);
     const [actor, setActor] = useState(useQueryParam('actor') ?? 'all');
     const [result, setResult] = useState(useQueryParam('result') ?? 'all');
     const [query, setQuery] = useState(useQueryParam('q') ?? '');
@@ -691,10 +709,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
 
     return (
         <>
-            <PageHeader
-                title="Diary"
-                description="Everything that happened here: people, AI clients over MCP, GitHub pushes and Sokmo itself. Newest first."
-            />
+            <PageHeader title="Diary" description={roomy && about} />
 
             {entries.length === 0 && !filtering && !loading && run ? (
                 <FirstRunEmpty run={run} art="diary" title="A quiet diary">
@@ -711,20 +726,25 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
             ) : (
                 <div className="flex flex-col gap-3.5">
                     {activity.total > 0 && (
-                        <Card as="section" aria-labelledby="activity-title">
+                        <Card
+                            as="section"
+                            aria-labelledby="activity-title"
+                            className="max-sm:flex max-sm:items-center max-sm:gap-3 max-sm:pr-4"
+                        >
                             <CardHeader
+                                className="max-sm:shrink-0 max-sm:flex-col max-sm:items-start max-sm:gap-y-1 max-sm:border-0! max-sm:py-2.5!"
                                 id="activity-title"
                                 title="Activity"
                                 icon="diary"
-                                description={`per day, last ${DAYS} days`}
+                                description={roomy && `per day, last ${DAYS} days`}
                                 actions={
-                                    <span className="num text-[11.5px] text-fg-muted">
+                                    <span className="num text-[11.5px] text-fg-muted max-sm:text-[12px]">
                                         <b className="font-medium text-fg">{formatNumber(activity.total)}</b>{' '}
                                         {pluralWord(activity.total, 'entry', 'entries')}
                                         {activity.bad > 0 && (
                                             <>
-                                                {' · '}
-                                                <span className="text-danger-fg">
+                                                <span className="max-sm:sr-only">{' · '}</span>
+                                                <span className="text-danger-fg max-sm:block">
                                                     {formatNumber(activity.bad)} failed or denied
                                                 </span>
                                             </>
@@ -732,12 +752,12 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                                     </span>
                                 }
                             />
-                            <div className="px-4 pt-1 pb-3.5">
+                            <div className="px-4 pt-1 pb-3.5 max-sm:min-w-0 max-sm:flex-1 max-sm:px-0 max-sm:py-3">
                                 <Bars
                                     label={`Diary entries per day for the last ${DAYS} days: ${formatNumber(activity.total)} in all, ${formatNumber(activity.bad)} failed or denied`}
-                                    height={44}
+                                    height={roomy ? 44 : 32}
                                     data={activity.data}
-                                    axis={[activity.data[0]?.detail ?? '', 'today']}
+                                    axis={roomy ? [activity.data[0]?.detail ?? '', 'today'] : undefined}
                                 />
                             </div>
                         </Card>
@@ -764,18 +784,24 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                                     className={cn(control, 'pl-8')}
                                 />
                             </label>
-                            <Segmented
-                                label="Who"
-                                options={actorFilters}
-                                value={actor}
-                                onChange={(value) => filter(value, result, query)}
-                            />
-                            <Segmented
-                                label="Result"
-                                options={resultFilters}
-                                value={result}
-                                onChange={(value) => filter(actor, value, query)}
-                            />
+                            <FilterSheet
+                                title="Filter the diary"
+                                about={about}
+                                on={Number(actor !== 'all') + Number(result !== 'all')}
+                            >
+                                <Segmented
+                                    label="Who"
+                                    options={actorFilters}
+                                    value={actor}
+                                    onChange={(value) => filter(value, result, query)}
+                                />
+                                <Segmented
+                                    label="Result"
+                                    options={resultFilters}
+                                    value={result}
+                                    onChange={(value) => filter(actor, value, query)}
+                                />
+                            </FilterSheet>
                         </div>
                         <p role="status" className="sr-only">
                             {loading ? 'Loading entries…' : `${plural(counted, 'entry', 'entries')} shown.`}
@@ -839,6 +865,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                                                         href={links[index]}
                                                         open={open.has(entry.id)}
                                                         onToggle={() => toggle(entry.id)}
+                                                        onPick={roomy ? undefined : () => showEntry(entry)}
                                                         {...nav.rowProps(index)}
                                                     />
                                                 ))}
@@ -862,9 +889,31 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                             </Card>
                         )}
                     </section>
+                    <EntrySheet entry={shownEntry} onClose={() => showEntry(null)} />
                 </div>
             )}
         </>
+    );
+}
+
+/** The whole entry on a phone, where its row has two lines. */
+function EntrySheet({ entry, onClose }: { entry: AuditEntry | null; onClose: () => void }) {
+    const href = entry && linkFor(entry);
+    return (
+        <Dialog
+            open={entry !== null}
+            onClose={onClose}
+            title={entry && `${entry.actor_name} ${sentence(entry)}`}
+            description={entry && metaLine(entry)}
+            closeButton
+        >
+            {entry && <EntryFacts entry={entry} />}
+            {entry && href && (
+                <div className="flex justify-end">
+                    <Button href={href}>{openWord[entry.target_type ?? ''] ?? 'Open'}</Button>
+                </div>
+            )}
+        </Dialog>
     );
 }
 
@@ -894,6 +943,8 @@ interface DiaryRowProps {
     href: string | null;
     open: boolean;
     onToggle: () => void;
+    /** On a phone the row opens its entry in a sheet. */
+    onPick?: () => void;
     'data-kbd-active'?: true;
     ref?: (node: HTMLElement | null) => void;
 }
@@ -906,13 +957,48 @@ const resultChip: Partial<Record<Tone, string>> = {
     info: 'bg-info-muted text-info-fg',
 };
 
-function DiaryRow({ entry, href, open, onToggle, ...keys }: DiaryRowProps) {
-    const kind = resultKind(entry.result);
+/** Whether an entry has more to say than its sentence. */
+const hasMore = (entry: AuditEntry) =>
+    ['denied', 'failed'].includes(resultKind(entry.result)) || Boolean(entry.meta?.changed);
+
+function DiaryRow({ entry, href, open, onToggle, onPick, ...keys }: DiaryRowProps) {
     const tone = resultTone(entry.result);
-    const expandable = kind === 'denied' || kind === 'failed' || Boolean(entry.meta?.changed);
+    const expandable = hasMore(entry);
     const text = sentence(entry);
     const detailsId = `diary-${entry.id}-details`;
     const meta = metaLine(entry);
+    const chip = tone !== 'ok' && (
+        <span
+            className={cn(
+                'inline-flex h-[18px] items-center gap-1.5 rounded-full px-1.5 text-[11px] font-medium capitalize',
+                resultChip[tone],
+            )}
+        >
+            <i aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+            {entry.result.replace(/_/g, ' ')}
+        </span>
+    );
+    if (onPick) {
+        return (
+            <li {...keys} data-item={entry.id} className="-mx-2">
+                <PhoneRow
+                    lead={<DiaryChip entry={{ actor_type: entry.actor_type, text }} />}
+                    // What happened comes first: a long name would leave no room for it.
+                    title={
+                        <span className="inline-block max-w-full truncate align-top first-letter:uppercase">
+                            {text}
+                        </span>
+                    }
+                    line={[entry.actor_name, meta]
+                        .filter((part, index, all) => all.indexOf(part) === index)
+                        .join(' · ')}
+                    end={<Time at={entry.created_at} mode="short" className="num text-[11px]" />}
+                    lineEnd={chip}
+                    onClick={onPick}
+                />
+            </li>
+        );
+    }
     const body = (
         <>
             <strong className="font-semibold text-fg">{entry.actor_name}</strong> {noBreakIdents(text)}
@@ -939,17 +1025,7 @@ function DiaryRow({ entry, href, open, onToggle, ...keys }: DiaryRowProps) {
                                 {meta}
                             </p>
                         )}
-                        {tone !== 'ok' && (
-                            <span
-                                className={cn(
-                                    'inline-flex h-[18px] items-center gap-1.5 rounded-full px-1.5 text-[11px] font-medium capitalize',
-                                    resultChip[tone],
-                                )}
-                            >
-                                <i aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-                                {entry.result.replace(/_/g, ' ')}
-                            </span>
-                        )}
+                        {chip}
                         {expandable && (
                             <button
                                 type="button"
@@ -974,13 +1050,20 @@ function DiaryRow({ entry, href, open, onToggle, ...keys }: DiaryRowProps) {
                     className="num pt-px text-[11px] whitespace-nowrap text-fg-subtle"
                 />
             </div>
-            {expandable && open && <DeniedDetails id={detailsId} entry={entry} />}
+            {expandable && open && (
+                <div
+                    id={detailsId}
+                    className="mx-2 mb-2 flex flex-col gap-2 rounded-md border border-line bg-sunken px-3 py-2.5 sm:ml-[47px]"
+                >
+                    <EntryFacts entry={entry} />
+                </div>
+            )}
         </li>
     );
 }
 
-/** What a denied or failed call carried: the token, the scope it needed against the one it held, where from. */
-function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
+/** What a call carried: the token, the scope it needed against the one it held, where from. */
+function EntryFacts({ entry }: { entry: AuditEntry }) {
     const meta = entry.meta ?? {};
     const rows: Array<{ label: string; value: ReactNode }> = [];
     const token = meta.token_name ?? (entry.actor_type === 'agent' ? entry.actor_name : null);
@@ -1034,6 +1117,7 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
         value: <Time at={entry.created_at} mode="date" />,
     });
     const thin =
+        hasMore(entry) &&
         !meta.required_scope &&
         !meta.held_scope &&
         !meta.ip &&
@@ -1043,10 +1127,7 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
         !meta.changed;
 
     return (
-        <div
-            id={id}
-            className="mx-2 mb-2 flex flex-col gap-2 rounded-md border border-line bg-sunken px-3 py-2.5 sm:ml-[47px]"
-        >
+        <>
             <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12px]">
                 {rows.map((row) => (
                     <Fragment key={row.label}>
@@ -1067,6 +1148,6 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
                     page.
                 </p>
             )}
-        </div>
+        </>
     );
 }

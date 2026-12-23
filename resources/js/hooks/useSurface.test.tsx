@@ -58,8 +58,8 @@ function Page() {
                 label="More"
                 trigger="More"
                 items={[
-                    { label: 'Remove', onSelect: () => setKey({ name: 'laptop' }) },
-                    { label: 'Rename', onSelect: () => {} },
+                    { label: 'Remove', icon: 'link', onSelect: () => setKey({ name: 'laptop' }) },
+                    { label: 'Rename', icon: 'link', onSelect: () => {} },
                 ]}
             />
             <Dialog open={key !== null} onClose={() => setKey(null)} title={`Remove ${key?.name ?? 'this key'}?`}>

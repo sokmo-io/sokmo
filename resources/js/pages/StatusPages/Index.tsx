@@ -11,6 +11,7 @@ import { StatusChip } from '@/components/SettingsNav';
 import { StatusMark } from '@/components/StatusLed';
 import { plural } from '@/lib/format';
 import { publicTone } from '@/lib/statusPages';
+import { cn } from '@/lib/cn';
 import type { StatusPagesIndexPageProps } from '@/types/pages';
 
 export default function StatusPagesIndex({ pages, can_manage, has_sites }: StatusPagesIndexPageProps) {
@@ -48,6 +49,7 @@ export default function StatusPagesIndex({ pages, can_manage, has_sites }: Statu
                         id="pages-title"
                         title="Pages"
                         icon="health"
+                        className="max-sm:mb-0!"
                         description={plural(pages.length, 'page')}
                         actions={
                             can_manage && (
@@ -61,10 +63,16 @@ export default function StatusPagesIndex({ pages, can_manage, has_sites }: Statu
                         {pages.map((page) => (
                             <li
                                 key={page.id}
-                                className="relative flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md px-2 py-3 hover:bg-hover [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line"
+                                className={cn(
+                                    'relative flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md px-2 py-3 hover:bg-hover [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line',
+                                    'max-sm:flex-nowrap max-sm:gap-x-3 max-sm:py-2.5',
+                                )}
                             >
-                                <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-1">
-                                    <h3 className="text-[12.5px] font-semibold [overflow-wrap:anywhere]">
+                                <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-1 max-sm:gap-0.5">
+                                    <h3
+                                        title={page.name}
+                                        className="text-[12.5px] font-semibold [overflow-wrap:anywhere] max-sm:truncate max-sm:text-[14px] max-sm:leading-5 max-sm:font-medium"
+                                    >
                                         <Link
                                             href={`/status-pages/${page.id}`}
                                             className="after:absolute after:inset-0 after:rounded-md hover:text-accent-fg"
@@ -74,7 +82,12 @@ export default function StatusPagesIndex({ pages, can_manage, has_sites }: Statu
                                     </h3>
                                     <p className="flex items-center gap-1.5 text-[12px] text-fg-2">
                                         <StatusMark tone={publicTone[page.state]} size={9} />
-                                        <span className="min-w-0 [overflow-wrap:anywhere]">{page.headline}</span>
+                                        <span
+                                            title={page.headline}
+                                            className="min-w-0 [overflow-wrap:anywhere] max-sm:truncate"
+                                        >
+                                            {page.headline}
+                                        </span>
                                         <span className="shrink-0 text-fg-subtle">· {plural(page.sites, 'site')}</span>
                                     </p>
                                 </div>
@@ -83,7 +96,8 @@ export default function StatusPagesIndex({ pages, can_manage, has_sites }: Statu
                                         {page.published ? 'published' : 'not published'}
                                     </StatusChip>
                                     {page.published && (
-                                        <span className="relative z-1">
+                                        // On a phone the page itself has it.
+                                        <span className="relative z-1 max-sm:hidden">
                                             <CopyButton
                                                 size="sm"
                                                 value={page.url}

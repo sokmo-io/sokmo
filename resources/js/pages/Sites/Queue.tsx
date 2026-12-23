@@ -7,12 +7,14 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Banner } from '@/components/FormAlert';
+import { SettingRow } from '@/components/PhoneRows';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
 import { formatDuration, formatNumber } from '@/lib/format';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useTableSort } from '@/hooks/useTableSort';
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { sortRows, UNSORTED } from '@/lib/sort';
 import { lookFor, processStatus } from '@/lib/status';
@@ -108,6 +110,7 @@ interface QueueProps {
 export function QueuePanel({ site, worker, states, status, canDeploy }: QueueProps) {
     const [running, setRunning] = useState<string | null>(null);
     const busy = running !== null;
+    const roomy = useRoomy();
     const [error, setError] = useState<string>();
     const [sorting, setSorting] = useTableSort('sokmo:queues-sort', queueColumns);
     useEffect(() => {
@@ -131,6 +134,31 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
         );
     }
 
+    const jobActions = (job: FailedJob) =>
+        canDeploy &&
+        job.job_id && (
+            <>
+                <Button
+                    size="sm"
+                    variant="default"
+                    disabled={busy && running !== `retry ${job.job_id}`}
+                    loading={running === `retry ${job.job_id}`}
+                    onClick={() => run('retry', job.job_id)}
+                >
+                    Retry
+                </Button>
+                <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={busy && running !== `forget ${job.job_id}`}
+                    loading={running === `forget ${job.job_id}`}
+                    onClick={() => run('forget', job.job_id)}
+                >
+                    Delete
+                </Button>
+            </>
+        );
+
     return (
         <div className="flex min-w-0 flex-col gap-3.5 text-ui tabular-nums">
             <Card as="section">
@@ -147,9 +175,15 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
             {status === undefined ? (
                 <QueuesLoading queues={site.queues?.length ? site.queues : ['default']} />
             ) : status === null ? (
-                <p role="status" className="text-fg-muted">
-                    Queue status is unavailable. Check site setup and the server connection.
-                </p>
+                roomy ? (
+                    <p role="status" className="text-fg-muted">
+                        Queue status is unavailable. Check site setup and the server connection.
+                    </p>
+                ) : (
+                    <Banner role="status" tone="warning">
+                        Queue status is unavailable. Check site setup and the server connection.
+                    </Banner>
+                )
             ) : status.state === 'unsupported' ? (
                 <Banner tone="info">
                     Sokmo can show jobs only for the database queue driver. Check <code>QUEUE_CONNECTION</code> in
@@ -234,6 +268,29 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                         />
                         {status.failed.length === 0 ? (
                             <p className="px-4 pb-4 text-fg-muted">No failed jobs.</p>
+                        ) : !roomy ? (
+                            <ul className="divide-y divide-line-muted">
+                                {status.failed.map((job, index) => (
+                                    <li key={job.job_id || index}>
+                                        <SettingRow
+                                            mono="name"
+                                            name={job.name}
+                                            note={job.error.split(/\r?\n/, 1)[0]}
+                                            bad
+                                            about={
+                                                <>
+                                                    Queue {job.queue} · <Time at={job.failed_at} mode="date" />
+                                                </>
+                                            }
+                                        >
+                                            <pre className="max-h-72 overflow-y-auto rounded-md bg-subtle p-3 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">
+                                                {job.error || 'No error text.'}
+                                            </pre>
+                                            <div className="flex justify-end gap-2">{jobActions(job)}</div>
+                                        </SettingRow>
+                                    </li>
+                                ))}
+                            </ul>
                         ) : (
                             <DataTable labelledBy="failed-title" columns={failedColumns} stack="44rem">
                                 {status.failed.map((job, index) => (
@@ -252,28 +309,7 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                                             <Time at={job.failed_at} mode="date" />
                                         </Cell>
                                         <Cell className="flex justify-end gap-2 @max-[44rem]:order-1 @max-[44rem]:w-full @max-[44rem]:justify-start @max-[44rem]:empty:hidden">
-                                            {canDeploy && job.job_id && (
-                                                <>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="default"
-                                                        disabled={busy && running !== `retry ${job.job_id}`}
-                                                        loading={running === `retry ${job.job_id}`}
-                                                        onClick={() => run('retry', job.job_id)}
-                                                    >
-                                                        Retry
-                                                    </Button>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="danger"
-                                                        disabled={busy && running !== `forget ${job.job_id}`}
-                                                        loading={running === `forget ${job.job_id}`}
-                                                        onClick={() => run('forget', job.job_id)}
-                                                    >
-                                                        Delete
-                                                    </Button>
-                                                </>
-                                            )}
+                                            {jobActions(job)}
                                         </Cell>
                                         <Cell className="col-span-full @max-[44rem]:w-full">
                                             <details className="text-xs [overflow-wrap:anywhere]">

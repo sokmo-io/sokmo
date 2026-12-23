@@ -14,6 +14,7 @@ import { SiteMark } from '@/components/SiteMark';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
 import { deploymentStatus, lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
@@ -288,18 +289,22 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                                             <div className="min-w-0 flex-1">
                                                 <Link
                                                     href={`/sites/${site.id}`}
-                                                    className="stretch-link font-medium text-fg [overflow-wrap:anywhere]"
+                                                    title={site.name}
+                                                    className="stretch-link font-medium text-fg [overflow-wrap:anywhere] max-sm:block max-sm:truncate"
                                                 >
                                                     {site.name}
                                                 </Link>
-                                                <p className="text-[12px] text-fg-muted [overflow-wrap:anywhere]">
+                                                <p
+                                                    title={site.domain}
+                                                    className="text-[12px] text-fg-muted [overflow-wrap:anywhere] max-sm:truncate"
+                                                >
                                                     {site.domain}
                                                 </p>
                                             </div>
                                             <span className="min-w-0 max-w-40 truncate font-mono text-[11.5px] text-fg-muted max-sm:hidden">
                                                 {site.server_name}
                                             </span>
-                                            <span className="flex w-20 shrink-0 items-center gap-1.5 text-[12px] text-fg-2">
+                                            <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-fg-2 sm:w-20">
                                                 <Dot tone={look.tone} />
                                                 {look.label}
                                             </span>
@@ -331,11 +336,15 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                                             <div className="min-w-0 flex-1">
                                                 <Link
                                                     href={`/deployments/${deployment.id}`}
-                                                    className="stretch-link line-clamp-2 text-fg [overflow-wrap:anywhere]"
+                                                    title={deployment.message ?? undefined}
+                                                    className="stretch-link line-clamp-2 text-fg [overflow-wrap:anywhere] max-sm:line-clamp-1"
                                                 >
                                                     {deployment.message || 'Commit message unavailable'}
                                                 </Link>
-                                                <p className="font-mono text-[11px] text-fg-muted [overflow-wrap:anywhere]">
+                                                <p
+                                                    title={deployment.site}
+                                                    className="font-mono text-[11px] text-fg-muted [overflow-wrap:anywhere] max-sm:truncate"
+                                                >
                                                     {deployment.site} · {deployment.sha} ·{' '}
                                                     <Time at={deployment.created_at} mode="short" />
                                                 </p>
@@ -442,15 +451,17 @@ export default function ProjectShow(props: ProjectShowPageProps) {
 }
 
 const SERVERS_SHOWN = 10;
+const SERVERS_ON_PHONE = 4;
 
 /** Its own servers first, then the ones it shares. */
 function ServerList({ servers }: { servers: ProjectServer[] }) {
     const [all, setAll] = useState(false);
     const sorted = servers.toSorted((a, b) => Number(!!a.project) - Number(!!b.project));
-    const cut = !all && servers.length > SERVERS_SHOWN + 1;
+    const most = useRoomy() ? SERVERS_SHOWN : SERVERS_ON_PHONE;
+    const cut = !all && servers.length > most + 1;
     return (
         <ul className="divide-y divide-line-muted">
-            {(cut ? sorted.slice(0, SERVERS_SHOWN) : sorted).map((server) => (
+            {(cut ? sorted.slice(0, most) : sorted).map((server) => (
                 <ServerRow key={server.id} server={server} />
             ))}
             {cut && (
@@ -477,11 +488,15 @@ function ServerRow({ server }: { server: ProjectServer }) {
             <div className="min-w-0 flex-1">
                 <Link
                     href={`/servers/${server.id}`}
-                    className="stretch-link font-mono text-[12.5px] font-medium text-fg [overflow-wrap:anywhere]"
+                    title={server.name}
+                    className="stretch-link font-mono text-[12.5px] font-medium text-fg [overflow-wrap:anywhere] max-sm:block max-sm:truncate"
                 >
                     {server.name}
                 </Link>
-                <p className="text-[12px] text-fg-muted [overflow-wrap:anywhere]">
+                <p
+                    title={server.project ? `From ${server.project}` : undefined}
+                    className="text-[12px] text-fg-muted [overflow-wrap:anywhere] max-sm:truncate"
+                >
                     {server.unreachable_since
                         ? 'Unreachable'
                         : server.open_alerts.length > 0

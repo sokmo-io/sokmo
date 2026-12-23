@@ -1,9 +1,12 @@
 import type { ReactNode } from 'react';
 
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 
 import { Alert, Check, Info } from '@/components/icons';
 import type { GlyphComponent } from '@/components/icons';
+
+import { FoldedNotice } from './Phone';
 
 interface FormAlertProps {
     /** The messages to show; empty or missing ones are skipped. */
@@ -82,6 +85,7 @@ export function Banner({
     title,
     children,
     actions,
+    folded = false,
     className,
     role,
 }: {
@@ -89,11 +93,21 @@ export function Banner({
     title?: ReactNode;
     children?: ReactNode;
     actions?: ReactNode;
+    /** On a phone it is one row with the title, and the rest stands in its sheet. */
+    folded?: boolean;
     className?: string;
     role?: 'alert' | 'status';
 }) {
     const look = bannerLook[tone];
     const Glyph = look.icon;
+    const roomy = useRoomy();
+    if (folded && !roomy) {
+        return (
+            <FoldedNotice look={look} icon={Glyph} role={role} title={title} actions={actions}>
+                {children}
+            </FoldedNotice>
+        );
+    }
     return (
         <div
             role={role}

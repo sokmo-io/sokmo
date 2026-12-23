@@ -34,6 +34,8 @@ export interface Column<T> {
     align?: 'right' | 'center';
     /** What the column sorts by. Leave it out when the server sends the rows in pages. */
     value?: (row: T) => SortValue;
+    /** What its two orders are called in a list of orders. Without it "A to Z" and "Z to A". */
+    ways?: [up: string, down: string];
     /** The label is only read out, as over a column of buttons. */
     quiet?: boolean;
     /** Where the browser remembers the width a person gave it. Only for columns right of the one that takes the rest. */

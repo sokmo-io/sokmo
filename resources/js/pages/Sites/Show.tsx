@@ -2,9 +2,9 @@ import { markDeploys, passed as ok, type ChartCheck } from '@/lib/health';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { ChevronRight, ExternalLink, GitHub, Server } from '@/components/icons';
+import { ExternalLink, GitHub, Server } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
-import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useLayoutEffect, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ConfirmButton, RestartPostgresButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
@@ -27,9 +27,11 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { FirstDeploy } from '@/components/FirstDeploy';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
+import { Menu } from '@/components/Menu';
 import { PartPicker } from '@/components/PartPicker';
+import { DetailsToggle, SettingRow } from '@/components/PhoneRows';
 import { OutputText } from '@/components/deploy/OutputText';
-import { StepChecklist, type ChecklistItem } from '@/components/Steps';
+import { StepChecklist, StepIcon, type ChecklistItem } from '@/components/Steps';
 import { SiteDomainsCard } from '@/components/SiteDomains';
 import { OutputLines } from '@/components/OutputLines';
 import { RemoveSite } from '@/components/RemoveSite';
@@ -45,6 +47,7 @@ import { useListMotion } from '@/hooks/useListMotion';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
 import { useUrlState } from '@/hooks/useUrlState';
+import { useRoomy, useWide } from '@/hooks/useWide';
 import {
     formatDuration,
     formatLatency,
@@ -74,6 +77,7 @@ import { cn } from '@/lib/cn';
 import type {
     Daemon,
     DeploymentRow,
+    DeploymentStep,
     HealthCheck,
     OutputLine,
     PublicId,
@@ -129,9 +133,85 @@ function SchedulerDetail({ daemon, onOpenLog }: { daemon: Daemon; onOpenLog: () 
     );
 }
 
+/** A process on a phone: whether it runs, and the rest of it in a sheet. */
+function ProcessRow({
+    daemon,
+    site,
+    restart,
+    onOpenLog,
+}: {
+    daemon: Daemon;
+    site: SiteDetail;
+    restart: ReactNode;
+    onOpenLog: () => void;
+}) {
+    const { label, tone } = daemonLook(daemon);
+    const count = daemon.kind === 'worker' && (site.workers ?? 1) > 1 ? ` ×${site.workers}` : '';
+    return (
+        <SettingRow
+            mark={<StatusMark tone={tone} />}
+            name={(daemonLabel[daemon.kind] ?? daemon.kind) + count}
+            value={label}
+            bad={tone === 'bad'}
+            about={
+                <span className="inline-flex items-center gap-1.5">
+                    <StatusMark tone={tone} />
+                    {label}
+                    {daemon.kind === 'web' && site.port ? ` on port ${site.port}` : ''}
+                </span>
+            }
+        >
+            <Ident kind="unit" value={daemon.unit_name} showCopy className="text-[12.5px] text-fg-2" />
+            {daemon.kind === 'worker' && (
+                <div className="-ml-[18px]">
+                    <WorkerDetail daemon={daemon} site={site} />
+                </div>
+            )}
+            {daemon.kind === 'scheduler' && (daemon.checked_at || daemon.stopped_at) && (
+                <div className="-ml-[18px]">
+                    <SchedulerDetail daemon={daemon} onOpenLog={onOpenLog} />
+                </div>
+            )}
+            {restart && <div className="flex justify-end">{restart}</div>}
+        </SettingRow>
+    );
+}
+
+/** The steps of a deploy on a phone: those that went well are one line, the others are named. */
+function ShortSteps({ steps, deploymentId }: { steps: DeploymentStep[]; deploymentId: string }) {
+    const well = steps.filter((step) => step.status === 'ok' && step.key !== 'rollback');
+    if (well.length < 2) return <StepTimeline steps={steps} deploymentId={deploymentId} />;
+    const next = steps.filter((step) => step.status === 'pending').length;
+    const others = steps.filter(
+        (step) => !well.includes(step) && step.status !== 'pending' && step.status !== 'skipped',
+    );
+    const took = well.reduce((sum, step) => sum + (step.duration_ms ?? 0), 0);
+    return (
+        <>
+            <Link
+                href={`/deployments/${deploymentId}`}
+                className={cn(
+                    'focus-inset flex min-h-11 items-center gap-2.5 px-[18px] text-[12.5px] active:bg-hover',
+                    others.length > 0 || next > 0 ? '' : 'rounded-b-lg pb-1',
+                )}
+            >
+                <span className="grid size-5 shrink-0 place-items-center">
+                    <StepIcon state="ok" size={16} />
+                </span>
+                <span className="font-medium">{plural(well.length, 'step')} went well</span>
+                <span className="nums ml-auto text-[11px] text-fg-muted">{formatDuration(took)}</span>
+            </Link>
+            {others.length > 0 && <StepTimeline steps={others} deploymentId={deploymentId} />}
+            {next > 0 && <p className="px-4 pb-3 pl-[48px] text-[12px] text-fg-muted">{plural(next, 'step')} to go</p>}
+        </>
+    );
+}
+
 /** Errors the deploy and rollback actions can come back with. */
 /** The pages about something else than the release. Beside backups, "Roll back" would even read as one of data. */
 const ownWork = new Set<SiteTab>(['backups', 'database', 'php', 'settings']);
+/** On a phone the bar with Deploy would cover these pages, so there it is in their menu. */
+const deployInMenu = new Set<SiteTab>(['environment', 'logs', 'queue']);
 
 const actionErrorKeys = ['deploy', 'sha', 'release_id'] as const;
 
@@ -199,6 +279,8 @@ export default function SitesShow({
     const canManage = can_manage === true;
     const canRemove = ssh_access?.agent || site.server_unreachable;
     const canDeploy = can_deploy === true && !site.removing;
+    const roomy = useRoomy();
+    const wide = useWide();
     const switcher = useSiteSwitcher(site, tab);
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [busy, setBusy] = useState(false);
@@ -329,6 +411,47 @@ export default function SitesShow({
     const lastAsk = useRef<RestartTarget>('web');
     if (restartAsk) lastAsk.current = restartAsk;
     const canRestart = canDeploy && setupStatus === 'ok' && !environmentPending;
+    const restartOf = (daemon: Daemon, className?: string) => {
+        const { kind } = daemon;
+        if (!canDeploy || !restartable(kind)) return null;
+        return (
+            <ConfirmButton
+                question={`Restart the ${(daemonLabel[kind] ?? kind).toLowerCase()}?`}
+                description={
+                    <>
+                        Sokmo restarts <code className={code}>{daemon.unit_name}</code>, so it reads the shared .env
+                        again.{' '}
+                        {kind === 'web'
+                            ? 'Requests that arrive in the second it takes may fail.'
+                            : 'A job that is running now stops and goes back on the queue.'}
+                    </>
+                }
+                confirmLabel="Restart"
+                busyLabel="Restarting…"
+                icon="restart"
+                onConfirm={() => restart(kind)}
+                busy={restarting === kind}
+                disabled={environmentPending || setupStatus !== 'ok' || (restarting !== null && restarting !== kind)}
+                srLabel={daemon.unit_name}
+                className={className}
+            >
+                Restart
+            </ConfirmButton>
+        );
+    };
+    const setupAgain = (
+        <Button
+            variant="default"
+            size="sm"
+            icon="settings"
+            onClick={() => runSetup()}
+            loading={settingUp}
+            loadingText="Starting…"
+            className="self-end"
+        >
+            Run setup again
+        </Button>
+    );
     const emptyDeploys = (
         <EmptyState
             art="deploys"
@@ -352,6 +475,7 @@ export default function SitesShow({
     );
     const latest = deployments[0];
     const checks = markDeploys(pulse, deployments);
+    const few = roomy ? 5 : 3;
 
     // ⌘K hands over here: `?confirm=rollback`, `?confirm=restart-web`, `-worker` or `-all` open the confirm,
     // `?open=latest` goes on to the last deploy. The parameter is dropped once used.
@@ -429,6 +553,9 @@ export default function SitesShow({
     });
     const lastCheck = pulse[pulse.length - 1];
     const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);
+    const stateLabel = siteLook.label + (lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : '');
+    const noRollback = !rollback_target || deploying || environmentPending || busy;
+    const noDeploy = busy || environmentPending || setupBusy || !setUp;
 
     return (
         <>
@@ -443,15 +570,43 @@ export default function SitesShow({
                 title={site.name}
                 part={tab === 'php' && php ? `PHP ${php.version}` : siteTabLabel(tab)}
                 address={<SiteAddress site={site} className="text-[13px]" />}
-                badge={
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-                        {environmentPending && <StatusPill tone="info">Environment pending</StatusPill>}
-                        <StatusPill tone={siteLook.tone}>
-                            {siteLook.label}
-                            {lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : ''}
-                        </StatusPill>
-                        {tab === 'overview' && <SiteAddress site={site} className="text-[12.5px] lg:hidden" />}
-                    </span>
+                pages={
+                    <PartPicker
+                        name={site.name}
+                        tab={tab}
+                        parts={siteParts(site)}
+                        state={[
+                            { tone: siteLook.tone, label: stateLabel },
+                            ...(environmentPending ? [{ tone: 'info' as const, label: 'Environment pending' }] : []),
+                        ]}
+                        visit={siteTabVisit}
+                    />
+                }
+                menu={
+                    !wide &&
+                    canDeploy &&
+                    !beforeFirst &&
+                    deployInMenu.has(tab) && (
+                        <Menu
+                            size="md"
+                            label={`More actions for ${site.name}`}
+                            items={[
+                                {
+                                    label: deploying ? 'Deploying…' : 'Deploy now',
+                                    icon: 'rocket',
+                                    disabled: noDeploy || deploying,
+                                    onSelect: () => previewDeploy(site.id),
+                                },
+                                {
+                                    label: 'Roll back',
+                                    icon: 'rollback',
+                                    detail: rollback_target ? undefined : 'No previous healthy release is available.',
+                                    disabled: noRollback,
+                                    onSelect: () => setRollback(rollback_target),
+                                },
+                            ]}
+                        />
+                    )
                 }
                 description={
                     tab === 'overview' && (
@@ -460,14 +615,21 @@ export default function SitesShow({
                                 id="site-facts"
                                 className={cn(
                                     'flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-fg-muted lg:flex-nowrap pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center',
-                                    !facts && 'max-sm:[&_[data-more]]:hidden',
+                                    !facts && 'max-sm:flex-nowrap max-sm:[&_[data-more]]:hidden',
                                 )}
                             >
+                                <SiteAddress
+                                    site={site}
+                                    className={cn(
+                                        'font-sans text-[12.5px] lg:hidden',
+                                        !facts && 'max-sm:[&>span]:truncate',
+                                    )}
+                                />
                                 <RuntimeChip
                                     runtime={site.runtime}
                                     runs={site.php_version}
                                     builtWith={site.built_with}
-                                    className="shrink-0 text-[11.5px]"
+                                    className={cn('shrink-0 text-[11.5px]', !facts && 'max-sm:hidden!')}
                                 />
                                 {site.repository && (
                                     <span
@@ -483,7 +645,10 @@ export default function SitesShow({
                                     </span>
                                 )}
                                 {site.server_name && (
-                                    <span className="inline-flex max-w-full min-w-0 max-lg:flex-wrap items-center gap-1.5">
+                                    <span
+                                        data-more=""
+                                        className="inline-flex max-w-full min-w-0 items-center gap-1.5 max-lg:flex-wrap"
+                                    >
                                         <Server size={13} className="shrink-0 text-fg-subtle" aria-hidden="true" />
                                         {site.server_id ? (
                                             <Link
@@ -508,27 +673,18 @@ export default function SitesShow({
                                         )}
                                     </span>
                                 )}
-                                <button
-                                    type="button"
-                                    aria-expanded={facts}
-                                    aria-controls="site-facts"
-                                    onClick={() => setFacts(!facts)}
-                                    className="group ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-md font-sans text-[12.5px] font-medium hover:text-fg pointer-coarse:min-h-11 sm:hidden"
-                                >
-                                    Details
-                                    <ChevronRight
-                                        size={12}
-                                        aria-hidden="true"
-                                        className="ui-chevron shrink-0 group-aria-expanded:rotate-90"
-                                    />
-                                </button>
+                                <DetailsToggle open={facts} controls="site-facts" onToggle={() => setFacts(!facts)} />
                             </span>
                         </div>
                     )
                 }
                 // On a phone these stay at the bottom of the screen, except where they stand in the way of something else.
                 actionsClassName={
-                    dirty || ownWork.has(tab) ? 'max-lg:hidden' : canDeploy && !beforeFirst ? 'site-actions' : undefined
+                    dirty || ownWork.has(tab) || deployInMenu.has(tab)
+                        ? 'max-lg:hidden'
+                        : canDeploy && !beforeFirst
+                          ? 'site-actions'
+                          : undefined
                 }
                 actions={
                     <>
@@ -542,7 +698,7 @@ export default function SitesShow({
                                     <Button
                                         variant="default"
                                         icon="rollback"
-                                        disabled={!rollback_target || deploying || environmentPending || busy}
+                                        disabled={noRollback}
                                         aria-keyshortcuts={ariaKeys('r')}
                                         title={
                                             rollback_target
@@ -563,7 +719,7 @@ export default function SitesShow({
                                     onClick={() => previewDeploy(site.id)}
                                     loading={deploying}
                                     loadingText="Deploying…"
-                                    disabled={busy || environmentPending || setupBusy || !setUp}
+                                    disabled={noDeploy}
                                     className="max-sm:order-last"
                                 >
                                     Deploy now
@@ -649,8 +805,6 @@ export default function SitesShow({
                     canManage={canManage}
                 />
             )}
-
-            <PartPicker name={site.name} tab={tab} parts={siteParts(site)} visit={siteTabVisit} />
 
             <div className="flex min-w-0 flex-col gap-3.5">
                 {tab === 'deployments' ? (
@@ -741,19 +895,22 @@ export default function SitesShow({
                     )
                 ) : tab === 'settings' ? (
                     <FormLayout
+                        // On a phone each of these stands in its own row.
                         aside={
-                            <Context icon="settings" title="Current configuration">
-                                <p>
-                                    {site.domain} · {site.server_name}
-                                </p>
-                                <p>
-                                    {site.repository} · {site.branch}
-                                </p>
-                                <p>
-                                    A new domain{site.port ? ', port' : ''} or number of workers updates the server
-                                    right away.
-                                </p>
-                            </Context>
+                            roomy && (
+                                <Context icon="settings" title="Current configuration">
+                                    <p>
+                                        {site.domain} · {site.server_name}
+                                    </p>
+                                    <p>
+                                        {site.repository} · {site.branch}
+                                    </p>
+                                    <p>
+                                        A new domain{site.port ? ', port' : ''} or number of workers updates the server
+                                        right away.
+                                    </p>
+                                </Context>
+                            )
                         }
                     >
                         <SiteDomainsCard site={site} domains={domains} canManage={canManage} />
@@ -809,7 +966,7 @@ export default function SitesShow({
                                                         ? `/status-pages/${status_page}`
                                                         : `/status-pages/create?site=${site.id}`
                                                 }
-                                                className="ml-auto text-[12px] text-accent-fg hover:underline"
+                                                className="ml-auto text-[12px] text-accent-fg hover:underline max-sm:-my-3"
                                             >
                                                 {status_page ? 'Status page' : 'Create a status page'}
                                             </Link>
@@ -861,7 +1018,11 @@ export default function SitesShow({
                                                 </StatusPill>
                                             }
                                         />
-                                        <StepTimeline steps={latest_steps} deploymentId={latest.id} />
+                                        {roomy ? (
+                                            <StepTimeline steps={latest_steps} deploymentId={latest.id} />
+                                        ) : (
+                                            <ShortSteps steps={latest_steps} deploymentId={latest.id} />
+                                        )}
                                     </Card>
                                 )}
                                 <section aria-labelledby="deploys-title">
@@ -878,17 +1039,18 @@ export default function SitesShow({
                                                 id="deploys-title"
                                                 title="Releases"
                                                 icon="release"
+                                                beside
                                                 description={
                                                     typeof releases_kept === 'number' && releases_kept > 0
                                                         ? `keeps ${releases_kept}`
                                                         : undefined
                                                 }
                                                 actions={
-                                                    deployments.length > 5 ? (
+                                                    deployments.length > few ? (
                                                         <Link
                                                             href={siteTabHref(site.id, 'deployments')}
                                                             {...siteTabVisit('deployments')}
-                                                            className="rounded-sm text-accent-fg hover:underline"
+                                                            className="rounded-sm text-accent-fg hover:underline max-sm:-my-2.5"
                                                         >
                                                             All {plural(deployments.length, 'deploy')}
                                                         </Link>
@@ -902,7 +1064,7 @@ export default function SitesShow({
                                             />
                                             <ReleaseLineage
                                                 down={site.status === 'down'}
-                                                deployments={deployments.slice(0, 5)}
+                                                deployments={deployments.slice(0, few)}
                                                 liveRelease={site.release_id}
                                                 repeated={site.repeated_releases}
                                                 repo={site.repository}
@@ -918,6 +1080,7 @@ export default function SitesShow({
                                         id="daemons-title"
                                         title="Processes"
                                         icon="worker"
+                                        beside
                                         description={
                                             daemons.length > 0
                                                 ? `${daemons.filter((d) => daemonLook(d).tone === 'ok').length} running`
@@ -928,6 +1091,19 @@ export default function SitesShow({
                                         <p className="mx-4 mb-4 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle">
                                             The processes start on the first deploy.
                                         </p>
+                                    ) : !roomy ? (
+                                        <ul className="divide-y divide-line-muted">
+                                            {daemons.map((daemon) => (
+                                                <li key={daemon.unit_name}>
+                                                    <ProcessRow
+                                                        daemon={daemon}
+                                                        site={site}
+                                                        restart={restartOf(daemon)}
+                                                        onOpenLog={() => openTab('logs', '?source=scheduler')}
+                                                    />
+                                                </li>
+                                            ))}
+                                        </ul>
                                     ) : (
                                         <ul className="flex flex-col px-2 pb-2">
                                             {daemons.map((daemon) => (
@@ -989,34 +1165,9 @@ export default function SitesShow({
                                                                 />
                                                             </div>
                                                         )}
-                                                    {canDeploy && restartable(daemon.kind) && (
-                                                        <ConfirmButton
-                                                            question={`Restart the ${(daemonLabel[daemon.kind] ?? daemon.kind).toLowerCase()}?`}
-                                                            description={
-                                                                <>
-                                                                    Sokmo restarts{' '}
-                                                                    <code className={code}>{daemon.unit_name}</code>, so
-                                                                    it reads the shared .env again.{' '}
-                                                                    {daemon.kind === 'web'
-                                                                        ? 'Requests that arrive in the second it takes may fail.'
-                                                                        : 'A job that is running now stops and goes back on the queue.'}
-                                                                </>
-                                                            }
-                                                            confirmLabel="Restart"
-                                                            busyLabel="Restarting…"
-                                                            icon="restart"
-                                                            onConfirm={() => restart(daemon.kind as RestartableDaemon)}
-                                                            busy={restarting === daemon.kind}
-                                                            disabled={
-                                                                environmentPending ||
-                                                                setupStatus !== 'ok' ||
-                                                                (restarting !== null && restarting !== daemon.kind)
-                                                            }
-                                                            srLabel={daemon.unit_name}
-                                                            className="col-start-2 row-start-1 h-[26px] px-2 text-[12px] pointer-coarse:h-9"
-                                                        >
-                                                            Restart
-                                                        </ConfirmButton>
+                                                    {restartOf(
+                                                        daemon,
+                                                        'col-start-2 row-start-1 h-[26px] px-2 text-[12px] pointer-coarse:h-9',
                                                     )}
                                                 </li>
                                             ))}
@@ -1037,23 +1188,24 @@ export default function SitesShow({
                                             />
                                         </div>
                                     ) : null}
-                                    {setupStatus === 'ok' && canManage && (
+                                    {setupStatus === 'ok' && canManage && !roomy && (
+                                        <div className="border-t border-line-muted">
+                                            <SettingRow
+                                                name="Run setup again"
+                                                about="Reapply the current service units and web server configuration."
+                                            >
+                                                <FormAlert messages={[setupError, pageErrors?.setup]} />
+                                                {setupAgain}
+                                            </SettingRow>
+                                        </div>
+                                    )}
+                                    {setupStatus === 'ok' && canManage && roomy && (
                                         <div className="flex flex-col gap-2 border-t border-line-muted px-4 py-3">
                                             <p className="text-xs leading-normal text-fg-muted">
                                                 Reapply the current service units and web server configuration.
                                             </p>
                                             <FormAlert messages={[setupError, pageErrors?.setup]} />
-                                            <Button
-                                                variant="default"
-                                                size="sm"
-                                                icon="settings"
-                                                onClick={() => runSetup()}
-                                                loading={settingUp}
-                                                loadingText="Starting…"
-                                                className="self-end"
-                                            >
-                                                Run setup again
-                                            </Button>
+                                            {setupAgain}
                                         </div>
                                     )}
                                 </Card>
@@ -1175,18 +1327,24 @@ function ReleaseLineage({
                             className={cn(
                                 'items-center gap-y-1 py-2.5 transition-colors duration-[120ms] hover:bg-hover',
                                 '@max-[36rem]:grid @max-[36rem]:grid-cols-[auto_minmax(0,1fr)_auto]',
+                                // On a phone: what it is and when, then how it went. The rest is on its page.
+                                'max-sm:gap-x-2 max-sm:gap-y-1',
                                 columnsFrom['36rem'],
                                 'last:rounded-b-[7px]',
                                 state === 'live' && 'bg-subtle shadow-[inset_2px_0_0_var(--color-accent-fg)]',
                             )}
                         >
-                            <Cell head title={deployment.sha} className="font-mono text-[12px] font-medium text-fg">
+                            <Cell
+                                head
+                                title={deployment.sha}
+                                className="font-mono text-[12px] font-medium text-fg max-sm:col-start-2 max-sm:row-start-2 max-sm:flex max-sm:gap-2 max-sm:font-normal max-sm:text-fg-muted"
+                            >
                                 {shortSha(deployment.sha)}
                                 {deployment.release_id && repeated?.includes(deployment.release_id) && (
                                     <small className="block text-fg-muted">#{deployment.release_id}</small>
                                 )}
                             </Cell>
-                            <Cell className="flex flex-col items-start gap-0.5">
+                            <Cell className="flex flex-col items-start gap-0.5 max-sm:col-start-1 max-sm:row-start-2 max-sm:flex-row max-sm:items-center">
                                 <span
                                     className={cn(
                                         'ui-flash relative rounded-full',
@@ -1197,18 +1355,18 @@ function ReleaseLineage({
                                 </span>
                                 {note && <span className="px-2 text-[11px] text-danger-fg">{note}</span>}
                             </Cell>
-                            <Cell className="@max-[36rem]:col-span-full @max-[36rem]:row-start-2">
+                            <Cell className="@max-[36rem]:col-span-full @max-[36rem]:row-start-2 max-sm:col-span-2! max-sm:row-start-1!">
                                 <Link
                                     href={`/deployments/${deployment.id}`}
                                     className={cn(
-                                        'stretch-link block text-[12.5px] [overflow-wrap:anywhere] @min-[36rem]:line-clamp-2',
+                                        'stretch-link block text-[12.5px] [overflow-wrap:anywhere] @min-[36rem]:line-clamp-2 max-sm:truncate max-sm:text-[13px] max-sm:leading-5',
                                         state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg',
                                     )}
                                     title={deployment.message}
                                 >
                                     {deployment.message}
                                 </Link>
-                                <small className="block font-mono text-[11px] text-fg-subtle">
+                                <small className="block font-mono text-[11px] text-fg-subtle max-sm:hidden">
                                     {byWhom(deployment.trigger, deployment.actor)}
                                     {deployment.duration_ms !== null &&
                                         deployment.duration_ms !== undefined &&
@@ -1227,6 +1385,10 @@ function ReleaseLineage({
 }
 
 /** The name, port, workers and queues, saved with PUT /sites/{site}. */
+/** Whether a field, or one item of its list (`queues.3`), came back with an error. */
+const hasErrorFor = (errors: Record<string, string | undefined>, field: string) =>
+    Object.keys(errors).some((key) => errors[key] && (key === field || key.startsWith(`${field}.`)));
+
 function SiteSettingsCard({
     onDirty,
     site,
@@ -1255,6 +1417,7 @@ function SiteSettingsCard({
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const errors = form.errors as Record<string, string | undefined>;
+    const rows = !useRoomy() && canManage;
 
     function change(next: WorkerSettingsValue) {
         // A field the user changes loses its old server errors, including `queues.3`.
@@ -1270,9 +1433,14 @@ function SiteSettingsCard({
         form.setData({ ...form.data, ...next });
     }
 
-    const changedCount = (Object.keys(initial) as Array<keyof Settings>).filter(
-        (key) => JSON.stringify(form.data[key]) !== JSON.stringify(initial[key]),
-    ).length;
+    const isChanged = (key: keyof Settings) => JSON.stringify(form.data[key]) !== JSON.stringify(initial[key]);
+    const changedCount = (Object.keys(initial) as Array<keyof Settings>).filter(isChanged).length;
+    /** What the row of a setting says on a phone. */
+    const row = (key: keyof Settings) => ({
+        done: true,
+        bad: hasErrorFor(errors, key),
+        note: hasErrorFor(errors, key) ? 'Needs a change' : isChanged(key) ? 'Not saved yet' : undefined,
+    });
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -1283,81 +1451,148 @@ function SiteSettingsCard({
         });
     }
 
+    const nameField = (
+        <SiteNameField
+            value={form.data.name}
+            hint={
+                <>
+                    <span className="block font-mono text-fg-2 [overflow-wrap:anywhere]">
+                        Folder {site.base_dir} · units {site.slug}-*
+                    </span>
+                    Renaming keeps this folder and these units. Use 2–40 lowercase letters, digits or single hyphens.
+                    Start with a letter and end with a letter or digit.
+                </>
+            }
+            error={form.errors.name}
+            onChange={(value) => {
+                form.clearErrors('name');
+                form.setData('name', value);
+            }}
+        />
+    );
+    const projectField = (
+        <Field label="Project" error={errors.project_id}>
+            {({ id, describedBy, invalid }) => (
+                <Picker
+                    label="Project"
+                    id={id}
+                    describedBy={describedBy}
+                    invalid={invalid}
+                    value={form.data.project_id}
+                    searchPlaceholder="Find a project"
+                    options={named(projects)}
+                    onChange={(project) => {
+                        form.clearErrors('project_id');
+                        form.setData('project_id', project);
+                    }}
+                />
+            )}
+        </Field>
+    );
+    const portField = (
+        <Field label="Port" error={form.errors.port}>
+            {({ id, describedBy, invalid }) => (
+                <TextInput
+                    id={id}
+                    mono
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    aria-describedby={describedBy}
+                    aria-invalid={invalid}
+                    value={form.data.port}
+                    onChange={({ target }) => {
+                        form.clearErrors('port');
+                        form.setData('port', target.value === '' ? '' : Number(target.value));
+                    }}
+                />
+            )}
+        </Field>
+    );
+    const workerFields = (only?: keyof WorkerSettingsValue) => (
+        <WorkerFields
+            only={only}
+            value={form.data}
+            onChange={change}
+            errors={errors}
+            disabled={form.processing || !canManage}
+            workerUnit={workerUnit}
+        />
+    );
+
     return (
         <Card as="section" aria-labelledby="site-settings-title">
             <CardHeader
                 id="site-settings-title"
                 title="Site settings"
                 icon="settings"
-                description={`Name, ${site.port ? 'port, ' : ''}queue workers and their queues.`}
+                description={rows ? undefined : `Name, ${site.port ? 'port, ' : ''}queue workers and their queues.`}
             />
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col">
-                <fieldset disabled={!canManage} className="flex min-w-0 flex-col gap-6 p-4">
+                <fieldset
+                    disabled={!canManage}
+                    className={cn('flex min-w-0 flex-col', rows ? 'divide-y divide-line-muted' : 'gap-6 p-4')}
+                >
                     <legend className="sr-only">Site settings</legend>
-                    <SiteNameField
-                        value={form.data.name}
-                        hint={
-                            <>
-                                <span className="block font-mono text-fg-2 [overflow-wrap:anywhere]">
-                                    Folder {site.base_dir} · units {site.slug}-*
-                                </span>
-                                Renaming keeps this folder and these units. Use 2–40 lowercase letters, digits or single
-                                hyphens. Start with a letter and end with a letter or digit.
-                            </>
-                        }
-                        error={form.errors.name}
-                        onChange={(value) => {
-                            form.clearErrors('name');
-                            form.setData('name', value);
-                        }}
-                    />
-                    {projects.length > 1 && (
-                        <Field label="Project" error={errors.project_id}>
-                            {({ id, describedBy, invalid }) => (
-                                <Picker
-                                    label="Project"
-                                    id={id}
-                                    describedBy={describedBy}
-                                    invalid={invalid}
-                                    value={form.data.project_id}
-                                    searchPlaceholder="Find a project"
-                                    options={named(projects)}
-                                    onChange={(project) => {
-                                        form.clearErrors('project_id');
-                                        form.setData('project_id', project);
-                                    }}
-                                />
+                    {rows && (
+                        <>
+                            {Object.values(errors).some(Boolean) && (
+                                <div className="p-4">
+                                    <FormAlert messages={Object.values(errors)} />
+                                </div>
                             )}
-                        </Field>
-                    )}
-                    {site.port !== undefined && (
-                        <Field label="Port" error={form.errors.port}>
-                            {({ id, describedBy, invalid }) => (
-                                <TextInput
-                                    id={id}
-                                    mono
-                                    type="number"
-                                    min={1024}
-                                    max={65535}
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
+                            <SettingRow name="Name" title="Change the name" value={form.data.name} {...row('name')}>
+                                {nameField}
+                            </SettingRow>
+                            {projects.length > 1 && (
+                                <SettingRow
+                                    name="Project"
+                                    title="Change the project"
+                                    value={projects.find((project) => project.id === form.data.project_id)?.name}
+                                    {...row('project_id')}
+                                >
+                                    {projectField}
+                                </SettingRow>
+                            )}
+                            {site.port !== undefined && (
+                                <SettingRow
+                                    name="Port"
+                                    title="Change the port"
+                                    about="A new port updates the server right away."
                                     value={form.data.port}
-                                    onChange={({ target }) => {
-                                        form.clearErrors('port');
-                                        form.setData('port', target.value === '' ? '' : Number(target.value));
-                                    }}
-                                />
+                                    {...row('port')}
+                                >
+                                    {portField}
+                                </SettingRow>
                             )}
-                        </Field>
+                            <SettingRow
+                                name="Queue workers"
+                                title="Change the workers"
+                                about="A new number of workers updates the server right away."
+                                value={form.data.workers}
+                                {...row('workers')}
+                            >
+                                {workerFields('workers')}
+                            </SettingRow>
+                            <SettingRow
+                                name="Queues"
+                                title="Change the queues"
+                                value={form.data.queues.join(', ') || 'default'}
+                                {...row('queues')}
+                            >
+                                {workerFields('queues')}
+                            </SettingRow>
+                        </>
                     )}
-                    <WorkerFields
-                        value={form.data}
-                        onChange={change}
-                        errors={errors}
-                        disabled={form.processing || !canManage}
-                        workerUnit={workerUnit}
-                    />
-                    <FormAlert messages={[errors.domain]} />
+                    {!rows && (
+                        <>
+                            {nameField}
+                            {projects.length > 1 && projectField}
+                            {site.port !== undefined && portField}
+                            {workerFields()}
+                            <FormAlert messages={[errors.domain]} />
+                        </>
+                    )}
                 </fieldset>
                 {canManage ? (
                     form.isDirty || form.processing ? (
@@ -1374,7 +1609,7 @@ function SiteSettingsCard({
                             </Button>
                         </ActionBar>
                     ) : (
-                        <p className="border-t border-line-muted px-4 py-3 text-meta text-fg-muted">
+                        <p className="border-t border-line-muted px-4 py-3 text-meta text-fg-muted max-sm:hidden">
                             No unsaved changes.
                         </p>
                     )
@@ -1576,6 +1811,7 @@ function goodTimes(checks: HealthCheck[]): number[] {
 function HealthStrip({ pulse, path, tall = false }: { pulse: ChartCheck[]; path: string; tall?: boolean }) {
     const checks = pulse.slice(-60);
     const times = goodTimes(checks);
+    const roomy = useRoomy();
 
     const good = checks.filter(ok).length;
     const p50 = pct(times, 0.5);
@@ -1609,13 +1845,13 @@ function HealthStrip({ pulse, path, tall = false }: { pulse: ChartCheck[]; path:
                 </span>
             </div>
             {checks.length === 0 ? (
-                <p className="mt-3.5 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle">
+                <p className="mt-3.5 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle max-sm:mt-2 max-sm:border-0 max-sm:p-0">
                     No checks yet. Sokmo asks {path} every minute once the site serves a release.
                 </p>
             ) : (
                 <Bars
                     className="mt-3.5"
-                    height={tall ? 82 : 44}
+                    height={tall && roomy ? 82 : 44}
                     gap={3}
                     label={`Health checks: ${good} of ${checks.length} answered ok; p95 ${p95 === null ? 'not known' : formatLatency(p95)}`}
                     format={formatLatency}

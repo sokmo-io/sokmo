@@ -28,6 +28,19 @@ often and when, and suggests values that help and still fit the server.
 On a phone the PHP values are a short list, and each opens a sheet with large buttons and the picture of the memory. The other
 pages of a site start higher on the screen, and the deploy buttons no longer stand over the forms.
 
+On a phone Sites, Servers and Projects show twice as many rows on a screen. Search, filters and sorting stand in one or two
+lines above the list, and each site or server is a row of two lines.
+
+On a phone the lists of Deploys, the Diary, Backups, Notifications, Storage, Team and AI clients have rows of two lines, and a
+press opens the rest with its buttons. The filters stand behind one button, and explanations are one row that opens.
+
+On a phone a site and a server have one bar at the top: the page, the state and the menu. The settings of a site are short rows,
+and each opens a sheet: a domain with its DNS records, the branch, the port, the workers. The overview of a site is
+shorter, and **Deploy now** on Environment, Logs and Queue is in the ⋯ menu.
+
+The ⋯ menus have an icon for each action, and mark only the one under the pointer. On a phone they open as a sheet. An action
+that is off says why in readable words.
+
 The Diary says which PHP version a site had and which one it got, and which PHP settings somebody changed.
 
 A new server can have PostgreSQL 15, 16, 17, 18 or 19. Sokmo suggests 18, and the list shows until when each version gets

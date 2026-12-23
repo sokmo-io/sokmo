@@ -40,8 +40,27 @@ function showSetup() {
     title.closest('section')?.scrollIntoView({ block: 'center' });
 }
 
+/** The same in one line, for a row that opens the rest. */
+export function AppState({ app }: { app: ConnectedApp }) {
+    if (app.state === 'waiting') return <span className="text-info-fg">Waiting for the app</span>;
+    if (app.state === 'expired') return <span className="text-attention-fg">Did not finish connecting</span>;
+    return (
+        <>
+            <span className="text-success-fg">Connected</span> ·{' '}
+            {app.last_used_at ? <Time at={app.last_used_at} prefix="last used " /> : 'never used'}
+        </>
+    );
+}
+
 /** Where an app is: waiting for its key, too late for it, or connected. */
-export function AppProgress({ app }: { app: ConnectedApp }) {
+export function AppProgress({
+    app,
+    onLeave,
+}: {
+    app: ConnectedApp;
+    /** Closes the sheet it stands in, before the page shows the setup. */
+    onLeave?: () => void;
+}) {
     if (app.state === 'waiting') {
         return (
             <p className="flex items-baseline gap-1.5 text-fg-2">
@@ -62,7 +81,15 @@ export function AppProgress({ app }: { app: ConnectedApp }) {
                         app.
                     </span>
                 </p>
-                <Button size="sm" variant="default" onClick={showSetup}>
+                <Button
+                    size="sm"
+                    variant="default"
+                    onClick={() => {
+                        onLeave?.();
+                        if (onLeave) window.setTimeout(showSetup);
+                        else showSetup();
+                    }}
+                >
                     Show setup steps
                 </Button>
             </div>

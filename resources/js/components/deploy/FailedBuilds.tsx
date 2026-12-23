@@ -1,9 +1,12 @@
 import { Link } from '@inertiajs/react';
 import { useState } from 'react';
 
+import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { ExternalLink } from '@/components/icons';
+import { SheetRow } from '@/components/Phone';
 import { Time } from '@/components/Time';
+import { useRoomy } from '@/hooks/useWide';
 import { formatNumber } from '@/lib/format';
 import type { FailedBuild } from '@/types/models';
 
@@ -20,9 +23,38 @@ function liveNow({ live_sha, live_unknown }: FailedBuild): string {
     return live_sha ? `${live_sha} is still live.` : 'Nothing is live yet.';
 }
 
+function PhoneBuild({ build }: { build: FailedBuild }) {
+    const message = build.message || 'Commit message unavailable';
+    return (
+        <li>
+            <SheetRow
+                title={build.site.name}
+                end={<span className="font-medium text-danger-fg">{reasons[build.reason]}</span>}
+                line={message}
+                lineEnd={<Time at={build.failed_at} mode="short" className="num text-[11px]" />}
+                about={message}
+            >
+                <p className="text-[13px] leading-relaxed text-fg-2">
+                    {reasons[build.reason]} <Time at={build.failed_at} />. {build.sha} was not deployed.{' '}
+                    {liveNow(build)}
+                </p>
+                <div className="flex justify-end gap-2">
+                    <Button variant="default" href={`/sites/${build.site.id}`}>
+                        Open the site
+                    </Button>
+                    <Button href={build.url} external newTab>
+                        Open the build
+                    </Button>
+                </div>
+            </SheetRow>
+        </li>
+    );
+}
+
 /** Builds that never became a deploy. The newest one of each site, until a good one comes after it. */
 export function FailedBuilds({ builds }: { builds: FailedBuild[] }) {
     const [all, setAll] = useState(false);
+    const roomy = useRoomy();
     const shown = all ? builds : builds.slice(0, FEW);
     return (
         <Card as="section" aria-labelledby="failed-builds-title">
@@ -36,40 +68,48 @@ export function FailedBuilds({ builds }: { builds: FailedBuild[] }) {
                 }
                 description="These builds were not deployed"
             />
-            <ul className="flex flex-col px-2 pb-2">
-                {shown.map((build) => (
-                    <li
-                        key={build.site.id}
-                        className="relative flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md px-2 py-2.5 [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line"
-                    >
-                        <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
-                            <p className="text-[12.5px] leading-snug [overflow-wrap:anywhere]">
-                                <Link
-                                    href={`/sites/${build.site.id}`}
-                                    className="tap-compact font-semibold text-fg hover:text-accent-fg hover:underline"
-                                >
-                                    {build.site.name}
-                                </Link>{' '}
-                                <span className="text-fg-2">{build.message || 'Commit message unavailable'}</span>
-                            </p>
-                            <p className="text-[12px] text-fg-muted">
-                                <span className="font-medium text-danger-fg">{reasons[build.reason]}</span>{' '}
-                                <Time at={build.failed_at} />. {build.sha} was not deployed. {liveNow(build)}
-                            </p>
-                        </div>
-                        <a
-                            href={build.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 text-[12px] text-accent-fg hover:underline pointer-coarse:min-h-11"
+            {!roomy ? (
+                <ul className="divide-y divide-line-muted border-t border-line">
+                    {shown.map((build) => (
+                        <PhoneBuild key={build.site.id} build={build} />
+                    ))}
+                </ul>
+            ) : (
+                <ul className="flex flex-col px-2 pb-2">
+                    {shown.map((build) => (
+                        <li
+                            key={build.site.id}
+                            className="relative flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md px-2 py-2.5 [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line"
                         >
-                            Open the build
-                            <span className="sr-only"> of {build.site.name} (opens in a new tab)</span>
-                            <ExternalLink size={13} aria-hidden="true" />
-                        </a>
-                    </li>
-                ))}
-            </ul>
+                            <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
+                                <p className="text-[12.5px] leading-snug [overflow-wrap:anywhere]">
+                                    <Link
+                                        href={`/sites/${build.site.id}`}
+                                        className="tap-compact font-semibold text-fg hover:text-accent-fg hover:underline"
+                                    >
+                                        {build.site.name}
+                                    </Link>{' '}
+                                    <span className="text-fg-2">{build.message || 'Commit message unavailable'}</span>
+                                </p>
+                                <p className="text-[12px] text-fg-muted">
+                                    <span className="font-medium text-danger-fg">{reasons[build.reason]}</span>{' '}
+                                    <Time at={build.failed_at} />. {build.sha} was not deployed. {liveNow(build)}
+                                </p>
+                            </div>
+                            <a
+                                href={build.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 text-[12px] text-accent-fg hover:underline pointer-coarse:min-h-11"
+                            >
+                                Open the build
+                                <span className="sr-only"> of {build.site.name} (opens in a new tab)</span>
+                                <ExternalLink size={13} aria-hidden="true" />
+                            </a>
+                        </li>
+                    ))}
+                </ul>
+            )}
             {builds.length > FEW && (
                 <button
                     type="button"

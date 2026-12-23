@@ -12,6 +12,7 @@ import { FailedBuilds } from '@/components/deploy/FailedBuilds';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
+import { FilterSheet } from '@/components/Phone';
 import { ProjectFilter } from '@/components/ProjectFilter';
 import { releaseLook } from '@/components/Release';
 import { Segmented } from '@/components/Segmented';
@@ -25,6 +26,7 @@ import { useLeaving } from '@/hooks/useLeaving';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useRoomy } from '@/hooks/useWide';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import { buildStep } from '@/lib/firstRun';
@@ -66,6 +68,8 @@ function siteOption(site: SiteOption, sites: SiteOption[]): string {
         : site.name;
 }
 
+const about = 'Every deploy, newest first. Pick one to view its steps and log.';
+
 export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
     const {
         active,
@@ -83,6 +87,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
     const [wanted, setWanted] = useState<Filters | null>(null);
     const leaving = useLeaving();
     const run = useFirstRun();
+    const roomy = useRoomy();
     const shown = wanted ?? filters;
     const found = useSearchIndex().index?.sites.find((site) => site.id === shown.site);
 
@@ -117,16 +122,18 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
             : [...sites, ...(props.site ? [props.site] : []), ...(found ? [found] : [])].find(
                   (site) => site.id === shown.site,
               );
-    const deployButton = deploy && (many_sites || sites.length > 0) && (
-        <Button
-            icon="rocket"
-            aria-haspopup="dialog"
-            {...(!target && loadsSearchIndex)}
-            onClick={() => (target ? previewDeploy(target.id) : openPalette('deploy '))}
-        >
-            {target ? `Deploy ${target.name}` : 'Deploy a site'}
-        </Button>
-    );
+    const deployButton = (short = false) =>
+        deploy &&
+        (many_sites || sites.length > 0) && (
+            <Button
+                icon="rocket"
+                aria-haspopup="dialog"
+                {...(!target && loadsSearchIndex)}
+                onClick={() => (target ? previewDeploy(target.id) : openPalette('deploy '))}
+            >
+                Deploy<span className={cn(short && 'sr-only')}> {target ? target.name : 'a site'}</span>
+            </Button>
+        );
 
     const nothing = count === 0 && failed_builds.length === 0;
     if (nothing && !filtering && !newer_page && !new URLSearchParams(url.split('?')[1]).has('cursor')) {
@@ -149,7 +156,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
                             : 'Ask an owner or admin to add a site. Its deploys will show here.'}
                     </EmptyState>
                 ) : (
-                    <EmptyState art="deploys" title="No deploys yet" action={deployButton}>
+                    <EmptyState art="deploys" title="No deploys yet" action={deployButton()}>
                         {deploy
                             ? 'Push to a site’s branch, or deploy its latest build now.'
                             : 'Ask a team member with deploy access to ship the first build.'}
@@ -161,42 +168,54 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
 
     return (
         <>
-            <PageHeader
-                title="Deploys"
-                description="Every deploy, newest first. Pick one to view its steps and log."
-                actions={deployButton}
-            />
+            <PageHeader title="Deploys" description={roomy && about} actions={roomy && deployButton()} />
 
             <div role="search" aria-label="Filter deploys" className="flex flex-wrap items-center gap-2">
-                <ProjectFilter project={project} className="self-center max-sm:w-full max-sm:max-w-none" />
-                {many_sites && (
-                    <SitePicker
-                        site={target ?? null}
-                        among={({ id, project_id }) => !project || project_id === project.id || id === filters.site}
-                        onPick={(site) => filter({ ...shown, site })}
-                        className="max-w-64 max-sm:w-full max-sm:max-w-none"
+                <FilterSheet
+                    title="Filter deploys"
+                    about={about}
+                    on={[project, filters.site, filters.result].filter(Boolean).length}
+                    summary={
+                        [
+                            project?.name,
+                            shown.site && target?.name,
+                            shown.result && results.find(({ value }) => value === shown.result)?.label,
+                        ]
+                            .filter(Boolean)
+                            .join(' · ') || 'All deploys'
+                    }
+                >
+                    <ProjectFilter project={project} className="self-center max-sm:w-full max-sm:max-w-none" />
+                    {many_sites && (
+                        <SitePicker
+                            site={target ?? null}
+                            among={({ id, project_id }) => !project || project_id === project.id || id === filters.site}
+                            onPick={(site) => filter({ ...shown, site })}
+                            className="max-w-64 max-sm:w-full max-sm:max-w-none"
+                        />
+                    )}
+                    {sites.length > 1 && (
+                        <Picker
+                            label="Site"
+                            size="bar"
+                            value={shown.site ?? ''}
+                            searchPlaceholder="Find a site"
+                            options={[
+                                { value: '', label: 'All sites' },
+                                ...sites.map((site) => ({ value: site.id, label: siteOption(site, sites) })),
+                            ]}
+                            onChange={(site) => filter({ ...shown, site: site || null })}
+                            className="max-w-64 max-sm:w-full max-sm:max-w-none"
+                        />
+                    )}
+                    <Segmented
+                        label="Result"
+                        options={results}
+                        value={shown.result ?? 'all'}
+                        onChange={(value) => filter({ ...shown, result: value === 'all' ? null : value })}
                     />
-                )}
-                {sites.length > 1 && (
-                    <Picker
-                        label="Site"
-                        size="bar"
-                        value={shown.site ?? ''}
-                        searchPlaceholder="Find a site"
-                        options={[
-                            { value: '', label: 'All sites' },
-                            ...sites.map((site) => ({ value: site.id, label: siteOption(site, sites) })),
-                        ]}
-                        onChange={(site) => filter({ ...shown, site: site || null })}
-                        className="max-w-64 max-sm:w-full max-sm:max-w-none"
-                    />
-                )}
-                <Segmented
-                    label="Result"
-                    options={results}
-                    value={shown.result ?? 'all'}
-                    onChange={(value) => filter({ ...shown, result: value === 'all' ? null : value })}
-                />
+                </FilterSheet>
+                {!roomy && deployButton(true)}
             </div>
             <p role="status" className="sr-only">
                 {wanted ? 'Loading deploys…' : `${plural(count, 'deploy')} shown.`}
@@ -322,12 +341,16 @@ interface DeployRowProps {
 function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
     const { site } = deployment;
     const { state, word, note, tone } = releaseLook(deployment, deployment.serving);
+    // What still runs counts up in place of the time it began.
+    const live = deployment.status === 'running' || deployment.status === 'queued';
     return (
         <Row
             {...keys}
             className={cn(
                 'kbd-row ui-flash items-center gap-y-1.5 py-3 transition-colors duration-[120ms] hover:bg-hover @min-[50rem]:min-h-14 @min-[50rem]:py-2.5',
                 '@max-[50rem]:grid @max-[50rem]:grid-cols-[minmax(0,1fr)_auto]',
+                // On a phone two lines: the site and its state, then the commit and the time. The deploy has the rest.
+                'max-sm:gap-y-0.5! max-sm:py-2.5!',
                 columnsFrom['50rem'],
                 changed && 'ui-changed',
             )}
@@ -335,36 +358,51 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
             <Cell className="flex items-center gap-2.5">
                 <SiteMark site={site} size={18} />
                 <span className="flex min-w-0 flex-col">
-                    <span className="text-[13px] font-medium text-fg [overflow-wrap:anywhere]">{site.name}</span>
+                    <span
+                        title={site.name}
+                        className="text-[13px] font-medium text-fg [overflow-wrap:anywhere] max-sm:truncate max-sm:text-[14px] max-sm:leading-5"
+                    >
+                        {site.name}
+                    </span>
                     <span className="text-[11.5px] text-fg-muted [overflow-wrap:anywhere] @max-[50rem]:hidden">
                         {site.domain}
                     </span>
                 </span>
             </Cell>
-            <Cell head className="@max-[50rem]:col-span-2 @max-[50rem]:row-start-2">
+            <Cell head className="@max-[50rem]:row-start-2 sm:@max-[50rem]:col-span-2 max-sm:pl-7">
                 <Link
                     href={`/deployments/${deployment.id}`}
                     title={deployment.message}
                     className={cn(
-                        'stretch-link line-clamp-3 text-[12.5px] leading-snug [overflow-wrap:anywhere]',
-                        state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg',
+                        'stretch-link text-[12.5px] leading-snug [overflow-wrap:anywhere] max-sm:block max-sm:truncate sm:line-clamp-3',
+                        state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg max-sm:text-fg-2',
                     )}
                 >
                     {deployment.message || 'Commit message unavailable'}
                 </Link>
-                <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
+                <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere] max-sm:sr-only">
                     <span className="text-fg-2">{deployment.sha}</span> · {site.branch} ·{' '}
                     {byWhom(deployment.trigger, deployment.actor)}
                 </small>
             </Cell>
-            <Cell className="flex flex-col items-start gap-0.5 @max-[50rem]:col-start-2 @max-[50rem]:row-start-1 @max-[50rem]:items-end">
+            <Cell className="flex flex-col items-start gap-0.5 @max-[50rem]:col-start-2 @max-[50rem]:row-start-1 @max-[50rem]:items-end max-sm:flex-row-reverse max-sm:items-center!">
                 <StatusPill tone={tone}>{word}</StatusPill>
                 {note && <span className="px-2 text-[11px] text-danger-fg">{note}</span>}
             </Cell>
-            <Cell className="num text-[11px] text-fg-muted @max-[50rem]:row-start-3 @min-[50rem]:text-right">
+            <Cell
+                className={cn(
+                    'num text-[11px] text-fg-muted sm:@max-[50rem]:row-start-3 @min-[50rem]:text-right',
+                    live ? 'max-sm:col-start-2 max-sm:row-start-2 max-sm:text-right' : 'max-sm:sr-only',
+                )}
+            >
                 <Took deployment={deployment} />
             </Cell>
-            <Cell className="num text-right text-[11px] text-fg-subtle @max-[50rem]:col-start-2 @max-[50rem]:row-start-3">
+            <Cell
+                className={cn(
+                    'num text-right text-[11px] text-fg-subtle @max-[50rem]:col-start-2 max-sm:row-start-2 sm:@max-[50rem]:row-start-3',
+                    live && 'max-sm:sr-only',
+                )}
+            >
                 <Time at={deployment.created_at} mode="short" />
             </Cell>
         </Row>

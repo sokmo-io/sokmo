@@ -8,7 +8,7 @@ import type { TrailStop } from '@/lib/trail';
 
 import { CrumbSwitcher, type Switcher } from './CrumbSwitcher';
 import { Icon, type IconSource } from './Icon';
-import { useTopbarSlot, MobileBackSlot } from './TopbarSlot';
+import { useTopbarSlot, MobileBackSlot, MobileNameSlot } from './TopbarSlot';
 
 /** The page that led here, with its filters and scroll position. */
 export const CameFrom = createContext<TrailStop | null>(null);
@@ -39,6 +39,8 @@ interface PageHeaderProps {
      * title, and the name, state, switcher and Back are in that menu.
      */
     part?: string;
+    /** The PartPicker of a place. On smaller screens it is one bar with the menu, and holds the state. */
+    pages?: ReactNode;
     /** A page below a part of a place, such as one deploy of a site. Back is in the menu of the place. */
     within?: boolean;
     /** In a place this stands in the top bar instead of the breadcrumb, whose names the menu has. */
@@ -49,6 +51,10 @@ interface PageHeaderProps {
     actionsClassName?: string;
     className?: string;
 }
+
+/** In the bar of a phone the buttons of the menu are parts of the bar, as tall as it is. */
+const barMenu =
+    '[&>a]:h-auto! [&>a]:w-12! [&>a]:rounded-none! [&>a]:border-y-0! [&>a]:border-r-0! [&>a]:border-l-line! [&>a]:bg-transparent! [&>a]:text-accent-fg! [&>span>button]:h-auto! [&>span>button]:w-12! [&>span>button]:rounded-l-none! [&>span>button]:border-0! [&>span>button]:bg-transparent!';
 
 interface BackTo {
     href: string;
@@ -156,6 +162,7 @@ export function PageHeader({
     menu,
     badge,
     part,
+    pages,
     within,
     address,
     actionsClassName,
@@ -163,6 +170,7 @@ export function PageHeader({
 }: PageHeaderProps) {
     const slot = useTopbarSlot();
     const mobileSlot = useContext(MobileBackSlot);
+    const nameSlot = useContext(MobileNameSlot);
     const from = useContext(ReturnLink);
     const crumbs: Crumb[] | undefined =
         ownCrumbs ?? (from && typeof title === 'string' ? [from, { label: title }] : undefined);
@@ -193,11 +201,23 @@ export function PageHeader({
         >
             {slot ? createPortal(path, slot) : path}
             {back && mobileSlot && createPortal(<BackButton mobile to={back} />, mobileSlot)}
+            {pages &&
+                switcher &&
+                nameSlot &&
+                createPortal(
+                    <CrumbSwitcher
+                        {...switcher}
+                        className="-ml-2 grid size-11 shrink-0 place-items-center rounded-md text-fg-2 active:bg-hover"
+                    />,
+                    nameSlot,
+                )}
             <div
                 className={cn(
                     'flex flex-wrap items-end justify-between gap-x-4 gap-y-3',
                     // Not every page of a place has a line under its title: the buttons keep their spot.
                     (inPlace || within) && 'lg:flex-nowrap lg:items-start',
+                    // Only the line under the title is seen there, so it stands level with the buttons.
+                    compact && 'max-lg:items-center',
                 )}
             >
                 <div className="flex min-w-0 flex-[1_1_auto] flex-col gap-[5px]">
@@ -205,7 +225,7 @@ export function PageHeader({
                         className={cn(
                             'flex min-w-0 items-center gap-x-2.5 gap-y-1.5',
                             truncateTitle ? 'max-sm:flex-wrap' : 'flex-wrap',
-                            compact && 'max-lg:sr-only',
+                            (compact || Boolean(pages)) && 'max-lg:sr-only',
                         )}
                     >
                         <h1
@@ -241,13 +261,23 @@ export function PageHeader({
                         ) : (
                             badge
                         )}
-                        {(switcher || menu) && (
+                        {!pages && (switcher || menu) && (
                             <span className="ml-auto flex shrink-0 items-center gap-2 lg:hidden">
                                 {switcher && <CrumbSwitcher {...switcher} />}
                                 {menu}
                             </span>
                         )}
                     </div>
+                    {pages && (
+                        <div
+                            role="group"
+                            aria-label="Pages and actions"
+                            className="flex items-stretch divide-x divide-line rounded-lg border border-line bg-panel sm:max-w-md lg:hidden"
+                        >
+                            {pages}
+                            {menu && <span className={cn('flex shrink-0 divide-x divide-line', barMenu)}>{menu}</span>}
+                        </div>
+                    )}
                     {description && (
                         <div
                             className={cn(

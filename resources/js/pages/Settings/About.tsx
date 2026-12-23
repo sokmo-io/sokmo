@@ -25,7 +25,7 @@ export default function About({ updates, panel_ip_missing: noAddress, licences }
                 asideAt="2xl"
                 aside={
                     <>
-                        <Context icon="https" title="Your data">
+                        <Context icon="https" title="Your data" fold="Sokmo collects no statistics">
                             <p>Sokmo collects no statistics and sends no error reports.</p>
                             <ul className="flex flex-col gap-2">
                                 <DocsLink href={`${DOCS}/connections.md`} about="To whom, why, and how to turn it off">
@@ -36,7 +36,7 @@ export default function About({ updates, panel_ip_missing: noAddress, licences }
                                 </DocsLink>
                             </ul>
                         </Context>
-                        <Context icon="book" title="Licences">
+                        <Context icon="book" title="Licences" fold="Every library in Sokmo, and who made it">
                             {licences && (
                                 <ul>
                                     <DocsLink href="/licences.txt" about="Every library in Sokmo, and who made it">
@@ -94,11 +94,13 @@ function DocsLink({ href, about, children }: { href: string; about: string; chil
     );
 }
 
+const lockOut = 'Your servers may lock the panel out';
+
 /** SOKMO_PANEL_IP is not set. One setting for the panel, so it stands here and not on every server. */
 function PanelAddress() {
     return (
-        <section aria-labelledby="panel-ip-title">
-            <Banner tone="warning" title={<span id="panel-ip-title">Your servers may lock the panel out</span>}>
+        <section aria-label={lockOut}>
+            <Banner folded tone="warning" title={lockOut}>
                 <p className="max-w-[68ch]">
                     Each server bans an address after a few failed SSH logins, and none of them knows the address of
                     this panel. Set <InlineCode>SOKMO_PANEL_IP</InlineCode> in the panel’s <InlineCode>.env</InlineCode>{' '}

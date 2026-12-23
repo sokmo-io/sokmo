@@ -4,15 +4,18 @@ import { useState } from 'react';
 import { ConfirmButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Fact, Facts, SheetRow } from '@/components/Phone';
 import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
+import { useRoomy } from '@/hooks/useWide';
 import type { RememberedDevice } from '@/types/pages';
 
 const EVERYWHERE = 'everywhere';
 
 export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) {
     const [busy, setBusy] = useState<string>();
+    const roomy = useRoomy();
 
     function signOut(what: string, url: string) {
         router.delete(url, {
@@ -22,6 +25,19 @@ export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) 
             onFinish: () => setBusy(undefined),
         });
     }
+
+    const signOutButton = (device: RememberedDevice) => (
+        <Button
+            variant="default"
+            className="shrink-0"
+            aria-label={`Sign out ${device.name}${device.is_current ? ' (this device)' : ''}`}
+            loading={busy === device.id}
+            disabled={busy !== undefined && busy !== device.id}
+            onClick={() => signOut(device.id, `/settings/security/devices/${device.id}`)}
+        >
+            Sign out
+        </Button>
+    );
 
     return (
         <Card as="section" aria-labelledby="devices-title">
@@ -33,32 +49,44 @@ export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) 
                         : 'No browser is remembered. To skip signing in for 30 days, choose “Stay signed in” when you sign in.'}
                 </p>
                 {devices.length > 0 && (
-                    <ul className="divide-y divide-line border-y border-line">
-                        {devices.map((device) => (
-                            <li key={device.id} className="flex items-center justify-between gap-3 py-3">
-                                <div className="min-w-0">
-                                    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
-                                        <span className="[overflow-wrap:anywhere]">{device.name}</span>
-                                        {device.is_current && <StatusChip tone="ok">this device</StatusChip>}
-                                    </p>
-                                    <p className="mt-0.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
-                                        <Time prefix="Last used " at={device.last_used_at} />
-                                        {device.ip_address && ` from ${device.ip_address}`} ·{' '}
-                                        <Time prefix="Until " at={device.expires_at} mode="date" />
-                                    </p>
-                                </div>
-                                <Button
-                                    variant="default"
-                                    className="shrink-0"
-                                    aria-label={`Sign out ${device.name}${device.is_current ? ' (this device)' : ''}`}
-                                    loading={busy === device.id}
-                                    disabled={busy !== undefined && busy !== device.id}
-                                    onClick={() => signOut(device.id, `/settings/security/devices/${device.id}`)}
-                                >
-                                    Sign out
-                                </Button>
-                            </li>
-                        ))}
+                    <ul className="divide-y divide-line border-y border-line max-sm:-mx-4">
+                        {devices.map((device) =>
+                            !roomy ? (
+                                <li key={device.id}>
+                                    <SheetRow
+                                        title={device.name}
+                                        line={<Time prefix="Last used " at={device.last_used_at} />}
+                                        lineEnd={device.is_current && <StatusChip tone="ok">this device</StatusChip>}
+                                    >
+                                        <Facts>
+                                            <Fact name="Last used">
+                                                <Time at={device.last_used_at} />
+                                            </Fact>
+                                            {device.ip_address && <Fact name="From">{device.ip_address}</Fact>}
+                                            <Fact name="Until">
+                                                <Time at={device.expires_at} mode="date" />
+                                            </Fact>
+                                        </Facts>
+                                        <div className="flex justify-end">{signOutButton(device)}</div>
+                                    </SheetRow>
+                                </li>
+                            ) : (
+                                <li key={device.id} className="flex items-center justify-between gap-3 py-3">
+                                    <div className="min-w-0">
+                                        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
+                                            <span className="[overflow-wrap:anywhere]">{device.name}</span>
+                                            {device.is_current && <StatusChip tone="ok">this device</StatusChip>}
+                                        </p>
+                                        <p className="mt-0.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
+                                            <Time prefix="Last used " at={device.last_used_at} />
+                                            {device.ip_address && ` from ${device.ip_address}`} ·{' '}
+                                            <Time prefix="Until " at={device.expires_at} mode="date" />
+                                        </p>
+                                    </div>
+                                    {signOutButton(device)}
+                                </li>
+                            ),
+                        )}
                     </ul>
                 )}
                 <div>

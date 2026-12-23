@@ -17,6 +17,7 @@ import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
 import { PartPicker } from '@/components/PartPicker';
+import { DetailsToggle } from '@/components/PhoneRows';
 import { Access } from '@/components/server/Access';
 import { InlineCode, PublicKey, ReadOnlyNote, Summary } from '@/components/server/bits';
 import { EditServer, ServerProject, useServerProject } from '@/components/server/EditServer';
@@ -49,7 +50,7 @@ import { isHostKeyMismatch } from '@/lib/hostKey';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
 import { newDatabaseHref, partLabel, serverParts, tabHref } from '@/lib/serverParts';
 import { serverAnswer } from '@/lib/serverState';
-import { lookFor, provisionLabels, serverStatus } from '@/lib/status';
+import { lookFor, provisionLabels, serverStatus, type StatusLook } from '@/lib/status';
 import type { FoundRootKey, ProvisionStep, ServerDetail, SiteRow } from '@/types/models';
 import type { ServerShowPageProps, ServerTab } from '@/types/pages';
 
@@ -112,6 +113,7 @@ export default function ServersShow(page: ServerShowPageProps) {
     useOldPlaces(server.id, tab);
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [starting, setStarting] = useState(false);
+    const [facts, setFacts] = useState(false);
     const [confirmedAddress, setConfirmedAddress] = useState<string | null>(null);
     const address = `${server.ip_address}:${server.ssh_port}`;
     const consoleAccess = confirmedAddress === address;
@@ -407,6 +409,7 @@ export default function ServersShow(page: ServerShowPageProps) {
             ? [
                   {
                       label: `${partLabel(shared)} of all servers`,
+                      icon: 'grid' as const,
                       detail: 'With the same search and filters',
                       onSelect: () => openAll(shared),
                   },
@@ -417,6 +420,7 @@ export default function ServersShow(page: ServerShowPageProps) {
             : [
                   {
                       label: 'Copy SSH command',
+                      icon: 'terminal' as const,
                       detail: ssh,
                       onSelect: () => copyText(ssh, 'the SSH command'),
                   },
@@ -425,6 +429,7 @@ export default function ServersShow(page: ServerShowPageProps) {
             ? [
                   {
                       label: 'Create a status page',
+                      icon: 'health' as const,
                       detail: 'For the people who use these sites',
                       onSelect: () => router.visit(`/status-pages/create?server=${server.id}`),
                   },
@@ -434,6 +439,7 @@ export default function ServersShow(page: ServerShowPageProps) {
             ? [
                   {
                       label: 'Get the restart command…',
+                      icon: 'restart' as const,
                       detail: sites.length > 0 ? `${plural(sites.length, 'site')} down for about 40\u00a0s` : undefined,
                       onSelect: () => setFix('restart'),
                   },
@@ -443,6 +449,7 @@ export default function ServersShow(page: ServerShowPageProps) {
             ? [
                   {
                       label: 'Re-trust host key…',
+                      icon: 'ssh-key' as const,
                       detail: 'Only after a rebuild; goes to the host key',
                       danger: true,
                       onSelect: () =>
@@ -469,6 +476,11 @@ export default function ServersShow(page: ServerShowPageProps) {
         .filter(Boolean)
         .join(' · ');
     const provider = providerName(server.provider);
+    const look: StatusLook = waiting
+        ? { label: 'Waiting for its key', tone: 'neutral', icon: 'ssh-key' }
+        : ready
+          ? answer.look
+          : lookFor(serverStatus, server.status);
     const listed = tab === 'sites' || tab === 'databases' || tab === 'backups';
     const add =
         !available || !canManage
@@ -491,23 +503,17 @@ export default function ServersShow(page: ServerShowPageProps) {
                 ]}
                 title={<span className="font-mono tracking-[-0.02em]">{server.name}</span>}
                 part={tab ? partLabel(tab) : undefined}
-                badge={
-                    <>
-                        <StateLabel
-                            size="sm"
-                            look={
-                                waiting
-                                    ? { label: 'Waiting for its key', tone: 'neutral', icon: 'ssh-key' }
-                                    : ready
-                                      ? answer.look
-                                      : lookFor(serverStatus, server.status)
-                            }
-                        />
-                    </>
-                }
+                badge={<StateLabel size="sm" look={look} />}
+                pages={tab && <PartPicker name={server.name} tab={tab} parts={serverParts(page)} state={[look]} />}
                 description={
                     (tab === null || tab === 'overview') && (
-                        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ui text-fg-muted">
+                        <span
+                            id="server-facts"
+                            className={cn(
+                                'flex flex-wrap items-center gap-x-3 gap-y-1 text-ui text-fg-muted',
+                                tab && !facts && 'max-sm:[&_[data-more]]:hidden',
+                            )}
+                        >
                             <Ident
                                 kind="ip"
                                 value={server.ip_address}
@@ -517,7 +523,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                                 className="text-[12px] text-fg-2"
                             />
                             {server.second_ip_address && (
-                                <span className="flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5">
+                                <span data-more="" className="flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5">
                                     <Ident
                                         kind="ip"
                                         value={server.second_ip_address}
@@ -533,7 +539,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                                 </span>
                             )}
                             {meta && <span className="nums [overflow-wrap:anywhere]">{meta}</span>}
-                            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span data-more="" className="flex flex-wrap items-center gap-x-3 gap-y-1">
                                 <RoleChip role={server.role} />
                                 {!ready && provider && (
                                     <span className="inline-flex items-center gap-1.5">
@@ -552,6 +558,9 @@ export default function ServersShow(page: ServerShowPageProps) {
                                     </Link>
                                 )}
                             </span>
+                            {tab && (
+                                <DetailsToggle open={facts} controls="server-facts" onToggle={() => setFacts(!facts)} />
+                            )}
                         </span>
                     )
                 }
@@ -605,8 +614,6 @@ export default function ServersShow(page: ServerShowPageProps) {
                 // There the button is a plus beside the name, so the pages come right after it.
                 actionsClassName={listed || (ready && tab === 'overview') ? 'max-lg:hidden' : 'max-sm:justify-end!'}
             />
-
-            {tab && <PartPicker name={server.name} tab={tab} parts={serverParts(page)} />}
 
             {pinned && server.status === 'provisioning' && <NextStep after="server" id={server.id} />}
 

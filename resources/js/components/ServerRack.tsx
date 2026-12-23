@@ -3,6 +3,7 @@ import { Link, router, useHttp, usePage } from '@inertiajs/react';
 import { useMemo, useState } from 'react';
 
 import { useNow } from '@/hooks/useNow';
+import { useRoomy } from '@/hooks/useWide';
 import { usePermissions } from '@/hooks/usePermissions';
 import type { Selection } from '@/hooks/useSelection';
 import { cn } from '@/lib/cn';
@@ -12,6 +13,7 @@ import {
     formatMemoryUse,
     formatLatency,
     formatNumber,
+    formatPercent,
     formatServerSize,
     plural,
     shortAgo,
@@ -30,11 +32,11 @@ import type { Project } from '@/types/shared';
 import { Button } from './Button';
 import { SegBar, type Cell, type CellState } from './charts';
 import { Checkbox } from './Checkbox';
-import { ProviderChip, providerName } from './icons/Chips';
+import { ProviderChip, ProviderMark, providerName } from './icons/Chips';
 import { Flag } from './icons/Flag';
-import { MiniMeter } from './Meters';
+import { meterTone, MiniMeter } from './Meters';
 import { ServerUpdatesNote } from './ServerUpdates';
-import { SiteMark } from './SiteMark';
+import { SiteMark, SiteTile } from './SiteMark';
 import { Time } from './Time';
 import { Unknown } from './Unknown';
 
@@ -125,27 +127,47 @@ export function StateWord({ tone, label, className }: { tone: Tone; label: strin
 /**
  * One site as a row inside a panel: its state dot, name, domain, a mono line
  * of detail, and on the right its state in words and response time. Rows
- * take a hover fill; put them in a `divide-y` list inside a Card.
+ * take a hover fill; put them in a `divide-y` list inside a Card. On a phone
+ * it has two lines, as a row of the list of sites has.
  */
 export function RackUnit({ site, server, told }: { site: SiteUnit; server?: string; told?: boolean }) {
     const state = siteCellState(site);
     const label = state === 'warn' || state === 'failed' ? cellLabel[state] : lookFor(siteStatus, site.status).label;
+    const noted = !told && Boolean(site.note);
+    const measured = site.status !== 'down' && typeof site.response_ms === 'number';
     return (
         <li className="min-w-0 border-line-muted">
             <Link
                 href={`/sites/${site.id}`}
-                className="focus-inset flex min-h-12 items-center gap-3 px-4 py-2.5 transition-colors duration-100 hover:bg-hover"
+                className="focus-inset flex min-h-12 items-center gap-3 px-4 py-2.5 transition-colors duration-100 hover:bg-hover max-sm:min-h-14"
             >
-                <i aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', toneDot[cellTone[state]])} />
-                <SiteMark site={site} />
+                <i
+                    aria-hidden="true"
+                    className={cn('size-[7px] shrink-0 rounded-full max-sm:hidden', toneDot[cellTone[state]])}
+                />
+                <span className="contents max-sm:hidden">
+                    <SiteMark site={site} />
+                </span>
+                <span className="sm:hidden">
+                    <SiteTile site={site} />
+                </span>
                 <span className="flex min-w-0 flex-auto flex-col gap-0.5">
                     <span className="truncate text-[13px] font-medium text-fg" title={site.name}>
                         {site.name}
                     </span>
-                    <span className="truncate text-[12px] text-fg-muted" title={site.domain}>
+                    <span
+                        className={cn('truncate text-[12px] text-fg-muted', noted && 'max-sm:hidden')}
+                        title={site.domain}
+                    >
                         {site.domain}
                     </span>
-                    <span className="truncate font-mono text-[11px] text-fg-subtle">
+                    {/* A phone has room for one of the two: what happened, or the domain. */}
+                    <span
+                        className={cn(
+                            'truncate font-mono text-[11px] text-fg-subtle',
+                            noted ? 'max-sm:leading-[18px]' : 'max-sm:hidden',
+                        )}
+                    >
                         {unitNote(told ? { ...site, note: undefined } : site)}
                         {!told && site.note && (
                             <>
@@ -156,16 +178,12 @@ export function RackUnit({ site, server, told }: { site: SiteUnit; server?: stri
                         {server && ` · ${server}`}
                     </span>
                 </span>
-                <span className="flex shrink-0 items-center gap-4 max-lg:flex-col max-lg:items-end max-lg:gap-1">
-                    {state !== 'ok' ? (
-                        <StateWord tone={cellTone[state]} label={label} />
-                    ) : (
-                        <span className="sr-only">{label}</span>
-                    )}
-                    <span className="num w-14 text-right text-[12px] text-fg-2">
+                <span className="flex shrink-0 items-center gap-4 max-lg:flex-col max-lg:items-end max-lg:gap-1 max-sm:self-start max-sm:pt-px">
+                    <StateWord tone={cellTone[state]} label={label} className={cn(state === 'ok' && 'sm:sr-only')} />
+                    <span className={cn('num w-14 text-right text-[12px] text-fg-2', !measured && 'max-sm:hidden')}>
                         {/* The time of an error says nothing about how fast the site is. */}
-                        {site.status !== 'down' && typeof site.response_ms === 'number' ? (
-                            formatLatency(site.response_ms)
+                        {measured ? (
+                            formatLatency(site.response_ms!)
                         ) : (
                             <Unknown label={site.status === 'down' ? 'No answer' : 'No response time yet'} />
                         )}
@@ -627,6 +645,161 @@ export function useServerGroups(servers: RackServer[], byProject = true): Server
     });
 }
 
+/** More about the state of a server, in a few words. */
+export function ServerNote({ server }: { server: ServerSummary }) {
+    const warn = 'text-[11.5px] text-attention-fg';
+    if (server.unreachable_since) {
+        return (
+            <span className="text-[11.5px] text-fg-muted" title={server.metrics_error}>
+                <Time at={server.unreachable_since} mode="short" prefix="for " />
+            </span>
+        );
+    }
+    if (server.status === 'failed' || server.status === 'provisioning') {
+        const total = provisionLabels.length;
+        const step = Math.min(Math.max(server.provision_step, 0) + 1, total);
+        return (
+            <span className="num text-[11.5px] text-fg-muted">
+                step {step} of {total}
+            </span>
+        );
+    }
+    if (server.status !== 'ready') return null;
+    const state = listedOf(server);
+    if (state === 'alerts') return <span className={warn}>{server.open_alerts?.join(' · ')}</span>;
+    if (state === 'look') {
+        const { slow = 0, failed = 0 } = server.marks ?? {};
+        const words = [slow > 0 && `${formatNumber(slow)} slow`, failed > 0 && `${formatNumber(failed)} failed`];
+        return (
+            <span className={warn} title={failed > 0 ? 'Failed: the last deploy' : undefined}>
+                {words.filter(Boolean).join(' · ')}
+            </span>
+        );
+    }
+    if (server.reboot_required) return <span className={warn}>Needs a restart</span>;
+    return server.agent_needs_attention ? <span className={warn}>Agent needs a look</span> : null;
+}
+
+const levelTone = { ok: 'text-fg-2', warn: 'text-attention-fg', bad: 'text-danger-fg', neutral: 'text-fg-subtle' };
+
+/** CPU, memory and disk beside each other. Nothing that was not measured. */
+function Levels({ server }: { server: ServerSummary }) {
+    const levels = [
+        ['CPU', server.cpu_percent],
+        ['Mem', server.mem_used_percent],
+        ['Disk', server.disk_used_percent],
+    ] as const;
+    const known = levels.filter(([, percent]) => typeof percent === 'number');
+    if (known.length === 0) {
+        // Said once: the state tells of readings that stopped, and the page of the server of the rest.
+        return listedOf(server) === 'ready' ? <span className="shrink-0 text-fg-subtle">Not measured yet</span> : null;
+    }
+    return (
+        <span className="nums flex shrink-0 gap-2">
+            {known.map(([label, percent]) => (
+                <span
+                    key={label}
+                    // The narrowest phones have room for two. The processor is the one that changes by the minute.
+                    className={cn('whitespace-nowrap text-fg-muted', label === 'CPU' && 'max-[359px]:hidden')}
+                >
+                    {label} <span className={levelTone[meterTone(Math.round(percent!))]}>{formatPercent(percent)}</span>
+                </span>
+            ))}
+        </span>
+    );
+}
+
+/** A server in a list on a phone: two lines. Its page has the rest. */
+export function PhoneServer({
+    server,
+    sites,
+    picked,
+    onPick,
+    ...keys
+}: {
+    server: ServerSummary;
+    sites: { total: number; down: number };
+    /** Whether it is chosen, while the list is choosing. */
+    picked?: boolean;
+    onPick?: (id: PublicId) => void;
+    'data-kbd-active'?: true;
+    ref?: (node: HTMLElement | null) => void;
+}) {
+    const state = listedLook(server);
+    const name = 'stretch-link min-w-0 truncate text-[13px] font-medium text-fg';
+    const count =
+        server.role === 'database' ? plural(server.database_count ?? 0, 'database') : plural(sites.total, 'site');
+    const measures = server.status === 'ready' && !server.unreachable_since;
+    const listed = listedOf(server);
+    // Beside its levels a server has room for its sites and what is wrong with them. The rest is a mark.
+    const noted = listed === 'alerts' || listed === 'look';
+    const waits = server.reboot_required
+        ? 'Needs a restart'
+        : server.agent_needs_attention
+          ? 'Agent needs a look'
+          : null;
+    return (
+        <li
+            {...keys}
+            data-row=""
+            className="kbd-row relative flex min-h-14 items-center gap-3 px-4 py-2.5 transition-colors duration-100 hover:bg-hover has-checked:bg-accent-muted"
+        >
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-sunken has-[input,button]:border-transparent has-[input,button]:bg-transparent">
+                {picked === undefined ? (
+                    <ProviderMark provider={server.provider} size={16} />
+                ) : (
+                    <Checkbox id={`pick-${server.id}`} checked={picked} onCheckedChange={() => onPick?.(server.id)} />
+                )}
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex items-center justify-between gap-3">
+                    {picked === undefined ? (
+                        <Link href={`/servers/${server.id}`} title={server.name} className={name}>
+                            {server.name}
+                        </Link>
+                    ) : (
+                        <label htmlFor={`pick-${server.id}`} className={cn(name, 'cursor-pointer')}>
+                            {server.name}
+                        </label>
+                    )}
+                    <StateWord
+                        tone={state.tone}
+                        label={server.status === 'waiting' ? 'Waiting for setup' : state.label}
+                    />
+                </span>
+                <span className="flex items-center justify-between gap-3 text-[11.5px] leading-[18px] text-fg-muted">
+                    <span className="min-w-0 truncate" title={count}>
+                        {sites.down > 0 && (
+                            <span className="nums text-danger-fg">{formatNumber(sites.down)} down · </span>
+                        )}
+                        {noted && (
+                            <>
+                                <ServerNote server={server} /> ·{' '}
+                            </>
+                        )}
+                        <span className="nums">{count}</span>
+                    </span>
+                    {measures ? (
+                        <span className="flex shrink-0 items-center gap-2">
+                            {waits && !noted && (
+                                <span title={waits} className="text-attention-fg">
+                                    <Icon name={server.reboot_required ? 'restart' : 'agent'} size={13} />
+                                    <span className="sr-only">{waits}</span>
+                                </span>
+                            )}
+                            <Levels server={server} />
+                        </span>
+                    ) : (
+                        <span className="shrink-0">
+                            <ServerNote server={server} />
+                        </span>
+                    )}
+                </span>
+            </span>
+        </li>
+    );
+}
+
 export function ServerGroups({
     groups,
     rowProps,
@@ -642,6 +815,7 @@ export function ServerGroups({
     rowProps: ReturnType<typeof import('@/hooks/useHotkeys').useListNav>['rowProps'];
     offset: number;
 }) {
+    const roomy = useRoomy();
     return groups.map(({ project, servers, start }) => (
         <div key={start}>
             {project && (
@@ -656,18 +830,37 @@ export function ServerGroups({
             )}
             <ul
                 className={
-                    few ? (servers.length === 4 ? fourGrid : bareGrid) : groups.length > 1 ? groupGrid : serverGrid
+                    !roomy
+                        ? cn('divide-y divide-line-muted', few && 'plane')
+                        : few
+                          ? servers.length === 4
+                              ? fourGrid
+                              : bareGrid
+                          : groups.length > 1
+                            ? groupGrid
+                            : serverGrid
                 }
             >
-                {servers.map((server, i) => (
-                    <ServerCard
-                        key={server.id}
-                        server={server}
-                        selection={selection}
-                        few={few}
-                        {...rowProps(offset + start + i)}
-                    />
-                ))}
+                {servers.map((server, i) =>
+                    roomy ? (
+                        <ServerCard
+                            key={server.id}
+                            server={server}
+                            selection={selection}
+                            few={few}
+                            {...rowProps(offset + start + i)}
+                        />
+                    ) : (
+                        <PhoneServer
+                            key={server.id}
+                            server={server}
+                            sites={{ total: server.sites.length, down: server.marks?.down ?? 0 }}
+                            picked={selection?.on ? selection.chosen.has(server.id) : undefined}
+                            onPick={selection?.toggle}
+                            {...rowProps(offset + start + i)}
+                        />
+                    ),
+                )}
             </ul>
         </div>
     ));

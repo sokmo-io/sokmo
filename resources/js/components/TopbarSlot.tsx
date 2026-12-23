@@ -11,3 +11,6 @@ export function useTopbarSlot(): HTMLElement | null {
 }
 
 export const MobileBackSlot = createContext<HTMLElement | null>(null);
+
+/** Beside the name in the top bar of a phone: the ▾ to another site or server. */
+export const MobileNameSlot = createContext<HTMLElement | null>(null);

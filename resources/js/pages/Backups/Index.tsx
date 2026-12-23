@@ -9,10 +9,12 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
 import { Segmented } from '@/components/Segmented';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useRoomy } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import type { BackupsIndexPageProps } from '@/types/pages';
 
 const reload = ['backup_key'];
+const about = 'Encrypted copies of your sites’ databases, in your own storage.';
 const views: Array<{ value: BackupsIndexPageProps['view']; label: string }> = [
     { value: 'sites', label: 'Sites' },
     { value: 'history', label: 'History' },
@@ -36,6 +38,7 @@ export default function BackupsIndex({
     can_manage,
 }: BackupsIndexPageProps) {
     const { url } = usePage();
+    const roomy = useRoomy();
     const paged = new URLSearchParams(url.split('?')[1]).has('cursor');
     const history = view === 'history';
     useLivePoll(backups.some(backupActive), 3000, ['backups', 'newer_page', 'older_page'], 'pause');
@@ -58,7 +61,8 @@ export default function BackupsIndex({
         <>
             <PageHeader
                 title="Backups"
-                description="Encrypted copies of your sites’ databases, in your own storage."
+                description={roomy && about}
+                actionsClassName="max-sm:w-full"
                 actions={
                     <Segmented
                         label="View"
@@ -75,7 +79,8 @@ export default function BackupsIndex({
                 aside={
                     <>
                         <KeyCard {...keyProps} />
-                        <Context icon="help" title="Good to know">
+                        <Context icon="help" title="Good to know" fold="What is backed up, and how it is tested">
+                            {!roomy && <p>{about}</p>}
                             <p>
                                 Once a week Sokmo restores the newest copy of each site with a schedule, checks it and
                                 removes it.
