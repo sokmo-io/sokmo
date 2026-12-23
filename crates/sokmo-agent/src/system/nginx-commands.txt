@@ -1,0 +1,264 @@
+=== the agent on a server with an older main file
+write /etc/sysctl.d/60-sokmo-swap.conf
+write /etc/needrestart/conf.d/50-sokmo.conf
+write /etc/systemd/journald.conf.d/60-sokmo.conf
+/usr/bin/systemctl restart systemd-journald.service
+write /etc/systemd/system/sokmo-updates.service
+write /etc/systemd/system/sokmo-updates.timer
+write /etc/apt/apt.conf.d/55sokmo-updates
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reenable sokmo-updates.timer
+/usr/bin/systemctl restart sokmo-updates.timer
+/usr/bin/systemctl --no-block start sokmo-updates.service
+write /etc/systemd/system/sokmo-php-repair.service
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable sokmo-php-repair.service
+write /etc/nginx/nginx.conf
+/usr/sbin/nginx -q -t
+/usr/bin/systemctl reload nginx
+write /etc/systemd/system/sokmo-sites.slice
+/usr/bin/systemctl daemon-reload
+write /var/lib/sokmo/tuning.json
+=== again
+/usr/bin/systemctl --no-block start sokmo-updates.service
+=== a site on a port: set up
+write /var/lib/sokmo/sites/1.creating
+write /var/lib/sokmo/sites/shop.pending
+write /etc/systemd/system/sokmo-guard.service
+write /etc/sokmo-guard.nft
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable sokmo-guard.service
+write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/1.creating
+write /etc/nginx/sites/app-1.conf
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-scheduler.timer
+write /etc/systemd/system/app-1-hold.socket
+write /etc/systemd/system/app-1-hold.service
+/usr/sbin/nginx -q -t
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable --now app-1-hold.socket
+/usr/bin/systemctl enable --now app-1-scheduler.timer
+/usr/bin/systemctl reload nginx
+write /var/lib/sokmo/sites/1.json
+/usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
+/usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+=== a site on a port: another main domain
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/1.creating
+write /etc/nginx/sites/app-1.conf
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+/usr/sbin/nginx -q -t
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reload nginx
+write /var/lib/sokmo/sites/1.json
+/usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
+/usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+=== a site on a port: a PHP site of the same user is removed
+write /var/lib/sokmo/sites/2.removing
+write /var/lib/sokmo/sites/2.grants
+/usr/bin/systemctl disable --now app-2-scheduler.timer
+/usr/bin/systemctl stop app-2-scheduler.service
+/usr/bin/systemctl kill --kill-whom=all --signal=KILL app-2-scheduler.service
+/usr/bin/systemctl stop app-2-artisan.service
+/usr/bin/systemctl stop app-2-trial.service
+/usr/bin/systemctl disable --now app-2-web.socket
+/usr/bin/systemctl disable --now app-2-web.service
+/usr/bin/systemctl disable --now app-2-worker@1.service app-2-worker@2.service
+write /etc/nginx/sites/app-2.conf
+/usr/sbin/nginx -q -t
+/usr/bin/systemctl reload nginx
+write /etc/systemd/system/app-2-web.service
+write /etc/systemd/system/app-2-worker@.service
+write /etc/systemd/system/app-2-scheduler.service
+write /etc/systemd/system/app-2-scheduler.timer
+write /etc/systemd/system/app-2-web.socket
+write /etc/systemd/system/app-2-web.conf
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reset-failed app-2-web.service app-2-worker@1.service app-2-worker@2.service app-2-scheduler.service
+/usr/sbin/runuser -u shop -- /usr/bin/rm -rf --one-file-system -- /home/shop/app-2
+/usr/sbin/runuser -u shop -- /usr/bin/setfacl -x u:nginx -- /home/shop
+write /etc/sokmo-guard.nft
+write /run/app-2-trial.conf
+write /var/lib/sokmo/sites/2.changing
+write /var/lib/sokmo/sites/2.deploying
+write /var/lib/sokmo/sites/2.keys-version
+write /var/lib/sokmo/sites/2.creating
+write /var/lib/sokmo/sites/2.json
+write /var/lib/sokmo/sites/2.removing
+=== a site on a port: removed
+write /var/lib/sokmo/sites/1.removing
+write /var/lib/sokmo/sites/1.grants
+/usr/bin/systemctl disable --now app-1-scheduler.timer
+/usr/bin/systemctl stop app-1-scheduler.service
+/usr/bin/systemctl disable --now app-1-hold.socket
+/usr/bin/systemctl disable --now app-1-web.service
+/usr/bin/systemctl disable --now app-1-worker@1.service app-1-worker@2.service
+write /etc/nginx/sites/app-1.conf
+/usr/sbin/nginx -q -t
+/usr/bin/systemctl reload nginx
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-scheduler.timer
+write /etc/systemd/system/app-1-hold.socket
+write /etc/systemd/system/app-1-hold.service
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reset-failed app-1-web.service app-1-worker@1.service app-1-worker@2.service app-1-scheduler.service app-1-hold.service
+write /var/lib/sokmo/sites/1.removing
+write /var/lib/sokmo/account.shop
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/shop.retired
+write /etc/sokmo-guard.nft
+write /run/app-1-trial.conf
+write /var/lib/sokmo/sites/1.changing
+write /var/lib/sokmo/sites/1.deploying
+write /var/lib/sokmo/sites/1.keys-version
+write /var/lib/sokmo/sites/1.creating
+write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/sites/1.removing
+=== a PHP site: set up
+write /var/lib/sokmo/sites/1.creating
+write /var/lib/sokmo/sites/shop.pending
+write /etc/systemd/system/sokmo-guard.service
+write /etc/sokmo-guard.nft
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable sokmo-guard.service
+write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/1.creating
+/usr/sbin/runuser -u shop -- /usr/bin/dash -c # Runs as the site's user, who owns every path here. A default ACL on `releases` and `shared` closes
+# each new file to Nginx, also when the app makes it world-readable. It replaces the umask too.
+set -eu
+umask 027
+home=$1 base=$2 public=$3
+shift 3
+closed=d:u::rwx,d:g::-,d:o::-,d:u:nginx:-
+mkdir -p -- "$base/releases" "$base/shared"
+setfacl -m u:nginx:x -- "$home" "$base"
+setfacl -m "$closed,u:nginx:x" -- "$base/releases" "$base/shared"
+for folder in "$@"; do
+    mkdir -p -- "$base/shared/$folder"
+    case $public/ in
+        "$folder"/) setfacl -m "$closed,d:u:nginx:rx,u:nginx:rx" -- "$base/shared/$folder" ;;
+        "$folder"/*) setfacl -m u:nginx:x -- "$base/shared/$folder" ;;
+    esac
+done
+ folders /home/shop /home/shop/app-1 storage/app/public storage storage/app storage/app/public storage/app/private storage/framework storage/framework/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
+write /etc/nginx/sites/app-1.conf
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-scheduler.timer
+write /etc/systemd/system/app-1-web.socket
+write /etc/systemd/system/app-1-web.conf
+/usr/sbin/nginx -q -t
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable --now app-1-scheduler.timer
+/usr/bin/systemctl reload nginx
+write /var/lib/sokmo/sites/1.json
+/usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
+/usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+=== a PHP site: another main domain
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/1.creating
+/usr/sbin/runuser -u shop -- /usr/bin/dash -c # Runs as the site's user, who owns every path here. A default ACL on `releases` and `shared` closes
+# each new file to Nginx, also when the app makes it world-readable. It replaces the umask too.
+set -eu
+umask 027
+home=$1 base=$2 public=$3
+shift 3
+closed=d:u::rwx,d:g::-,d:o::-,d:u:nginx:-
+mkdir -p -- "$base/releases" "$base/shared"
+setfacl -m u:nginx:x -- "$home" "$base"
+setfacl -m "$closed,u:nginx:x" -- "$base/releases" "$base/shared"
+for folder in "$@"; do
+    mkdir -p -- "$base/shared/$folder"
+    case $public/ in
+        "$folder"/) setfacl -m "$closed,d:u:nginx:rx,u:nginx:rx" -- "$base/shared/$folder" ;;
+        "$folder"/*) setfacl -m u:nginx:x -- "$base/shared/$folder" ;;
+    esac
+done
+ folders /home/shop /home/shop/app-1 storage/app/public storage storage/app storage/app/public storage/app/private storage/framework storage/framework/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
+write /etc/nginx/sites/app-1.conf
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-web.socket
+write /etc/systemd/system/app-1-web.conf
+/usr/sbin/nginx -q -t
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reload nginx
+write /var/lib/sokmo/sites/1.json
+/usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
+/usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
+=== a PHP site: a PHP site of the same user is removed
+write /var/lib/sokmo/sites/2.removing
+write /var/lib/sokmo/sites/2.grants
+/usr/bin/systemctl disable --now app-2-scheduler.timer
+/usr/bin/systemctl stop app-2-scheduler.service
+/usr/bin/systemctl kill --kill-whom=all --signal=KILL app-2-scheduler.service
+/usr/bin/systemctl stop app-2-artisan.service
+/usr/bin/systemctl stop app-2-trial.service
+/usr/bin/systemctl disable --now app-2-web.socket
+/usr/bin/systemctl disable --now app-2-web.service
+/usr/bin/systemctl disable --now app-2-worker@1.service app-2-worker@2.service
+write /etc/nginx/sites/app-2.conf
+/usr/sbin/nginx -q -t
+/usr/bin/systemctl reload nginx
+write /etc/systemd/system/app-2-web.service
+write /etc/systemd/system/app-2-worker@.service
+write /etc/systemd/system/app-2-scheduler.service
+write /etc/systemd/system/app-2-scheduler.timer
+write /etc/systemd/system/app-2-web.socket
+write /etc/systemd/system/app-2-web.conf
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reset-failed app-2-web.service app-2-worker@1.service app-2-worker@2.service app-2-scheduler.service
+/usr/sbin/runuser -u shop -- /usr/bin/rm -rf --one-file-system -- /home/shop/app-2
+write /etc/sokmo-guard.nft
+write /run/app-2-trial.conf
+write /var/lib/sokmo/sites/2.changing
+write /var/lib/sokmo/sites/2.deploying
+write /var/lib/sokmo/sites/2.keys-version
+write /var/lib/sokmo/sites/2.creating
+write /var/lib/sokmo/sites/2.json
+write /var/lib/sokmo/sites/2.removing
+=== a PHP site: removed
+write /var/lib/sokmo/sites/1.removing
+write /var/lib/sokmo/sites/1.grants
+/usr/bin/systemctl disable --now app-1-scheduler.timer
+/usr/bin/systemctl stop app-1-scheduler.service
+/usr/bin/systemctl kill --kill-whom=all --signal=KILL app-1-scheduler.service
+/usr/bin/systemctl stop app-1-artisan.service
+/usr/bin/systemctl stop app-1-trial.service
+/usr/bin/systemctl disable --now app-1-web.socket
+/usr/bin/systemctl disable --now app-1-web.service
+/usr/bin/systemctl disable --now app-1-worker@1.service app-1-worker@2.service
+write /etc/nginx/sites/app-1.conf
+/usr/sbin/nginx -q -t
+/usr/bin/systemctl reload nginx
+write /etc/systemd/system/app-1-web.service
+write /etc/systemd/system/app-1-worker@.service
+write /etc/systemd/system/app-1-scheduler.service
+write /etc/systemd/system/app-1-scheduler.timer
+write /etc/systemd/system/app-1-web.socket
+write /etc/systemd/system/app-1-web.conf
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reset-failed app-1-web.service app-1-worker@1.service app-1-worker@2.service app-1-scheduler.service
+write /var/lib/sokmo/sites/1.removing
+write /var/lib/sokmo/account.shop
+write /var/lib/sokmo/sites/shop.pending
+write /var/lib/sokmo/sites/shop.retired
+write /etc/sokmo-guard.nft
+write /run/app-1-trial.conf
+write /var/lib/sokmo/sites/1.changing
+write /var/lib/sokmo/sites/1.deploying
+write /var/lib/sokmo/sites/1.keys-version
+write /var/lib/sokmo/sites/1.creating
+write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/sites/1.removing

@@ -302,6 +302,17 @@ impl SiteTarget {
         self.php.map(|_| format!("{}-web.socket", self.slug()))
     }
 
+    /// Where visitors wait while the app restarts, `<slug>-hold.socket`, behind a web server that cannot
+    /// hold them itself.
+    pub fn hold_socket(&self) -> String {
+        format!("{}-hold.socket", self.slug())
+    }
+
+    /// Passes on the visitors that waited, `<slug>-hold.service`.
+    pub fn hold_unit(&self) -> String {
+        format!("{}-hold.service", self.slug())
+    }
+
     /// The scheduler runs once each time its timer fires.
     pub fn scheduler_unit(&self) -> String {
         format!("{}-scheduler.service", self.slug())

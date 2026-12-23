@@ -15,7 +15,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 helpers=$here/test-agent-php-sites.sh
 [[ -s $helpers ]] || { echo "Copy scripts/test-agent-php-sites.sh beside this file first." >&2; exit 1; }
 # shellcheck source=/dev/null
-source <(sed '/^all() {$/,$d' "$helpers")
+source <(sed '/^all() {$/,$d' "$helpers") caddy
 : "${agent:?}" "${units:?}" "${work:?}" "${deployer:?}"
 
 registry=/var/lib/sokmo/sites

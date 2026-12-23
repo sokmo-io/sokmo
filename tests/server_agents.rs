@@ -663,3 +663,49 @@ async fn php_sites_need_agent_0_13(app: Application) -> laravel::Result<()> {
     );
     Ok(())
 }
+
+/// No page offers Nginx yet. Should a server have it, an older agent must get nothing of its sites.
+#[laravel::test]
+async fn servers_with_nginx_need_agent_0_15(app: Application) -> laravel::Result<()> {
+    use app::actions::agent_updates::ready_for;
+    use app::models::WebServer;
+    use app::services::remote::Remote;
+
+    let _queue = laravel::queue::fake();
+    support::FakeRemote::new().install(&app);
+    let (site, ..) = support::queued_deploy(&app).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    install_agent(&mut server).await?;
+    assert!(server.required_agent().await? < (0, 15, 0));
+    update!(server {
+        web_server: WebServer::Nginx
+    })
+    .await?;
+    let mut server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.web_server.engine(), sokmo_engine::WebServer::Nginx);
+    assert_eq!(server.required_agent().await?, (0, 15, 0));
+
+    for (version, error) in [
+        (
+            "0.14.0",
+            Some("Servers with Nginx need a configured sokmo-agent 0.15.0 or later. Check the server page and retry."),
+        ),
+        ("0.15.0", None),
+    ] {
+        let remote = support::FakeRemote::new();
+        let runner = remote.runner();
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured")),
+        );
+        let connection = remote.connect(&server).await?;
+        let ready = Box::pin(ready_for(&connection, &mut server, &site)).await;
+        assert_eq!(ready.err().as_deref(), error);
+        assert!(
+            runner.keys().iter().all(|key| key.starts_with("agent.")),
+            "{:?}",
+            runner.keys()
+        );
+    }
+    Ok(())
+}

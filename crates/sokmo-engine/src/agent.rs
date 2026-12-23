@@ -201,12 +201,18 @@ pub const APT_KEY: &str = include_str!("../../../ops/provision/sokmo-archive-key
 
 /// Root-only enrollment: installs sokmo-agent from apt.sokmo.io. Only the public keys and import
 /// approvals appear in argv.
-pub fn bootstrap(key: &str, imports: &str, role: crate::provision::ProvisionRole) -> RemoteCommand {
+pub fn bootstrap(
+    key: &str,
+    imports: &str,
+    role: crate::provision::ProvisionRole,
+    web_server: WebServer,
+) -> RemoteCommand {
     use crate::shell::quote;
+    let web_server = crate::provision::web_server_env(role, web_server);
     RemoteCommand {
         key: "provision.agent".into(),
         script: format!(
-            "env SOKMO_APT_KEY={} SOKMO_AGENT_KEY={} SOKMO_IMPORTS={} SOKMO_SERVER_ROLE={} bash -c {} 08-agent.sh",
+            "env SOKMO_APT_KEY={} SOKMO_AGENT_KEY={} SOKMO_IMPORTS={} SOKMO_SERVER_ROLE={}{web_server} bash -c {} 08-agent.sh",
             quote(APT_KEY),
             quote(key),
             quote(imports),
@@ -421,7 +427,14 @@ mod version_tests {
         assert_eq!(spec.web_server, WebServer::Caddy);
         assert_eq!(read(r#""caddy""#).unwrap(), spec);
         assert_eq!(serde_json::to_string(&spec).unwrap(), plain);
-        for unknown in [r#""nginx""#, r#""Caddy""#, r#""""#, r#""../caddy""#, "null", "0"] {
+        let nginx = read(r#""nginx""#).unwrap();
+        assert_eq!(nginx.web_server, WebServer::Nginx);
+        assert!(
+            serde_json::to_string(&nginx)
+                .unwrap()
+                .contains(r#""web_server":"nginx""#)
+        );
+        for unknown in [r#""Nginx""#, r#""Caddy""#, r#""""#, r#""../caddy""#, "null", "0"] {
             assert!(read(unknown).is_err(), "{unknown}");
         }
     }
@@ -575,6 +588,9 @@ pub const ENVIRONMENT_AGENT: (u64, u64, u64) = (0, 10, 0);
 
 /// Set up, deploy and change Laravel PHP sites.
 pub const PHP_AGENT: (u64, u64, u64) = (0, 13, 0);
+
+/// Serve sites with a web server other than Caddy. Older agents know no other.
+pub const WEB_SERVER_AGENT: (u64, u64, u64) = (0, 15, 0);
 
 /// Redirect other domains of a site to its main one.
 pub const REDIRECTS_AGENT: (u64, u64, u64) = (0, 13, 0);

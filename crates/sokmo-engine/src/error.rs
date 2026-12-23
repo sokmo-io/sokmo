@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::target::Runtime;
+use crate::web_server::WebServer;
 
 /// A value that cannot be used in a command on a server.
 ///
@@ -112,6 +113,9 @@ pub enum PlanError {
     /// Only the agent sets up and deploys this kind of site.
     #[error("{0} sites need the Sokmo agent on their server")]
     NeedsAgent(Runtime),
+    /// Only the agent sets up sites for this web server.
+    #[error("Sites on {} need the Sokmo agent on their server", .0.name())]
+    WebServerNeedsAgent(WebServer),
     /// The provision scripts could not be loaded.
     #[error(transparent)]
     Scripts(#[from] ScriptsError),

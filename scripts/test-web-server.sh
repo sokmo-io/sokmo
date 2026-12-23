@@ -7,12 +7,14 @@
 # sokmo-sites, no sites, the sokmo-agent to test at /usr/sbin/sokmo-agent after `sokmo-agent configure`, and
 # "app" in /var/lib/sokmo/role.json. PHP sites have test-agent-php-sites.sh.
 #
-#   test-web-server.sh <caddy> all                     every check with the web server's own certificates, 3 minutes
-#   test-web-server.sh <caddy> all <domain> <alias>    the same with public certificates: the DNS of both, and of
+#   test-web-server.sh <caddy|nginx> all                     every check with the web server's own certificates, 3 minutes
+#   test-web-server.sh <caddy|nginx> all <domain> <alias>    the same with public certificates: the DNS of both, and of
 #                                                      www.<domain>, leads to this server
-#   test-web-server.sh <caddy> files                   print a checksum of every file of the sites and the web
+#   test-web-server.sh <caddy|nginx> files                   print a checksum of every file of the sites and the web
 #                                                      server, to compare before and after an update of the agent
-#   test-web-server.sh <caddy> clean                   remove what the checks made
+#   test-web-server.sh <caddy|nginx> clean                   remove what the checks made
+#
+# Nginx has no certificates of its own. Without public ones, test-authority.sh beside this script makes them.
 set -Eeuo pipefail
 
 server=${1:-}
@@ -37,7 +39,18 @@ case $server in
 caddy)
     unit=caddy.service
     folder=/etc/caddy
+    nameless=""
+    # A panel leaves out the name of Caddy, which older agents do not know as a field.
+    field=''
     site_file() { echo "$folder/sites/$1.caddy"; }
+    ;;
+nginx)
+    unit=nginx.service
+    folder=/etc/nginx
+    # Nginx cannot leave the header out.
+    nameless="-"
+    field=',"web_server":"nginx"'
+    site_file() { echo "$folder/sites/$1.conf"; }
     ;;
 *) usage ;;
 esac
@@ -74,8 +87,8 @@ wait_for() { # <seconds> <command…>
 apply() { # <id> <domain> <aliases as a JSON list> <redirect www>
     local slug=ws-shop user=wstest port=8901
     if [[ $1 == 9002 ]]; then slug=ws-blog user=wstest2 port=8902; fi
-    printf '{"id":%s,"user":"%s","database":"%s_db","owner":"%s-%s","slug":"%s","domain":"%s","aliases":%s,"www_redirect":%s,"port":%s,"binary_name":"app","workers":1,"queues":[]}' \
-        "$1" "$user" "$user" "$owner" "$1" "$slug" "$2" "$3" "$4" "$port" | "$agent" site apply 2>&1
+    printf '{"id":%s,"user":"%s","database":"%s_db","owner":"%s-%s","slug":"%s","domain":"%s","aliases":%s,"www_redirect":%s,"port":%s,"binary_name":"app","workers":1,"queues":[]%s}' \
+        "$1" "$user" "$user" "$owner" "$1" "$slug" "$2" "$3" "$4" "$port" "$field" | "$agent" site apply 2>&1
 }
 as_site() { (cd / && umask 027 && exec runuser -u wstest -- "$@"); }
 make_site() {
@@ -230,16 +243,19 @@ print(answer.read(2 + 5)[2:].decode())
 CLIENT
 }
 files() {
-    find "$folder" "$records" /etc/systemd/system -type f \
-        \( -path "$folder/*" -o -name '*.json' -o -name '*-web.*' -o -name '*-worker*' -o -name '*-scheduler.*' \) \
+    # Certificates go later. That has a check of its own.
+    find "$folder" "$records" /etc/systemd/system -type f -not -path "$folder/certificates/*" \
+        \( -path "$folder/*" -o -name '*.json' -o -name '*-web.*' -o -name '*-hold.*' -o -name '*-worker*' -o -name '*-scheduler.*' \) \
         -print0 | sort -z | xargs -0 --no-run-if-empty sha256sum
 }
 
 # Visitors: 8 of them, half of them sending forms that each have their own number.
 
 visit() { # A web server may refuse a connection during a reload. Nothing was sent, so a browser tries again.
-    local answer status=0
-    answer=$(get "$@" -o /dev/null -w '%{http_code}') || status=$?
+    local answer status=0 said=$work/said.$BASHPID
+    answer=$(get "$@" -v -o /dev/null -w '%{http_code}' 2>"$said") || status=$?
+    # Nginx closes a new HTTP/2 connection with "I handled nothing". The curl of Ubuntu 24.04 stops there.
+    if [[ $unit == nginx.service && $status == 55 ]] && grep -q 'received GOAWAY, error=0, last_stream=0' "$said"; then status=7; fi
     if ((status == 7)); then
         echo >>"$work/refused"
         answer=$(code "$@")
@@ -291,6 +307,7 @@ clean() {
             "$agent" site remove "$id" </dev/null 2>/dev/null || true
         fi
     done
+    if [[ -e $work/authority ]]; then "${0%/*}/test-authority.sh" stop; fi
     rm -rf "$work"
 }
 
@@ -303,6 +320,10 @@ all() {
     systemctl is-active --quiet "$unit" || { echo "$unit does not run." >&2; exit 1; }
     trap clean EXIT
     mkdir -p "$work"
+    if [[ $server == nginx && $domain == *.internal ]]; then
+        : >"$work/authority"
+        "${0%/*}/test-authority.sh" start "$domain" "www.$domain" "$alias" "$second" "www.$second"
+    fi
     before=$(files)
     make_site
     check "the site answers" wait_for 120 up "$domain"
@@ -336,7 +357,7 @@ all() {
     same "HTTPS only from now on" "$(header /up strict-transport-security)" "max-age=31536000"
     same "a short referrer" "$(header /up referrer-policy)" strict-origin-when-cross-origin
     same "the app's own value wins" "$(header /own strict-transport-security) $(header /own referrer-policy)" "max-age=60 no-referrer"
-    same "the web server keeps its name to itself" "$(header /up server)" ""
+    same "the web server keeps its name to itself" "$(header /up server)" "$nameless"
 
     echo "A deploy under load"
     load_start
@@ -401,6 +422,13 @@ all() {
     check "the site can be removed" "$agent" site remove 9001 </dev/null
     same "the files are the ones from before the site" "$(files)" "$before"
     check "the domain shows nothing" fails up "$domain"
+    if [[ $server == nginx ]]; then
+        systemctl start sokmo-certificates.service
+        check "its certificate stays for an hour" test -e "$folder/certificates/$domain.pem"
+        find /var/lib/sokmo-certificates/gone -type f -exec touch -d '61 minutes ago' {} +
+        systemctl start sokmo-certificates.service
+        same "and then goes" "$(find "$folder/certificates" /etc/letsencrypt/{live,archive,renewal} -name "*$domain*" -o -name "$alias*")" ""
+    fi
 
     echo
     if ((failures)); then

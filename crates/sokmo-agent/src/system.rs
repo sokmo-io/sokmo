@@ -600,7 +600,7 @@ fn reconcile(
                 front_reloaded = true;
             }
         }
-        let result = enable_site(host, &site, None).and_then(|()| {
+        let result = enable_site(host, &site, &files, None).and_then(|()| {
             if updated.installed != record.installed {
                 updated.save(host)?;
             }

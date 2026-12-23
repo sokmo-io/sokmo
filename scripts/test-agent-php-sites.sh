@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Proves on a real server what the unit tests cannot: that Laravel PHP sites on different PHP versions
-# run beside each other, that Caddy shows only what visitors may see, that a restart, a deploy and a
+# run beside each other, that the web server shows only what visitors may see, that a restart, a deploy and a
 # rollback lose no request, that a bad release never replaces a good one, and that a removal leaves
 # nothing. It breaks each protection once, to show that its check notices. Run it only on a server
-# you can throw away. Needs root, Ubuntu 24.04 or 26.04 with Caddy from ops/provision/07-caddy.sh,
+# you can throw away. Needs root, Ubuntu 24.04 or 26.04 with the web server from ops/provision/07-*.sh,
 # the login sokmo, the group sokmo-sites, no sites, the sokmo-agent to test at /usr/sbin/sokmo-agent
 # after `sokmo-agent configure`, and "app" in /var/lib/sokmo/role.json.
 #
@@ -14,21 +14,50 @@
 #   cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.39 -p sokmo-engine \
 #       --example deploy_site
 #
-#   test-agent-php-sites.sh all     every check, about 25 minutes
-#   test-agent-php-sites.sh clean   remove what the checks made; PHP itself stays
+#   test-agent-php-sites.sh <caddy|nginx> all     every check, about 25 minutes
+#   test-agent-php-sites.sh <caddy|nginx> clean   remove what the checks made; PHP itself stays
 set -Eeuo pipefail
 
 agent=/usr/sbin/sokmo-agent
 units=/etc/systemd/system
 work=/var/tmp/sokmo-phpsites
 deployer=/usr/local/bin/sokmo-deploy-site
-# Caddy has its own /var/tmp.
+# The web server may have its own /var/tmp.
 artifacts=/srv/sokmo-phpsites
 trusted=/usr/local/share/ca-certificates/sokmo-phpsites.crt
 failures=0
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l LC_ALL=C.UTF-8
 
 [[ $EUID == 0 ]] || { echo "Run as root." >&2; exit 1; }
+
+# What the checks have to know about each web server. Everything else is the same for all.
+case ${1:-} in
+caddy)
+    web_server=Caddy
+    field=''
+    web_user=caddy
+    folder=/etc/caddy
+    site_file() { echo "$folder/sites/$1.caddy"; }
+    # Only the web server may read it. It stands for the private keys of every site's certificate.
+    secret=/var/lib/caddy/phpsites
+    no_php='respond @php 404'
+    no_dotfile='respond @dotfile 404'
+    ;;
+nginx)
+    web_server=Nginx
+    field=',"web_server":"nginx"'
+    web_user=nginx
+    folder=/etc/nginx
+    site_file() { echo "$folder/sites/$1.conf"; }
+    secret=/etc/nginx/certificates/phpsites
+    no_php='location ~\* .*php'
+    no_dotfile='location ~ /\\\. '
+    ;;
+*)
+    sed -n '2,/^set/{/^#/s/^# \{0,1\}//p;}' "$0"
+    exit 1
+    ;;
+esac
 
 check() { # <what> <command…>
     local what=$1
@@ -88,8 +117,8 @@ as() { # <site> <command…>: as its user, outside its units
     (cd / && umask 027 && exec runuser -u "$user" -- env HOME="/home/$user" "$@" </dev/null)
 }
 spec() { # <site> <version, or nothing for a request without a kind>
-    local kind='' share=''
-    if [[ -n ${2:-} ]]; then kind=",\"runtime\":\"php\",\"php\":\"$2\""; fi
+    local kind=$field share=''
+    if [[ -n ${2:-} ]]; then kind=",\"runtime\":\"php\",\"php\":\"$2\"$field"; fi
     if [[ $1 == 3 ]]; then share='"share_with":"owner-1",'; fi
     printf '{"id":%s,"user":"%s","database":"%s_db",%s"owner":"owner-%s","slug":"%s","domain":"%s.internal","aliases":[],"www_redirect":true,"port":810%s,"binary_name":"app","workers":1,"queues":[]%s}' \
         "$1" "$(owner_of "$1")" "$(name "$1")" "$share" "$1" "$(name "$1")" "$(name "$1")" "$1" "$kind"
@@ -98,7 +127,7 @@ apply() { spec "$@" | "$agent" site apply 2>&1; }
 unit() { "$agent" unit "$@" </dev/null; }
 remove() { "$agent" site remove "$1" </dev/null 2>/dev/null; }
 
-get() { # <site> <path> [curl options]: caddy makes its own certificate for .internal
+get() { # <site> <path> [curl options]
     local host path=$2
     host=$(name "$1").internal
     shift 2
@@ -224,20 +253,35 @@ double_route() { printf "Route::get('/%s', fn () => 1)->name('twice');\n" one tw
 bad_health() { echo '<?php http_response_code(500);' >public/index.php; }
 missing_extension() { sed -i 's/"require": {/&\n        "ext-acme": "*",/' composer.json; }
 newer_php() { echo "<?php throw new RuntimeException('Your Composer dependencies require a PHP version \">= 9.0.0\".');" >vendor/composer/platform_check.php; }
-outward_link() { ln -s /var/lib/caddy/phpsites public/build/leak.txt; }
-hidden_link() { ln -s /var/lib/caddy/phpsites vendor/leak.txt; }
+outward_link() { ln -s "$secret" public/build/leak.txt; }
+hidden_link() { ln -s "$secret" vendor/leak.txt; }
 device() { mkfifo public/pipe; }
 configured_link() {
-    sed -i "s|public_path('storage') => storage_path('app/public'),|&\n        public_path('leak.txt') => '/var/lib/caddy/phpsites',|" config/filesystems.php
+    sed -i "s|public_path('storage') => storage_path('app/public'),|&\n        public_path('leak.txt') => '$secret',|" config/filesystems.php
     grep -q phpsites config/filesystems.php
 }
 
-# Over HTTPS with Caddy's own certificate, which this server then trusts. On the port of each site,
+# Over HTTPS with the web server's own certificate, which this server then trusts. On the port of each site,
 # because the guard lets its user reach nothing else on this server. PHP sites do not use the port.
 serve_artifacts() {
     local root=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
     install -d -m 755 "$artifacts"
-    cat >/etc/caddy/sites/artifacts.caddy <<EOF
+    if [[ $web_server == Nginx ]]; then
+        "${0%/*}/test-authority.sh" start {artifacts,acme,www.acme,blog,www.blog,news,www.news}.internal
+        cat >"$(site_file artifacts)" <<EOF
+server {
+    listen 127.0.0.1:8101 ssl;
+    listen 127.0.0.1:8102 ssl;
+    listen 127.0.0.1:8103 ssl;
+    server_name artifacts.internal;
+    root $artifacts;
+}
+EOF
+        reload_web_server
+        wait_for 60 curl -s -o /dev/null https://artifacts.internal:8101/
+        return
+    fi
+    cat >"$(site_file artifacts)" <<EOF
 https://artifacts.internal:8101, https://artifacts.internal:8102, https://artifacts.internal:8103 {
 	bind 127.0.0.1
 	tls internal
@@ -246,18 +290,19 @@ https://artifacts.internal:8101, https://artifacts.internal:8102, https://artifa
 }
 EOF
     echo '127.0.0.1 artifacts.internal acme.internal blog.internal news.internal # sokmo-phpsites' >>/etc/hosts
-    reload_caddy
+    reload_web_server
     wait_for 30 test -s "$root"
     install -m 644 "$root" "$trusted"
     update-ca-certificates >/dev/null 2>&1
     wait_for 30 curl -s -o /dev/null https://artifacts.internal:8101/
 }
 stop_artifacts() {
+    if [[ $web_server == Nginx ]]; then "${0%/*}/test-authority.sh" stop; fi
     sed -i '/# sokmo-phpsites$/d' /etc/hosts
     rm -rf "$artifacts"
-    rm -f "$trusted" /etc/caddy/sites/artifacts.caddy
+    rm -f "$trusted" "$(site_file artifacts)"
     update-ca-certificates --fresh >/dev/null 2>&1 || true
-    reload_caddy
+    reload_web_server
 }
 engine() { # <action> <site> [argument…]: as the login the panel uses. Shows only how it ended.
     local action=$1 id=$2 ended=0
@@ -312,7 +357,8 @@ refused() { # <change> <step> <message>: the live release goes on, and nobody no
 clean_answer() { # <site> <path>: 404, and nothing of the file
     local answer
     answer=$(get "$1" "$2" -w '\n%{http_code}')
-    [[ ${answer##*$'\n'} == 404 ]] && ! grep -qE 'RAN|<\?php|planted|APP_KEY' <<<"$answer"
+    # Nginx answers 400 to a path that leaves the root.
+    [[ ${answer##*$'\n'} == 404 || ($web_server == Nginx && ${answer##*$'\n'} == 400) ]] && ! grep -qE 'RAN|<\?php|planted|APP_KEY' <<<"$answer"
 }
 no_php_shown() {
     local path
@@ -328,19 +374,19 @@ no_dotfile_shown() {
         clean_answer 1 "$path" || { echo "       $path" >&3; return 1; }
     done
 }
-caddy_reads_only_public() { # over every path of both accounts
+reads_only_public() { # over every path of both accounts
     local wrong
     find /home/acme /home/blog \( -type f -o -type d \) >"$work/paths"
     chmod 644 "$work/paths"
     # shellcheck disable=SC2016
-    runuser -u caddy -- sh -c 'while IFS= read -r path; do
+    runuser -u "$web_user" -- sh -c 'while IFS= read -r path; do
         if [ -d "$path" ]; then ls "$path" >/dev/null 2>&1; else head -c 1 "$path" >/dev/null 2>&1; fi && echo "$path"
     done; true' <"$work/paths" >"$work/readable"
     grep -q '/public/build/app.css$' "$work/readable" || return 1
     wrong=$(grep -vE '^/home/[a-z]+/[a-z]+/(releases/[0-9a-f]+/public|shared/storage/app/public)(/|$)' "$work/readable" || true)
     [[ -z $wrong ]] || { head -3 <<<"$wrong" >&3; return 1; }
 }
-no_link_from_php() { [[ $(get 1 "/link?to=$1") == refused && $(get 1 /leak.txt) != caddy-only ]]; }
+no_link_from_php() { [[ $(get 1 "/link?to=$1") == refused && $(get 1 /leak.txt) != secret ]]; }
 background_finishes() { # its run ends at once, the task takes 20 s
     local log
     log=$(base 1)/shared/storage/logs/background
@@ -377,7 +423,7 @@ load_stop() { # sets $lost: how many requests did not end well
     same "blog answered all the time" "$(sort -u "$work/neighbour")" 200
 }
 
-reload_caddy() { systemctl reload caddy; }
+reload_web_server() { systemctl reload "$web_user"; }
 without() { # <file> <text>: takes the lines with it away; `put_back` undoes it
     cp -p "$1" "$work/saved"
     saved=$1
@@ -385,11 +431,18 @@ without() { # <file> <text>: takes the lines with it away; `put_back` undoes it
     if cmp -s "$1" "$work/saved"; then echo "Nothing to break in $1: $2" >&2; exit 1; fi
 }
 put_back() { mv -f "$work/saved" "$saved"; }
+without_rule() { # <text>: like `without`, for a rule in the site's file for the web server
+    if [[ $web_server == Caddy ]]; then without "$site_config" "$1"; return; fi
+    cp -p "$site_config" "$work/saved"
+    saved=$site_config
+    sed -i "\\|$1|,/^    }/d" "$site_config"
+    if cmp -s "$site_config" "$work/saved"; then echo "Nothing to break: $1" >&2; exit 1; fi
+}
 
 left_behind() { # everything a site leaves on a server
-    find "$units" /etc/caddy /etc/ssh/sokmo /etc/ssh/sshd_config.d /etc/cron.d /var/lib/sokmo/sites /home -maxdepth 2 |
+    find "$units" "$folder" /etc/ssh/sokmo /etc/ssh/sshd_config.d /etc/cron.d /var/lib/sokmo/sites /home -maxdepth 2 |
         sort
-    find /run -maxdepth 1 \( -name '*-web*' \) | sort
+    find /run -maxdepth 1 \( -name '*-web*' -o -name '*-hold*' \) | sort
     getent passwd | sort
     getent group | sort
     find /var/lib/sokmo -maxdepth 1 | sort
@@ -404,12 +457,12 @@ clean() {
         if [[ -e /var/lib/sokmo/sites/$id.json || -e /var/lib/sokmo/sites/$id.creating ]]; then remove "$id" || true; fi
     done
     if [[ -e $artifacts ]]; then stop_artifacts; fi
-    rm -f /var/lib/caddy/phpsites
+    rm -f "$secret"
     rm -rf "$work"
 }
 
 all() {
-    local id answer pid worker processes before caddyfile lock version lost
+    local id answer pid worker processes before site_config lock version lost
     if compgen -G '/var/lib/sokmo/sites/*.json' >/dev/null; then
         echo "This server has sites. Use one you can throw away." >&2
         exit 1
@@ -456,7 +509,7 @@ all() {
     check "another kind of request still works" apply 9
     check "and has no socket" test ! -e "$units/site9-web.socket"
     check "nor PHP" fails grep -qi php "$units/site9-web.service" "$units/site9-worker@.service" \
-        "$units/site9-scheduler.service" /etc/caddy/sites/site9.caddy
+        "$units/site9-scheduler.service" "$(site_file site9)"
     remove 9 >/dev/null
     case $((($(awk '/MemTotal/{print $2}' /proc/meminfo) / 1024 + 512) / 1024)) in
     0 | 1) processes=4 ;;
@@ -493,10 +546,10 @@ all() {
     head -c 65000000 /dev/zero >"$work/large"
     same "65 MB is too much" "$(code 1 /upload -F "f=@$work/large")" 413
 
-    echo "== What Caddy and other sites can read"
-    check "Caddy reads only the public folders" caddy_reads_only_public
+    echo "== What $web_server and other sites can read"
+    check "$web_server reads only the public folders" reads_only_public
     as 1 chmod -R a+rwX "$(base 1)/shared" "$(base 1)/releases/aaaaaaa/config" "$(base 1)/releases/aaaaaaa/bootstrap"
-    check "also after the app opened its files to everyone" caddy_reads_only_public
+    check "also after the app opened its files to everyone" reads_only_public
     chmod 600 "$(base 1)/shared/.env"
     check "the home has its mode" test "$(stat -c %a /home/acme)" = 750
     for answer in "$(base 1)/shared/.env" "$(base 1)/releases/aaaaaaa/public/index.php" /run/acme-web/status.sock; do
@@ -508,14 +561,13 @@ all() {
         check "$answer cannot send code to the socket of acme" fails runuser -u "$answer" -- \
             php8.5 -r 'exit(@stream_socket_client("unix:///run/acme-web.sock") ? 0 : 1);'
     done
-    check "Caddy can" runuser -u caddy -- \
+    check "$web_server can" runuser -u "$web_user" -- \
         php8.5 -r 'exit(@stream_socket_client("unix:///run/acme-web.sock") ? 0 : 1);'
 
     echo "== Links out of public"
-    # Stands for the private keys of every site's certificate.
-    install -o caddy -g caddy -m 600 /dev/null /var/lib/caddy/phpsites
-    echo caddy-only >/var/lib/caddy/phpsites
-    check "PHP cannot make one" no_link_from_php /var/lib/caddy/phpsites
+    install -o "$web_user" -g "$web_user" -m 600 /dev/null "$secret"
+    echo secret >"$secret"
+    check "PHP cannot make one" no_link_from_php "$secret"
     for answer in "$(base 1)/shared/.env" "$(base 2)/shared/.env"; do
         as 1 ln -sfn "$answer" "$(base 1)/current/public/leak.txt"
         check "one to $answer shows nothing" lacks "$(get 1 /leak.txt)" APP_
@@ -545,7 +597,7 @@ all() {
     check "and are there before the first visit" compgen -G "$(base 1)/releases/bbbbbbb/bootstrap/cache/views/*.php"
     same "none are in the shared storage" "$(find "$(base 1)/shared/storage/framework/views" -name '*.php')" ""
     same "uploads are shown through the new link" "$(get 1 /storage/put.txt)" public
-    check "Caddy reads only the public folders" caddy_reads_only_public
+    check "$web_server reads only the public folders" reads_only_public
     under_load "the same release can be deployed again" deploy 1 bbbbbbb
 
     echo "== A new environment, and back"
@@ -582,7 +634,7 @@ all() {
     check "it was rolled back" has "$answer" 'RolledBack { step: "health_check"'
     check "to a release that works" has "$answer" "restored_healthy: true"
     same "which serves" "$(get 1 /who) $(get 1 /name)" "aaaaaaa php8.5 https 127.0.0.1 Second"
-    check "Caddy reads only the public folders" caddy_reads_only_public
+    check "$web_server reads only the public folders" reads_only_public
     check "acme can go forward again" deploy 1 bbbbbbb
     same "and the units run" "$(unit 1 is-active all | sort -u)" active
 
@@ -601,7 +653,7 @@ all() {
     load_stop
     same "no request was lost" "$lost" 0
     check "it is a new process" fails test "$(main_pid acme-web.service)" = "$pid"
-    # A form, because Caddy may send a lost GET again.
+    # A form, because the web server may send a lost GET again.
     get 1 /slow -d a=1 >"$work/slow" &
     pid=$!
     sleep 1
@@ -611,7 +663,7 @@ all() {
 
     echo "== Stop and start"
     unit 1 stop all
-    # Caddy tries for 10 s before it gives up.
+    # Caddy tries for 10 s before it gives up. Nginx finds no socket.
     same "a stopped site answers 502" "$(code 1 /up)" 502
     check "and a visit does not start it" fails systemctl is-active --quiet acme-web.service
     check "the other sites go on" up 2
@@ -667,35 +719,46 @@ all() {
     same "8.3 goes" "$(job remove 8.3 | field state)" succeeded
 
     echo "== The checks notice when a protection is missing"
-    caddyfile=/etc/caddy/sites/acme.caddy
-    without "$caddyfile" 'respond @php 404'
-    reload_caddy
+    site_config=$(site_file acme)
+    without_rule "$no_php"
+    reload_web_server
     check "a PHP file" fails no_php_shown
     put_back
-    without "$caddyfile" 'respond @dotfile 404'
-    reload_caddy
+    without_rule "$no_dotfile"
+    reload_web_server
     check "a dotfile" fails no_dotfile_shown
     put_back
-    reload_caddy
+    reload_web_server
     check "both are closed again" no_dotfile_shown
     check "both" no_php_shown
 
     without "$units/acme-web.service" 'SystemCallFilter=~symlink'
     systemctl daemon-reload
     systemctl restart acme-web.service
-    check "a link out of public" fails no_link_from_php /var/lib/caddy/phpsites
-    same "which shows what only Caddy may read" "$(get 1 /leak.txt)" caddy-only
+    if [[ $web_server == Nginx ]]; then
+        same "PHP can make a link" "$(get 1 "/link?to=$secret")" linked
+        same "but Nginx does not follow one to a file of someone else" "$(code 1 /leak.txt)" 404
+        cp -p "$site_config" "$work/site"
+        sed -i /disable_symlinks/d "$site_config"
+        reload_web_server
+    fi
+    check "a link out of public" fails no_link_from_php "$secret"
+    same "which shows what only $web_server may read" "$(get 1 /leak.txt)" secret
+    if [[ $web_server == Nginx ]]; then
+        mv -f "$work/site" "$site_config"
+        reload_web_server
+    fi
     as 1 rm -f "$(base 1)/current/public/leak.txt"
     put_back
     systemctl daemon-reload
     systemctl restart acme-web.service
-    check "no link again" no_link_from_php /var/lib/caddy/phpsites
+    check "no link again" no_link_from_php "$secret"
 
     as 1 setfacl -b "$(base 1)/shared/.env"
     chmod 644 "$(base 1)/shared/.env"
-    check "a file without the folder's ACL" fails caddy_reads_only_public
-    as 1 setfacl -m u:caddy:- "$(base 1)/shared/.env"
-    check "closed again" caddy_reads_only_public
+    check "a file without the folder's ACL" fails reads_only_public
+    as 1 setfacl -m "u:$web_user:-" "$(base 1)/shared/.env"
+    check "closed again" reads_only_public
     chmod 600 "$(base 1)/shared/.env"
 
     without "$units/acme-scheduler.service" 'KillMode=process'
@@ -733,11 +796,11 @@ all() {
     check "blog is removed" remove 2
     check "removing it again is fine" remove 2
     stop_artifacts
+    rm -f "$secret"
     same "nothing is left" "$(left_behind)" "$before"
     "$agent" php terminal 8.5 </dev/null
     same "8.4 can go now" "$(job remove 8.4 | field state)" succeeded
     same "and come back" "$(job install 8.4 | field state)" succeeded
-    rm -f /var/lib/caddy/phpsites
 
     echo
     if ((failures)); then
@@ -747,7 +810,7 @@ all() {
     echo "Every check passed."
 }
 
-case "${1:-}" in
+case "${2:-}" in
 all) all ;;
 clean) clean ;;
 *)

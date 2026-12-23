@@ -32,7 +32,7 @@ Agent 0.5.0 keeps protocol 1. The package and panel run `configure` under a seco
 
 Each site upgrades independently. The agent accepts the current files, its exact recorded installation or, for a 0.4.0 record without saved contents, the frozen units, Caddy site and matching cron job. A failed upgrade restores that site’s files. New limits apply on the next deploy or restart. Existing root-mode cron rows keep their names until enrollment reapplies the sites and switches the login. The timer never overlaps runs and the scheduler times out after ten minutes. All three services share a Unix user and leave its IPC objects intact on exit.
 
-**Web server.** Each server has one, and today that is always Caddy. Its paths, templates, checks and tuning are behind `WebServer` in `crates/sokmo-engine/src/web_server.rs` ([decision 0028](decisions/0028-web-servers.md)). The panel keeps the choice in `servers.web_server`. The agent reads `/var/lib/sokmo/web_server.json`, takes Caddy when there is no such file, and refuses a site for another web server.
+**Web server.** Each server has one, and today that is always Caddy. Nginx is built and tested ([decision 0029](decisions/0029-nginx.md)), but no page offers it yet. Its paths, templates, checks and tuning are behind `WebServer` in `crates/sokmo-engine/src/web_server.rs` ([decision 0028](decisions/0028-web-servers.md)). The panel keeps the choice in `servers.web_server`. The agent reads `/var/lib/sokmo/web_server.json`, takes Caddy when there is no such file, and refuses a site for another web server.
 
 Caddy tuning preserves other global options and warns about custom `servers` blocks. PostgreSQL tuning appends `pg_stat_statements` to the effective preload list and warns if a later setting overrides it.
 

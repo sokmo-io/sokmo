@@ -1,0 +1,36 @@
+# Managed by Sokmo: {{site}}. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/{{site}}-hold.service
+# Started by {{site}}-hold.socket. It waits until the app listens again, passes on the
+# visitors that waited, and stops when the last of them is gone.
+[Unit]
+Description={{site}} waiting visitors (Sokmo)
+# When the app stops again, so does this: the next visitors wait in the socket.
+PartOf={{site}}-web.service
+After={{site}}-web.service
+StartLimitIntervalSec=0
+
+[Service]
+User={{user}}
+Group={{user}}
+# After 10 s it goes on without the app, and the visitors get the 502.
+ExecStartPre=/usr/bin/bash -c 'for i in {1..100}; do (: </dev/tcp/127.0.0.1/{{port}}) 2>/dev/null && exit; sleep 0.1; done'
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=4096 --exit-idle-time=1s 127.0.0.1:{{port}}
+SyslogIdentifier={{site}}-hold
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+Slice=sokmo-sites.slice
+IPAddressDeny=any
+IPAddressAllow=localhost
+LimitNOFILE=65536
+TasksMax=64
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+SystemCallArchitectures=native

@@ -1,0 +1,17 @@
+# Managed by Sokmo: {{site}}. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/{{site}}-hold.socket
+# {{web_server}} sends a visitor here only while nothing listens on the app's port. The
+# connection waits in this socket, and {{site}}-hold.service passes it on.
+[Unit]
+Description={{site}} waiting visitors (Sokmo)
+
+[Socket]
+ListenStream=/run/{{site}}-hold.sock
+SocketUser={{web_server_user}}
+SocketMode=0600
+RemoveOnStop=yes
+# A site that stays away starts the service again and again, and that must not end the wait.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
