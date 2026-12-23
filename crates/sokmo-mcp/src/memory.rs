@@ -224,6 +224,15 @@ impl PanelApi for InMemoryPanel {
     async fn list_branches(&self, _: &Caller, _: &str) -> Result<crate::BranchList, PanelError> {
         Err(PanelError::NotFound("No GitHub installation".into()))
     }
+    async fn inspect_repository(
+        &self,
+        _: &Caller,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<crate::RepositoryApp, PanelError> {
+        Err(PanelError::NotFound("No GitHub installation".into()))
+    }
     async fn dns_status(&self, caller: &Caller, server_id: i64, domain: &str) -> Result<crate::DnsStatus, PanelError> {
         let server = self
             .list_servers(caller)

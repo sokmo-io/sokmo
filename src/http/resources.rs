@@ -1906,6 +1906,7 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "deploy_site" => ("started a deploy of", "deploy"),
         "dns_status" => ("checked the DNS of", "check the DNS of"),
         "get_env" | "environment.reveal" => ("revealed a Config value on", "reveal a Config value on"),
+        "inspect_repository" => ("looked into a repository", "look into a repository"),
         "list_branches" => ("listed the branches of", "list the branches of"),
         "list_env" => ("listed the environment keys on", "list the environment keys on"),
         "list_repositories" => ("listed the GitHub repositories", "list the GitHub repositories"),

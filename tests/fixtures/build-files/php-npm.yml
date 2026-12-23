@@ -1,0 +1,97 @@
+# Builds this Laravel PHP app for Sokmo, which deploys each build that is ready.
+#
+# Before the first deploy, make the app trust the web server in front of it, so
+# it keeps https:// in links and sees visitors' IPs:
+#   bootstrap/app.php: $middleware->trustProxies(at: ['127.0.0.1', '::1']);
+name: Sokmo build
+
+on:
+    push:
+        branches: ['main']
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: sokmo-build-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        name: Build release
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        env:
+            # The site's version in Sokmo. After you change it there, change it here too.
+            PHP_VERSION: '8.5'
+            NPM_BUILD_SCRIPT: build
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  # The build needs no push access; keep the token out of .git/config.
+                  persist-credentials: false
+
+            # The extensions that Sokmo installs on the server.
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: ${{ env.PHP_VERSION }}
+                  extensions: bcmath, curl, gd, intl, mbstring, mysqli, pdo_mysql, pdo_pgsql, pdo_sqlite, redis, xml, zip
+                  coverage: none
+
+            # The only step that can read a secret, so it runs no code of the app or its packages.
+            # For private packages, add a repository secret named COMPOSER_AUTH.
+            - name: Install PHP packages
+              env:
+                  COMPOSER_AUTH: ${{ secrets.COMPOSER_AUTH }}
+              run: |
+                  [ -n "$COMPOSER_AUTH" ] || unset COMPOSER_AUTH
+                  composer install --no-dev --prefer-dist --no-interaction --no-progress --no-scripts --no-plugins
+                  # GitHub's token, which setup-php saved for Composer.
+                  rm -f "$(composer config --global home)/auth.json"
+
+            - name: Prepare PHP packages
+              run: composer install --no-dev --no-interaction --no-progress --optimize-autoloader
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - name: Build frontend
+              run: |
+                  npm ci
+                  npm run "$NPM_BUILD_SCRIPT"
+
+            - name: Check the build
+              run: |
+                  for file in artisan public/index.php vendor/autoload.php; do
+                      test -f "$file" || { echo "::error::$file not found."; exit 1; }
+                  done
+                  if ls vite.config.* >/dev/null 2>&1; then
+                      test -f public/build/manifest.json || test -f public/build/.vite/manifest.json ||
+                          { echo "::error::No Vite manifest in public/build/. Did npm run build write it?"; exit 1; }
+                  fi
+
+            - name: Package
+              run: |
+                  # A hot file points every page at a Vite dev server.
+                  rm -f public/hot
+                  # The server caches these with its own .env.
+                  mkdir -p bootstrap/cache
+                  rm -f bootstrap/cache/config.php bootstrap/cache/events.php bootstrap/cache/routes-*.php
+                  # storage:link makes it on the server.
+                  if [ -L public/storage ]; then rm public/storage; fi
+                  php -r 'echo "PHP ", PHP_MAJOR_VERSION, ".", PHP_MINOR_VERSION, ".", PHP_RELEASE_VERSION, "\n";' > .sokmo-built-with
+                  find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github ! -name node_modules ! -name storage \
+                      ! -name .env ! -name '.env.*' ! -name auth.json -print0 |
+                      tar -czf "$RUNNER_TEMP/release.tar.gz" --null -T -
+                  ls -lh "$RUNNER_TEMP/release.tar.gz"
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: sokmo-${{ github.sha }}
+                  path: ${{ runner.temp }}/release.tar.gz
+                  if-no-files-found: error
+                  # Already gzipped.
+                  compression-level: 0

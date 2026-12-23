@@ -326,6 +326,14 @@ pub trait PanelApi: Send + Sync + 'static {
         caller: &Caller,
         repository: &str,
     ) -> impl Future<Output = Result<BranchList, PanelError>> + Send;
+    /// Say what the app in a repository is.
+    fn inspect_repository(
+        &self,
+        caller: &Caller,
+        repository: &str,
+        branch: Option<&str>,
+        folder: Option<&str>,
+    ) -> impl Future<Output = Result<RepositoryApp, PanelError>> + Send;
     /// Compare A and AAAA answers with a team server.
     fn dns_status(
         &self,
@@ -930,6 +938,107 @@ pub struct BranchList {
     pub branches: Vec<String>,
 }
 
+/// What Sokmo found in a repository.
+#[derive(Serialize, JsonSchema)]
+pub struct RepositoryApp {
+    /// Owner/name.
+    pub repository: String,
+    /// The branch that was read.
+    pub branch: String,
+    /// The folder of the app. Null when it is at the top.
+    pub folder: Option<String>,
+    /// Laravel PHP, Laravel for Rust or Laravel for Go. Null when Sokmo found none of them.
+    pub app: Option<String>,
+    /// The runtime for create_site.
+    pub runtime: Option<Runtime>,
+    /// Laravel's version or the range the app asks for.
+    pub laravel_version: Option<String>,
+    /// The Rust or Go version of the build. Null when each build takes the newest.
+    pub language_version: Option<String>,
+    /// The program that the build makes. Null for Laravel PHP.
+    pub binary_name: Option<String>,
+    /// The page that Sokmo checks.
+    pub health_path: Option<String>,
+    /// Only for Laravel PHP.
+    pub php: Option<AppPhp>,
+    /// The database that the app is made for. Sokmo sets up PostgreSQL.
+    pub database: Option<Found>,
+    /// Null when nothing in the app uses a queue.
+    pub queue: Option<Found>,
+    /// Null when the app has no scheduled tasks.
+    pub scheduler: Option<Found>,
+    /// Names in .env.example that only a person can fill in.
+    pub keys_to_fill_in: Vec<String>,
+    /// Apps in the folders, when there is none at the top.
+    pub folders: Vec<FolderApp>,
+    /// The GitHub Actions workflow that builds the app.
+    pub build: BuildWorkflow,
+    /// What stops the site or its first deploy, or needs a look.
+    pub missing: Vec<String>,
+    /// What a person has to choose before create_site. Ask them, do not guess.
+    pub questions: Vec<String>,
+}
+
+/// The PHP version for an app.
+#[derive(Serialize, JsonSchema)]
+pub struct AppPhp {
+    /// What composer.json asks for, such as ^8.3.
+    pub asked: Option<String>,
+    /// The version to use. Null when the app accepts none that Sokmo has.
+    pub suggested: Option<String>,
+    /// Why that one.
+    pub reason: String,
+    /// Every version that the app and its packages accept, newest first.
+    pub accepted: Vec<String>,
+    /// Extensions the app needs and Sokmo does not install.
+    pub missing_extensions: Vec<String>,
+}
+
+/// One thing in a repository, and the file that says it.
+#[derive(Serialize, JsonSchema)]
+pub struct Found {
+    /// What it is.
+    pub name: String,
+    /// False when the file only makes it likely.
+    pub certain: bool,
+    /// File or folder.
+    pub file: Option<String>,
+}
+
+/// An app in a folder of a repository.
+#[derive(Serialize, JsonSchema)]
+pub struct FolderApp {
+    /// From the top of the repository, such as apps/shop. Pass it as folder.
+    pub folder: String,
+    /// What it is.
+    pub app: String,
+    /// Whether Sokmo runs such an app.
+    pub supported: bool,
+}
+
+/// Whether a repository has a build workflow for Sokmo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildState {
+    /// It has one.
+    Ready,
+    /// Add the file in text at path. Until then nothing is deployed.
+    Missing,
+    /// GitHub did not say.
+    Unknown,
+}
+
+/// The build workflow of a branch.
+#[derive(Serialize, JsonSchema)]
+pub struct BuildWorkflow {
+    /// ready, missing or unknown.
+    pub state: BuildState,
+    /// Where the workflow is, or where to add it.
+    pub path: Option<String>,
+    /// The file to add, written for this app. Commit it as it is, or in a pull request.
+    pub text: Option<String>,
+}
+
 /// Observed addresses and the record to set.
 #[derive(Serialize, JsonSchema)]
 pub struct DnsStatus {
@@ -995,28 +1104,33 @@ pub struct NewSite {
     pub database: Option<DatabaseChoice>,
     /// Ready database host in the app server’s project from list_servers, required with server.
     pub database_server_id: Option<i64>,
-    /// Ready app or app_database server from list_servers.
-    pub server_id: i64,
+    /// Ready app or app_database server from list_servers. Needed when there are several.
+    pub server_id: Option<i64>,
     /// Unique workspace name and permanent folder and unit stem on this server.
     /// Use 2–40 lowercase ASCII letters, digits or single hyphens. Start with a letter
     /// and end with a letter or digit. Reserved names are panel, sokmo, sokmo-panel and panel-new.
-    pub name: String,
+    /// Defaults to the name of the repository, with a number when it is taken.
+    pub name: Option<String>,
     /// Host name without a scheme.
     pub domain: String,
     /// Owner/name.
     pub repository: String,
-    /// Deploy branch.
-    pub branch: String,
-    /// rust, go or php. php is for Laravel PHP apps.
-    pub runtime: String,
-    /// With php: 8.3, 8.4, 8.5 or 8.6. Defaults to 8.5. Choose one that composer.json accepts. Sokmo
+    /// Deploy branch. Defaults to the repository's default branch.
+    pub branch: Option<String>,
+    /// The app's folder, when inspect_repository found several apps.
+    pub folder: Option<String>,
+    /// rust, go or php. php is for Laravel PHP apps. Defaults to what the repository has.
+    pub runtime: Option<String>,
+    /// With php: 8.3, 8.4, 8.5 or 8.6. Defaults to the best one that composer.json
+    /// and its packages accept, or 8.5 when Sokmo cannot read them. Sokmo
     /// installs it on the server when it is missing.
     pub php_version: Option<String>,
-    /// Executable in release.tar.gz. Required for rust and go, left out for php.
+    /// Executable in release.tar.gz. For rust and go, and left out for php.
+    /// Defaults to what the build workflow or the repository says.
     pub binary_name: Option<String>,
     /// Local port for rust and go. Defaults to automatic.
     pub port: Option<i32>,
-    /// Health endpoint. Defaults to /up.
+    /// Health endpoint. Defaults to /up, or / for Laravel PHP before version 11.
     pub health_path: Option<String>,
     /// Additional domains.
     #[serde(default)]
@@ -1036,4 +1150,20 @@ pub struct NewSite {
 pub struct SiteCreated {
     /// Site id for site_status.
     pub site_id: i64,
+    /// Where it is.
+    pub server_id: i64,
+    /// Its name.
+    pub name: String,
+    /// The branch it deploys.
+    pub branch: String,
+    /// What it runs.
+    pub runtime: Runtime,
+    /// Only for Laravel PHP.
+    pub php_version: Option<String>,
+    /// Empty for Laravel PHP.
+    pub binary_name: Option<String>,
+    /// The page that Sokmo checks.
+    pub health_path: String,
+    /// What is still to do before the first deploy. Tell the person.
+    pub to_do: Vec<String>,
 }

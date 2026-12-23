@@ -11,7 +11,11 @@ export interface GlyphProps extends Omit<SVGProps<SVGSVGElement>, 'ref'> {
 
 export type GlyphComponent = ((props: GlyphProps) => ReactNode) & { displayName?: string };
 
-export function glyph(name: string, body: ReactNode, opts: { fill?: boolean } = {}): GlyphComponent {
+export function glyph(
+    name: string,
+    body: ReactNode,
+    opts: { fill?: boolean; /** Drawn past its box on both sides. */ wide?: boolean } = {},
+): GlyphComponent {
     function Glyph({ size = 16, strokeWidth = 1.5, className, absoluteStrokeWidth: _absolute, ...rest }: GlyphProps) {
         const labelled = rest['aria-label'] !== undefined;
         return (
@@ -20,6 +24,7 @@ export function glyph(name: string, body: ReactNode, opts: { fill?: boolean } = 
                 width={size}
                 height={size}
                 viewBox="0 0 16 16"
+                overflow={opts.wide ? 'visible' : undefined}
                 fill={opts.fill ? 'currentColor' : 'none'}
                 stroke={opts.fill ? 'none' : 'currentColor'}
                 strokeWidth={strokeWidth}

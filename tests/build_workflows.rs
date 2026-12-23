@@ -210,6 +210,26 @@ fn a_go_release_names_the_version_inside_its_binary() {
     }
 }
 
+#[test]
+fn an_app_without_a_frontend_is_built_without_a_public_folder() {
+    let go = Runner::new("go-plain");
+    program(
+        &go.root.join("bin/go"),
+        "case \"$*\" in\n\
+           'version shop') echo 'shop: go1.27.1' ;;\n\
+           *) echo binary > shop; chmod +x shop ;;\n\
+         esac",
+    );
+    fs::remove_dir_all(go.root.join("app/public")).unwrap();
+    go.build(include_str!("fixtures/build-files/go-no-frontend.yml"));
+    assert_eq!(go.released("shop"), "binary\n");
+
+    let Some(rust) = rust_runner("rust-plain") else { return };
+    fs::remove_dir_all(rust.root.join("app/public")).unwrap();
+    rust.build(include_str!("fixtures/build-files/rust-no-frontend.yml"));
+    assert_eq!(rust.released("shop"), "compiled by 1.100.1\n");
+}
+
 /// A Laravel PHP app whose Composer and npm write what the real ones do, and what they were given.
 fn php_runner(name: &str) -> Runner {
     let runner = Runner::new(name);

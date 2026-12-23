@@ -1157,6 +1157,7 @@ async fn a_site_limited_token_reaches_only_its_sites(app: Application) -> larave
         "create_connect_command",
         "list_repositories",
         "list_branches",
+        "inspect_repository",
         "dns_status",
     ] {
         let body = send(tool, json!({})).await.json();

@@ -20,7 +20,7 @@ use sokmo_engine::php::Day;
 
 pub use apps::Apps;
 use other::other_app;
-pub use php::{BUILT_IN, Php, accepted};
+pub use php::{BUILT_IN, Php, Reason, accepted};
 pub use read::{Entry, Found, Repository, TIME, read, read_again};
 
 /// The files of one commit that Sokmo has looked at. Each path starts at the app's folder.
@@ -175,6 +175,17 @@ pub enum Feature {
     Reverb,
 }
 
+/// What a build of the frontend has to know about `package.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Assets {
+    /// The package manager has its lock file.
+    pub locked: bool,
+    /// The file names the package manager and its version.
+    pub named: bool,
+    /// It has a script `build`.
+    pub builds: bool,
+}
+
 /// Something the app runs next to its web pages.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Running {
@@ -212,10 +223,20 @@ pub struct Project {
     pub frontend: Answer<Frontend>,
     pub package_manager: Answer<PackageManager>,
     pub node: Answer<String>,
+    /// `None` without a `package.json` that can be read. Only a build file has a use for it.
+    #[serde(skip)]
+    pub assets: Option<Assets>,
     pub database: Answer<Database>,
     pub running: Vec<Running>,
     pub environment: Option<Environment>,
     pub unread: Vec<String>,
+}
+
+impl Project {
+    /// Whether there is something to build with a package manager. An unread `package.json` counts.
+    pub fn builds_a_frontend(&self) -> bool {
+        self.package_manager.value.is_some() && self.assets.is_none_or(|assets| assets.builds)
+    }
 }
 
 const CARGO: &str = "Cargo.toml";
@@ -293,6 +314,14 @@ pub fn recognise(files: &Files, today: Day) -> Project {
     }
     project.package_manager = package_manager(files, package.as_ref());
     project.node = node(files, package.as_ref());
+    project.assets = package
+        .as_ref()
+        .zip(project.package_manager.value)
+        .map(|(json, manager)| Assets {
+            locked: LOCKS.iter().any(|(file, of)| *of == manager && files.has(file)),
+            named: json["packageManager"].is_string() && project.package_manager.file.as_deref() == Some(PACKAGE),
+            builds: json["scripts"]["build"].is_string(),
+        });
     if let Some(example) = files.text(EXAMPLE) {
         if project.database.value.is_none() {
             project.database = example_database(example);
@@ -504,6 +533,15 @@ fn library_of(package: &Value) -> Option<Library> {
     .find_map(|(name, library)| asks_for(package, name).then_some(library))
 }
 
+const LOCKS: [(&str, PackageManager); 6] = [
+    ("package-lock.json", PackageManager::Npm),
+    ("npm-shrinkwrap.json", PackageManager::Npm),
+    ("pnpm-lock.yaml", PackageManager::Pnpm),
+    ("yarn.lock", PackageManager::Yarn),
+    ("bun.lock", PackageManager::Bun),
+    ("bun.lockb", PackageManager::Bun),
+];
+
 fn package_manager(files: &Files, package: Option<&Value>) -> Answer<PackageManager> {
     use PackageManager::{Bun, Npm, Pnpm, Yarn};
     if !files.has(PACKAGE) {
@@ -520,17 +558,7 @@ fn package_manager(files: &Files, package: Option<&Value>) -> Answer<PackageMana
     if let Some(manager) = named {
         return Answer::found(manager, PACKAGE);
     }
-    let locks: Vec<(&str, PackageManager)> = [
-        ("package-lock.json", Npm),
-        ("npm-shrinkwrap.json", Npm),
-        ("pnpm-lock.yaml", Pnpm),
-        ("yarn.lock", Yarn),
-        ("bun.lock", Bun),
-        ("bun.lockb", Bun),
-    ]
-    .into_iter()
-    .filter(|(file, _)| files.has(file))
-    .collect();
+    let locks: Vec<(&str, PackageManager)> = LOCKS.into_iter().filter(|(file, _)| files.has(file)).collect();
     match locks[..] {
         [] => Answer::guessed(Npm, PACKAGE),
         [(file, manager), ref others @ ..] if others.iter().all(|(_, other)| *other == manager) => {

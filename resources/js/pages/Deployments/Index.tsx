@@ -185,13 +185,13 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
                             .join(' · ') || 'All deploys'
                     }
                 >
-                    <ProjectFilter project={project} className="self-center max-sm:w-full max-sm:max-w-none" />
+                    <ProjectFilter project={project} className="self-center" />
                     {many_sites && (
                         <SitePicker
                             site={target ?? null}
                             among={({ id, project_id }) => !project || project_id === project.id || id === filters.site}
                             onPick={(site) => filter({ ...shown, site })}
-                            className="max-w-64 max-sm:w-full max-sm:max-w-none"
+                            className="max-w-64"
                         />
                     )}
                     {sites.length > 1 && (
@@ -205,7 +205,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
                                 ...sites.map((site) => ({ value: site.id, label: siteOption(site, sites) })),
                             ]}
                             onChange={(site) => filter({ ...shown, site: site || null })}
-                            className="max-w-64 max-sm:w-full max-sm:max-w-none"
+                            className="max-w-64"
                         />
                     )}
                     <Segmented

@@ -1,11 +1,12 @@
-import { useRef, useState, type ReactNode, type Ref } from 'react';
+import { useContext, useRef, useState, type ReactNode, type Ref } from 'react';
 
-import { ChevronDown } from '@/components/icons';
+import { ChevronDown, ChevronRight } from '@/components/icons';
 import { cn } from '@/lib/cn';
 import { searchRows } from '@/lib/siteSearch';
 
 import { ChoiceBadge } from './ChoiceBadge';
 import { control } from './Field';
+import { filterRow, InFilterSheet } from './FilterTiles';
 import { PickList, type PickItem } from './PickList';
 import { FEW, openPicker, PickSurface, type PickOpen } from './PickSurface';
 
@@ -76,6 +77,8 @@ export function Picker({
 }: PickerProps) {
     const [open, setOpen] = useState<PickOpen>(null);
     const button = useRef<HTMLButtonElement | null>(null);
+    /** A line in the sheet of the filters, where nothing else says what it chooses. */
+    const line = useContext(InFilterSheet);
     const chosen = options.find((option) => option.value === value);
     const shown = text ?? chosen?.label;
 
@@ -116,15 +119,20 @@ export function Picker({
                         setOpen(openPicker());
                     }
                 }}
-                className={cn(
-                    'items-center gap-2 text-left',
-                    size === 'field'
-                        ? cn(control, 'flex')
-                        : 'ui-press inline-flex h-8 max-w-full min-w-0 rounded-md border border-line-strong/70 bg-subtle pr-2.5 pl-3 text-[12.5px] font-medium text-fg hover:border-line-strong hover:bg-raised disabled:opacity-60 light:bg-panel light:hover:bg-subtle pointer-coarse:h-9',
-                    className,
-                )}
+                className={
+                    line
+                        ? filterRow
+                        : cn(
+                              'items-center gap-2 text-left',
+                              size === 'field'
+                                  ? cn(control, 'flex')
+                                  : 'ui-press inline-flex h-8 max-w-full min-w-0 rounded-md border border-line-strong/70 bg-subtle pr-2.5 pl-3 text-[12.5px] font-medium text-fg hover:border-line-strong hover:bg-raised disabled:opacity-60 light:bg-panel light:hover:bg-subtle pointer-coarse:h-9',
+                              className,
+                          )
+                }
                 {...rest}
             >
+                {line && <span className="mr-auto shrink-0 text-fg-muted">{label}</span>}
                 {chosen?.icon && (
                     <span aria-hidden="true" className="shrink-0">
                         {chosen.icon}
@@ -133,7 +141,7 @@ export function Picker({
                 <span
                     className={cn(
                         'truncate',
-                        size === 'field' ? 'w-0 flex-1' : 'min-w-0 flex-1',
+                        size === 'field' ? 'w-0 flex-1' : line ? 'min-w-0' : 'min-w-0 flex-1',
                         // The padding leaves room below the letters, which truncate would cut off.
                         size === 'bar' && '-my-1 trim-text py-1',
                         shown === undefined && size === 'field' && 'text-fg-muted',
@@ -143,7 +151,11 @@ export function Picker({
                     {size === 'field' && chosen?.hint && <span className="text-fg-muted"> · {chosen.hint}</span>}
                 </span>
                 {size === 'field' && chosen?.badge && <ChoiceBadge mark={chosen.badge} />}
-                <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className="shrink-0 text-fg-2" />
+                {line ? (
+                    <ChevronRight size={16} aria-hidden="true" className="-mr-1 shrink-0 text-fg-subtle" />
+                ) : (
+                    <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className="shrink-0 text-fg-2" />
+                )}
             </button>
             {name && <input type="hidden" name={name} value={value ?? ''} />}
             <PickSurface open={open} title={label} tall={searchable} trigger={button} onClose={close}>

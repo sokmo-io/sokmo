@@ -7,6 +7,24 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+When a repository has no build workflow, Sokmo writes one for the app it found: with its PHP version and extensions, its
+package manager and Node.js version, the name of its program, and without a frontend when there is none. A button opens the
+file in the editor of GitHub, where you commit it or start a pull request. Sokmo itself still only reads your repositories. The
+same file is offered when you change a site to a branch without a workflow.
+
+The build workflows for Rust and Go no longer need a `public` folder in the app.
+
+On a phone and a tablet the filters of a list open in a sheet from the bottom: the states are equal tiles with their counts,
+and the other filters are rows. The button at the end says how many are left. Below the search stands which filters are on, and
+one tap takes one off.
+
+A site shows the logo of its language beside its name, in the list of sites, on the page of its project and on its own page.
+With more than one framework in the team, the list can be filtered by it.
+
+An AI client can make a site with only a repository and a domain. Sokmo fills in the rest as the page does, and asks when a
+person has to choose, for example between two servers. The new tool `inspect_repository` says what the app in a repository is
+and what is still missing.
+
 On a window of about 1200 pixels, the columns of the list of sites and of the tokens on **Agents** stand under their own heads
 again. Before, the time of the last deploy ran into the name of the server.
 

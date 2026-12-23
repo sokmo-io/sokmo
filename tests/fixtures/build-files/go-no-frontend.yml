@@ -1,0 +1,73 @@
+# Builds this Laravel for Go app for Sokmo, which deploys each build that is ready.
+#
+# Before the first deploy, make the app trust the web server in front of it, so
+# it keeps https:// in redirects and sees visitors' IPs:
+#   bootstrap/app.go: m.Proxies = []string{"127.0.0.1", "::1"}
+# See "Your app sits behind the web server" in Sokmo's ops/README.md.
+name: Sokmo build
+
+on:
+    push:
+        branches: ['main']
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: sokmo-build-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        name: Build release
+        # Same Ubuntu release as the servers, so a cgo build links against the same glibc.
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        env:
+            # The binary's file name in the release, as set for the site in Sokmo.
+            BINARY_NAME: 'shop'
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  # The build needs no push access; keep the token out of .git/config.
+                  persist-credentials: false
+
+            # The version go.mod names: its toolchain line, else its go line.
+            - uses: actions/setup-go@v7
+              with:
+                  go-version-file: go.mod
+
+            - name: Build binary
+              env:
+                  GOOS: linux
+                  GOARCH: amd64
+              run: go build -trimpath -o "$BINARY_NAME" .
+
+            - name: Check the build
+              run: |
+                  test -x "$BINARY_NAME" || { echo "::error::go build did not write $BINARY_NAME."; exit 1; }
+
+            - name: Package
+              run: |
+                  release=dist/release
+                  mkdir -p "$release"
+                  cp "$BINARY_NAME" "$release/"
+                  if [ -d public ]; then cp -a public "$release/public"; fi
+                  # A hot file points every page at a Vite dev server.
+                  rm -f "$release/public/hot"
+                  if [ -d bootstrap/ssr ]; then
+                      mkdir -p "$release/bootstrap"
+                      cp -a bootstrap/ssr "$release/bootstrap/ssr"
+                  fi
+                  go version "$BINARY_NAME" | sed -nE 's/.*: go([^ ]+).*/Go \1/p' > "$release/.sokmo-built-with"
+                  tar -C "$release" -czf dist/release.tar.gz .
+                  ls -lh dist/release.tar.gz
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: sokmo-${{ github.sha }}
+                  path: dist/release.tar.gz
+                  if-no-files-found: error
+                  # Already gzipped.
+                  compression-level: 0

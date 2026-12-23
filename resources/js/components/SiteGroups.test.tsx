@@ -90,6 +90,34 @@ it('opens the groups up to 50 sites and closes them above', () => {
     expect([openHeads(), rows()]).toEqual([[false, false], 0]);
 });
 
+it('filters by framework only when there is more than one', () => {
+    const picker = () => all('[role=combobox][aria-label=Framework]')[0];
+    show(many(12));
+    expect(picker()).toBeUndefined();
+    const mixed = many(12).map((row, n) => ({ ...row, runtime: n < 3 ? ('php' as const) : row.runtime }));
+    show(mixed);
+    expect(picker().textContent).toBe('All frameworks');
+    act(() => root.unmount());
+    // A link brings the filter, also to a short list and to one of a single kind.
+    window.history.replaceState(null, '', '/sites?kind=php');
+    mount();
+    show(mixed);
+    expect(picker().textContent).toMatch(/Laravel PHP$/);
+    expect(rows()).toBe(3);
+    expect(all('button').some((one) => one.textContent === 'All3')).toBe(true);
+    show(many(4));
+    expect([Boolean(picker()), rows()]).toEqual([true, 0]);
+    act(() => button('Clear the filters').click());
+    expect([picker(), rows(), window.location.search]).toEqual([undefined, 4, '']);
+});
+
+it('says the language of a site beside its name when its icon does not', () => {
+    show([site(1, { runtime: 'php', favicon_url: '/favicons/1' }), site(2)]);
+    const marks = all('[title="Laravel PHP"] svg, [title="Laravel for Rust"] svg');
+    expect(marks).toHaveLength(1);
+    expect(all('[title="Laravel for Rust"]')[0].textContent).toBe('Laravel for Rust');
+});
+
 it('groups by server when all sites have one project', () => {
     show(many(60).map((row) => ({ ...row, project_id: 'p1' })));
     expect(headTexts()).toEqual(['web-0, 20 sites', 'web-1, 20 sites', 'web-2, 20 sites']);
@@ -246,15 +274,43 @@ it('says that a short list is filtered, and shows all of it with one press', () 
 
 it('keeps the order in reach on a phone, where the rows have no heads', () => {
     show(many(12));
-    expect(document.querySelector('[role=combobox][aria-label=Sort]')).toBeNull();
+    expect(document.querySelector('[role=combobox][aria-label=Order]')).toBeNull();
     act(() => root.unmount());
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     mount();
     window.history.replaceState(null, '', '/sites?group=none');
     show(many(12).map((row, n) => ({ ...row, response_ms: 100 + n })));
     expect(all('thead button')).toHaveLength(0);
-    act(() => all('[role=combobox][aria-label=Sort]')[0].click());
+    act(() => button('Filter').click());
+    act(() => all('[role=combobox][aria-label=Order]')[0].click());
     const slowest = all('[role=option]').find((option) => option.textContent === 'Response, slowest first')!;
     act(() => slowest.click());
     expect(all('tbody tr')[0].textContent).toContain('site-011');
+});
+
+it('has the filters in a sheet on a phone, and says below the search which ones are on', () => {
+    act(() => root.unmount());
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    mount();
+    const chips = () => all('[aria-label="Filters that are on"] button').map((chip) => chip.textContent);
+    show(many(12).map((row, n) => ({ ...row, runtime: n < 3 ? ('php' as const) : row.runtime })));
+    expect([chips(), all('dialog [aria-pressed]').length]).toEqual([[], 0]);
+    act(() => button('Filter').click());
+    act(() =>
+        all('dialog [aria-pressed]')
+            .find((tile) => tile.textContent === 'Up12')!
+            .click(),
+    );
+    act(() => all('[role=combobox][aria-label=Framework]')[0].click());
+    act(() =>
+        all('[role=option]')
+            .find((option) => option.textContent?.includes('Laravel PHP'))!
+            .click(),
+    );
+    expect([chips(), rows()]).toEqual([['Up', 'PHPLaravel PHP'], 3]);
+    expect(button('Show 3 sites')).toBeDefined();
+    act(() => all('[aria-label="Take off the filter Up"]')[0].click());
+    expect(window.location.search).toBe('?kind=php');
+    act(() => button('Clear').click());
+    expect([chips(), rows()]).toEqual([[], 12]);
 });

@@ -470,7 +470,7 @@ You can also verify build provenance with `gh attestation verify sokmo-linux-x86
 
 ## App build workflows
 
-`github-actions/deploy-rust.yml` and `deploy-go.yml` are for the **apps** Sokmo deploys, not for Sokmo. Copy one to `.github/workflows/sokmo.yml` in the app's repository and set `BINARY_NAME`.
+`github-actions/deploy-rust.yml` and `deploy-go.yml` are for the **apps** Sokmo deploys, not for Sokmo. The panel fills them in for the app it finds in a repository (`src/services/build_file.rs`) and offers the file to add. By hand, copy one to `.github/workflows/sokmo.yml` in the app's repository and set `BINARY_NAME`.
 
 `deploy-php.yml` is for Laravel PHP: set `PHP_VERSION` to the version of the site. See [below](#laravel-php).
 

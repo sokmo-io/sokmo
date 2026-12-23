@@ -6,6 +6,7 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::models::{AuditLog, Site, SitePolicy, User};
+use crate::services::build_file::{Build, build_file};
 use crate::services::github::GitHub;
 
 #[laravel::query]
@@ -26,8 +27,19 @@ pub async fn show(
         None => json!({ "branches": github.branches(site.team_id, &site.repository).await? }),
         Some(branch) => {
             let found = github.build_workflow(site.team_id, &site.repository, &branch).await?;
+            let build_file = (found.workflow == Some(false)).then(|| {
+                build_file(&Build {
+                    runtime: site.runtime,
+                    branch: &branch,
+                    program: &site.binary_name,
+                    php: site.php_version.as_deref().and_then(|version| version.parse().ok()),
+                    go_command: found.go_command.as_deref(),
+                    project: found.project.as_ref().filter(|project| project.kind.value.is_some()),
+                })
+            });
             json!({
                 "workflow": found.workflow, "file": found.workflow_file, "builds_branch": found.builds_branch,
+                "build_file": build_file.flatten(),
             })
         }
     }))

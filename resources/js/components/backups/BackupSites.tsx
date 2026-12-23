@@ -15,6 +15,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
 import { Filter, Search } from '@/components/icons';
 import { ChosenBar, SelectButton, stopChoosing } from '@/components/MoveToProject';
+import { FilterTiles } from '@/components/FilterTiles';
 import { Fact, Facts, FilterSheet, PhoneRow } from '@/components/Phone';
 import { Time } from '@/components/Time';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
@@ -124,6 +125,12 @@ export function SitesView({
     );
     const counts = useMemo(() => countGroups(inPlace), [inPlace]);
     const chosenState = siteGroups.find((group) => group === state && counts[group] > 0) ?? 'all';
+    const clear = () => {
+        setState('all');
+        setServer('');
+        setProject('');
+    };
+    const states = (['all', ...siteGroups] as const).filter((value) => value === 'all' || counts[value] > 0);
     const stateRow = useRovingFocus(chosenState);
     const shown = useMemo(() => {
         const matching = inPlace
@@ -249,21 +256,34 @@ export function SitesView({
                         <FilterSheet
                             title="Filter the sites"
                             on={[server, project, chosenState !== 'all'].filter(Boolean).length}
+                            done={`Show ${plural(shown.length, 'site')}`}
+                            onClear={clear}
                         >
-                            <div
-                                {...stateRow.row}
-                                role="toolbar"
-                                aria-label="Filter by state"
-                                className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full max-sm:gap-y-3.5"
-                            >
-                                <Filter
-                                    size={14}
-                                    aria-hidden="true"
-                                    className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden"
+                            {!roomy ? (
+                                <FilterTiles
+                                    label="Backup"
+                                    value={chosenState}
+                                    options={states.map((value) => ({
+                                        value,
+                                        label: value === 'all' ? 'All' : filterLabels[value],
+                                        count: value === 'all' ? inPlace.length : counts[value],
+                                        mark: value !== 'all' && <NightMark state={groupMark[value]} size={8} />,
+                                    }))}
+                                    onChange={setState}
                                 />
-                                {(['all', ...siteGroups] as const)
-                                    .filter((value) => value === 'all' || counts[value] > 0)
-                                    .map((value) => (
+                            ) : (
+                                <div
+                                    {...stateRow.row}
+                                    role="toolbar"
+                                    aria-label="Filter by state"
+                                    className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5"
+                                >
+                                    <Filter
+                                        size={14}
+                                        aria-hidden="true"
+                                        className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden"
+                                    />
+                                    {states.map((value) => (
                                         <button
                                             key={value}
                                             {...stateRow.item(value)}
@@ -271,7 +291,7 @@ export function SitesView({
                                             aria-pressed={chosenState === value}
                                             onClick={() => setState(value)}
                                             className={cn(
-                                                'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
+                                                'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:justify-center pointer-coarse:h-[30px]',
                                                 chosenState === value
                                                     ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
                                                     : 'text-fg-muted hover:bg-hover hover:text-fg',
@@ -286,7 +306,8 @@ export function SitesView({
                                             </span>
                                         </button>
                                     ))}
-                            </div>
+                                </div>
+                            )}
                             {projects.length > 1 && (
                                 <Picker
                                     label="Project"
@@ -298,7 +319,7 @@ export function SitesView({
                                         ...projects.map(([value, label]) => ({ value, label })),
                                     ]}
                                     onChange={setProject}
-                                    className="max-w-40 max-sm:max-w-none"
+                                    className="max-w-40"
                                 />
                             )}
                             {servers.length > 1 && (
@@ -312,7 +333,7 @@ export function SitesView({
                                         ...servers.map((name) => ({ value: name, label: name })),
                                     ]}
                                     onChange={setServer}
-                                    className="max-w-40 max-sm:max-w-none"
+                                    className="max-w-40"
                                 />
                             )}
                             {!roomy && (
@@ -344,9 +365,7 @@ export function SitesView({
                             <EmptyStateAction
                                 onClick={() => {
                                     setQuery('');
-                                    setState('all');
-                                    setServer('');
-                                    setProject('');
+                                    clear();
                                 }}
                             >
                                 Clear the filters

@@ -99,6 +99,11 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         description: "List branches of an accessible repository by owner/name",
     },
     Tool {
+        name: "inspect_repository",
+        scope: TokenScope::Read,
+        description: "Say what the app in a repository is, what it needs and what is still missing",
+    },
+    Tool {
         name: "dns_status",
         scope: TokenScope::Read,
         description: "Compare a domain’s A and AAAA records with a team server and show the record to set",
@@ -106,7 +111,7 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
     Tool {
         name: "create_site",
         scope: TokenScope::Admin,
-        description: "Create a site on a ready server and queue setup. Admin only",
+        description: "Create a site from a repository and a domain, and fill in the rest. Admin only",
     },
     Tool {
         name: "list_env",

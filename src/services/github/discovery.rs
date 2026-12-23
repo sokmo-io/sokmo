@@ -7,6 +7,7 @@ use super::{GitHub, GitHubApp};
 use crate::actions::failed_builds::FailedRun;
 use crate::actions::php_versions::today;
 use crate::models::{Release, Runtime, Site};
+use crate::services::build_file::{Build, build_file, program_of};
 use crate::services::recognise::{
     self, Answer, Apps, COMPOSER, COMPOSER_LOCK, Entry, Files, Found, Kind, Php, Project, Repository, accepted,
     recognise,
@@ -36,6 +37,15 @@ pub struct Detection {
     pub project: Option<Project>,
     /// The apps in its folders. `None` when Sokmo did not look there: the top is an app itself.
     pub apps: Option<Apps>,
+    /// Without a `workflow`: the file to add, one for each language the app can be in. There are
+    /// several only when Sokmo could not read what the app is.
+    pub build_files: Vec<BuildFile>,
+}
+
+#[derive(Serialize)]
+pub struct BuildFile {
+    pub runtime: Runtime,
+    pub text: String,
 }
 
 /// One branch or commit of a repository on GitHub, from one of its folders on.
@@ -69,6 +79,36 @@ impl Detection {
             self.workflow_php = workflow.php.filter(|_| self.runtime == Some(Runtime::Php));
         }
         self.binary = self.program.value.clone();
+        self
+    }
+
+    fn with_build_files(mut self, repository: &str, branch: &str) -> Self {
+        let kind = self.project.as_ref().and_then(|project| project.kind.value);
+        let known = self.project.as_ref().is_some_and(|project| project.unread.is_empty());
+        let runtimes: &[Runtime] = match kind {
+            _ if self.workflow != Some(false) => &[],
+            Some(Kind::LaravelPhp) => &[Runtime::Php],
+            Some(Kind::LaravelRust) => &[Runtime::Rust],
+            Some(Kind::LaravelGo) => &[Runtime::Go],
+            None if known => &[],
+            None => &[Runtime::Php, Runtime::Rust, Runtime::Go],
+        };
+        let file = |runtime: &Runtime| {
+            let project = self.project.as_ref().filter(|_| kind.is_some());
+            let text = build_file(&Build {
+                runtime: *runtime,
+                branch,
+                program: &self.binary.clone().unwrap_or_else(|| program_of(repository)),
+                php: project.and_then(|project| project.php.as_ref()?.suggested),
+                go_command: self.go_command.as_deref(),
+                project,
+            })?;
+            Some(BuildFile {
+                runtime: *runtime,
+                text,
+            })
+        };
+        self.build_files = runtimes.iter().filter_map(file).collect();
         self
     }
 }
@@ -256,7 +296,13 @@ impl GitHub {
             detected
         };
         let (detected, workflow) = tokio::join!(read, self.workflow_in_time(&token, &repo, branch));
-        Ok(detected.with(workflow))
+        let detected = detected.with(workflow);
+        // Sokmo cannot build from a folder yet.
+        Ok(if source.folder.is_empty() {
+            detected.with_build_files(name, branch)
+        } else {
+            detected
+        })
     }
 
     /// What the app of a release is, as far as one request says it.
@@ -282,11 +328,26 @@ impl GitHub {
         Ok(recognise(&recognise::read_again(&source).await?, today()))
     }
 
-    /// Only the build workflow of a branch, for a site that is already there.
+    /// Only the build workflow of a branch, for a site that is already there. The app is read when the
+    /// branch has none, for the file to add.
     pub async fn build_workflow(&self, team: u64, name: &str, branch: &str) -> laravel::Result<Detection> {
         let (repo, token) = self.source(team, name).await?;
         let workflow = self.workflow_in_time(&token, &repo, branch).await;
-        Ok(Detection::default().with(workflow))
+        let mut found = Detection::default();
+        if matches!(workflow, Some(None)) {
+            let source = Branch {
+                github: self,
+                token: &token,
+                repo: &repo,
+                branch,
+                folder: Vec::new(),
+            };
+            found = recognise::read(&source)
+                .await
+                .map(|files| detect(&files))
+                .unwrap_or_default();
+        }
+        Ok(found.with(workflow))
     }
 
     /// Which PHP versions the code of one commit accepts. `None` without a `composer.json` to read.

@@ -17,7 +17,7 @@ export function SortPicker<T>({
     onSort: (next: Sorting) => void;
 }) {
     const options = [
-        { value: UNSORTED, label: `Sorted by ${order}` },
+        { value: UNSORTED, label: order.charAt(0).toUpperCase() + order.slice(1) },
         ...columns.flatMap(({ key, label, value, ways = ['A to Z', 'Z to A'] }) =>
             value
                 ? [
@@ -29,13 +29,12 @@ export function SortPicker<T>({
     ];
     return (
         <Picker
-            label="Sort"
+            label="Order"
             size="bar"
             value={options.some(({ value }) => value === sorting) ? sorting : UNSORTED}
             options={options}
             searchable={false}
             onChange={onSort}
-            className="w-full"
         />
     );
 }

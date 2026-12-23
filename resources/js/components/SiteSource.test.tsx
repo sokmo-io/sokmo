@@ -4,7 +4,7 @@ import { SshAccessCard } from './SshAccessCard';
 import Create from '@/pages/Sites/Create';
 import Show from '@/pages/Sites/Show';
 import { DatabasePanel } from '@/pages/Sites/Database';
-import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile, RecordsToAdd, type Answer } from './SiteSource';
+import { DnsAnswer, RepositoryRows, temporaryAddress, RecordsToAdd, type Answer } from './SiteSource';
 import type { Detection } from '@/lib/findings';
 import type { ServerOption } from '@/types/models';
 
@@ -23,6 +23,7 @@ const goApp: Detection = {
     binary: 'api',
     go_command: 'api',
     workflow: false,
+    build_files: [{ runtime: 'go', text: "env:\n    BINARY_NAME: 'api'\n    NPM_BUILD_SCRIPT: build\n" }],
     program: { value: 'api', certainty: 'guessed', file: 'cmd' },
     project: {
         kind: { value: 'laravel_go', certainty: 'found', file: 'go.mod' },
@@ -45,6 +46,7 @@ const phpApp: Detection = {
     binary: null,
     go_command: null,
     workflow: false,
+    build_files: [{ runtime: 'php', text: "env:\n    PHP_VERSION: '8.5'\n" }],
     project: {
         ...goApp.project!,
         kind: { value: 'laravel_php', certainty: 'found', file: 'composer.json' },
@@ -152,8 +154,10 @@ it('selects the repo default and only ready server, hiding detected fields and a
     expect(html).not.toContain('Binary name');
     expect(html).toContain('Use a temporary address');
     expect(html).toMatch(/<details[^>]*>.*?Advanced.*?>Port<.*?placeholder="auto".*?Health path.*?value="\/up"/s);
-    expect(html).toContain('This repo needs a build workflow');
-    expect(html).toContain('https://github.com/acme/shop/new/trunk?filename=.github/workflows/sokmo.yml');
+    expect(html).toContain('Add the build file');
+    expect(html).toContain(
+        'https://github.com/acme/shop/new/trunk?filename=.github%2Fworkflows%2Fsokmo.yml&amp;value=',
+    );
     expect(html).toMatch(
         /What we found.*?acme\/shop.*?Laravel for Go 0\.5<.*?pnpm.*?MySQL.*?guess.*?>See details<.*?Site details/s,
     );
@@ -163,7 +167,7 @@ it('selects the repo default and only ready server, hiding detected fields and a
     for (const quiet of ['go.mod', 'Go 1.27.1', 'No build workflow yet', 'probably called']) {
         expect(html.split('<aside')[0]).not.toContain(quiet);
     }
-    expect(html).toContain('It builds with npm and your app uses pnpm');
+    expect(html).toMatch(/Written for.*?Go<.*?pnpm</s);
     expect(html).toMatch(/sticky.*?>Cancel<.*?>Create site</s);
 });
 it('previews the slug and skips workspace names and retained server folders', () => {
@@ -206,7 +210,7 @@ it('offers editable fallbacks, respects a server link and avoids guessing betwee
     expect(html).toMatch(/href="\/servers\/two"[^>]*>(<[^>]*>)*Cancel</);
     expect(html).toContain('Binary name');
     expect(html).toContain('value="shop"');
-    expect(html).not.toContain('needs a build workflow');
+    expect(html).not.toContain('Add the build file');
 });
 it('knows the database server that a new database is for, and offers only servers that reach it', () => {
     state.selected = true;
@@ -235,7 +239,7 @@ it('creates a Laravel PHP site with the suggested version, and asks no port or b
     const ready = { ...server, php_versions: ['8.5'] };
     const view = (one: ServerOption = ready) => render(<Create {...naming} github_connected servers={[one]} />);
     const html = view();
-    for (const shown of ['Laravel 13.4<', 'Create site', 'PHP version', 'This repo needs a build workflow'])
+    for (const shown of ['Laravel 13.4<', 'Create site', 'PHP version', 'Add the build file'])
         expect(html).toContain(shown);
     for (const absent of ['Binary name', '>Port<', 'Port, health path', 'can’t run', 'The setup installs PHP'])
         expect(html).not.toContain(absent);
@@ -280,7 +284,7 @@ it('stops at an app it cannot run, before a server is asked for', () => {
     const view = () => render(<Create {...naming} github_connected servers={[server]} />);
     expect(view()).toContain('This does not look like a Laravel app');
     expect(view()).toContain('The composer.json here has no laravel/framework in it.');
-    for (const absent of ['Binary name', 'Create site', 'Web address', 'needs a build workflow'])
+    for (const absent of ['Binary name', 'Create site', 'Web address', 'Add the build file'])
         expect(view()).not.toContain(absent);
     // A Cargo.toml without Laravel is no reason to choose Rust.
     state.detection = { ...state.detection, runtime: 'rust' };
@@ -293,26 +297,6 @@ it('stops at an app it cannot run, before a server is asked for', () => {
     state.detection = { ...state.detection, runtime: null, project: null };
     expect(view()).toContain('Couldn’t read the repository');
     expect(view()).toMatch(/Binary name.*?Create site/s);
-});
-it('fills both release templates and respects Go command paths and binary overrides', () => {
-    const input = { repository: 'acme/shop', branch: 'release/web', binary_name: 'shop' };
-    for (const runtime of ['go', 'rust'] as const) {
-        const yaml = workflowFile({ ...input, runtime, command: 'api' });
-        expect(yaml).toContain("branches: ['release/web']");
-        expect(yaml).toContain("BINARY_NAME: 'shop'");
-        expect(yaml).toContain('name: sokmo-${{ github.sha }}');
-        expect(yaml).toContain('path: dist/release.tar.gz');
-        expect(yaml).toContain(runtime === 'go' ? './cmd/api' : 'resources/views');
-    }
-    expect(workflowFile({ ...input, runtime: 'go', binary_name: 'unsafe\nname' })).toBe('');
-    const php = { ...input, binary_name: '', runtime: 'php' as const, php_version: '8.4' };
-    const full = workflowFile({ ...php, packages: 'npm' });
-    for (const line of ["branches: ['release/web']", "PHP_VERSION: '8.4'", 'npm ci', 'actions/setup-node@'])
-        expect(full).toContain(line);
-    const plain = workflowFile({ ...php, packages: null });
-    for (const line of ['npm ci', 'setup-node', 'NPM_BUILD_SCRIPT']) expect(plain).not.toContain(line);
-    for (const line of ['composer install', 'Check the build', "PHP_VERSION: '8.4'"]) expect(plain).toContain(line);
-    expect(workflowFile({ ...php, php_version: null })).toBe('');
 });
 it('shows the observed records, the exact record to copy and the temporary hostname', () => {
     expect(temporaryAddress('shop', server.ip_address)).toBe('shop.203-0-113-8.sslip.io');

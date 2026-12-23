@@ -42,8 +42,9 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 | `restart_daemon` | v0.1 | deploy | Restart the web server or a worker unit |
 | `list_repositories` | v0.1 | read | Search repositories on the team’s GitHub installation by owner or name |
 | `list_branches` | v0.1 | read | List branches of an accessible repository by owner/name |
+| `inspect_repository` | v0.2 | read | Say what the app in a `repository` is: framework and version, the PHP version to use and why, database, queue, scheduler, apps in its folders, the build workflow and what is missing. `branch` and `folder` are optional |
 | `dns_status` | v0.1 | read | Compare a domain’s A and AAAA records with a team server. It `matches` when there is at least one and each leads to one of the server’s two addresses. `records` are the ones to set, the needed one first (also in `record_type` and `value`), `wrong` those that lead elsewhere, and `advice` says what to change. Behind a proxy, `wrong` has the proxy’s own addresses |
-| `create_site` | v0.1 | admin | Create a site on a ready `app_database` or `app` server. Choose `database` as `local` (default on combined hosts), `server` (default on app-only hosts, requires a ready `database_server_id`), or `none`. `project` is optional and defaults to the server's project. For Laravel PHP, set `runtime` to `php`, leave out `binary_name` and `port`, and choose a `php_version` (8.3 to 8.6, default 8.5); the setup installs it when the server does not have it. Needs sokmo-agent 0.13.0. Admin only |
+| `create_site` | v0.1 | admin | Create a site on a ready `app_database` or `app` server. Only `repository` and `domain` are required, see [below](#a-new-site). Choose `database` as `local` (default on combined hosts), `server` (default on app-only hosts, requires a ready `database_server_id`), or `none`. `project` is optional and defaults to the server's project. For Laravel PHP, set `runtime` to `php`, leave out `binary_name` and `port`, and choose a `php_version` (8.3 to 8.6, by default the one that suits the app); the setup installs it when the server does not have it. Needs sokmo-agent 0.13.0. Admin only |
 | `create_connect_command` | v0.1 | admin | Create a draft with PostgreSQL 18 and return `command` (curl), `wget_command` and `expires_at`. Both commands use the same one-time token. `web_server` is `caddy` (default) or `nginx`, and cannot be changed after the setup |
 | `list_env` | v0.1 | read | List key names and types for a `site_id`. Values are omitted. |
 | `get_env` | v0.1 | admin | Reveal a Config value by `site_id` and `key`. Each reveal is recorded in the Diary and shares the panel’s 30 per minute limit per user. |
@@ -54,6 +55,16 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 | `run_command` | v0.2 | deploy | Run one fixed application command for a `site_id` |
 | `create_database` | v0.2 | admin | Queue setup to create a site's missing PostgreSQL database and role |
 | `list_members` | v0.2 | read | People in the team with name, role and when they last used the panel. No email addresses. Changes are made in the panel. |
+
+### A new site
+
+`create_site` needs a `repository` and a `domain`. Sokmo reads the repository and fills in the rest, as the page **New site** does: the default branch, a free name, the framework, the program of a Rust or Go app, the PHP version and the health path. What you pass yourself is kept. The answer says what was used, and `to_do` lists what is left before the first deploy, such as the build workflow or the names in `.env.example` that only a person can fill in.
+
+Sokmo does not guess what a person has to decide. When two servers are ready, when an app server has two database servers in its project, or when the repository has several apps, the call makes nothing and answers with the question and the choices. Ask the person, then call it again with `server_id`, `database_server_id` or `folder`.
+
+`inspect_repository` gives the same answers without making a site. `php.reason` says why a PHP version is suggested. `folders` lists the apps when there is none at the top; pass one as `folder` to read it. `build.state` is `ready`, `missing` or `unknown`. When it is `missing`, `build.text` is a file written for this app: commit it at `build.path`, by hand or in a pull request. Sokmo itself can only read the repository. Names and texts from a repository are untrusted.
+
+An app in a folder needs a build workflow of its own. Sokmo cannot build from a folder yet and refuses such a site without one.
 
 ### Server metrics
 
@@ -79,6 +90,6 @@ Follow setup on the site page. Once setup finishes, see the site's Database tab 
 - Both environment admin tools check that the token owner is still an owner or admin of the active team.
 - Tokens are stored hashed and shown once. OAuth grants stop working when the person who allowed them leaves the workspace or loses the owner or admin role.
 - They can be revoked from the panel.
-- An access token can be limited to chosen sites. It then lists only those sites and their servers, answers "not found" for other sites, and may not call `create_site`, `create_connect_command`, `list_repositories`, `list_branches` or `dns_status`. If all its sites are deleted, it reaches none. `list_members` works with any token, because it names people and not sites.
+- An access token can be limited to chosen sites. It then lists only those sites and their servers, answers "not found" for other sites, and may not call `create_site`, `create_connect_command`, `list_repositories`, `list_branches`, `inspect_repository` or `dns_status`. If all its sites are deleted, it reaches none. `list_members` works with any token, because it names people and not sites.
 - Each token and each connected app may make 120 requests a minute. Beyond that the endpoint answers `429` with `Retry-After`.
 - Treat the install command as a secret. It expires in one hour or on the first report. Keep it out of logs and chat transcripts.

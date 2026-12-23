@@ -10,8 +10,8 @@ import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { OpenRow, PlainRow } from '@/components/PhoneRows';
 import { Picker } from '@/components/Picker';
-import { workflowFile } from '@/components/SiteSource';
 import { useRoomy } from '@/hooks/useWide';
+import { newFileOnGitHub } from '@/lib/buildFile';
 import { panelJson } from '@/lib/panelHttp';
 import { siteTabHref } from '@/lib/siteParts';
 import { checkPath } from '@/lib/validate';
@@ -24,6 +24,8 @@ export interface BranchBuild {
     file: string | null;
     /** Whether a push to the branch starts it; `null` when Sokmo cannot tell. */
     builds_branch: boolean | null;
+    /** Without a workflow: the one to add, written for the app on that branch. */
+    build_file?: string | null;
 }
 
 /** Which branch a site deploys and where Sokmo looks whether it is healthy. */
@@ -239,18 +241,22 @@ export function BuildOfBranch({ site, branch, build }: { site: SiteDetail; branc
         );
     }
     if (build?.workflow === false) {
-        const starter = workflowFile({
-            repository: site.repository ?? '',
-            branch,
-            runtime: site.runtime,
-            binary_name: site.binary_name ?? '',
-            php_version: site.php_version,
-        });
+        const file = build.build_file ?? '';
+        const github = newFileOnGitHub(site.repository ?? '', branch, file);
         return (
             <Banner
                 tone="warning"
                 title={`${branch} has no build workflow`}
-                actions={starter && <CopyButton size="sm" value={starter} label="Copy the file" />}
+                actions={
+                    file && (
+                        <>
+                            <CopyButton size="sm" value={file} label="Copy the file" />
+                            <Button size="sm" variant="default" external newTab href={github.href}>
+                                {github.filled ? 'Add it on GitHub' : 'Open GitHub'}
+                            </Button>
+                        </>
+                    )
+                }
             >
                 Nothing is deployed until the branch has one. Commit it as <Name>.github/workflows/sokmo.yml</Name>.
             </Banner>

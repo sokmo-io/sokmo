@@ -10,7 +10,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
 import { DeleteProject, ProjectDialog } from '@/components/ProjectDialogs';
 import { RoleChip } from '@/components/ServerRole';
-import { SiteMark } from '@/components/SiteMark';
+import { SiteKind, SiteMark } from '@/components/SiteMark';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -287,13 +287,16 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                                         <li key={site.id} className={row}>
                                             <SiteMark site={site} size={18} />
                                             <div className="min-w-0 flex-1">
-                                                <Link
-                                                    href={`/sites/${site.id}`}
-                                                    title={site.name}
-                                                    className="stretch-link font-medium text-fg [overflow-wrap:anywhere] max-sm:block max-sm:truncate"
-                                                >
-                                                    {site.name}
-                                                </Link>
+                                                <span className="flex min-w-0 items-center gap-1.5">
+                                                    <Link
+                                                        href={`/sites/${site.id}`}
+                                                        title={site.name}
+                                                        className="stretch-link min-w-0 font-medium text-fg [overflow-wrap:anywhere] max-sm:block max-sm:truncate"
+                                                    >
+                                                        {site.name}
+                                                    </Link>
+                                                    <SiteKind site={site} />
+                                                </span>
                                                 <p
                                                     title={site.domain}
                                                     className="text-[12px] text-fg-muted [overflow-wrap:anywhere] max-sm:truncate"

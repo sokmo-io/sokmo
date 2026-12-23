@@ -8,7 +8,6 @@ import {
     RepositoryPicker,
     GitHubError,
     DnsHelp,
-    WorkflowHelp,
     useLookup,
     temporaryAddress,
     type Repository,
@@ -30,6 +29,7 @@ import {
 } from '@/components/RepositoryFindings';
 import { ServerRoom } from '@/components/ServerRoom';
 import { SitePlan } from '@/components/SitePlan';
+import { WorkflowHelp } from '@/components/WorkflowHelp';
 import {
     anyPhp,
     atAGlance,
@@ -53,6 +53,7 @@ import { checkUserName, suggestUser, SiteUser } from '@/components/SiteUser';
 import { Alert, ChevronRight, Key } from '@/components/icons';
 import { Icon, type IconSource } from '@/components/Icon';
 import { plural } from '@/lib/format';
+import { kindName } from '@/lib/kinds';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -177,12 +178,6 @@ function checkSiteName(name: string, taken: Map<string, string>) {
     const reason = taken.get(name);
     if (reason) return `${reason} Try ${suggestSiteName(name, taken)}.`;
 }
-
-const runtimeLabels: Record<Runtime, string> = {
-    rust: 'Laravel for Rust',
-    go: 'Laravel for Go',
-    php: 'Laravel PHP',
-};
 
 /** What a new PHP site means for the server: nothing, an installation first, no room, or that it cannot go there. */
 function PhpOnServer({ server, version }: { server: ServerOption; version: string | null }) {
@@ -572,7 +567,7 @@ export default function SitesCreate({
             options={(['rust', 'go', 'php'] as const).map((value) => ({
                 value,
                 label: runtimeName(value),
-                description: runtimeLabels[value],
+                description: kindName[value],
             }))}
         />
     );
@@ -730,9 +725,11 @@ export default function SitesCreate({
                                     branch={branch}
                                     binary_name={binary_name}
                                     runtime={runtime}
-                                    command={source.data.go_command}
                                     php_version={php_version}
                                     packages={project?.package_manager.value}
+                                    files={source.data.build_files}
+                                    again={source.retry}
+                                    busy={source.loading}
                                 />
                             )}
                         </>
@@ -870,7 +867,7 @@ export default function SitesCreate({
                                         runtime={runtime}
                                         kind={project.kind.value}
                                         {...atAGlance(project)}
-                                        {...(ownRuntime && { name: runtimeLabels[runtime] })}
+                                        {...(ownRuntime && { name: kindName[runtime] })}
                                     />
                                     <BranchChanges changes={changes} />
                                     {phpField}
@@ -974,7 +971,7 @@ export default function SitesCreate({
                                                             whole={whole}
                                                             finding={
                                                                 ownRuntime
-                                                                    ? { ...finding, value: runtimeLabels[runtime] }
+                                                                    ? { ...finding, value: kindName[runtime] }
                                                                     : finding
                                                             }
                                                             runtime={runtime}

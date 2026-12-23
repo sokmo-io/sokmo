@@ -258,6 +258,7 @@ const verbs: Record<string, Verb> = {
     app_log: verb('read the app log of', 'read the app log of'),
     list_repositories: verb('listed the GitHub repositories', 'list the GitHub repositories'),
     list_branches: verb('listed the branches of', 'list the branches of'),
+    inspect_repository: verb('looked into a repository', 'look into a repository'),
     dns_status: verb('checked the DNS of', 'check the DNS of'),
 };
 

@@ -269,6 +269,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
             "deploy_site",
             "dns_status",
             "get_env",
+            "inspect_repository",
             "list_branches",
             "list_env",
             "list_members",
@@ -914,6 +915,13 @@ async fn discovery_is_read_only_and_site_creation_requires_admin() {
         &fixture.service,
         Some(READ_TOKEN),
         call(511, "list_branches", json!({"repository":"acme/shop"})),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], true);
+    let (_, body) = post(
+        &fixture.service,
+        Some(READ_TOKEN),
+        call(515, "inspect_repository", json!({"repository":"acme/shop"})),
     )
     .await;
     assert_eq!(body["result"]["isError"], true);

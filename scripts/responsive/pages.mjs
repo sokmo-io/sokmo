@@ -6,8 +6,20 @@
  * screen without scrolling where it is at least 800 px tall. `open` names buttons that open a dialog without
  * saying so in aria-haspopup; the ones that do are found and opened by themselves.
  */
+import { readFileSync } from 'node:fs';
+
 import { phpExtensions } from './phpExtensions.mjs';
 
+/** The build file that Sokmo offers, as the panel writes it. */
+const buildFile = (runtime, name) => ({
+    runtime,
+    text: readFileSync(new URL(`../../tests/fixtures/build-files/${name}.yml`, import.meta.url), 'utf8'),
+});
+const buildFiles = {
+    php: buildFile('php', 'php-pnpm-named-nvmrc'),
+    rust: buildFile('rust', 'rust-npm'),
+    go: buildFile('go', 'go-npm-no-lock-file'),
+};
 const soon = new Date(Date.now() + 9e6).toISOString();
 const before = new Date(Date.now() - 9e6).toISOString();
 
@@ -161,7 +173,20 @@ const chosen = (name, project, rest, { press = [], seen, path = '/sites/create',
         'create/branches': { branches: ['main', 'feature/the-checkout-page-with-every-payment-method-in-it'] },
         // The first address that fits counts, so a folder and another branch stand before the rest.
         ...others,
-        'create/source': { binary: null, go_command: null, workflow: false, program: missing, project, ...rest },
+        'create/source': {
+            binary: null,
+            go_command: null,
+            workflow: false,
+            program: missing,
+            project,
+            build_files:
+                rest.workflow || rest.apps || (project && !project.kind.value && !project.unread.length)
+                    ? []
+                    : rest.runtime && project
+                      ? [buildFiles[rest.runtime]]
+                      : Object.values(buildFiles),
+            ...rest,
+        },
     },
 });
 const rust = {
@@ -329,7 +354,7 @@ const repositories = [
         },
         { press: ['See details'] },
     ),
-    chosen('php-refused', phpApp, { runtime: 'php' }, { servers: [oldServer], press: ['See workflow'] }),
+    chosen('php-refused', phpApp, { runtime: 'php' }, { servers: [oldServer], press: ['sokmo.yml'] }),
     // Opened from a server: it is known, and so is the place of a new database.
     chosen('from-server', rust, unsure, {
         path: '/sites/create?server=a',
@@ -885,6 +910,8 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         },
         { name: 'sites', path: '/sites' },
         { name: 'sites-project', path: `/sites?project=${longProject}` },
+        { name: 'sites-kind', path: '/sites?kind=rust' },
+        { name: 'sites-filters', path: '/sites?kind=rust', press: ['Filter'] },
         { name: 'sites-none', path: '/sites?q=nothing-has-this-name' },
         { name: 'site-create', path: '/sites/create' },
         ...repositories,
@@ -1446,6 +1473,12 @@ export function fleetPages({ server, project, site }) {
         { name: 'overview', path: '/' },
         { name: 'sites', path: '/sites' },
         { name: 'sites-search', path: '/sites?q=shop' },
+        { name: 'sites-kind', path: '/sites?kind=rust' },
+        { name: 'sites-filters', path: '/sites?kind=rust', press: ['Filter'] },
+        { name: 'servers-filters', path: '/servers', press: ['Filter'] },
+        { name: 'deployments-filters', path: '/deployments', press: ['Filter'] },
+        { name: 'backups-filters', path: '/backups', press: ['Filter'] },
+        { name: 'diary-filters', path: '/audit', press: ['Filter'] },
         { name: 'servers', path: '/servers' },
         { name: 'server', path: `/servers/${server}` },
         ...['sites', 'databases', 'backups', 'access', 'updates', 'settings'].map((tab) => ({

@@ -14,10 +14,10 @@
 #   bootstrap/ssr/       only when the app builds for server-side rendering
 #   .sokmo-built-with    the version that built it, for the deploy page in Sokmo
 #
-# Before the first deploy, make the app trust Caddy, the proxy in front of it on the
-# server, so it keeps https:// in redirects and sees visitors' IPs:
+# Before the first deploy, make the app trust the web server in front of it, so
+# it keeps https:// in redirects and sees visitors' IPs:
 #   src/app.rs: middleware.trust_proxies(["127.0.0.1", "::1"])
-# See "Your app sits behind Caddy" in Sokmo's ops/README.md.
+# See "Your app sits behind the web server" in Sokmo's ops/README.md.
 name: Sokmo build
 
 on:
@@ -86,7 +86,7 @@ jobs:
                   release=dist/release
                   mkdir -p "$release/resources"
                   cp "target/release/$BINARY_NAME" "$release/"
-                  cp -a public "$release/public"
+                  if [ -d public ]; then cp -a public "$release/public"; fi
                   # A hot file points every page at a Vite dev server.
                   rm -f "$release/public/hot"
                   cp -a resources/views "$release/resources/views"
