@@ -290,6 +290,9 @@ async fn refuse_when_busy(server: &Server, site: &Site, restore: &BackupRestore)
     if backups::busy(server.id).await? || busy_for_a_person(server.id, Some(restore.id)).await? {
         invalid!(restore => format!("{} is busy with a backup. Try again when it is done.", server.name));
     }
+    if php_versions::removing(server.id).await? {
+        invalid!(restore => format!("{} is removing a PHP version. Try again when it is done.", server.name));
+    }
     Ok(())
 }
 

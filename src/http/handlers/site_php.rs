@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sokmo_engine::php::{PhpState, PhpVersion};
 
+use crate::actions::php_leftovers::{self, Leftover};
 use crate::actions::php_versions;
 use crate::models::{PhpChangeState, PhpLine, Release, Runtime, Site, SitePhpChange, SitePolicy, User};
 use crate::services::github::GitHub;
@@ -83,6 +84,9 @@ struct Change {
     error: Option<String>,
     started_at: Timestamp,
     finished_at: Option<Timestamp>,
+    /// The version is still on the server, and nothing uses it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    leftover: Option<Leftover>,
 }
 
 impl SitePhp {
@@ -101,6 +105,11 @@ impl SitePhp {
             SitePhpChange::latest(site.id),
             php_versions::built_with(site),
         )?;
+        let change = change.filter(|change| change.state != PhpChangeState::Done);
+        let leftover = match &change {
+            Some(change) => php_leftovers::shown(site.server_id, change).await?,
+            None => None,
+        };
         let has = |version: PhpVersion| installed.iter().any(|name| name == version.as_str());
         let live = version;
         let choices = PhpVersion::ALL
@@ -119,17 +128,16 @@ impl SitePhp {
             choices,
             problem: php_versions::cannot_change(&site.server, site),
             built_for: built_with.filter(|built| built != version.as_str()),
-            change: change
-                .filter(|change| change.state != PhpChangeState::Done)
-                .map(|change| Change {
-                    from: change.from_version,
-                    to: change.to_version,
-                    state: change.state,
-                    log: change.log.0,
-                    error: change.error,
-                    started_at: change.created_at,
-                    finished_at: change.finished_at,
-                }),
+            change: change.map(|change| Change {
+                from: change.from_version,
+                to: change.to_version,
+                state: change.state,
+                log: change.log.0,
+                error: change.error,
+                started_at: change.created_at,
+                finished_at: change.finished_at,
+                leftover,
+            }),
         }))
     }
 }

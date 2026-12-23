@@ -215,6 +215,10 @@ const line = (tone, text) => ({ at: before, tone, text });
 const phpLog = [
     line('step', 'Trying PHP 8.5 beside the running site'),
     line('step', 'Installing PHP 8.5 on production-frankfurt-web-server-1. This takes about a minute'),
+    line('output', 'Fetched 9197 kB in 1s (7455 kB/s)'),
+    line('output', 'Unpacking php8.5-common (8.5.14-1+debsuryorg24.04.1+1) ...'),
+    line('output', 'Setting up php8.5-common (8.5.14-1+debsuryorg24.04.1+1) ...'),
+    line('output', `E: ${longText.replaceAll(' ', '-')}`),
 ];
 const phpSite = (site, version = '8.4', more = {}) => ({
     site: {
@@ -540,6 +544,17 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                 }),
             }),
         },
+        ...['offered', 'removing', 'kept', 'removed'].map((state) => ({
+            name: `site-php-${state}`,
+            path: `/sites/${longSite}/settings`,
+            props: phpSite({}, '8.4', {
+                change: phpChange('failed', {
+                    finished_at: new Date().toISOString(),
+                    error: 'The new version did not answer /up with 200. The site stays on PHP 8.4.',
+                    leftover: { state, error: state === 'kept' ? longText : null },
+                }),
+            }),
+        })),
         {
             name: 'site-php-old-agent',
             path: `/sites/${longSite}/settings`,

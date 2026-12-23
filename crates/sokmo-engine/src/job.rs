@@ -4,8 +4,9 @@
 //! small [`JobStatus`] file, which the panel reads whenever it is back. The same ID never runs twice.
 //!
 //! A status holds only numbers, times and fixed words. Nothing from the request's secrets, the
-//! work's data or another program's error text fits in it. The one exception is the names of missing
-//! PHP or PostgreSQL extensions, which are few, short and checked.
+//! work's data or another program's error text fits in it. There are two exceptions: the names of
+//! missing PHP or PostgreSQL extensions, which are few, short and checked, and what apt says while a
+//! PHP job works, of which the agent passes on only the lines it knows (see [`JobOutput`]).
 
 use std::time::Duration;
 
@@ -35,6 +36,12 @@ pub const START_LIMIT: usize = 1024 * 1024;
 /// How old an ID may be when its job starts. It is far shorter than the time a status file is
 /// kept, so an ID whose file is gone can never run again.
 pub const JOB_ID_VALID: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The most lines of [`JobOutput`]. PHP with its extensions takes about 50.
+pub const MAX_OUTPUT_LINES: usize = 100;
+
+/// The longest line of [`JobOutput`], in characters. All of them are ASCII.
+pub const MAX_OUTPUT_LINE: usize = 160;
 
 /// One piece of work for a server.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,6 +597,90 @@ pub struct JobStatus {
     /// Set with [`JobProblem::DiskSpace`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<Space>,
+    /// What apt says, for a person who watches a PHP job. Empty from agents before 0.15.0.
+    #[serde(default, skip_serializing_if = "JobOutput::is_empty")]
+    pub output: JobOutput,
+}
+
+/// The last lines a program printed. It never grows beyond [`MAX_OUTPUT_LINES`] short lines, so a
+/// status stays small whatever the program prints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobOutput {
+    /// How many lines came before these and are gone.
+    pub before: u32,
+    /// The lines, the newest last.
+    pub lines: Vec<String>,
+}
+
+impl JobOutput {
+    /// Whether nothing was printed.
+    pub fn is_empty(&self) -> bool {
+        self.before == 0 && self.lines.is_empty()
+    }
+
+    /// Adds a line, without colours and control characters. Returns `false` for an empty line and one
+    /// that is there already: apt says some things once for the download and again for the work.
+    pub fn push(&mut self, line: &str) -> bool {
+        let line = plain_line(line);
+        if line.is_empty() || self.lines.contains(&line) {
+            return false;
+        }
+        if self.lines.len() >= MAX_OUTPUT_LINES {
+            self.lines.remove(0);
+            self.before = self.before.saturating_add(1);
+        }
+        self.lines.push(line);
+        true
+    }
+
+    /// The lines after the first `seen`, and how many there were by now, to ask with the next time.
+    /// The limits hold here too, whatever the server sent.
+    pub fn after(&self, seen: u32) -> (Vec<String>, u32) {
+        let count = u32::try_from(self.lines.len()).unwrap_or(u32::MAX);
+        let skip = usize::try_from(seen.saturating_sub(self.before)).unwrap_or(usize::MAX);
+        let skip = skip.max(self.lines.len().saturating_sub(MAX_OUTPUT_LINES));
+        let lines = self.lines.iter().skip(skip).map(|line| plain_line(line)).collect();
+        (lines, self.before.saturating_add(count).max(seen))
+    }
+}
+
+/// A line as a person reads it: without escape sequences and control characters, in ASCII, so nothing
+/// in it can hide or turn text around, and at most [`MAX_OUTPUT_LINE`] long.
+pub fn plain_line(line: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = line.chars();
+    while let Some(char) = rest.next() {
+        match char {
+            '\u{1b}' => match rest.next() {
+                // Colours and moves of the cursor end with a letter or one of a few signs.
+                Some('[') => {
+                    rest.by_ref().find(|char| ('@'..='~').contains(char));
+                }
+                // A title or a link ends with a bell or with `ESC \`.
+                Some(']') => {
+                    let mut before = ' ';
+                    for char in rest.by_ref() {
+                        if char == '\u{7}' || (before == '\u{1b}' && char == '\\') {
+                            break;
+                        }
+                        before = char;
+                    }
+                }
+                _ => {}
+            },
+            '\t' => plain.push(' '),
+            ' '..='~' => plain.push(char),
+            char if char.is_control() => {}
+            _ => plain.push('?'),
+        }
+        if plain.len() > MAX_OUTPUT_LINE {
+            plain.truncate(MAX_OUTPUT_LINE - 3);
+            return plain + "...";
+        }
+    }
+    plain.truncate(plain.trim_end().len());
+    plain
 }
 
 /// How many processes of a site run on the PHP version it had before. None of them is wrong: they
@@ -843,7 +934,7 @@ mod tests {
         // Nothing new is said about work that an older panel started.
         let said = serde_json::to_string(&status).unwrap();
         assert!(
-            ["missing", "health", "old_php", "restored", "space"]
+            ["missing", "health", "old_php", "restored", "space", "output"]
                 .iter()
                 .all(|field| !said.contains(field))
         );
@@ -858,6 +949,60 @@ mod tests {
             .replace("\"web\":0", "\"moon\":0");
         let read: JobStatus = serde_json::from_str(&said).unwrap();
         assert_eq!(read.old_php.map(OldPhp::total), Some(3));
+    }
+
+    #[test]
+    fn output_is_read_once_and_a_gap_does_not_repeat_anything() {
+        let mut output = JobOutput::default();
+        assert!(output.push("one") && output.push("two"));
+        assert!(!output.push("one") && !output.push(" \u{1b}[0m"));
+        let (lines, seen) = output.after(0);
+        assert_eq!((lines.len(), seen), (2, 2));
+        assert_eq!(output.after(seen), (Vec::new(), 2));
+        output.push("three");
+        assert_eq!(output.after(seen), (vec!["three".to_owned()], 3));
+
+        // Nobody looked while more came than is kept.
+        for number in 0..500 {
+            output.push(&format!("line {number}"));
+        }
+        assert_eq!((output.lines.len(), output.before), (MAX_OUTPUT_LINES, 403));
+        let (lines, seen) = output.after(3);
+        assert_eq!((lines.len(), lines[0].as_str(), seen), (100, "line 400", 503));
+        assert!(output.after(seen).0.is_empty());
+        // An answer from before the last one brings nothing back.
+        assert_eq!(output.after(900), (Vec::new(), 900));
+    }
+
+    #[test]
+    fn a_line_has_no_colours_no_control_characters_and_an_end() {
+        for (raw, plain) in [
+            ("\u{1b}[1;31mE:\u{1b}[0m no\r\u{8}", "E: no"),
+            ("\u{1b}]0;title\u{7}a\u{1b}]8;;https://example.com\u{1b}\\b", "ab"),
+            ("\u{1b}[31", ""),
+            ("\u{1b}", ""),
+            ("a\tb\0", "a b"),
+            ("caf\u{e9} \u{202e}txt", "caf? ?txt"),
+        ] {
+            assert_eq!(plain_line(raw), plain, "{raw:?}");
+        }
+        let long = plain_line(&"\"".repeat(100_000));
+        assert!(long.len() == MAX_OUTPUT_LINE && long.ends_with("..."));
+    }
+
+    #[test]
+    fn the_panel_does_not_trust_the_size_of_what_a_server_sent() {
+        let sent = JobOutput {
+            before: u32::MAX,
+            lines: vec!["\u{1b}[2Jx".repeat(1000); 5000],
+        };
+        let (lines, seen) = sent.after(0);
+        assert_eq!((lines.len(), seen), (MAX_OUTPUT_LINES, u32::MAX));
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.len() <= MAX_OUTPUT_LINE && !line.contains('\u{1b}'))
+        );
     }
 
     #[test]
@@ -981,6 +1126,10 @@ mod tests {
                 bytes: 3,
             }),
             space: Some(Space { needed: 2, free: 1 }),
+            output: JobOutput {
+                before: 1,
+                lines: vec!["Setting up php8.5-cli (8.5.14-1) ...".into()],
+            },
         };
         for answer in [
             JobAnswer::Job(status),

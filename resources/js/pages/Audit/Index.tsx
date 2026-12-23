@@ -197,6 +197,7 @@ const verbs: Record<string, Verb> = {
     'password.update': verb('changed their password', 'change their password'),
     'site.setup': verb('set up', 'set up'),
     'site.php': verb('changed the PHP version of', 'change the PHP version of'),
+    'server.php_remove': verb('removed a PHP version from', 'remove a PHP version from'),
     'server.create': verb('added the server', 'add the server'),
     'server.root_key.add': verb('added an SSH key to root on', 'add an SSH key to root on'),
     'server.provision': verb('provisioned', 'provision'),
@@ -317,6 +318,11 @@ function sentence(entry: AuditEntry): string {
         return kind === 'failed'
             ? `couldn’t make ${to} the main domain instead of ${from}.`
             : `changed the main domain from ${from} to ${to}.`;
+    }
+    if (entry.action === 'server.php_remove' && entry.meta?.version) {
+        const what = `PHP ${entry.meta.version} from ${target}`;
+        if (entry.result === 'started') return `asked to remove ${what}.`;
+        return kind === 'failed' ? `couldn’t remove ${what}.` : `removed ${what}.`;
     }
     if (entry.action.startsWith('site.domain.') && entry.meta?.domain) {
         const { domain } = entry.meta;

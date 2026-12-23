@@ -643,6 +643,7 @@ async fn no_diary_entry_shows_its_internal_action_name(app: Application) -> lara
         "server.delete",
         "server.host_key.pin",
         "server.host_key.reset",
+        "server.php_remove",
         "server.postgres_restart",
         "server.reboot_window",
         "server.root_key.add",

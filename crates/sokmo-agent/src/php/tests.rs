@@ -120,9 +120,10 @@ impl Host for Server {
         })
     }
 
-    fn packages(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
+    fn packages(&self, program: &str, args: &[&str], hear: Hear) -> Result<(bool, String)> {
         let call = format!("{program} {}", args.join(" "));
         self.calls.borrow_mut().push(call.clone());
+        hear(Some("Reading package lists..."));
         if self.busy.get() > 0 {
             self.busy.set(self.busy.get() - 1);
             // What apt 2.8 and 3.2 and dpkg say, each in turn.
@@ -132,7 +133,9 @@ impl Host for Server {
                 "E: Unable to lock the administration directory (/var/lib/dpkg/), is another process using it?",
                 "dpkg: error: dpkg frontend lock was locked by another process with pid 7",
             ];
-            return Ok((false, words[self.busy.get() as usize % words.len()].into()));
+            let words = words[self.busy.get() as usize % words.len()];
+            hear(Some(words));
+            return Ok((false, words.into()));
         }
         if !self.broken.get().is_empty() && args.contains(&self.broken.get()) {
             return Ok((false, "E: planted-secret".into()));
@@ -140,7 +143,10 @@ impl Host for Server {
         let named = args.iter().filter(|arg| arg.starts_with("php8.4-"));
         if args.contains(&"install") && !args.contains(&"--download-only") && !args.contains(&"--fix-broken") {
             assert!(self.masked.get(), "FPM would start");
-            self.packages.borrow_mut().extend(named.map(|name| name.to_string()));
+            for name in named {
+                hear(Some(&format!("Setting up {name} (8.4.29-1) ...")));
+                self.packages.borrow_mut().insert(name.to_string());
+            }
             self.packages.borrow_mut().insert("php8.4-common".into());
             self.programs.borrow_mut().insert("/usr/bin/php8.4".into());
             if args.contains(&"acl") {
@@ -216,6 +222,7 @@ impl Fixture {
             proc: self.proc.path().into(),
             give_up: Instant::now() + Duration::from_secs(60),
             pause: Duration::ZERO,
+            hear: &|_| {},
         }
     }
 
@@ -382,6 +389,20 @@ fn an_install_waits_for_another_program_and_then_gives_up_clearly() {
     };
     assert_eq!(reason(php.install(NOW)), JobProblem::PackagesBusy);
     assert_eq!(fixture.files(), 0);
+}
+
+#[test]
+fn a_person_hears_each_package_and_what_it_waits_for() {
+    let fixture = Fixture::new();
+    fixture.server.busy.set(4);
+    let heard = RefCell::new(Vec::new());
+    let hear = |line: Option<&str>| heard.borrow_mut().extend(line.map(String::from));
+    fixture.php().heard_by(&hear).install(NOW).unwrap();
+    let heard = heard.into_inner();
+    let waiting = "Waiting: another program installs packages on this server";
+    assert_eq!(heard[..4], [waiting; 4]);
+    assert_eq!(heard.len(), 4 + NOW.packages().len());
+    assert!(heard.contains(&"Setting up php8.4-cli (8.4.29-1) ...".to_owned()));
 }
 
 #[test]

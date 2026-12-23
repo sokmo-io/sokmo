@@ -17,6 +17,7 @@ use sokmo_engine::php::{COMPARED, InstalledPhp, PhpDifference, PhpStatus, PhpVer
 
 use crate::SYSTEMCTL;
 use crate::host::{self, Host, System};
+use crate::listen::Hear;
 use crate::registry::{self, Record};
 use crate::system::{install_files, role};
 
@@ -104,6 +105,7 @@ pub struct Php<'a, H> {
     proc: PathBuf,
     give_up: Instant,
     pause: Duration,
+    hear: Hear<'a>,
 }
 
 impl<'a, H: Host> Php<'a, H> {
@@ -114,7 +116,13 @@ impl<'a, H: Host> Php<'a, H> {
             proc: host.proc(),
             give_up: Instant::now() + patience,
             pause: Duration::from_secs(3),
+            hear: &|_| {},
         }
+    }
+
+    /// Lets `hear` hear what apt and dpkg say, as far as [`said::worth_showing`] lets it pass.
+    pub fn heard_by(self, hear: Hear<'a>) -> Self {
+        Self { hear, ..self }
     }
 
     /// Changes nothing when the version is complete. After a failure it is safe to call again.
@@ -530,10 +538,18 @@ impl<'a, H: Host> Php<'a, H> {
     fn apt(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
         loop {
             ensure!(!STOPPED.load(Ordering::Relaxed), "Stopped");
-            let (succeeded, errors) = self.host.packages(program, args)?;
+            let (succeeded, errors) = self.host.packages(program, args, &|line| match line {
+                Some(line) => {
+                    if let Some(line) = said::worth_showing(line).filter(|line| !busy(line)) {
+                        (self.hear)(Some(&line));
+                    }
+                }
+                None => (self.hear)(None),
+            })?;
             if succeeded || !busy(&errors) {
                 return Ok((succeeded, errors));
             }
+            (self.hear)(Some("Waiting: another program installs packages on this server"));
             ensure!(Instant::now() < self.give_up, JobProblem::PackagesBusy);
             std::thread::sleep(self.pause);
         }
@@ -724,6 +740,8 @@ pub fn wait_for_dpkg(lock: &str) -> Result<()> {
     }
     Ok(())
 }
+
+mod said;
 
 #[cfg(test)]
 mod tests;

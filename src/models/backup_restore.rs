@@ -103,6 +103,8 @@ pub enum LineTone {
     Step,
     Good,
     Bad,
+    /// What a program on the server printed, not our words.
+    Output,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]

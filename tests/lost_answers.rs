@@ -3,9 +3,11 @@
 
 mod support;
 
-use app::actions::recovery;
+use app::actions::{php_versions, recovery};
 use app::jobs::RunDeployment;
-use app::models::{AuditLog, BackupStatus, Deployment, DeploymentStatus, Team};
+use app::models::{
+    AuditLog, BackupStatus, Deployment, DeploymentStatus, PhpChangeState, PhpLeftover, SitePhpChange, Team,
+};
 use app::notifications::{
     self, Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, EventType, SiteMonitor,
 };
@@ -91,6 +93,33 @@ async fn a_backup_goes_on(app: Application) -> laravel::Result<()> {
     assert_eq!(backup.status, BackupStatus::Running);
     assert_eq!(times(&runner, "job.start"), 1);
     assert_eq!(sent_request(&runner).id, backup.job_id.unwrap().to_string());
+    Ok(())
+}
+
+#[laravel::test(app = app_that_loses_answers)]
+async fn a_php_version_is_removed_once(app: Application) -> laravel::Result<()> {
+    let proxy = ready(&app).await;
+    let (_, team) = support::owner().await?;
+    let site = support::backups::site(&team).await?;
+    let change = create!(SitePhpChange {
+        site_id: site.id,
+        actor: "Alex",
+        from_version: "8.4",
+        to_version: "8.5",
+        state: PhpChangeState::Failed,
+        leftover: Some(PhpLeftover::Queued),
+    })
+    .await?;
+    let runner = support::backups::server("0.14.0");
+    let remote = support::backups::remote(&runner);
+
+    proxy.lose_answer_of("update \"site_php_changes\"", "\"removal_job_id\"");
+    assert!(Box::pin(php_versions::advance(&remote, change.id)).await?);
+    proxy.assert_lost();
+
+    assert_eq!(times(&runner, "job.start"), 1);
+    let change = SitePhpChange::find_or_fail(change.id).await?;
+    assert_eq!(sent_request(&runner).id, change.removal_job_id.unwrap().to_string());
     Ok(())
 }
 

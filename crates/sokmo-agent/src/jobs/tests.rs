@@ -4,9 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::sync::mpsc::{Receiver, channel};
 
 use sokmo_engine::agent::DatabaseIdentity;
-use sokmo_engine::job::{JobKind, JobLimits, OldPhp};
+use sokmo_engine::job::{JobKind, JobLimits, MAX_OUTPUT_LINES, OldPhp};
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::restore::Download;
+
+use crate::listen::{self, Hear};
 
 /// Stands in for systemd and PostgreSQL. `systemd-run` reads the pipe as the unit would.
 struct Server {
@@ -21,6 +23,8 @@ struct Server {
     /// Reading the sites fails, and with it putting one back.
     damaged: Cell<bool>,
     shuts_down: Cell<bool>,
+    /// What the next apt or dpkg does, for a shell.
+    apt: Cell<&'static str>,
 }
 
 impl Host for Server {
@@ -47,9 +51,9 @@ impl Host for Server {
         })
     }
 
-    fn packages(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
+    fn packages(&self, program: &str, args: &[&str], hear: Hear) -> Result<(bool, String)> {
         self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
-        Ok((true, String::new()))
+        listen::run(Command::new("/bin/sh").args(["-c", self.apt.take()]), hear)
     }
 
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
@@ -110,6 +114,7 @@ impl Fixture {
             received: RefCell::default(),
             damaged: Cell::new(false),
             shuts_down: Cell::new(false),
+            apt: Cell::default(),
         };
         Self { server, dir }
     }
@@ -691,7 +696,71 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
         old_php: _,  // `OldPhp` is `Copy`: four numbers
         restored: _, // `Copy` too
         space: _,
+        // Only a PHP job fills it, with lines of apt that `php::said` knows by their shape, at most 100
+        // short ones. Without them a person looks at one sentence for a minute.
+        output: _,
     } = status;
+}
+
+#[test]
+fn what_apt_says_is_in_the_status_while_it_works() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let mut status = job(fixture.start(&id(NEW, 1)).unwrap());
+    fixture
+        .server
+        .apt
+        .set("echo 'Setting up first (1) ...'; sleep 3; echo 'Setting up second (1) ...'");
+    let path = jobs.path(&status.id);
+    let watcher = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2200));
+        serde_json::from_slice::<JobStatus>(&fs::read(path).unwrap()).unwrap()
+    });
+    let problem = jobs.packages(&mut status, |php| php.repair()).unwrap();
+    assert_eq!(watcher.join().unwrap().output.lines, ["Setting up first (1) ..."]);
+    jobs.end(&mut status, JobState::Succeeded, problem).unwrap();
+    // The last line comes with the result, however soon after it that is.
+    let kept = jobs.read(&status.id).unwrap().unwrap();
+    assert_eq!(kept.output.lines.len(), 2);
+}
+
+#[test]
+fn a_flood_from_a_package_leaves_a_small_status_without_its_secrets() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let mut status = job(fixture.start(&id(NEW, 1)).unwrap());
+    fixture.server.apt.set(
+        r#"printf '\033]0;planted\007\033[31mE: \033[2J"\\https://acme:planted@apt.example.com/planted\033[0m\n'
+        echo 'Your new password is planted'
+        echo 'Setting up the password planted ...' >&2
+        head -c 2000000 /dev/zero | tr '\0' '"'; echo
+        i=0; while [ $i -lt 5000 ]; do i=$((i+1)); echo "Setting up a$i (1) ..."; done
+        printf 'E: '; head -c 2000000 /dev/zero | tr '\0' '"'"#,
+    );
+    jobs.packages(&mut status, |php| php.repair()).unwrap();
+    jobs.end(&mut status, JobState::Succeeded, None).unwrap();
+    let kept = fixture.kept();
+    assert!(!kept.contains("planted") && !kept.contains("u001b"), "{kept}");
+    assert!(kept.len() < 32 * 1024, "{}", kept.len());
+    let output = jobs.read(&status.id).unwrap().unwrap().output;
+    assert_eq!(output.lines.len(), MAX_OUTPUT_LINES);
+    assert_eq!(output.before as usize + output.lines.len(), 5002);
+}
+
+#[test]
+fn a_status_that_cannot_be_written_does_not_stop_apt() {
+    let fixture = Fixture::new();
+    let mut status = job(fixture.start(&id(NEW, 1)).unwrap());
+    let nowhere = Jobs {
+        dir: fixture.dir.path().join("gone"),
+        ..fixture.jobs()
+    };
+    fixture
+        .server
+        .apt
+        .set("echo 'Setting up a (1) ...'; sleep 1.5; echo 'Setting up b (1) ...'");
+    assert_eq!(nowhere.packages(&mut status, |php| php.repair()).unwrap(), None);
+    assert_eq!(status.output.lines.len(), 2);
 }
 
 fn shell(script: &str) -> Result<(u64, Option<JobProblem>)> {

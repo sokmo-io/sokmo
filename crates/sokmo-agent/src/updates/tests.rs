@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use sokmo_engine::updates::{UpdatesState, WaitingKind};
 
 use super::*;
+use crate::listen::Hear;
 use crate::tests::spec;
 
 const SLICE: &str = "sokmo.slice/sokmo-sites.slice";
@@ -79,7 +80,7 @@ impl Host for Server {
         })
     }
 
-    fn packages(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
+    fn packages(&self, program: &str, args: &[&str], _: Hear) -> Result<(bool, String)> {
         self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
         let file = Self::source(args);
         if let Some((succeeded, errors)) = self.broken.borrow().get(file.as_str()) {

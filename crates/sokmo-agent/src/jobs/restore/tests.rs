@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use age_core::format::{FileKey, Stanza};
 use age_core::secrecy::ExposeSecret;
-use sokmo_engine::job::{JobKind, JobState};
+use sokmo_engine::job::{JobKind, JobOutput, JobState};
 use sokmo_engine::restore::{Copy, copy_name};
 
 use super::*;
@@ -400,6 +400,7 @@ fn status(id: &str) -> JobStatus {
         old_php: None,
         restored: None,
         space: None,
+        output: JobOutput::default(),
     }
 }
 

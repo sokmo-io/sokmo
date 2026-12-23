@@ -20,7 +20,9 @@ use crate::http::handlers::{
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::handlers::{outage_reactions, panel_heartbeats, restore_tests, restores};
-use crate::http::handlers::{site_branches, site_domains, site_health_paths, site_main_domain, site_php};
+use crate::http::handlers::{
+    site_branches, site_domains, site_health_paths, site_main_domain, site_php, site_php_leftovers,
+};
 use crate::http::middleware::require_confirmation;
 
 pub fn routes(route: &mut Router) {
@@ -194,8 +196,11 @@ pub fn routes(route: &mut Router) {
         route.delete("/sites/{site}/domains/{name}", site_domains::destroy);
         route.get("/sites/{site}/php-version", site_php::index);
         route
-            .put("/sites/{site}/php-version", site_php::update)
-            .middleware(Throttle::per_minute(10).bucket("site-php"));
+            .middleware(Throttle::per_minute(10).bucket("site-php"))
+            .group(|route| {
+                route.put("/sites/{site}/php-version", site_php::update);
+                route.delete("/sites/{site}/php-leftover", site_php_leftovers::destroy);
+            });
         route.get("/sites/{site}/branch", site_branches::show);
         route.put("/sites/{site}/branch", site_branches::update);
         route.get("/sites/{site}/deploy", site_deployments::show);

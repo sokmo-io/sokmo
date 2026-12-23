@@ -2,7 +2,7 @@ import { markDeploys, passed as ok, type ChartCheck } from '@/lib/health';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { ChevronRight, ExternalLink } from '@/components/icons';
+import { ChevronRight, ExternalLink, GitHub, Server } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
 import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 'react';
 
@@ -33,7 +33,7 @@ import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { SiteDomainsCard } from '@/components/SiteDomains';
 import { OutputLines } from '@/components/OutputLines';
 import { RemoveSite } from '@/components/RemoveSite';
-import { phpMoves } from '@/components/SitePhp';
+import { phpWorks } from '@/components/SitePhp';
 import { SiteRunsCard } from '@/components/SiteRuns';
 import { SiteNameField, WorkerFields, type WorkerSettingsValue } from '@/components/SiteSettingsFields';
 import { SiteStoryBanner } from '@/components/SiteStoryBanner';
@@ -220,7 +220,7 @@ export default function SitesShow({
     // fleet summary, so nothing on the page is left showing the deploy as running.
     const movingDomain = domains?.change?.state === 'queued' || domains?.change?.state === 'running';
     const working =
-        Boolean(site.removing) || deploying || setupBusy || environmentPending || movingDomain || phpMoves(php);
+        Boolean(site.removing) || deploying || setupBusy || environmentPending || movingDomain || phpWorks(php);
     useLivePoll(working, 3000, [
         'env_keys',
         'domains',
@@ -453,7 +453,7 @@ export default function SitesShow({
                             <span
                                 id="site-facts"
                                 className={cn(
-                                    'flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center',
+                                    'flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-fg-muted lg:flex-nowrap pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center',
                                     !facts && 'max-sm:[&_[data-more]]:hidden',
                                 )}
                             >
@@ -461,23 +461,43 @@ export default function SitesShow({
                                     runtime={site.runtime}
                                     runs={site.php_version}
                                     builtWith={site.built_with}
-                                    className="text-[11.5px]"
+                                    className="shrink-0 text-[11.5px]"
                                 />
+                                {site.repository && (
+                                    <span
+                                        data-more=""
+                                        title={site.repository + (site.branch ? `@${site.branch}` : '')}
+                                        className="inline-flex min-w-0 items-center gap-1.5"
+                                    >
+                                        <GitHub size={13} className="shrink-0 text-fg-subtle" />
+                                        <span className="min-w-0 [overflow-wrap:anywhere] lg:truncate">
+                                            {site.repository}
+                                            {site.branch ? `@${site.branch}` : ''}
+                                        </span>
+                                    </span>
+                                )}
                                 {site.server_name && (
                                     <span className="inline-flex max-w-full min-w-0 max-lg:flex-wrap items-center gap-1.5">
+                                        <Server size={13} className="shrink-0 text-fg-subtle" aria-hidden="true" />
                                         {site.server_id ? (
                                             <Link
                                                 href={`/servers/${site.server_id}`}
-                                                className="tap-compact inline-flex items-center text-fg-2 pointer-coarse:-my-1.5 pointer-coarse:py-1.5 hover:text-accent-fg hover:underline"
+                                                title={site.server_name}
+                                                className="tap-compact inline-flex min-w-0 items-center text-fg-2 pointer-coarse:-my-1.5 pointer-coarse:py-1.5 hover:text-accent-fg hover:underline"
                                             >
-                                                {site.server_name}
+                                                <span className="min-w-0 lg:truncate">{site.server_name}</span>
                                             </Link>
                                         ) : (
                                             <span className="text-fg-2">{site.server_name}</span>
                                         )}
                                         {site.server_ip && (
                                             <span data-more="" className="contents">
-                                                <Ident kind="ip" value={site.server_ip} ssh className="text-fg-muted" />
+                                                <Ident
+                                                    kind="ip"
+                                                    value={site.server_ip}
+                                                    ssh
+                                                    className="text-fg-muted lg:shrink-0 lg:max-xl:hidden"
+                                                />
                                             </span>
                                         )}
                                     </span>
@@ -496,31 +516,6 @@ export default function SitesShow({
                                         className="ui-chevron shrink-0 group-aria-expanded:rotate-90"
                                     />
                                 </button>
-                                {site.release_sha && (
-                                    <span data-more="" className="inline-flex items-center gap-1.5">
-                                        {site.status === 'up' ? 'serving' : 'current'}
-                                        <Ident
-                                            kind="sha"
-                                            value={site.release_sha}
-                                            display={
-                                                shortSha(site.release_sha) +
-                                                (site.release_id && site.repeated_releases?.includes(site.release_id)
-                                                    ? ` #${site.release_id}`
-                                                    : '')
-                                            }
-                                            repo={site.repository}
-                                            href={liveDeploy && `/deployments/${liveDeploy.id}`}
-                                            className="text-fg"
-                                        />
-                                    </span>
-                                )}
-                                {site.repository && (
-                                    <span data-more="" className="min-w-0 [overflow-wrap:anywhere]">
-                                        {site.repository}
-                                        {site.branch ? `@${site.branch}` : ''}
-                                    </span>
-                                )}
-                                {site.port && <span data-more="">port {site.port}</span>}
                             </span>
                         </div>
                     )
@@ -937,6 +932,9 @@ export default function SitesShow({
                                                                 {daemon.kind}
                                                                 <span className="ml-1.5 font-sans text-[11.5px] font-normal text-fg-subtle">
                                                                     {daemonLabel[daemon.kind] ?? ''}
+                                                                    {daemon.kind === 'web' && site.port
+                                                                        ? ` on port ${site.port}`
+                                                                        : ''}
                                                                 </span>
                                                                 {daemon.kind === 'worker' &&
                                                                     (site.workers ?? 1) > 1 && (
