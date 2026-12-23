@@ -310,6 +310,8 @@ export interface SiteRow {
     /** It went down soon after its last deploy began. */
     after_deploy?: boolean;
     setup_failed?: boolean;
+    /** The last deploy failed or went back. */
+    deploy_failed?: boolean;
     release_sha?: string | null;
     /** The serving release’s commit message. */
     release_message?: string | null;

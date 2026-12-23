@@ -2,6 +2,7 @@ import { router, usePage } from '@inertiajs/react';
 
 import { notCovered } from '@/components/BackupPlan';
 import { BackupList, KeyCard, KeyNotice, backupActive, useBackupDialogs } from '@/components/Backups';
+import { SitesView } from '@/components/backups/BackupSites';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
@@ -10,8 +11,6 @@ import { Segmented } from '@/components/Segmented';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import type { BackupsIndexPageProps } from '@/types/pages';
-
-import { SitesView } from './Sites';
 
 const reload = ['backup_key'];
 const views: Array<{ value: BackupsIndexPageProps['view']; label: string }> = [

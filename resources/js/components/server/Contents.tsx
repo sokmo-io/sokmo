@@ -18,7 +18,7 @@ import { networkLabel } from '@/components/Topology';
 import { cn } from '@/lib/cn';
 import { placeOf } from '@/lib/places';
 import { formatBytes, formatDuration, formatNumber, formatServerSize, plural } from '@/lib/format';
-import { FEW_SITES, tabHref } from '@/lib/serverParts';
+import { hasTab, tabHref } from '@/lib/serverParts';
 import type { IconName } from '@/lib/status';
 import type { ServerContents, ServerShowPageProps } from '@/types/pages';
 
@@ -66,13 +66,13 @@ function Share({ count, of, className }: { count: number; of: number; className:
 }
 
 /** The other servers by name, as far as there is room. */
-function Others({ servers }: { servers: Array<{ id: string; name: string }> }) {
+function Others({ servers, databases = false }: { servers: Array<{ id: string; name: string }>; databases?: boolean }) {
     return (
         <>
             {servers.slice(0, NAMED).map(({ id, name }, i) => (
                 <Fragment key={id}>
                     {i > 0 && ', '}
-                    <Link href={`/servers/${id}`} className={link}>
+                    <Link href={tabHref(id, databases ? 'databases' : 'overview')} className={link}>
                         {name}
                     </Link>
                 </Fragment>
@@ -116,7 +116,11 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
         <div className="flex flex-col xl:contents">
             {keeps ? (
                 <div className="xl:mb-3">
-                    <p className="display nums text-[20px] leading-7 text-fg">{plural(databases, 'database')}</p>
+                    <p className="display nums text-[20px] leading-7 text-fg">
+                        <Link href={tabHref(server.id, 'databases')} className="tap-compact hover:underline">
+                            {plural(databases, 'database')}
+                        </Link>
+                    </p>
                     <p className="mt-2 flex">
                         <Share of={databases} count={backedUp} className="text-accent-fg/65" />
                     </p>
@@ -131,13 +135,9 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
             ) : (
                 <div className="xl:mb-3">
                     <p className="display nums text-[20px] leading-7 text-fg">
-                        {sites.length > FEW_SITES ? (
-                            <Link href={tabHref(server.id, 'sites')} className="tap-compact hover:underline">
-                                {plural(sites.length, 'site')}
-                            </Link>
-                        ) : (
-                            plural(sites.length, 'site')
-                        )}
+                        <Link href={tabHref(server.id, 'sites')} className="tap-compact hover:underline">
+                            {plural(sites.length, 'site')}
+                        </Link>
                     </p>
                     <ul className="mt-1.5 flex flex-col gap-y-1 text-[12.5px] leading-6 text-fg-muted">
                         {counts.map(({ runtime, count }) => (
@@ -166,14 +166,20 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
                         more={
                             others.length > 0 ? (
                                 <>
-                                    on <Others servers={others} />
+                                    on <Others servers={others} databases />
                                 </>
                             ) : (
                                 server.postgres_version && `PostgreSQL ${server.postgres_version}`
                             )
                         }
                     >
-                        {formatNumber(databases)}
+                        {hasTab('databases', page.lists) ? (
+                            <Link href={tabHref(server.id, 'databases')} className={link}>
+                                {formatNumber(databases)}
+                            </Link>
+                        ) : (
+                            formatNumber(databases)
+                        )}
                     </Fact>
                 )}
                 {databases > 0 && (
@@ -182,7 +188,10 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
                         name={keeps ? 'Last backup' : 'Backed up'}
                         more={!keeps && (lastBackup || (backedUp > 0 && 'the first one is still to come'))}
                     >
-                        <Link href="/backups" className={cn(link, backedUp === 0 && 'text-attention-fg')}>
+                        <Link
+                            href={tabHref(server.id, 'backups')}
+                            className={cn(link, backedUp === 0 && 'text-attention-fg')}
+                        >
                             {backedUp === 0
                                 ? 'Not yet'
                                 : keeps

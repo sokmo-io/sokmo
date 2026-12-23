@@ -10,7 +10,7 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
 
 use super::backups::SiteCoverage;
-use crate::models::{BackupDefault, BackupEvery, BackupPlan, BackupStatus, Site};
+use crate::models::{BackupDefault, BackupEvery, BackupPlan, BackupStatus, Server, Site};
 
 const NIGHTS: usize = 14;
 /// So long after its minute, a run without a row is not simply on its way.
@@ -217,7 +217,7 @@ pub async fn of_site(site: &Site, plan: Option<&BackupPlan>) -> laravel::Result<
         turned_on_at: plan.turned_on_at,
         next_run_at: plan.next_run_at,
     });
-    let runs = runs(site.team_id, Some(site.id)).await?;
+    let runs = runs(site.team_id, Whose::Site(site.id)).await?;
     let deleted: Vec<_> = deleted(site.team_id)
         .await?
         .into_iter()
@@ -227,9 +227,22 @@ pub async fn of_site(site: &Site, plan: Option<&BackupPlan>) -> laravel::Result<
     nights(&zone, schedule, &runs, &deleted)
 }
 
-async fn runs(team_id: u64, site_id: Option<u64>) -> laravel::Result<Vec<Run>> {
+/// Whose runs to read.
+#[derive(Clone, Copy)]
+enum Whose {
+    Team,
+    /// Of its sites, and of the sites whose databases it keeps.
+    Server(u64),
+    Site(u64),
+}
+
+async fn runs(team_id: u64, whose: Whose) -> laravel::Result<Vec<Run>> {
     let team = i64::try_from(team_id)?;
-    let site = site_id.map(i64::try_from).transpose()?;
+    let (server, site) = match whose {
+        Whose::Team => (None, None),
+        Whose::Server(id) => (Some(i64::try_from(id)?), None),
+        Whose::Site(id) => (None, Some(i64::try_from(id)?)),
+    };
     let since = since();
     db::query!(
         "SELECT sites.public_id AS site, backups.public_id AS id, backups.status,
@@ -238,6 +251,7 @@ async fn runs(team_id: u64, site_id: Option<u64>) -> laravel::Result<Vec<Run>> {
             backups.created_at, backups.started_at, backups.finished_at
          FROM backups JOIN sites ON sites.id = backups.site_id
          WHERE backups.team_id = {team} AND backups.created_at > {since} AND ({site}::bigint IS NULL OR backups.site_id = {site})
+            AND ({server}::bigint IS NULL OR sites.server_id = {server} OR sites.database_server_id = {server})
          ORDER BY backups.created_at DESC, backups.id DESC"
     )
     .select_as()
@@ -270,6 +284,15 @@ pub struct TeamNights {
 
 /// Fills in the nights of every site. The page has one calendar: that of most schedules.
 pub async fn of_team(team_id: u64, sites: &mut [SiteCoverage]) -> laravel::Result<TeamNights> {
+    fill(team_id, Whose::Team, sites).await
+}
+
+/// The same for the sites of one server.
+pub async fn of_server(server: &Server, sites: &mut [SiteCoverage]) -> laravel::Result<TeamNights> {
+    fill(server.team_id, Whose::Server(server.id), sites).await
+}
+
+async fn fill(team_id: u64, whose: Whose, sites: &mut [SiteCoverage]) -> laravel::Result<TeamNights> {
     let mut zones: HashMap<&str, usize> = HashMap::new();
     for site in sites.iter() {
         if let Some(zone) = &site.time_zone {
@@ -280,7 +303,7 @@ pub async fn of_team(team_id: u64, sites: &mut [SiteCoverage]) -> laravel::Resul
     let zone = zone(most.map_or("UTC", |(name, _)| name));
 
     let mut runs_of: HashMap<Uuid, Vec<Run>> = HashMap::new();
-    for run in runs(team_id, None).await? {
+    for run in runs(team_id, whose).await? {
         runs_of.entry(run.site).or_default().push(run);
     }
     let mut deleted_of: HashMap<String, Vec<Timestamp>> = HashMap::new();

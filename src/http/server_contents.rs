@@ -1,11 +1,72 @@
 //! What a server carries, for the first look at its page: databases, queue workers, backups, and its last deploy.
 
+use std::collections::HashMap;
+
 use laravel::db;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::models::{Server, ServerRole};
+
+/// Which lists a server has a page for: a list without a row has none.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct ServerLists {
+    /// Sites that run on it.
+    pub sites: bool,
+    /// Databases that it keeps.
+    pub databases: bool,
+    /// Databases to back up: those it keeps for others, or those of its own sites, wherever they are.
+    pub backups: bool,
+}
+
+impl ServerLists {
+    pub async fn of(server: &Server) -> laravel::Result<Self> {
+        let mut lists = Self::load(server.team_id, Some(server.id)).await?;
+        Ok(lists.remove(&server.public_id).unwrap_or_default())
+    }
+
+    /// Of every server of the team, by its public ID.
+    pub async fn of_team(team_id: u64) -> laravel::Result<HashMap<Uuid, Self>> {
+        Self::load(team_id, None).await
+    }
+
+    async fn load(team_id: u64, server_id: Option<u64>) -> laravel::Result<HashMap<Uuid, Self>> {
+        let team_id = i64::try_from(team_id)?;
+        let server_id = server_id.map(i64::try_from).transpose()?;
+        let keeps = ServerRole::Database;
+        let rows: Vec<(Uuid, bool, bool, bool)> = db::query!(
+            "SELECT o.public_id, own.sites > 0, own.here > 0 OR hosted.sites > 0,
+                CASE WHEN o.role = {keeps} THEN hosted.databases > 0 ELSE own.databases > 0 END
+             FROM servers o
+             CROSS JOIN LATERAL (
+                SELECT count(*) AS sites, count(d.site_id) AS databases,
+                    count(d.site_id) FILTER (WHERE s.database_server_id IS NULL) AS here
+                FROM sites s LEFT JOIN site_databases d ON d.site_id = s.id AND s.removing_at IS NULL
+                WHERE s.server_id = o.id
+             ) own
+             CROSS JOIN LATERAL (
+                SELECT count(*) AS sites, count(d.site_id) AS databases
+                FROM sites s LEFT JOIN site_databases d ON d.site_id = s.id AND s.removing_at IS NULL
+                WHERE s.database_server_id = o.id AND s.database_network IS NOT NULL
+             ) hosted
+             WHERE o.team_id = {team_id} AND ({server_id}::bigint IS NULL OR o.id = {server_id})"
+        )
+        .select_as()
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, sites, databases, backups)| {
+                let lists = Self {
+                    sites,
+                    databases,
+                    backups,
+                };
+                (id, lists)
+            })
+            .collect())
+    }
+}
 
 #[derive(Serialize)]
 pub struct ServerContents {

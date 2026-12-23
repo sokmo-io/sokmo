@@ -187,6 +187,11 @@ impl Server {
         }
     }
 
+    /// It is set up and its host key is known: from then on its page has parts.
+    pub fn settled(&self) -> bool {
+        self.status == ServerStatus::Ready && self.host_key.is_some()
+    }
+
     pub fn unreachable_since(&self) -> Option<Timestamp> {
         self.metrics_failed_at
             .filter(|_| self.status == ServerStatus::Ready && self.metrics_failures >= 2)

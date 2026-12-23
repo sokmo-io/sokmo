@@ -1,17 +1,24 @@
-import type { ServerShowPageProps, ServerTab } from '@/types/pages';
+import type { ServerDetail } from '@/types/models';
+import type { ServerLists, ServerShowPageProps, ServerTab } from '@/types/pages';
 
 import type { PartCount, PlacePart } from './placeParts';
 import { updatesToDo } from './serverRestarts';
 import type { IconName } from './status';
 
-/** Up to this many sites are rows on the overview. More are cells there, and have a part of their own. */
+/** Up to this many sites are rows on the overview. More are cells there. */
 export const FEW_SITES = 5;
 
 export const tabHref = (id: string, tab: ServerTab) => `/servers/${id}${tab === 'overview' ? '' : `/${tab}`}`;
 
+/** A database is made together with its site, on this server. */
+export const newDatabaseHref = ({ id, role }: Pick<ServerDetail, 'id' | 'role'>) =>
+    `/sites/create?${role === 'database' ? 'database_server' : 'server'}=${id}`;
+
 const names: Record<ServerTab, [label: string, icon: IconName, about: string, finds: string]> = {
-    overview: ['Overview', 'overview', 'Load, disk and what runs on it', 'memory cpu sites cost'],
+    overview: ['Overview', 'overview', 'Load, disk and what runs on it', 'memory cpu cost'],
     sites: ['Sites', 'site', 'Every site on this server', 'apps down'],
+    databases: ['Databases', 'database', 'Whose they are and how large', 'postgresql size'],
+    backups: ['Backups', 'history', 'Last nights, schedules and copies', 'restore storage'],
     access: ['Access', 'ssh-key', 'SSH keys and how Sokmo signs in', 'host fingerprint agent user'],
     updates: ['Updates', 'refresh', 'Ubuntu, PHP and restarts', 'security packages reboot versions install'],
     settings: ['Settings', 'settings', 'Name, warnings and remove', 'limits address rename delete about'],
@@ -19,10 +26,16 @@ const names: Record<ServerTab, [label: string, icon: IconName, about: string, fi
 
 export const partLabel = (tab: ServerTab) => names[tab][0];
 
-type Facts = Pick<ServerShowPageProps, 'server' | 'sites' | 'tab' | 'updates' | 'reading'>;
+const order = Object.keys(names) as ServerTab[];
+
+/** Whether a server has this page. Sites, databases and backups are there once it has one to list. */
+export const hasTab = (tab: ServerTab, lists?: ServerLists) =>
+    tab === 'sites' || tab === 'databases' || tab === 'backups' ? lists?.[tab] === true : true;
+
+type Facts = Pick<ServerShowPageProps, 'server' | 'sites' | 'tab' | 'lists' | 'updates' | 'reading'>;
 
 /** The parts of a server's page, settings last. Each has an address of its own. */
-export function serverParts({ server, sites, tab, updates, reading }: Facts): PlacePart<ServerTab>[] {
+export function serverParts({ server, sites, tab, lists, updates, reading }: Facts): PlacePart<ServerTab>[] {
     const counts: Partial<Record<ServerTab, PartCount>> = {
         sites: { value: sites.filter((site) => site.status === 'down').length, tone: 'bad', words: 'down' },
         access: {
@@ -36,8 +49,8 @@ export function serverParts({ server, sites, tab, updates, reading }: Facts): Pl
             words: 'to do',
         },
     };
-    return (['overview', 'sites', 'access', 'updates', 'settings'] as const)
-        .filter((part) => part !== 'sites' || sites.length > FEW_SITES || tab === 'sites')
+    return order
+        .filter((part) => part === tab || hasTab(part, lists))
         .map((part) => ({
             tab: part,
             label: names[part][0],

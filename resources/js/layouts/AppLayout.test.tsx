@@ -108,3 +108,33 @@ it('has no second menu for a site that is being deleted', () => {
     expect(place('site')).toBeNull();
     expect(wide()).toBe(true);
 });
+
+it('still leads back to the server that a site was opened from after a reload', () => {
+    const trail = {
+        to: '/sites/shop',
+        workspace: 'ada:team',
+        stops: [{ href: '/servers/one/sites?q=shop', label: 'web', scroll: 0 }],
+    };
+    const backs = () =>
+        [...document.querySelectorAll('a[aria-label="Back to web"]')].map((a) => a.getAttribute('href'));
+    sessionStorage.setItem('sokmo:trail', JSON.stringify(trail));
+    open('Sites/Show', '/sites/shop', { site, tab: 'overview' });
+    expect(backs().length).toBeGreaterThan(0);
+    expect(new Set(backs())).toEqual(new Set(['/servers/one/sites?q=shop']));
+    act(() => root.unmount());
+    // Signed out: nothing stays.
+    expect(sessionStorage.getItem('sokmo:trail')).toBeNull();
+
+    // Of another team, or of another page, it says nothing.
+    for (const other of [
+        { ...trail, workspace: 'ada:other' },
+        { ...trail, to: '/sites/blog' },
+    ]) {
+        sessionStorage.setItem('sokmo:trail', JSON.stringify(other));
+        root = createRoot(document.body.appendChild(document.createElement('div')));
+        open('Sites/Show', '/sites/shop', { site, tab: 'overview' });
+        expect(backs()).toEqual([]);
+        if (other.to === '/sites/blog') break;
+        act(() => root.unmount());
+    }
+});

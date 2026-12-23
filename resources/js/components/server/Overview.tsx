@@ -11,7 +11,7 @@ import { Answer } from './Answer';
 import { AboutServer } from './Contents';
 import type { FixKind } from './FixDialog';
 import { NotMeasured, serverRanges, Usage } from './Health';
-import { ServerDatabases } from './ServerDatabases';
+import { FirstDatabases } from './ServerDatabases';
 import { ServerSites } from './ServerSites';
 import { ServerTrends } from './ServerTrends';
 
@@ -49,7 +49,7 @@ export function Overview({
     // Without charts they stand beside the facts, where the charts would be.
     const lists = (
         <>
-            {server.role === 'database' && <ServerDatabases page={page} />}
+            {server.role === 'database' && <FirstDatabases page={page} />}
             {sites.length > 0 && <ServerSites server={server} sites={sites} manage={available && manage} short />}
         </>
     );

@@ -15,7 +15,7 @@ export function ServerPlace({
     back: ComponentProps<typeof PlaceMenu>['back'] | null;
 }) {
     const { server, sites, disk, reading, tab } = page;
-    const switcher = useServerSwitcher(server, tab && tab !== 'overview' ? `/${tab}` : '');
+    const switcher = useServerSwitcher(server, tab);
     return (
         <PlaceMenu
             kind="This server"

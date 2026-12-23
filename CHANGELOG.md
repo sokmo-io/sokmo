@@ -40,6 +40,15 @@ and state of the site, and its pages, with a mark where something needs a look. 
 when you scroll, and it is there on the page of a deploy too. Another site from the menu opens on the same page. Each page has
 its own address, such as `/sites/{id}/logs`; old links with `?tab=` still work.
 
+A server's own pages now hold everything about it. **Sites** and **Backups** are the lists from the main menu with only
+this server in them: the same search, filters, order and actions. **All** goes to the same list of every server and keeps your
+search and filters; on a phone it is in the menu with the three dots. **Databases** says whose each database is, and on a
+database server how large it is and where its site runs. A page is there once it has something to list. **Add a site** and
+**Add a database** know the server and do not ask for it. Another server from the menu opens on the same page, or on its
+Overview when it does not have that page. Back still leads to the server that you came from after you reload a site. Search
+(`⌘K`) opens these pages: "web-1 backups", "shop deployments", or "server backups", which asks which server. In the lists of
+sites, a site whose last deploy failed says so and has a filter of its own.
+
 On a phone and a tablet the row of tabs of a site or a server is one button now. It names the open page and says when another
 one needs a look. It opens a sheet from the bottom with every page and what is on it. A site's sheet has a search that also finds what is
 inside a page: "php" and "domain" lead to Settings.

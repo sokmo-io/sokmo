@@ -32,15 +32,16 @@ interface ListToolbarProps {
     placeholder: string;
     query: string;
     onQuery: (next: string) => void;
-    status: string;
-    statuses: StatusOption[];
-    onStatus: (next: string) => void;
+    status?: string;
+    /** Without any there is only the search. */
+    statuses?: StatusOption[];
+    onStatus?: (next: string) => void;
     /** On a phone the filters wait behind a button that counts the ones that are on. */
-    folds: boolean;
-    filters: number;
-    grouping: Grouping;
-    groupings: Grouping[];
-    onGrouping: (next: Grouping) => void;
+    folds?: boolean;
+    filters?: number;
+    grouping?: Grouping;
+    groupings?: Grouping[];
+    onGrouping?: (next: Grouping) => void;
     /** Set while there are groups: whether one is open, and the button that closes or opens them all. */
     groups?: { open: boolean; onToggle: () => void };
     /** More filters, after the states. */
@@ -53,13 +54,13 @@ export function ListToolbar({
     placeholder,
     query,
     onQuery,
-    status,
-    statuses,
+    status = '',
+    statuses = [],
     onStatus,
-    folds,
-    filters,
-    grouping,
-    groupings,
+    folds = false,
+    filters = 0,
+    grouping = 'none',
+    groupings = [],
     onGrouping,
     groups,
     children,
@@ -128,33 +129,35 @@ export function ListToolbar({
                 </Button>
             )}
             <div id="list-filters" className={cn('contents', folds && !filtersOpen && 'max-sm:hidden')}>
-                <div
-                    {...statusRow.row}
-                    role="toolbar"
-                    aria-label="Filter by status"
-                    className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3.5 max-sm:w-full"
-                >
-                    <Filter size={14} aria-hidden="true" className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden" />
-                    {statuses.map(({ value, label, count, dot }) => (
-                        <button
-                            key={value}
-                            {...statusRow.item(value)}
-                            type="button"
-                            aria-pressed={status === value}
-                            onClick={() => onStatus(value)}
-                            className={cn(
-                                'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
-                                status === value
-                                    ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
-                                    : 'text-fg-muted hover:bg-hover hover:text-fg',
-                            )}
-                        >
-                            {dot && <i aria-hidden="true" className={cn('size-1.5 rounded-full', dot)} />}
-                            <span className="trim-text">{label}</span>
-                            <span className="trim-text num text-[11px] text-fg-subtle">{count}</span>
-                        </button>
-                    ))}
-                </div>
+                {statuses.length > 0 && (
+                    <div
+                        {...statusRow.row}
+                        role="toolbar"
+                        aria-label="Filter by status"
+                        className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3.5 max-sm:w-full"
+                    >
+                        <Filter size={14} aria-hidden="true" className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden" />
+                        {statuses.map(({ value, label, count, dot }) => (
+                            <button
+                                key={value}
+                                {...statusRow.item(value)}
+                                type="button"
+                                aria-pressed={status === value}
+                                onClick={() => onStatus?.(value)}
+                                className={cn(
+                                    'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
+                                    status === value
+                                        ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
+                                        : 'text-fg-muted hover:bg-hover hover:text-fg',
+                                )}
+                            >
+                                {dot && <i aria-hidden="true" className={cn('size-1.5 rounded-full', dot)} />}
+                                <span className="trim-text">{label}</span>
+                                <span className="trim-text num text-[11px] text-fg-subtle">{count}</span>
+                            </button>
+                        ))}
+                    </div>
+                )}
                 {children}
                 {groupings.length > 0 && (
                     <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
@@ -163,7 +166,7 @@ export function ListToolbar({
                             size="bar"
                             value={grouping}
                             options={groupings.map((way) => ({ value: way, label: groupingLabels[way] }))}
-                            onChange={(way) => onGrouping(way as Grouping)}
+                            onChange={(way) => onGrouping?.(way as Grouping)}
                             className="max-sm:flex-1"
                         />
                         {groups && (

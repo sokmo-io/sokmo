@@ -8,13 +8,16 @@ import { afterEach, expect, it, vi } from 'vite-plus/test';
 import Show from '@/pages/Servers/Show';
 import { serverParts } from '@/lib/serverParts';
 import type { ServerDetail, SiteUnit } from '@/types/models';
-import type { ServerShowPageProps, ServerTab } from '@/types/pages';
+import type { ServerBackups, ServerShowPageProps, ServerTab } from '@/types/pages';
 
 import { FixDialog } from './FixDialog';
 import { ServerPlace } from './ServerPlace';
 
 const at = new Date().toISOString();
-const { member } = vi.hoisted(() => ({ member: { id: 'team', role: 'owner' } }));
+const { member, shared } = vi.hoisted(() => ({
+    member: { id: 'team', role: 'owner' },
+    shared: {} as Record<string, unknown>,
+}));
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
@@ -23,7 +26,7 @@ vi.mock('@inertiajs/react', async (original) => ({
             {children}
         </a>
     ),
-    usePage: () => ({ props: { team: member, teams: [member] } }),
+    usePage: () => ({ url: '/servers/one', props: { team: member, teams: [member], ...shared } }),
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
 }));
 
@@ -55,10 +58,49 @@ const site = (i: number): SiteUnit => ({
     runtime: 'rust',
     status: i === 0 ? 'down' : 'up',
 });
+const coverage = (i: number): ServerBackups['sites'][number] => ({
+    id: `s${i}`,
+    name: `site-${i}`,
+    domain: `site-${i}.example.com`,
+    server_id: 'one',
+    server: 'web',
+    project_id: 'p',
+    project: 'Shop',
+    state: 'unplanned',
+    every: 'daily',
+    keep_days: null,
+    storage: null,
+    next_run_at: null,
+    last_good_at: null,
+    bytes: null,
+    needs_agent: null,
+    active: null,
+    reason: null,
+});
+const backups: ServerBackups = {
+    sites: [coverage(1), coverage(2)],
+    nights: { dates: [], reasons: [] },
+    summary: null,
+    without_database: 1,
+    storage: [{ id: 'b', name: 'Backups', bucket: 'acme', prefix: null }],
+    backup_key: { public_key: 'age1example', downloaded_at: at },
+    can_download_key: true,
+    can_plan: true,
+    can_manage: true,
+};
+const database = {
+    name: 'shop_db',
+    site_id: 's1',
+    site_name: 'shop',
+    status: 'up' as const,
+    app_server: 'web',
+    app_server_id: 'one',
+};
 const props = (tab: ServerTab, sites: number, more: Partial<ServerShowPageProps> = {}): ServerShowPageProps => ({
     server,
     sites: Array.from({ length: sites }, (_, i) => site(i)),
     tab,
+    lists: { sites: sites > 0, databases: false, backups: false },
     can_manage: true,
     metric_limits: { cpu: 90, memory: 90, disk: 85 },
     disk: { used_percent: 40, almost_full: false },
@@ -74,41 +116,140 @@ const button = (box: Element) => box.querySelector('[data-part]')?.textContent;
 
 afterEach(() => {
     member.role = 'owner';
+    for (const key of Object.keys(shared)) delete shared[key];
     document.body.replaceChildren();
     history.replaceState(null, '', '/');
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
 
-it('has a page for the sites only when they do not fit on the overview', () => {
-    expect(parts('overview', 3).map((part) => part.href)).toEqual([
-        '/servers/one',
-        '/servers/one/access',
-        '/servers/one/updates',
-        '/servers/one/settings',
+it('has a page for each list that has something in it, and no empty ones', () => {
+    const of = (lists?: ServerShowPageProps['lists'], tab: ServerTab = 'overview') =>
+        parts(tab, 1, { lists }).map((part) => part.tab);
+    const always = ['access', 'updates', 'settings'];
+    expect(of()).toEqual(['overview', ...always]);
+    expect(of({ sites: true, databases: false, backups: false })).toEqual(['overview', 'sites', ...always]);
+    expect(of({ sites: true, databases: true, backups: true })).toEqual([
+        'overview',
+        'sites',
+        'databases',
+        'backups',
+        ...always,
     ]);
+    // An open page stays in the menu when its last row has just gone.
+    expect(of({ sites: false, databases: false, backups: false }, 'backups')).toContain('backups');
     expect(parts('overview', 6)[1]).toMatchObject({ href: '/servers/one/sites', count: { value: 1, words: 'down' } });
     const many = page('overview', 6);
     expect(button(many)).toBe('Page: Overview1 in Sites');
     expect(many.textContent).toContain('See all 6 sites');
-    // Opened by its address, the page is there.
     expect(button(page('sites', 2))).toBe('Page: Sites1 down');
+});
+
+it('lists the sites as the page of all sites does, without a word about servers', () => {
+    const box = page('sites', 12);
+    const list = box.querySelector('section[aria-label="Sites on web"]')!;
+    expect(list.querySelectorAll('a[href^="/sites/s"]').length).toBeGreaterThanOrEqual(12);
+    expect(list.querySelector('input')).not.toBeNull();
+    expect(list.textContent).not.toContain('Server');
+    expect(box.querySelector('header a[href="/sites/create?server=one"]')).not.toBeNull();
+});
+
+it('lists the databases with their sites, and adds one where it belongs', () => {
+    const own = page('databases', 1, { databases: [database] });
+    expect(own.querySelector('a[href="/sites/s1/database"]')?.textContent).toBe('shop');
+    const add = own.querySelectorAll('header a[href="/sites/create?server=one"]');
+    expect([...add].map((link) => link.textContent)).toContain('Add a database');
+    // Only a server that keeps them for others can say how large they are.
+    expect(own.textContent).not.toMatch(/Loading sizes|Unavailable/);
+    const keeps = page('databases', 0, { databases: [database], server: { ...server, role: 'database' } });
+    expect(keeps.querySelector('header a[href="/sites/create?database_server=one"]')).not.toBeNull();
+    expect(keeps.textContent).toContain('Loading sizes');
+});
+
+it('shows the first databases of a database server on its overview, and leads to the rest', () => {
+    const databases = Array.from({ length: 40 }, (_, i) => ({ ...database, name: `db_${i}`, site_id: `s${i}` }));
+    const box = page('overview', 0, { databases, server: { ...server, role: 'database' } });
+    expect(box.querySelectorAll('a[href^="/sites/s"][href$="/database"]')).toHaveLength(5);
+    expect(box.querySelector('section a[href="/servers/one/databases"]')?.textContent).toContain('See all 40');
+});
+
+it('has the backups of its own sites, and leaves the plan of new sites to the page of the team', () => {
+    const box = page('backups', 3, { backups });
+    expect(box.querySelectorAll('a[href="/sites/s1/backups"]').length).toBeGreaterThan(0);
+    expect(box.textContent).not.toMatch(/new sites/i);
+});
+
+it('leads to the same list of all servers, once there is a second server', () => {
+    const choice = (tab: ServerTab) => page(tab, 3, { backups }).querySelectorAll('[aria-label="Which servers"]');
+    expect(choice('sites')).toHaveLength(0);
+    shared.fleet = { overall: 'up', counts: { servers_total: 2 } };
+    for (const tab of ['sites', 'backups'] as const) expect(choice(tab).length).toBeGreaterThan(0);
+    expect(choice('overview')).toHaveLength(0);
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const visit = vi.spyOn(router, 'visit').mockImplementation(() => {});
+    history.replaceState(null, '', '/servers/one/sites?q=shop&status=down&group=x');
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<Show {...props('sites', 3)} />));
+    const all = [...document.querySelectorAll('[aria-label="Which servers"] *')].find(
+        (one) => one.children.length === 0 && one.textContent === 'All',
+    )!;
+    act(() => (all.closest('button, label') as HTMLElement).click());
+    expect(visit).toHaveBeenCalledExactlyOnceWith('/sites?q=shop&status=down');
+    act(() => root.unmount());
+});
+
+it('keeps the way to all servers in the menu with the dots on a phone', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    shared.fleet = { overall: 'up', counts: { servers_total: 2 } };
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+        (media) => ({ matches: false, media, addEventListener: () => {}, removeEventListener: () => {} }) as never,
+    );
+    const visit = vi.spyOn(router, 'visit').mockImplementation(() => {});
+    history.replaceState(null, '', '/servers/one/sites?status=down');
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<Show {...props('sites', 3)} />));
+    act(() => document.querySelector<HTMLElement>('button[aria-label^="More actions"]')!.click());
+    const all = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) =>
+        item.textContent?.startsWith('Sites of all servers'),
+    )!;
+    act(() => all.click());
+    expect(visit).toHaveBeenCalledExactlyOnceWith('/sites?status=down');
+    act(() => root.unmount());
+});
+
+it('has a filter for the sites whose last deploy failed, and does not count them as fine', () => {
+    const rows = props('sites', 12).sites as SiteUnit[];
+    const sites = rows.map((row, i) => (i === 2 ? { ...row, deploy_failed: true } : row));
+    const states = page('sites', 12, { sites }).textContent;
+    expect(states).toMatch(/All\s*12/);
+    expect(states).toMatch(/Down\s*1/);
+    expect(states).toMatch(/Deploy failed\s*1/);
+    expect(states).toMatch(/Up\s*10/);
 });
 
 it('says the same state on every tab and shows one part at a time', () => {
     const cards: Record<ServerTab, string> = {
         overview: 'answer-title',
-        sites: 'sites-title',
+        sites: 'a',
+        databases: 'databases-title',
+        backups: 'a',
         access: 'host-key',
         updates: 'system-title',
         settings: 'remove-server',
     };
     for (const tab of Object.keys(cards) as ServerTab[]) {
-        const box = page(tab, 8);
+        const box = page(tab, 8, { databases: [database], backups });
         expect(box.querySelector('header')?.textContent).toContain('1 site is down');
         for (const [other, id] of Object.entries(cards)) {
-            const shown = other === tab || (tab === 'overview' && other === 'sites');
-            expect(box.querySelector(`#${id}`) !== null, `${id} on ${tab}`).toBe(shown);
+            const found = box.querySelector(
+                other === 'sites'
+                    ? 'section[aria-label="Sites on web"]'
+                    : other === 'backups'
+                      ? 'a[href$="/backups"][href^="/sites"]'
+                      : `#${id}`,
+            );
+            expect(found !== null, `${other} on ${tab}`).toBe(other === tab);
         }
     }
 });
@@ -181,7 +322,8 @@ it('asks for a restart in every state but a silent one, and counts it', () => {
     expect(down.querySelector('section[aria-labelledby="answer-title"]')?.textContent).toContain(
         'It also needs a restart to use its last updates.',
     );
-    expect(button(down)).toBe('Page: Overview1 in Updates');
+    // The restart, and the site that is down.
+    expect(button(down)).toBe('Page: Overview2 in other pages');
     const silent = page('overview', 1, {
         reading,
         server: { ...server, provider: 'digitalocean', unreachable_since: at },

@@ -5,6 +5,7 @@ use laravel::str::Uuid;
 use serde::Serialize;
 
 use crate::http::resources::release_sha;
+use crate::http::server_contents::ServerLists;
 use crate::http::server_marks::ServerMarks;
 use crate::models::{
     Deployment, DeploymentStatus, Project, Runtime, Server, ServerRole, ServerStatus, Site, SiteStatus, Team, User,
@@ -49,6 +50,8 @@ struct FoundServer {
     /// The menu that switches servers shows each in the state of its own page.
     #[serde(skip_serializing_if = "Option::is_none")]
     marks: Option<ServerMarks>,
+    /// The search and the switcher offer only the pages that it has.
+    lists: ServerLists,
     ip_address: String,
     ssh_port: i32,
 }
@@ -93,6 +96,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .await?;
     Server::load_latest_metric(&mut servers).await?;
     let mut marks = Box::pin(ServerMarks::load(team.id, &servers)).await?;
+    let mut lists = ServerLists::of_team(team.id).await?;
     let servers = servers
         .into_iter()
         .map(|server| FoundServer {
@@ -100,6 +104,11 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             unreachable: server.unreachable_since().is_some(),
             open_alerts: server.metric_alerts.open(),
             marks: marks.remove(&server.public_id),
+            // Until it is set up and trusted, a server has one page.
+            lists: lists
+                .remove(&server.public_id)
+                .filter(|_| server.settled())
+                .unwrap_or_default(),
             role: server.role,
             id: server.public_id,
             name: server.name,

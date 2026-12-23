@@ -339,7 +339,28 @@ export interface CreateDropletPageProps {
     };
 }
 
-export type ServerTab = 'overview' | 'sites' | 'access' | 'updates' | 'settings';
+export type ServerTab = 'overview' | 'sites' | 'databases' | 'backups' | 'access' | 'updates' | 'settings';
+
+/** Which lists a server has something in. A page with nothing to say is not in its menu. */
+export interface ServerLists {
+    sites: boolean;
+    databases: boolean;
+    backups: boolean;
+}
+
+/** The Backups page for the sites of one server. */
+export type ServerBackups = Pick<
+    BackupsIndexPageProps,
+    | 'sites'
+    | 'nights'
+    | 'summary'
+    | 'without_database'
+    | 'storage'
+    | 'backup_key'
+    | 'can_download_key'
+    | 'can_plan'
+    | 'can_manage'
+>;
 
 /** What a server carries. */
 export interface ServerContents {
@@ -375,8 +396,11 @@ export interface ServerShowPageProps {
     tab?: ServerTab | null;
     /** On the settings tab. */
     steps?: ProvisionStep[];
-    /** The overview and the sites tab have the whole rows, the others the names and states. */
+    /** The sites tab has the rows of the list of all sites, the overview cards, the others the names and states. */
     sites: SiteUnit[];
+    lists?: ServerLists;
+    /** On the backups tab. */
+    backups?: ServerBackups;
     /** On the overview. Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
     /** The latest reading, on the updates tab. */

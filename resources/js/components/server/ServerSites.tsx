@@ -105,18 +105,9 @@ export function ServerSites({
                         </Link>
                     ) : (
                         manage && (
-                            <>
-                                <Button href={`/status-pages/create?server=${server.id}`} size="sm" variant="invisible">
-                                    Create a status page
-                                </Button>
-                                {!short && (
-                                    <span className="contents lg:hidden">
-                                        <Button href={`/sites/create?server=${server.id}`} size="sm" variant="primary">
-                                            Add a site
-                                        </Button>
-                                    </span>
-                                )}
-                            </>
+                            <Button href={`/status-pages/create?server=${server.id}`} size="sm" variant="invisible">
+                                Create a status page
+                            </Button>
                         )
                     )
                 }

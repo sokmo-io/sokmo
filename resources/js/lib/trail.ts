@@ -19,7 +19,7 @@ const kindOf = (path: string) => path.replace(/\/(\d+|[0-9a-f]{8}-[0-9a-f-]{27})
 /** The tabs of a server or a site are one page, although each has an address. */
 export const pageOf = (path: string) =>
     path
-        .replace(/^(\/servers\/[^/]+)\/(sites|access|updates|settings)$/, '$1')
+        .replace(/^(\/servers\/[^/]+)\/(sites|databases|backups|access|updates|settings)$/, '$1')
         .replace(/^(\/sites\/[^/]+)\/(deployments|logs|environment|database|backups|queue|settings)$/, '$1');
 
 const isDeploy = (path: string) => /^\/deployments\/./.test(path);
@@ -45,4 +45,41 @@ export function follow(
     }
     if (kindOf(pageOf(path)) === kindOf(pageOf(to)) && path !== to) return { to, workspace, stops: known };
     return { to, workspace, stops: [...known, from].slice(-LONGEST) };
+}
+
+const KEY = 'sokmo:trail';
+
+/** An address of this panel. What a tab saved is checked again: Back never leaves the panel. */
+function isOurs(href: unknown): href is string {
+    if (typeof href !== 'string' || !/^\/(?![/\\])/.test(href)) return false;
+    try {
+        return new URL(href, window.location.origin).origin === window.location.origin;
+    } catch {
+        return false;
+    }
+}
+
+const isStop = (stop: Partial<TrailStop> | null): stop is TrailStop =>
+    isOurs(stop?.href) && typeof stop.label === 'string' && stop.label !== '' && Number.isFinite(stop.scroll);
+
+/** The trail that this tab had before a reload, when it belongs to the same person and team. */
+export function savedTrail(workspace: string | null): Trail | null {
+    if (typeof window === 'undefined' || !workspace) return null;
+    try {
+        const saved = JSON.parse(window.sessionStorage.getItem(KEY) ?? 'null') as Partial<Trail> | null;
+        if (saved?.workspace !== workspace || !isOurs(saved.to) || !Array.isArray(saved.stops)) return null;
+        return saved.stops.every(isStop) ? { to: saved.to, workspace, stops: saved.stops.slice(-LONGEST) } : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Keeps the trail for a reload of this tab, and nothing longer: it has the names of sites and servers. */
+export function saveTrail(trail: Trail | null): void {
+    try {
+        if (trail?.workspace && trail.stops.length > 0) window.sessionStorage.setItem(KEY, JSON.stringify(trail));
+        else window.sessionStorage.removeItem(KEY);
+    } catch {
+        // Then Back goes to the page above after a reload.
+    }
 }

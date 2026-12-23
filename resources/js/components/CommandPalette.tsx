@@ -49,6 +49,7 @@ import {
     type Vocabulary,
 } from '@/lib/paletteWords';
 import { loadSearchIndex, startSearchIndex, useSearchIndex } from '@/lib/searchIndex';
+import { hasTab } from '@/lib/serverParts';
 import { listedLook } from '@/lib/serverState';
 import { lookFor, serverStatus, siteStatus, type Tone } from '@/lib/status';
 import type { PublicId, SiteStatus } from '@/types/models';
@@ -117,7 +118,10 @@ interface PerItem {
     label: string;
     icon?: IconSource;
     words: Vocabulary;
-    rows: Map<PublicId, Command>;
+    /** How many have it. */
+    count: number;
+    /** Its row for one of them. Made when it is shown: with 400 sites there would be thousands. */
+    row: (id: PublicId) => Command | undefined;
 }
 
 // ---------------------------------------------------------------- open state
@@ -329,6 +333,170 @@ function rollBackSite(site: PaletteSite): void {
     router.visit(`/sites/${site.id}?confirm=rollback`);
 }
 
+/** What can be done with, or seen of, each site or server. */
+interface Verb<T> {
+    key: string;
+    group: PerItem['group'];
+    /** The name follows. */
+    label: string;
+    icon: IconSource;
+    keywords: string;
+    hint?: (item: T) => string | undefined;
+    /** Not every one has it. */
+    has?: (item: T) => boolean;
+    who?: 'manage' | 'deploy';
+    run: (item: T) => void;
+}
+
+const siteVerbs: Array<Verb<PaletteSite>> = [
+    {
+        key: 'deploy',
+        group: 'Actions',
+        label: 'Deploy',
+        icon: 'deploy',
+        keywords: 'ship release',
+        who: 'deploy',
+        run: deploySite,
+    },
+    {
+        key: 'rollback',
+        group: 'Actions',
+        label: 'Roll back',
+        icon: 'rollback',
+        keywords: 'revert undo previous release',
+        who: 'deploy',
+        run: rollBackSite,
+    },
+    {
+        key: 'log',
+        group: 'Actions',
+        label: 'Open the last deploy of',
+        icon: 'logs',
+        keywords: 'log latest deployment',
+        run: ({ id }) => router.visit(`/sites/${id}?open=latest`),
+    },
+    {
+        key: 'restart-web',
+        group: 'Actions',
+        label: 'Restart the web server of',
+        icon: 'restart',
+        keywords: 'site app daemon process reboot',
+        who: 'deploy',
+        run: ({ id }) => router.visit(`/sites/${id}?confirm=restart-web`),
+    },
+    {
+        key: 'restart-worker',
+        group: 'Actions',
+        label: 'Restart the worker of',
+        icon: 'restart',
+        keywords: 'queue daemon process',
+        who: 'deploy',
+        run: ({ id }) => router.visit(`/sites/${id}?confirm=restart-worker`),
+    },
+    {
+        key: 'restart-all',
+        group: 'Actions',
+        label: 'Restart everything of',
+        icon: 'restart',
+        keywords: 'site web worker daemon processes all',
+        who: 'deploy',
+        run: ({ id }) => router.visit(`/sites/${id}?confirm=restart-all`),
+    },
+    {
+        key: 'env',
+        group: 'Actions',
+        label: 'Environment of',
+        icon: 'env',
+        keywords: 'env keys secrets variables',
+        run: ({ id }) => router.visit(`/sites/${id}/environment`),
+    },
+    {
+        key: 'copy-domain',
+        group: 'Actions',
+        label: 'Copy the domain of',
+        icon: Clipboard,
+        keywords: 'copy clipboard',
+        run: ({ domain }) => copyText(domain, domain),
+    },
+    {
+        key: 'copy-sha',
+        group: 'Actions',
+        label: 'Copy the SHA of',
+        icon: Clipboard,
+        keywords: 'copy clipboard commit release sha',
+        has: ({ release_sha }) => Boolean(release_sha),
+        hint: ({ domain, release_sha }) => `${domain} · ${shortSha(release_sha)}`,
+        run: ({ release_sha }) => copyText(release_sha ?? '', shortSha(release_sha)),
+    },
+    ...siteParts.map<Verb<PaletteSite>>((part) => ({
+        ...part,
+        group: 'Go to',
+        run: ({ id }) => router.visit(`/sites/${id}${part.at}`),
+    })),
+];
+
+const serverVerbs: Array<Verb<PaletteServer>> = [
+    ...serverParts.map<Verb<PaletteServer>>(({ tab, manage, ...part }) => ({
+        ...part,
+        group: 'Go to',
+        has: tab && ((server) => hasTab(tab, server.lists)),
+        who: manage ? 'manage' : undefined,
+        run: ({ id }) => router.visit(`/servers/${id}${part.at}`),
+    })),
+    {
+        key: 'copy-ip',
+        group: 'Actions',
+        label: 'Copy the IP of',
+        icon: Clipboard,
+        keywords: 'clipboard address dns',
+        has: ({ ip_address }) => Boolean(ip_address),
+        run: ({ ip_address: ip = '' }) => copyText(ip, ip),
+    },
+    {
+        key: 'copy-ssh',
+        group: 'Actions',
+        label: 'Copy the SSH command for',
+        icon: Clipboard,
+        keywords: 'clipboard terminal shell',
+        has: ({ ip_address }) => Boolean(ip_address),
+        hint: ({ ip_address = '', ssh_port }) => sshCommand(ip_address, ssh_port),
+        run: ({ ip_address = '', ssh_port }) => copyText(sshCommand(ip_address, ssh_port), 'the SSH command'),
+    },
+];
+
+function perItemOf<T extends PaletteSite | PaletteServer>(
+    kind: PerItem['kind'],
+    verbs: Array<Verb<T>>,
+    items: Map<PublicId, T>,
+    allowed: (who: Verb<T>['who']) => boolean,
+    hintOf: (item: T) => string | undefined,
+): PerItem[] {
+    return verbs
+        .filter(({ who }) => allowed(who))
+        .map(({ key, group, label, icon, keywords, has, hint = hintOf, run }) => ({
+            key: `${kind}-${key}`,
+            kind,
+            group,
+            label,
+            icon,
+            words: vocabulary(label, `${key} ${keywords}`),
+            count: has ? [...items.values()].filter(has).length : items.size,
+            row: (id: PublicId) => {
+                const item = items.get(id);
+                if (!item || (has && !has(item))) return undefined;
+                return {
+                    id: `${key}-${id}`,
+                    group,
+                    label: `${label} ${item.name}`,
+                    hint: hint(item),
+                    icon,
+                    run: () => run(item),
+                };
+            },
+        }))
+        .filter(({ count }) => count > 0);
+}
+
 // ------------------------------------------------------------ component
 
 export function CommandPalette() {
@@ -416,26 +584,6 @@ export function CommandPalette() {
 
         const visit = (href: string) => () => router.visit(href);
         const list: Command[] = [];
-        const each = new Map<string, PerItem>();
-        /** `command.id` is `{key}-{id}` and its label ends with the name. */
-        const addFor = (kind: PerItem['kind'], { id, name }: PaletteSite | PaletteServer, command: Command) => {
-            const key = command.id.slice(0, -id.length - 1);
-            let entry = each.get(`${kind}-${key}`);
-            if (!entry) {
-                const label = command.label.replace(name, '').trim();
-                entry = {
-                    key: `${kind}-${key}`,
-                    kind,
-                    group: command.group === 'Go to' ? 'Go to' : 'Actions',
-                    label,
-                    icon: command.icon,
-                    words: vocabulary(label, `${key} ${command.keywords ?? ''}`),
-                    rows: new Map(),
-                };
-                each.set(entry.key, entry);
-            }
-            entry.rows.set(id, command);
-        };
 
         for (const recent of recents) {
             const site = recent.kind === 'site' ? sites.get(recent.key.slice(5)) : undefined;
@@ -597,87 +745,6 @@ export function CommandPalette() {
                 site,
                 run: visit(`/sites/${site.id}`),
             });
-            const verbs: Array<Omit<Command, 'group' | 'typedOnly'>> = [
-                {
-                    id: `deploy-${site.id}`,
-                    label: `Deploy ${site.name}`,
-                    icon: 'deploy',
-                    keywords: 'ship release',
-                    run: () => deploySite(site),
-                },
-                {
-                    id: `rollback-${site.id}`,
-                    label: `Roll back ${site.name}`,
-                    icon: 'rollback',
-                    keywords: 'revert undo previous release',
-                    run: () => rollBackSite(site),
-                },
-                {
-                    id: `log-${site.id}`,
-                    label: `Open the last deploy of ${site.name}`,
-                    icon: 'logs',
-                    keywords: 'log latest deployment',
-                    run: visit(`/sites/${site.id}?open=latest`),
-                },
-                {
-                    id: `restart-web-${site.id}`,
-                    label: `Restart the web server of ${site.name}`,
-                    icon: 'restart',
-                    keywords: 'site app daemon process reboot',
-                    run: visit(`/sites/${site.id}?confirm=restart-web`),
-                },
-                {
-                    id: `restart-worker-${site.id}`,
-                    label: `Restart the worker of ${site.name}`,
-                    icon: 'restart',
-                    keywords: 'queue daemon process',
-                    run: visit(`/sites/${site.id}?confirm=restart-worker`),
-                },
-                {
-                    id: `restart-all-${site.id}`,
-                    label: `Restart everything of ${site.name}`,
-                    icon: 'restart',
-                    keywords: 'site web worker daemon processes all',
-                    run: visit(`/sites/${site.id}?confirm=restart-all`),
-                },
-                {
-                    id: `env-${site.id}`,
-                    label: `Environment of ${site.name}`,
-                    icon: 'env',
-                    keywords: 'env keys secrets variables',
-                    run: visit(`/sites/${site.id}/environment`),
-                },
-                {
-                    id: `copy-domain-${site.id}`,
-                    label: `Copy the domain of ${site.name}`,
-                    icon: Clipboard,
-                    keywords: 'copy clipboard',
-                    run: () => copyText(site.domain, site.domain),
-                },
-            ];
-            if (site.release_sha) {
-                const sha = site.release_sha;
-                verbs.push({
-                    id: `copy-sha-${site.id}`,
-                    label: `Copy the SHA of ${site.name}`,
-                    hint: `${site.domain} · ${shortSha(sha)}`,
-                    icon: Clipboard,
-                    keywords: 'copy clipboard commit release sha',
-                    run: () => copyText(sha, shortSha(sha)),
-                });
-            }
-            verbs.forEach((verb) => addFor('site', site, { hint: site.domain, ...verb, group: 'Actions' }));
-            for (const part of siteParts) {
-                addFor('site', site, {
-                    id: `${part.key}-${site.id}`,
-                    group: 'Go to',
-                    label: `${part.label} ${site.name}`,
-                    hint: site.domain,
-                    icon: part.icon,
-                    keywords: part.keywords,
-                    run: visit(`/sites/${site.id}${part.at}`),
-                });
-            }
         }
 
         for (const server of servers.values()) {
@@ -692,39 +759,6 @@ export function CommandPalette() {
                 tone: look?.tone ?? 'neutral',
                 run: visit(`/servers/${server.id}`),
             });
-            for (const part of serverParts) {
-                if (part.manage && !manage) continue;
-                addFor('server', server, {
-                    id: `${part.key}-${server.id}`,
-                    group: 'Go to',
-                    label: `${part.label} ${server.name}`,
-                    hint: server.ip_address,
-                    icon: part.icon,
-                    keywords: part.keywords,
-                    run: visit(`/servers/${server.id}${part.at}`),
-                });
-            }
-            if (server.ip_address) {
-                const ip = server.ip_address;
-                addFor('server', server, {
-                    id: `copy-ip-${server.id}`,
-                    group: 'Actions',
-                    label: `Copy the IP of ${server.name}`,
-                    hint: ip,
-                    icon: Clipboard,
-                    keywords: 'clipboard address dns',
-                    run: () => copyText(ip, ip),
-                });
-                addFor('server', server, {
-                    id: `copy-ssh-${server.id}`,
-                    group: 'Actions',
-                    label: `Copy the SSH command for ${server.name}`,
-                    hint: sshCommand(ip, server.ssh_port),
-                    icon: Clipboard,
-                    keywords: 'clipboard terminal shell',
-                    run: () => copyText(sshCommand(ip, server.ssh_port), 'the SSH command'),
-                });
-            }
         }
 
         const dark = document.documentElement.getAttribute('data-theme') === 'dark';
@@ -797,10 +831,9 @@ export function CommandPalette() {
             run: () => router.post('/logout'),
         });
         const allowed = ({ id }: Command) => {
-            if (['new-server', 'new-site', 'new-token', 'add-channel', 'invite'].includes(id)) return manage;
-            if (/^(deploy|rollback|restart)-/.test(id)) return deploy;
-            return true;
+            return manage || !['new-server', 'new-site', 'new-token', 'add-channel', 'invite'].includes(id);
         };
+        const may = (who?: 'manage' | 'deploy') => !who || (who === 'manage' ? manage : deploy);
         return {
             commands: list.filter(allowed).map((command) => {
                 const id =
@@ -818,7 +851,10 @@ export function CommandPalette() {
                     named: id ? { id, name: normalise(command.label), address: normalise(address) } : undefined,
                 };
             }),
-            perItem: [...each.values()].filter(({ rows }) => allowed([...rows.values()][0])),
+            perItem: [
+                ...perItemOf('site', siteVerbs, sites, may, ({ domain }) => domain),
+                ...perItemOf('server', serverVerbs, servers, may, ({ ip_address }) => ip_address),
+            ],
         };
     }, [open, index, setTheme, theme, recents, teams, team, projects, manage, deploy, connectionPages]);
 
@@ -827,27 +863,40 @@ export function CommandPalette() {
     const results = useMemo(() => {
         const typed = query.trim();
         const words = typedWords(typed);
-        const itemsOf = (kind: PerItem['kind']) =>
-            commands.filter(({ command }) => command.group === (kind === 'site' ? 'Sites' : 'Servers'));
+        const items = {
+            site: commands.filter(({ command }) => command.group === 'Sites'),
+            server: commands.filter(({ command }) => command.group === 'Servers'),
+        };
+        // Every page and action of a kind asks for the same names.
+        const calls = new Map<string, ReturnType<typeof called>>();
+        const calledOnce = (kind: PerItem['kind'], typed: string[], loose: boolean) => {
+            const key = [kind, loose, ...typed].join(' ');
+            let found = calls.get(key);
+            if (!found) calls.set(key, (found = called(items[kind], typed, loose)));
+            return found;
+        };
+        /** "server backups": the word says which kind, unless something is called that. */
+        const saysKind = (kind: PerItem['kind'], word: string) =>
+            (word === kind || word === `${kind}s`) && calledOnce(kind, [word], false).length === 0;
         const visited = (kind: PerItem['kind']) =>
             recents.filter((item) => item.kind === kind).map((item) => item.key.slice(kind.length + 1));
 
         if (asked) {
             const group = asked.kind === 'site' ? 'Which site?' : 'Which server?';
-            const all = itemsOf(asked.kind);
+            const all = items[asked.kind];
             let found = called(all, words, false).map(({ id }) => id);
             const loose = found.length === 0;
             if (loose) found = called(all, words, true).map(({ id }) => id);
             const order = words.length > 0 ? found : [...new Set([...visited(asked.kind), ...found])];
             const plain = new Map(all.map(({ command, named }) => [named?.id, command]));
-            const items = order.flatMap((id) => {
-                const [row, item] = [asked.rows.get(id), plain.get(id)];
+            const choices = order.flatMap((id) => {
+                const [row, item] = [asked.row(id), plain.get(id)];
                 return row && item ? { ...item, id: `ask-${row.id}`, group, run: row.run } : [];
             }) as Command[];
-            const shown = items.slice(0, 50);
+            const shown = choices.slice(0, 50);
             return {
                 sections: [
-                    { group: group as Group, items: shown, coming: 0, more: items.length - shown.length, best: 0 },
+                    { group: group as Group, items: shown, coming: 0, more: choices.length - shown.length, best: 0 },
                 ],
                 flat: shown,
                 hits: new Map(shown.map((item) => [item.id, hitsIn(item.label, words, loose)])),
@@ -885,17 +934,20 @@ export function CommandPalette() {
                 let best = 0;
                 for (const word of words) {
                     const found = wordScore(entry.words, word);
-                    if (found === 0) rest.push(word);
+                    if (found === 0 && !saysKind(entry.kind, word)) rest.push(word);
                     best += found;
                 }
-                if (best === 0 || entry.rows.size === 0) continue;
+                if (best === 0) continue;
                 if (rest.length > 0) {
-                    for (const { id, best: name } of called(itemsOf(entry.kind), rest, loose).slice(0, IDLE_LIMIT)) {
-                        const row = entry.rows.get(id);
+                    for (const { id, best: name } of calledOnce(entry.kind, rest, loose).slice(0, IDLE_LIMIT)) {
+                        const row = entry.row(id);
                         if (row) add(row, best + name, loose);
                     }
-                } else if (entry.rows.size <= FEW) {
-                    entry.rows.forEach((row) => add(row, best));
+                } else if (entry.count <= FEW) {
+                    for (const { named } of items[entry.kind]) {
+                        const row = named && entry.row(named.id);
+                        if (row) add(row, best);
+                    }
                 } else {
                     add(
                         {
@@ -910,7 +962,7 @@ export function CommandPalette() {
                         best,
                     );
                     for (const id of visited(entry.kind).slice(0, VISITED)) {
-                        const row = entry.rows.get(id);
+                        const row = entry.row(id);
                         if (row) add({ ...row, hint: 'opened before' }, best - 0.5);
                     }
                 }
@@ -923,8 +975,8 @@ export function CommandPalette() {
                 only && others.length === 0 && commands.find(({ command }) => command === only.command)?.named?.id;
             if (id) {
                 // The one site or server that is meant: also what can be done with it.
-                for (const { rows } of perItem) {
-                    const row = rows.get(id);
+                for (const entry of perItem) {
+                    const row = entry.row(id);
                     if (row) add(row, 0);
                 }
             }
@@ -933,8 +985,8 @@ export function CommandPalette() {
         if (words.length > 0 && matched.length === 0 && help.length === 0) {
             addPerItem(true);
             for (const kind of ['site', 'server'] as const) {
-                const items = new Map(itemsOf(kind).map(({ command, named }) => [named?.id, command]));
-                for (const { id, best } of called(itemsOf(kind), words, true)) add(items.get(id)!, best, true);
+                const plain = new Map(items[kind].map(({ command, named }) => [named?.id, command]));
+                for (const { id, best } of calledOnce(kind, words, true)) add(plain.get(id)!, best, true);
             }
         }
 

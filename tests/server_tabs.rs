@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::models::{
-    Deployment, DeploymentStatus, HealthCheck, Server, ServerMetric, ServerStatus, Site, SiteStatus, Team, TeamRole,
-    User,
+    Deployment, DeploymentStatus, HealthCheck, Server, ServerMetric, ServerStatus, Site, SiteDatabase, SiteStatus,
+    Team, TeamRole, User,
 };
 use laravel::db;
 use laravel::model::{create, update};
@@ -17,7 +17,15 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
 const GB: i64 = 1_000_000_000;
-const TABS: [&str; 5] = ["", "/sites", "/access", "/updates", "/settings"];
+const TABS: [&str; 7] = [
+    "",
+    "/sites",
+    "/databases",
+    "/backups",
+    "/access",
+    "/updates",
+    "/settings",
+];
 
 /// A server that is set up, with a host key that Sokmo trusts.
 async fn settled(team: &Team) -> laravel::Result<Server> {
@@ -28,6 +36,23 @@ async fn settled(team: &Team) -> laravel::Result<Server> {
     })
     .await?;
     Ok(server)
+}
+
+/// A site on the server with a database, so that every list has a row.
+async fn site_with_database(team: &Team, server: &Server) -> laravel::Result<Site> {
+    let site = Site::factory()
+        .recycle(team)
+        .for_(Site::server, server)
+        .create()
+        .await?;
+    let name = format!("site_{}", site.id);
+    create!(SiteDatabase {
+        site: &site,
+        name: &name,
+        username: &name
+    })
+    .await?;
+    Ok(site)
 }
 
 fn address(server: &Server, tab: &str) -> String {
@@ -64,17 +89,15 @@ async fn disk(app: &Application, user: &User, server: &Server) -> Value {
 async fn each_tab_has_an_address_and_only_its_own_props(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;
     let server = settled(&team).await?;
-    Site::factory()
-        .recycle(&team)
-        .for_(Site::server, &server)
-        .create()
-        .await?;
+    site_with_database(&team, &server).await?;
     reading(&server, 0, 40 * GB).await?;
 
     // Props that only some tabs send. The header needs the server, its sites and the disk on all of them.
     for (tab, name, sends) in [
         ("", "overview", &["metrics"][..]),
-        ("/sites", "sites", &[]),
+        ("/sites", "sites", &["read_at"]),
+        ("/databases", "databases", &["databases.0"]),
+        ("/backups", "backups", &["backups.sites.0"]),
         ("/access", "access", &[]),
         ("/updates", "updates", &["snapshot"]),
         ("/settings", "settings", &["steps.0"]),
@@ -82,7 +105,14 @@ async fn each_tab_has_an_address_and_only_its_own_props(app: Application) -> lar
         let response = app.get(address(&server, tab)).acting_as(&owner).await;
         let page = response.assert_ok().assert_inertia();
         page.component("Servers/Show").equals("tab", name);
-        for prop in ["metrics", "snapshot", "steps.0"] {
+        for prop in [
+            "metrics",
+            "snapshot",
+            "steps.0",
+            "read_at",
+            "databases.0",
+            "backups.sites.0",
+        ] {
             let value = page.prop(prop).cloned().unwrap_or(Value::Null);
             assert_eq!(!value.is_null(), sends.contains(&prop), "{prop} on {name}");
         }
@@ -182,6 +212,7 @@ async fn every_role_reads_every_tab_and_another_team_reads_none(app: Application
         let manages = matches!(role, TeamRole::Owner | TeamRole::Admin);
         let (user, team) = support::member(role).await?;
         let server = settled(&team).await?;
+        site_with_database(&team, &server).await?;
         for tab in TABS {
             app.get(address(&server, tab))
                 .acting_as(&user)
@@ -301,11 +332,7 @@ async fn a_tab_runs_the_same_queries_for_3_sites_as_for_30(app: Application) -> 
     let many = settled(&team).await?;
     for (server, sites) in [(&few, 3), (&many, 30)] {
         for _ in 0..sites {
-            Site::factory()
-                .recycle(&team)
-                .for_(Site::server, server)
-                .create()
-                .await?;
+            site_with_database(&team, server).await?;
         }
         reading(server, 0, 40 * GB).await?;
     }
