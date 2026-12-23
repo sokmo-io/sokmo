@@ -2,7 +2,7 @@ import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type 
 
 import { Check, Search } from '@/components/icons';
 import { cn } from '@/lib/cn';
-import { formatNumber } from '@/lib/format';
+import { formatNumber, shortened } from '@/lib/format';
 import type { Tone } from '@/lib/status';
 
 import { ChoiceBadge, type ChoiceMark } from './ChoiceBadge';
@@ -31,6 +31,9 @@ export interface PickItem {
 
 /** A longer list is cut, and says so. */
 const MOST = 50;
+
+/** As many letters of a site or a server as fit beside its mark. */
+const PLACE = 27;
 
 /** Letters typed within this time belong to one word. */
 const WORD_MS = 600;
@@ -67,6 +70,8 @@ interface PickListProps {
     searchable: boolean;
     /** In the sheet of a phone: rows for a finger. */
     sheet: boolean;
+    /** The hint stands below the name, for sites and servers. */
+    places?: boolean;
     /** What the list shows for what was typed, best first. */
     find: (query: string) => PickItem[];
     /** In place of the items while they load, or when they did not. */
@@ -83,6 +88,7 @@ export function PickList({
     placeholder,
     searchable,
     sheet,
+    places = false,
     find,
     status,
     note,
@@ -100,6 +106,7 @@ export function PickList({
     const follow = useRef<'open' | 'keys' | 'pointer'>('open');
     const id = useId();
 
+    const stacked = sheet || places;
     const typed = query.trim() !== '';
     const found = grouped(find(query));
     const shown = cut(found);
@@ -217,7 +224,11 @@ export function PickList({
                 data-autofocus={sheet ? '' : undefined}
                 className={cn(
                     'relative min-h-0 overflow-y-auto overscroll-contain outline-none',
-                    sheet ? '-mx-2 pb-[max(0.5rem,var(--keyboard,0px),env(safe-area-inset-bottom))]' : 'max-h-72 p-1',
+                    sheet
+                        ? '-mx-2 pb-[max(0.5rem,var(--keyboard,0px),env(safe-area-inset-bottom))]'
+                        : places
+                          ? 'max-h-[340px] p-1'
+                          : 'max-h-72 p-1',
                 )}
             >
                 {status ??
@@ -244,7 +255,11 @@ export function PickList({
                                 onClick={() => !item.disabled && onPick(item)}
                                 className={cn(
                                     'flex items-center gap-2 rounded-md px-2.5',
-                                    sheet ? 'min-h-12 gap-3 py-2 text-[14px]' : 'min-h-8 py-1 text-[12.5px]',
+                                    sheet
+                                        ? 'min-h-12 gap-3 py-2 text-[14px]'
+                                        : places
+                                          ? 'min-h-11 gap-3 py-1.5 text-[12.5px]'
+                                          : 'min-h-8 py-1 text-[12.5px]',
                                     item.disabled ? 'cursor-not-allowed text-fg-subtle' : 'cursor-pointer text-fg',
                                     index === at && 'bg-selected',
                                 )}
@@ -258,8 +273,8 @@ export function PickList({
                                 <span
                                     className={cn(
                                         'flex min-w-0 flex-1',
-                                        sheet ? 'flex-col' : 'items-baseline gap-3',
-                                        Boolean(item.detail) && !sheet && 'flex-wrap gap-y-1 py-0.5',
+                                        stacked ? 'flex-col' : 'items-baseline gap-3',
+                                        Boolean(item.detail) && !stacked && 'flex-wrap gap-y-1 py-0.5',
                                     )}
                                 >
                                     <span
@@ -267,14 +282,14 @@ export function PickList({
                                         className={cn(
                                             sheet ? '[overflow-wrap:anywhere]' : 'truncate',
                                             // The name is what people read, so the hint gives way first.
-                                            !sheet &&
+                                            !stacked &&
                                                 (item.badge
                                                     ? 'min-w-0'
                                                     : item.hint && 'max-w-[calc(100%-3.75rem)] shrink-0'),
                                             item.current && 'font-medium',
                                         )}
                                     >
-                                        {item.label}
+                                        {places && !sheet ? shortened(item.label, PLACE) : item.label}
                                     </span>
                                     {item.badge && !sheet && (
                                         <ChoiceBadge mark={item.badge} className="ml-auto self-center" />
@@ -284,12 +299,13 @@ export function PickList({
                                             title={item.hint}
                                             className={cn(
                                                 'text-fg-muted',
-                                                sheet
-                                                    ? 'text-[12.5px] [overflow-wrap:anywhere]'
-                                                    : cn(
-                                                          'min-w-0 truncate text-right text-[11.5px]',
-                                                          !item.badge && 'flex-1',
-                                                      ),
+                                                sheet && 'text-[12.5px] [overflow-wrap:anywhere]',
+                                                places && !sheet && 'truncate text-[11.5px] leading-4',
+                                                !stacked &&
+                                                    cn(
+                                                        'min-w-0 truncate text-right text-[11.5px]',
+                                                        !item.badge && 'flex-1',
+                                                    ),
                                             )}
                                         >
                                             {item.hint}

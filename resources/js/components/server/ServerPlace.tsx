@@ -1,5 +1,7 @@
 import type { ComponentProps } from 'react';
 
+import { ProviderMark } from '@/components/icons/Chips';
+import { HowFull } from '@/components/PlaceCard';
 import { PlaceMenu } from '@/components/PlaceMenu';
 import { useServerSwitcher } from '@/hooks/useServerSwitcher';
 import { serverParts } from '@/lib/serverParts';
@@ -21,6 +23,8 @@ export function ServerPlace({
             kind="This server"
             name={server.name}
             look={serverAnswer(server, sites, disk, reading).look}
+            mark={<ProviderMark provider={server.provider} size={20} />}
+            foot={<HowFull reading={server.unreachable_since ? null : reading} />}
             back={back ?? { href: '/servers', label: 'Servers' }}
             switcher={switcher}
             items={serverParts(page).map(({ tab: part, ...item }) => ({

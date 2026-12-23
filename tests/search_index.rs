@@ -46,6 +46,7 @@ async fn it_lists_the_teams_sites_and_servers_and_no_others(app: Application) ->
             "servers": [{
                 "id": server.public_id,
                 "name": server.name,
+                "provider": server.provider,
                 "role": server.role,
                 "status": "ready",
                 "unreachable": false,

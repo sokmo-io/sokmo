@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+On wide screens, the card at the top of the menu of a site or a server says more at a glance. A site has its favicon or the
+mark of its language, and a line down to its server, which opens it. A server has the logo of its provider, and three bars
+for how full its processor, memory and disk are. The state sits on the corner of the mark. The list that
+opens from it is narrower, and shows each site and server the same way.
+
 On a server with Nginx, each new site gets its certificate within seconds. Before, it could wait a minute for it when the site
 was added shortly after another one, and its first deploy failed.
 

@@ -1,6 +1,8 @@
 import type { ComponentProps } from 'react';
 
+import { OnServer } from '@/components/PlaceCard';
 import { PlaceMenu } from '@/components/PlaceMenu';
+import { SiteMark } from '@/components/SiteMark';
 import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
 import { siteLook, siteParts, siteTabAt, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
 import type { SiteDetail } from '@/types/models';
@@ -29,6 +31,14 @@ export function SitePlace({
             kind="This site"
             name={site.name}
             look={siteLook(site)}
+            mark={<SiteMark site={site} size={20} />}
+            foot={
+                site.server_id &&
+                site.server_name &&
+                site.server_provider && (
+                    <OnServer id={site.server_id} name={site.server_name} provider={site.server_provider} />
+                )
+            }
             back={back && from ? { ...back, label: siteTabLabel(from) } : (back ?? above)}
             switcher={switcher}
             items={siteParts(site).map(({ tab: part, ...item }) => ({

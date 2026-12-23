@@ -22,7 +22,7 @@ vi.mock('@inertiajs/react', async (original) => ({
 
 const team = { id: 'team', name: 'Bluebird', role: 'owner' };
 const people = { auth: { user: { id: 'ada', name: 'Ada Lee', email: 'ada@example.test' } }, team, teams: [team] };
-const server = { id: 'one', name: 'web', status: 'ready', role: 'app' };
+const server = { id: 'one', name: 'web', status: 'ready', role: 'app', provider: 'custom' };
 
 let root: Root;
 beforeEach(() => {
@@ -42,7 +42,7 @@ function open(component: string, url: string, props: Record<string, unknown> = {
 }
 const main = () => document.querySelector('aside[aria-label="Sidebar"]')!;
 const place = (kind = 'server') => document.querySelector(`aside[aria-label="This ${kind}"]`);
-const site = { id: 'shop', name: 'shop', status: 'up', server_id: 'one' };
+const site = { id: 'shop', name: 'shop', status: 'up', runtime: 'rust', server_id: 'one' };
 const wide = () => main().className.includes('w-[232px]');
 const fold = () =>
     act(() => {

@@ -1,5 +1,7 @@
 import type { Switcher } from '@/components/CrumbSwitcher';
+import { PlaceMark } from '@/components/PlaceMark';
 import { SearchStatus } from '@/components/SearchStatus';
+import { SiteMark } from '@/components/SiteMark';
 import { loadSearchIndex, useSearchIndex } from '@/lib/searchIndex';
 import { siteTabHref } from '@/lib/siteParts';
 import { searchSites } from '@/lib/siteSearch';
@@ -34,7 +36,11 @@ export function useSiteSwitcher(
             label: other.name,
             hint: other.domain,
             href: siteTabHref(other.id, tab),
-            tone: lookFor(siteStatus, other.status).tone,
+            icon: (
+                <PlaceMark tone={lookFor(siteStatus, other.status).tone} small>
+                    <SiteMark site={other} size={16} />
+                </PlaceMark>
+            ),
             current: other.id === site.id,
             group: headed ? (at < near.length ? 'On this server' : 'Other servers') : undefined,
         }));
@@ -44,7 +50,7 @@ export function useSiteSwitcher(
         label: 'Switch to another site',
         placeholder: 'Find a site',
         find,
-        status: index ? undefined : <SearchStatus rows={Math.min(total, 8)} />,
+        status: index ? undefined : <SearchStatus rows={Math.min(total, 7)} places />,
         onNear: () => void loadSearchIndex(),
     };
 }

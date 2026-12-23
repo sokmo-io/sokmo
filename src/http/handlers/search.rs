@@ -8,7 +8,8 @@ use crate::http::resources::release_sha;
 use crate::http::server_contents::ServerLists;
 use crate::http::server_marks::ServerMarks;
 use crate::models::{
-    Deployment, DeploymentStatus, Project, Runtime, Server, ServerRole, ServerStatus, Site, SiteStatus, Team, User,
+    Deployment, DeploymentStatus, Project, Provider, Runtime, Server, ServerRole, ServerStatus, Site, SiteStatus, Team,
+    User,
 };
 
 /// Every site and server of the team, by name, for the search (Cmd+K) and the fields that pick a
@@ -43,6 +44,7 @@ struct FoundServer {
     project_id: Option<Uuid>,
     id: Uuid,
     name: String,
+    provider: Provider,
     role: ServerRole,
     status: ServerStatus,
     unreachable: bool,
@@ -109,6 +111,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 .remove(&server.public_id)
                 .filter(|_| server.settled())
                 .unwrap_or_default(),
+            provider: server.provider,
             role: server.role,
             id: server.public_id,
             name: server.name,

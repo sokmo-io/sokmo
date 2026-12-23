@@ -17,14 +17,17 @@ export const FEW = 7;
 const GAP = 4;
 const EDGE = 8;
 const WIDTH = { min: 220, max: 420 };
+/** A menu of places, whose names are cut to fit, so that the longest one does not decide the width. */
+const PLACES = 272;
 
 /** Under the button, or over it when there is more room. */
-function place(menu: HTMLElement, trigger: HTMLElement): void {
+function place(menu: HTMLElement, trigger: HTMLElement, places: boolean): void {
     const box = trigger.getBoundingClientRect();
     // As wide as a field in a form; a small button gets a menu with room for names.
     const widest = Math.min(Math.max(box.width, WIDTH.max), window.innerWidth - 2 * EDGE);
-    menu.style.maxWidth = `${widest}px`;
-    menu.style.minWidth = `${Math.min(Math.max(box.width, WIDTH.min), widest)}px`;
+    const least = places ? PLACES : Math.max(box.width, WIDTH.min);
+    menu.style.maxWidth = `${places ? Math.min(PLACES, widest) : widest}px`;
+    menu.style.minWidth = `${Math.min(least, widest)}px`;
     const below = window.innerHeight - box.bottom - GAP - EDGE;
     const above = box.top - GAP - EDGE;
     const up = menu.offsetHeight > below && above > below;
@@ -49,13 +52,15 @@ interface PickSurfaceProps {
     title: string;
     /** A list with a search keeps its height while it gets shorter, so the search stays where it is. */
     tall: boolean;
+    /** The rows are sites or servers. The menu has one width for all of them. */
+    places?: boolean;
     trigger: RefObject<HTMLElement | null>;
     onClose: () => void;
     children: ReactNode;
 }
 
 /** Shows a list of choices. The menu is in the top layer, so no dialog, card or table cuts it off. */
-export function PickSurface({ open, title, tall, trigger, onClose, children }: PickSurfaceProps) {
+export function PickSurface({ open, title, tall, places = false, trigger, onClose, children }: PickSurfaceProps) {
     const menuRef = useRef<HTMLDivElement>(null);
     const menu = open === 'menu';
     /** Once a sheet has been open, it stays in the page, so that it can slide back out. */
@@ -73,7 +78,7 @@ export function PickSurface({ open, title, tall, trigger, onClose, children }: P
         const element = menuRef.current;
         const start = trigger.current.getBoundingClientRect().left;
         element.showPopover?.();
-        place(element, trigger.current);
+        place(element, trigger.current, places);
         // The choices can come after it opened.
         const observer = new ResizeObserver(() => keep(element, start, element.style.top === 'auto'));
         observer.observe(element);
@@ -84,7 +89,7 @@ export function PickSurface({ open, title, tall, trigger, onClose, children }: P
             observer.disconnect();
             element.removeEventListener('input', type);
         };
-    }, [menu, trigger]);
+    }, [menu, places, trigger]);
 
     const close = useRef(onClose);
     close.current = onClose;
