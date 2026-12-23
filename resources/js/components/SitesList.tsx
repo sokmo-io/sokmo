@@ -477,7 +477,7 @@ interface SiteLineProps {
 }
 
 const action =
-    'tap-compact ui-press relative z-[1] inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 hover:bg-raised hover:text-fg pointer-coarse:size-9 @max-[50rem]:size-9 @max-[50rem]:border @max-[50rem]:border-line';
+    'tap-compact ui-press relative z-[1] inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 hover:bg-raised hover:text-fg @max-[50rem]:size-8 pointer-coarse:size-9! @max-[50rem]:border @max-[50rem]:border-line';
 
 const nameLine = 'stretch-link text-[13px] font-medium text-fg [overflow-wrap:anywhere] @min-[50rem]:truncate';
 

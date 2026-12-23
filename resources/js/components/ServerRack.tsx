@@ -216,6 +216,11 @@ export function SetupBar({
 }
 
 export const serverGrid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2.5 px-4 pt-1 pb-4';
+/** Under several projects every card keeps its column, or a project with one server would stretch it. */
+const groupGrid = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-2.5 px-4 pt-1 pb-4';
+const bareGrid = 'grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-3.5';
+/** Two rows of two: a row of three would leave the fourth alone. */
+const fourGrid = 'grid gap-3.5 sm:grid-cols-2';
 
 const serverRank = (server: RackServer) => listedLooks.findIndex(({ value }) => value === listedOf(server));
 
@@ -226,6 +231,9 @@ export function byUrgency(servers: RackServer[]): RackServer[] {
 
 /** A card names this many sites. With more, it shows a count for each state. */
 const NAMED_SITES = 3;
+/** With so few servers each card is wide, and there is room for more names. */
+export const FEW_SERVERS = 4;
+const NAMED_OF_FEW = 6;
 
 function SiteLine({ cell }: { cell: Cell }) {
     return (
@@ -251,9 +259,9 @@ function SiteLine({ cell }: { cell: Cell }) {
 }
 
 /** The sites of one server in the same height for 3 sites or 300. */
-function ServerSites({ server, cells }: { server: ServerSummary; cells: Cell[] }) {
+function ServerSites({ server, cells, named }: { server: ServerSummary; cells: Cell[]; named: number }) {
     const sitesHref = sitesOn(server);
-    if (cells.length <= NAMED_SITES) {
+    if (cells.length <= named) {
         return (
             <ul>
                 {cells.map((cell) => (
@@ -309,9 +317,12 @@ export function ServerCard({
     as: Component = 'li',
     className,
     selection,
+    few = false,
     ...keys
 }: {
     server: RackServer;
+    /** It has only one or two others beside it. */
+    few?: boolean;
     selection?: Selection;
     as?: 'li' | 'article';
     className?: string;
@@ -326,7 +337,6 @@ export function ServerCard({
     const total = provisionLabels.length;
     const done = Math.min(Math.max(server.provision_step, 0), total);
     const readings = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent];
-    const measured = readings.some((v) => typeof v === 'number');
     const allMeasured = readings.every((v) => typeof v === 'number');
     const cells = own.map((site) => siteCell(site));
     const users = new Set(server.hosted?.map((link) => link.site_id)).size;
@@ -341,7 +351,8 @@ export function ServerCard({
         <Component
             {...keys}
             className={cn(
-                'kbd-row ui-lift @container relative flex min-w-0 flex-col rounded-lg border bg-sunken px-[13px] py-3',
+                'kbd-row ui-lift @container relative flex min-w-0 flex-col rounded-lg border px-[13px] py-3',
+                few ? 'bg-panel' : 'bg-sunken',
                 failed || server.unreachable_since
                     ? 'border-danger-line bg-danger-muted'
                     : 'border-line hover:border-line-strong',
@@ -504,42 +515,51 @@ export function ServerCard({
                                 {users > 0 && `used by ${plural(users, 'site')}`}
                             </p>
                         ) : cells.length > 0 ? (
-                            <ServerSites server={server} cells={cells} />
+                            <ServerSites server={server} cells={cells} named={few ? NAMED_OF_FEW : NAMED_SITES} />
                         ) : (
                             <p className="flex h-7 items-center text-fg-subtle">
                                 {server.status === 'ready' ? 'No sites yet.' : 'Sites can move in once it is set up.'}
                             </p>
                         )}
                     </div>
-                    <div className="mt-auto flex flex-wrap justify-between gap-x-2 pt-2.5 font-mono text-[10.5px] text-fg-subtle">
-                        <span>
-                            {measured && server.metrics_at ? (
-                                <Time at={server.metrics_at} prefix="measured " />
-                            ) : failed || server.unreachable_since ? (
-                                'no metrics'
-                            ) : (
-                                'not measured yet'
-                            )}
-                        </span>
-                        {server.reboot_required && <span className="text-attention-fg">needs a restart</span>}
-                        <ServerUpdatesNote note={server.updates} />
-                        {server.agent_version && (
-                            <span
-                                className={cn(server.agent_needs_attention && 'text-attention-fg')}
-                                title={
-                                    server.agent_needs_attention
-                                        ? 'sokmo-agent needs attention: open the server to see why.'
-                                        : 'sokmo-agent on this server, kept current automatically.'
-                                }
-                            >
-                                agent {server.agent_version}
-                                {server.agent_needs_attention && <span className="sr-only"> needs attention</span>}
-                            </span>
-                        )}
-                    </div>
+                    <ServerFoot server={server} className="mt-auto pt-2.5" />
                 </>
             )}
         </Component>
+    );
+}
+
+/** When the server was measured, what waits on it, and its agent. */
+export function ServerFoot({ server, className }: { server: ServerSummary; className?: string }) {
+    const readings = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent];
+    const measured = readings.some((v) => typeof v === 'number');
+    return (
+        <div className={cn('flex flex-wrap justify-between gap-x-2 font-mono text-[10.5px] text-fg-subtle', className)}>
+            <span>
+                {measured && server.metrics_at ? (
+                    <Time at={server.metrics_at} prefix="measured " />
+                ) : server.status === 'failed' || server.unreachable_since ? (
+                    'no metrics'
+                ) : (
+                    'not measured yet'
+                )}
+            </span>
+            {server.reboot_required && <span className="text-attention-fg">needs a restart</span>}
+            <ServerUpdatesNote note={server.updates} />
+            {server.agent_version && (
+                <span
+                    className={cn(server.agent_needs_attention && 'text-attention-fg')}
+                    title={
+                        server.agent_needs_attention
+                            ? 'sokmo-agent needs attention: open the server to see why.'
+                            : 'sokmo-agent on this server, kept current automatically.'
+                    }
+                >
+                    agent {server.agent_version}
+                    {server.agent_needs_attention && <span className="sr-only"> needs attention</span>}
+                </span>
+            )}
+        </div>
     );
 }
 
@@ -612,8 +632,11 @@ export function ServerGroups({
     rowProps,
     offset,
     selection,
+    few,
 }: {
     groups: ServerGroup[];
+    /** A few servers stand on the page itself, without a card around them. */
+    few?: boolean;
     /** The cards can be ticked. */
     selection?: Selection;
     rowProps: ReturnType<typeof import('@/hooks/useHotkeys').useListNav>['rowProps'];
@@ -631,12 +654,17 @@ export function ServerGroups({
                     </Link>
                 </h3>
             )}
-            <ul className={serverGrid}>
+            <ul
+                className={
+                    few ? (servers.length === 4 ? fourGrid : bareGrid) : groups.length > 1 ? groupGrid : serverGrid
+                }
+            >
                 {servers.map((server, i) => (
                     <ServerCard
                         key={server.id}
                         server={server}
                         selection={selection}
+                        few={few}
                         {...rowProps(offset + start + i)}
                     />
                 ))}

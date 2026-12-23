@@ -685,7 +685,7 @@ function EventPicker({ eventTypes, value, onChange, error, legend, level, onLeve
                 : value.filter((v) => v !== event),
         );
     const defaults = eventTypes.filter((event) => event.default).map((event) => event.value);
-    const linkClass = 'min-h-11 rounded-md px-2 text-xs font-medium text-accent-fg hover:bg-hover';
+    const linkClass = 'min-h-7 rounded-md px-2 text-xs font-medium text-accent-fg hover:bg-hover';
 
     return (
         <fieldset className="flex flex-col gap-2" aria-describedby={error ? `${id}-error` : undefined}>

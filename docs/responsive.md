@@ -60,6 +60,7 @@ Use a second database for it: the check without `--fleet` counts on the small te
 | `long-line` | Running text has more than about 90 characters on a line |
 | `overlap`, `covered` | Two controls lie on each other, or something covers a control |
 | `uneven` | Two controls side by side (buttons, fields, pickers, joined rows) differ in height, or do not share one middle. **Fails the run.** |
+| `odd-height` | With a mouse, a field with a frame is not 32 px tall, or a button is not 32 px or the small 26 px. What is taller on purpose has `data-tall`. **Fails the run.** |
 | `square` | A table, bar or box has square corners straight on the page, or its corner sticks out of a rounded card. **Fails the run.** |
 | `off-centre` | The words or icon of a button do not sit in its middle |
 | `title-gone` | A sheet or dialog is open with its title scrolled away. **Fails the run.** |

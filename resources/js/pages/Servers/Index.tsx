@@ -7,7 +7,8 @@ import { SegBar } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { useFirstRun } from '@/components/FirstRun';
 import { PageHeader } from '@/components/PageHeader';
-import { byUrgency, ServerGroups, useRack, useServerGroups } from '@/components/ServerRack';
+import { byUrgency, FEW_SERVERS, ServerGroups, useRack, useServerGroups } from '@/components/ServerRack';
+import { ServerWide } from '@/components/ServerWide';
 import { SelectButton, SelectionBar } from '@/components/MoveToProject';
 import { ProjectFilter } from '@/components/ProjectFilter';
 import { useListNav } from '@/hooks/useHotkeys';
@@ -118,6 +119,19 @@ function ServerCards({
     const ordered = groups.flatMap((group) => group.servers);
     const nav = useListNav(ordered.map((server) => `/servers/${server.id}`));
 
+    const bar = (
+        <SelectionBar selection={selection} kind="server" items={servers} shown={ordered.map((server) => server.id)} />
+    );
+    if (all.length === 1 && all[0].status === 'ready') return <ServerWide server={all[0]} />;
+    // A list of two needs no heading, order or picture of its states.
+    if (all.length <= FEW_SERVERS && !state && groups.length === 1 && !groups[0].project)
+        return (
+            <>
+                <ServerGroups groups={groups} rowProps={nav.rowProps} offset={0} selection={selection} few />
+                {bar}
+            </>
+        );
+
     return (
         <Card as="section" aria-labelledby="servers-title">
             <CardHeader
@@ -150,12 +164,7 @@ function ServerCards({
                 </p>
             )}
             <ServerGroups groups={groups} rowProps={nav.rowProps} offset={0} selection={selection} />
-            <SelectionBar
-                selection={selection}
-                kind="server"
-                items={servers}
-                shown={ordered.map((server) => server.id)}
-            />
+            {bar}
         </Card>
     );
 }

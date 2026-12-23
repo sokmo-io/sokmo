@@ -3,7 +3,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import { LineChart, type LinePoint } from './LineChart';
+import { ChartsTogether, LineChart, type LinePoint, type StopReading } from './LineChart';
 
 let root: Root;
 let place: HTMLElement;
@@ -202,4 +202,36 @@ it('still draws points that have no time, side by side', () => {
         [0, 120],
         [360, 480],
     ]);
+});
+
+it('tells its reading to the parent, with one time and no box for charts under each other', () => {
+    const cpu: (StopReading | null)[] = [];
+    const memory: (StopReading | null)[] = [];
+    show(
+        <ChartsTogether>
+            <LineChart label="CPU" points={day} yMin={0} yMax={100} onStop={(reading) => cpu.push(reading)} />
+            <LineChart
+                label="Memory"
+                points={day.map((point) => ({ ...point, v: 40 }))}
+                yMin={0}
+                yMax={100}
+                axis="time"
+                onStop={(reading) => memory.push(reading)}
+            />
+        </ChartsTogether>,
+    );
+    act(() => {
+        slider().dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 100 }));
+    });
+    expect(cpu.at(-1)).toMatchObject({ value: expect.any(Number) });
+    expect(memory.at(-1)).toMatchObject({ value: 40 });
+    expect(document.querySelectorAll('[role=tooltip]')).toHaveLength(0);
+    expect(place.querySelectorAll('[data-time]')).toHaveLength(1);
+
+    act(() => {
+        slider().dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+    });
+    expect(cpu.at(-1)).toBeNull();
+    expect(memory.at(-1)).toBeNull();
+    expect(place.querySelectorAll('[data-time]')).toHaveLength(0);
 });

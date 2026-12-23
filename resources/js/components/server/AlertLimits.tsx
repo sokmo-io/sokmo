@@ -39,7 +39,7 @@ export function AlertLimits({ id, limits }: { id: string; limits: NonNullable<Se
                                     name={key}
                                     aria-describedby={describedBy}
                                     aria-invalid={invalid}
-                                    className="min-h-11 min-w-0 motion-reduce:transition-none"
+                                    className="min-w-0"
                                     type="number"
                                     inputMode="numeric"
                                     required
@@ -63,19 +63,10 @@ export function AlertLimits({ id, limits }: { id: string; limits: NonNullable<Se
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Link
-                        href="/notifications"
-                        className="inline-flex min-h-11 items-center text-accent-fg hover:underline"
-                    >
+                    <Link href="/notifications" className="text-accent-fg hover:underline">
                         Notification channels
                     </Link>
-                    <Button
-                        type="submit"
-                        variant="primary"
-                        className="min-h-11"
-                        disabled={!form.isDirty}
-                        loading={form.processing}
-                    >
+                    <Button type="submit" variant="primary" disabled={!form.isDirty} loading={form.processing}>
                         Save limits
                     </Button>
                 </div>

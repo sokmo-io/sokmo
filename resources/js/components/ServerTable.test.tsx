@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import Servers from '@/pages/Servers/Index';
-import type { ServerSummary } from '@/types/models';
+import type { ServerSummary, SiteUnit } from '@/types/models';
 import type { ServersIndexPageProps } from '@/types/pages';
 
 const props = vi.hoisted(() => ({
@@ -100,4 +100,54 @@ it('offers a viewer nothing to add or move', () => {
     props.teams[0]!.role = 'viewer';
     show(many(20));
     expect(all('button, a').some((each) => /Add a server|^Select$/.test(each.textContent ?? ''))).toBe(false);
+});
+
+const site = (n: number, more: Partial<SiteUnit> = {}): SiteUnit => ({
+    id: `s${n}`,
+    server_id: 'w1',
+    name: `site-${n}`,
+    domain: `site-${n}.example.com`,
+    runtime: 'go',
+    status: 'up',
+    response_ms: 20,
+    ...more,
+});
+/** In one project, so without the names of projects between them. */
+const cards = (servers: ServerSummary[], sites: SiteUnit[] = []) =>
+    show(servers, { site_counts: undefined, sites, project: { id: 'p1', name: 'Shop' } });
+const text = () => document.body.textContent!.replace(/\s/g, ' ');
+
+it('gives one server the whole width, with its sites by name and the ones with a problem first', () => {
+    cards(
+        [server(1)],
+        [1, 2, 3, 4, 5, 6].map((n) => site(n, n === 6 ? { status: 'down' } : {})),
+    );
+    expect(document.querySelector('h2')?.textContent).toBe('web-01');
+    expect(text()).not.toContain('Problems first');
+    expect(text()).toContain('2 of 4 GB');
+    expect(all('li a').map((link) => /site-\d/.exec(link.textContent!)?.[0])).toEqual([
+        'site-6',
+        'site-1',
+        'site-2',
+        'site-3',
+    ]);
+    expect(text()).toContain('See all 6 sites');
+});
+
+it('says on one server that it does not answer, instead of old levels', () => {
+    cards([server(1, { unreachable_since: '2026-12-23T00:00:00Z', metrics_error: 'The connection timed out' })]);
+    expect(text()).toContain('The connection timed out');
+    expect(all('[role=meter]')).toHaveLength(0);
+});
+
+it('puts a heading over the cards only when there are enough to need one', () => {
+    cards(many(4));
+    expect(text()).not.toContain('Problems first');
+    cards(many(5));
+    expect(text()).toContain('Problems first');
+});
+
+it('keeps the setup of the only server on its card', () => {
+    cards([server(1, { status: 'provisioning', provision_step: 3 })]);
+    expect(text()).toContain('Setting up');
 });

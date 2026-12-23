@@ -453,7 +453,7 @@ type Level = 'all' | 'warn' | 'err';
 const toggleChoices = ['on', 'off'] as const;
 
 const toolButton =
-    'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-code-muted transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-code-line aria-pressed:text-code-fg max-lg:size-11 pointer-coarse:size-11';
+    'inline-flex size-8 shrink-0 items-center justify-center rounded-md text-code-muted transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-code-line aria-pressed:text-code-fg max-lg:size-11 pointer-coarse:size-11';
 
 export interface LogViewerProps {
     lines: LogLine[];
@@ -1016,7 +1016,7 @@ export function LogViewer({
                 aria-label="Log tools"
                 className="flex flex-wrap items-center gap-x-1.5 gap-y-2 border-b border-code-line p-2 font-sans text-xs text-code-muted"
             >
-                <label className="relative flex h-7 min-w-0 flex-[1_1_0] items-center sm:flex-[0_1_17rem] pointer-coarse:h-11">
+                <label className="relative flex h-8 min-w-0 flex-[1_1_0] items-center sm:flex-[0_1_17rem] pointer-coarse:h-11">
                     <span className="sr-only">Search the log</span>
                     <Search
                         size={13}
@@ -1084,7 +1084,7 @@ export function LogViewer({
                             aria-pressed={level === item.key}
                             onClick={() => setLevel(item.key)}
                             disabled={item.key !== 'all' && item.key !== level && item.count === 0}
-                            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 font-medium transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:h-9"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 font-medium transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:h-9"
                         >
                             <span className="trim-text">{item.label}</span>
                             <span
@@ -1106,7 +1106,7 @@ export function LogViewer({
                             type="button"
                             {...tools.item('first-error')}
                             onClick={() => goToLines({ from: firstError, to: firstError })}
-                            className="inline-flex h-7 items-center gap-1 rounded-md px-2 font-medium text-danger-fg transition-colors duration-100 hover:bg-code-line pointer-coarse:h-9"
+                            className="inline-flex h-8 items-center gap-1 rounded-md px-2 font-medium text-danger-fg transition-colors duration-100 hover:bg-code-line pointer-coarse:h-9"
                         >
                             {errorLine ? 'The error' : 'First error'}
                             <span className="nums font-normal">· line {firstError}</span>

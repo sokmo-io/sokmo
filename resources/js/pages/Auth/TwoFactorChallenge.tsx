@@ -134,7 +134,7 @@ export default function TwoFactorChallenge({
                                 )}
                             </Field>
                         )}
-                        <Button size="lg" type="submit" loading={form.processing} loadingText="Verifying…">
+                        <Button type="submit" loading={form.processing} loadingText="Verifying…">
                             Verify
                         </Button>
                     </form>
@@ -150,7 +150,7 @@ export default function TwoFactorChallenge({
                         <PasskeyButton primary={mode === 'passkey'} disabled={form.processing} />
                     )}
                     {mode === 'another' && has_recovery && (
-                        <Button variant="default" size="lg" onClick={() => changeMode('recovery')}>
+                        <Button variant="default" onClick={() => changeMode('recovery')}>
                             Use a recovery code
                         </Button>
                     )}
@@ -166,7 +166,7 @@ export default function TwoFactorChallenge({
                         (has_recovery || (has_passkey && code)) && (
                             <Button
                                 variant="invisible"
-                                size="lg"
+
                                 disabled={form.processing}
                                 onClick={() => changeMode('another')}
                             >

@@ -133,35 +133,30 @@ function ConfirmForm({ id, methods }: { id: number; methods: string[] }) {
                             onComplete={(code) => check({ code })}
                         />
                     ) : (
-                        <TextInput
-                            ref={field}
-                            id={control}
-                            data-autofocus
-                            // Changing the method moves the focus; opening the dialog is up to Dialog.
-                            autoFocus
-                            type="password"
-                            name="password"
-                            autoComplete="current-password"
-                            // As tall as the code boxes, so changing the method moves nothing.
-                            className="h-12 px-3"
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid}
-                            value={password}
-                            onChange={(event) => {
-                                setError('');
-                                setPassword(event.target.value);
-                            }}
-                        />
+                        // With this room it is as tall as the code boxes, so changing the method moves nothing.
+                        <div className={hasCode && !invalid ? 'pb-4' : undefined}>
+                            <TextInput
+                                ref={field}
+                                id={control}
+                                data-autofocus
+                                // Changing the method moves the focus; opening the dialog is up to Dialog.
+                                autoFocus
+                                type="password"
+                                name="password"
+                                autoComplete="current-password"
+                                aria-describedby={describedBy}
+                                aria-invalid={invalid}
+                                value={password}
+                                onChange={(event) => {
+                                    setError('');
+                                    setPassword(event.target.value);
+                                }}
+                            />
+                        </div>
                     )
                 }
             </Field>
-            <Button
-                type="submit"
-                size="lg"
-                loading={busy === 'form'}
-                loadingText="Checking…"
-                disabled={busy === 'passkey'}
-            >
+            <Button type="submit" loading={busy === 'form'} loadingText="Checking…" disabled={busy === 'passkey'}>
                 Confirm
             </Button>
             {(hasPasskey || hasCode) && (

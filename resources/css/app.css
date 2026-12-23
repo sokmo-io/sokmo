@@ -624,6 +624,7 @@
     & > form > :is(.border-t, .border-b):not(.mx-4),
     & > :is(ul, ol, div, form).divide-y > *,
     & > div > :is(ul, ol).divide-y > *,
+    & .rows-inset > *,
     & > div > table > tbody.divide-y > *,
     & > div > section > div > table > tbody.divide-y > * {
         border-image: linear-gradient(

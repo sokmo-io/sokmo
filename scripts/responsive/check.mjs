@@ -44,6 +44,7 @@ const FAILS = [
     'collide',
     'squeezed',
     'uneven',
+    'odd-height',
     'square',
     'cut-tails',
     'title-gone',

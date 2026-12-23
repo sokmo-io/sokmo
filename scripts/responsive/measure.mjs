@@ -295,7 +295,17 @@ export function measure({ touch, width }) {
     const units = [...new Set([...buttons, ...controls.filter((el) => el.matches(fields))].map(joined))]
         .map((el) => ({ el, box: el.getBoundingClientRect(), layer: layer(el) }))
         .filter(({ box }) => box.height > 0 && box.height <= 60);
+    // One height for every field and button with a mouse. What is taller on purpose has `data-tall`.
+    const mouse = !touch && width >= 1024;
     for (const { el, box, layer: own } of units) {
+        const usual = el.matches(fields) && framed(el) ? [32] : el.matches('.ui-press') ? [26, 32] : [];
+        if (
+            mouse &&
+            usual.length &&
+            !el.closest('[data-tall]') &&
+            !usual.some((height) => Math.abs(height - box.height) <= 1)
+        )
+            report('odd-height', el, `${Math.round(box.height)} px tall, not ${usual.join(' or ')}`);
         if (box.height < 22 && el.matches('button, a, input, select') && framed(el) && el.textContent.trim())
             report('squeezed', el, `only ${Math.round(box.height)} px tall`);
         const beside = units
