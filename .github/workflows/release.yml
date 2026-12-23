@@ -12,7 +12,8 @@
 # asked for with --version.
 #
 # The server agent's releases (agent-v*) live in this repository too, and are published by hand.
-# Create them with `gh release create --latest=false`, so the newest panel release keeps that mark.
+# Create them with `gh release create --latest` until the panel has a release, and with
+# `--latest=false` after that. `scripts/check-agent-release.sh` compares them with apt.sokmo.io every day.
 # agent-parts.yml then adds the list of their parts.
 name: Release
 

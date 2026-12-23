@@ -25,3 +25,17 @@ jobs:
                   echo "apt.sokmo.io's index is valid for $left more days."
                   [ "$left" -ge 14 ] ||
                       { echo "::error::apt.sokmo.io's index expires in $left days. Run the Resign workflow in sokmo-io/apt."; exit 1; }
+
+    releases:
+        name: Same versions on GitHub
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - name: Compare with the releases
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: bash scripts/check-agent-release.sh
