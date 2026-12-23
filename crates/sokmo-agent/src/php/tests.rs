@@ -125,10 +125,14 @@ impl Host for Server {
         self.calls.borrow_mut().push(call.clone());
         if self.busy.get() > 0 {
             self.busy.set(self.busy.get() - 1);
-            return Ok((
-                false,
-                "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 7 (unattended-upgr)".into(),
-            ));
+            // What apt 2.8 and 3.2 and dpkg say, each in turn.
+            let words = [
+                "E: Could not get lock /var/cache/apt/archives/lock. It is held by process 7 (apt-get)",
+                "E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?",
+                "E: Unable to lock the administration directory (/var/lib/dpkg/), is another process using it?",
+                "dpkg: error: dpkg frontend lock was locked by another process with pid 7",
+            ];
+            return Ok((false, words[self.busy.get() as usize % words.len()].into()));
         }
         if !self.broken.get().is_empty() && args.contains(&self.broken.get()) {
             return Ok((false, "E: planted-secret".into()));

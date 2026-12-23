@@ -66,34 +66,50 @@ impl ReleaseTask {
 
     /// What PHP runs, in the release's own folder.
     pub fn args(self) -> Vec<&'static str> {
-        let artisan: &[&str] = match self {
+        match self {
             // With errors displayed, Composer's check does not print its message a second time.
-            Self::Check => return vec!["-d", "display_errors=stderr", "-r", check_code()],
+            Self::Check => vec![
+                "-d",
+                "display_errors=stderr",
+                "-r",
+                code(include_str!("laravel_php/check.php")),
+            ],
+            Self::Optimize => vec![
+                "-d",
+                "display_errors=stderr",
+                "-r",
+                code(include_str!("laravel_php/optimize.php")),
+            ],
+            _ => {
+                let mut args = vec!["artisan"];
+                args.extend(self.artisan());
+                args.push("--no-interaction");
+                args
+            }
+        }
+    }
+
+    fn artisan(self) -> &'static [&'static str] {
+        match self {
+            Self::Check => &[],
             Self::Migrate => &["migrate", "--force"],
             Self::Optimize => &["optimize"],
             Self::Link => &["storage:link", "--force"],
             Self::Interrupt => &["schedule:interrupt"],
-        };
-        let mut args = vec!["artisan"];
-        args.extend(artisan);
-        args.push("--no-interaction");
-        args
+        }
     }
 
     /// What people see, such as `php8.5 artisan optimize`.
     pub fn display(self, version: PhpVersion) -> String {
         match self {
             Self::Check => format!("check PHP {version} and its extensions"),
-            _ => {
-                let args = self.args();
-                format!("php{version} {}", args[..args.len() - 1].join(" "))
-            }
+            _ => format!("php{version} artisan {}", self.artisan().join(" ")),
         }
     }
 }
 
-fn check_code() -> &'static str {
-    include_str!("laravel_php/check.php").trim_start_matches("<?php")
+fn code(file: &'static str) -> &'static str {
+    file.trim_start_matches("<?php")
 }
 
 /// How many names [`missing`] gives at most.
@@ -138,6 +154,22 @@ pub fn command(version: PhpVersion, base_dir: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_see_the_artisan_command_and_not_the_script_around_it() {
+        for (task, seen) in [
+            (ReleaseTask::Optimize, "php8.5 artisan optimize"),
+            (ReleaseTask::Interrupt, "php8.5 artisan schedule:interrupt"),
+        ] {
+            assert_eq!(task.display(PhpVersion::V8_5), seen);
+        }
+        let args = ReleaseTask::Optimize.args();
+        // Without a file, `php -r` takes no opening tag.
+        assert!(!args[3].contains("<?php"));
+        for file in ["APP_CONFIG_CACHE", "APP_ROUTES_CACHE", "APP_EVENTS_CACHE"] {
+            assert!(args[3].contains(file), "{file} would be missing while it is made again");
+        }
+    }
 
     #[test]
     fn a_release_cannot_say_more_than_short_names() {

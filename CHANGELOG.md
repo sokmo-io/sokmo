@@ -17,6 +17,9 @@ database moves from one side to the other when you choose to delete it too. The 
 back shows the release that serves now beside the one that comes back. Deleting a project shows that its servers and sites
 have to move first.
 
+Saving the environment of a Laravel PHP site, going back, or deploying the live release again no longer gives a visitor an
+error now and then. Installing a PHP version waits while Ubuntu updates its own packages. Servers need sokmo-agent 0.15.0.
+
 A server with both IPv4 and IPv6 connects when the panel has no IPv6 of its own. Behind a proxy such a server can call the
 panel over IPv6, and the panel kept that address and then could not sign in. It now tries the address first and uses the
 IPv4 one when nothing answers. While a server is set up, the checks that passed fold into one line, so the live output is on
@@ -626,6 +629,10 @@ is older than the version it needs and records each update in the Diary.
 - `db remote` on a database server reads the queue of a Laravel PHP site too, whose tables have other columns.
 - A server restart during a change of the PHP version is reported as a change that was cut off. It said that going back
   did not work, although the site was back on its old version after the restart.
+- Work with PHP packages waits for Ubuntu's own updates, as it was meant to. The agent did not know two of apt's messages
+  for this and gave up after 10 seconds.
+- `optimize` in a release that serves visitors no longer deletes the caches first. Laravel does, and a request in that
+  moment got an error. The new files take the places of the old ones when they are ready, and stay away when it fails.
 
 ### 0.14.0 — 2026-12-23
 
