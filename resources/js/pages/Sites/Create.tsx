@@ -361,7 +361,7 @@ export default function SitesCreate({
     }
     for (const name of site_names) taken.set(name, 'This name is already taken in this workspace.');
     for (const name of reserved_slugs) taken.set(name, 'This site name is reserved.');
-    const draft = form.data.name ?? suggestSiteName(repository.split('/').at(-1) ?? '', taken);
+    const draft = form.data.name ?? suggestSiteName((folder ?? repository).split('/').at(-1) ?? '', taken);
     const name = slugify(draft);
     const nameError = checkSiteName(name, taken);
     const temporary = ip && name ? temporaryAddress(name, ip) : null;
