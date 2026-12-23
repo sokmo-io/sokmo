@@ -33,6 +33,9 @@ A site that is down no longer calls its release "Serving". Tables and logs are r
 On a phone the top of a site's page takes less room: one line says what it runs on and which server has it, and **Details**
 opens the rest. A PHP site now shows the PHP version it runs on, not the one its release was built with.
 
+Saving the environment of a Laravel PHP site, going back, or deploying the live release again no longer gives a visitor an
+error now and then. Installing a PHP version waits while Ubuntu updates its own packages. Servers need sokmo-agent 0.15.0.
+
 A server with both IPv4 and IPv6 connects when the panel has no IPv6 of its own. Behind a proxy such a server can call the
 panel over IPv6, and the panel kept that address and then could not sign in. It now tries the address first and uses the
 IPv4 one when nothing answers. While a server is set up, the checks that passed fold into one line, so the live output is on
@@ -642,6 +645,10 @@ is older than the version it needs and records each update in the Diary.
 - `db remote` on a database server reads the queue of a Laravel PHP site too, whose tables have other columns.
 - A server restart during a change of the PHP version is reported as a change that was cut off. It said that going back
   did not work, although the site was back on its old version after the restart.
+- Work with PHP packages waits for Ubuntu's own updates, as it was meant to. The agent did not know two of apt's messages
+  for this and gave up after 10 seconds.
+- `optimize` in a release that serves visitors no longer deletes the caches first. Laravel does, and a request in that
+  moment got an error. The new files take the places of the old ones when they are ready, and stay away when it fails.
 
 ### 0.14.0 — 2026-12-23
 

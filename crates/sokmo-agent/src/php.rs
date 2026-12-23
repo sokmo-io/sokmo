@@ -531,14 +531,25 @@ impl<'a, H: Host> Php<'a, H> {
         loop {
             ensure!(!STOPPED.load(Ordering::Relaxed), "Stopped");
             let (succeeded, errors) = self.host.packages(program, args)?;
-            let busy = errors.contains("Could not get lock") || errors.contains(" lock was locked by ");
-            if succeeded || !busy {
+            if succeeded || !busy(&errors) {
                 return Ok((succeeded, errors));
             }
             ensure!(Instant::now() < self.give_up, JobProblem::PackagesBusy);
             std::thread::sleep(self.pause);
         }
     }
+}
+
+/// Whether apt or dpkg gave up because another program works with packages.
+fn busy(errors: &str) -> bool {
+    [
+        "Could not get lock",
+        " lock was locked by ",
+        // After `DPkg::Lock::Timeout`, for the two locks that it covers.
+        ", is another process using it?",
+    ]
+    .iter()
+    .any(|words| errors.contains(words))
 }
 
 struct Package {
