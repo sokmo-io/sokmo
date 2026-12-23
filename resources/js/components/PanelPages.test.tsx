@@ -16,6 +16,7 @@ import Authorize from '@/pages/OAuth/Authorize';
 import Notifications from '@/pages/Notifications/Index';
 import { DeployDialog, previewDeploy } from './deploy/DeployDialog';
 import { RepositoryPicker } from './SiteSource';
+import { siteTabAt } from '@/lib/siteParts';
 import type { SiteShowPageProps } from '@/types/pages';
 import { pick } from './pickerTesting';
 
@@ -318,6 +319,7 @@ function renderSite(
     act(() =>
         root.render(
             <SiteShow
+                tab={siteTabAt('shop', page.url) ?? 'overview'}
                 answers_day={{
                     from: '2026-12-21T12:00:00Z',
                     at: '2026-12-22T11:30:00Z',
@@ -413,9 +415,9 @@ it('shows an unknown release until a failed deploy has a confirmed target', () =
     }
     expect(show()).toContain('live release unknown');
     expect(document.body.textContent).not.toContain('still serving');
-    expect(show('abc1234')).toContain('abc1234current');
-    expect(show('def4567')).toContain('def4567current');
-    expect(show('abc1234', true)).toContain('abc1234 #42current');
+    expect(show('abc1234')).toContain('abc1234live, but down');
+    expect(show('def4567')).toContain('def4567live, but down');
+    expect(show('abc1234', true)).toContain('abc1234 #42live, but down');
     expect(document.body.textContent).not.toMatch(/built with/i);
     show('abc1234', false, 'Go 1.27.1');
     expect(document.body.textContent).toContain('built with Go 1.27.1');
@@ -649,7 +651,7 @@ it('keeps a reachable server while it has sites', () => {
 });
 
 it('says what stays when a site or its database server does not answer', () => {
-    page.url = '/sites/shop?tab=settings';
+    page.url = '/sites/shop/settings';
     history.replaceState(null, '', page.url);
     renderSite('local', { server_unreachable: true });
     click('Delete site');
@@ -671,7 +673,7 @@ it('says what stays when a site or its database server does not answer', () => {
 });
 
 it.each(['local', 'server', 'none'] as const)('confirms and retries site deletion with a %s database', (database) => {
-    page.url = '/sites/shop?tab=settings';
+    page.url = '/sites/shop/settings';
     history.replaceState(null, '', page.url);
     const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
     renderSite(database);

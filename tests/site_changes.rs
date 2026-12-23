@@ -220,7 +220,7 @@ async fn the_www_redirect_is_one_of_the_domains(app: Application) -> laravel::Re
     update!(site { www_redirect: true }).await?;
     let www = format!("www.{OLD}");
 
-    app.get(shop.path("?tab=settings"))
+    app.get(shop.path("/settings"))
         .acting_as(&shop.owner)
         .await
         .assert_inertia()
@@ -578,7 +578,7 @@ async fn undo_gives_every_name_its_old_role(app: Application) -> laravel::Result
     shop.with_names(&[NEW], &[]).await?;
     shop.make_main(&app, NEW, "redirect", true).await.assert_redirect();
     shop.run(&app).await?;
-    let page = app.get(shop.path("?tab=settings")).acting_as(&shop.owner).await;
+    let page = app.get(shop.path("/settings")).acting_as(&shop.owner).await;
     page.assert_inertia()
         .equals("domains.change.can_undo", true)
         .equals("domains.change.from", OLD);

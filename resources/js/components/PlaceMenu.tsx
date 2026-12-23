@@ -1,8 +1,8 @@
-import { Link } from '@inertiajs/react';
+import { Link, type InertiaLinkProps } from '@inertiajs/react';
 
 import { ArrowLeft, ChevronsUpDown } from '@/components/icons';
 import { cn } from '@/lib/cn';
-import type { PartCount as Count } from '@/lib/serverParts';
+import type { PartCount as Count } from '@/lib/placeParts';
 import { toneText, type IconName, type StatusLook } from '@/lib/status';
 
 import { CrumbSwitcher, type Switcher } from './CrumbSwitcher';
@@ -14,10 +14,13 @@ export interface PlaceItem {
     label: string;
     href: string;
     icon: IconName;
-    current: boolean;
+    /** `within` on a page below this one, such as a deploy below the deployments. */
+    current: 'page' | 'within' | false;
     count?: Count;
     /** Stands under a line: what is set once, not looked at every day. */
     apart?: boolean;
+    /** How the link opens it. Without this, it is asked for as soon as the pointer is on it. */
+    visit?: Partial<InertiaLinkProps>;
 }
 
 interface PlaceMenuProps {
@@ -45,7 +48,7 @@ export function PlaceMenu({ kind, name, look, back, switcher, items }: PlaceMenu
             <b
                 title={name}
                 className={cn(
-                    'line-clamp-2 text-[13px] leading-[1.4] font-semibold text-fg [overflow-wrap:anywhere]',
+                    'line-clamp-3 text-[13px] leading-[1.4] font-semibold text-fg [overflow-wrap:anywhere]',
                     !switcher && 'col-span-2',
                 )}
             >
@@ -106,8 +109,8 @@ export function PlaceMenu({ kind, name, look, back, switcher, items }: PlaceMenu
                         >
                             <Link
                                 href={item.href}
-                                prefetch
-                                aria-current={item.current ? 'page' : undefined}
+                                {...(item.visit ?? { prefetch: true })}
+                                aria-current={item.current === 'within' ? 'true' : item.current || undefined}
                                 className={cn(
                                     'flex h-[30px] items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors duration-[120ms] pointer-coarse:h-10',
                                     item.current ? 'bg-accent-muted text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg',

@@ -66,7 +66,7 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
                                     Used by{' '}
                                     <Link
                                         className="tap-compact text-fg-2 hover:underline"
-                                        href={'/sites/' + db.site_id + '?tab=database'}
+                                        href={'/sites/' + db.site_id + '/database'}
                                     >
                                         {db.site_name}
                                     </Link>

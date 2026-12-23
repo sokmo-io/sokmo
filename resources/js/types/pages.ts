@@ -467,7 +467,19 @@ export interface SiteCreatePageProps {
     servers: ServerOption[];
 }
 
+export type SiteTab =
+    | 'overview'
+    | 'deployments'
+    | 'logs'
+    | 'environment'
+    | 'database'
+    | 'backups'
+    | 'queue'
+    | 'settings';
+
 export interface SiteShowPageProps {
+    /** The part that the address names. */
+    tab: SiteTab;
     site: SiteDetail;
     /** Set while the team was told that it is down. */
     outage?: Outage | null;

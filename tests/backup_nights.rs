@@ -97,7 +97,7 @@ async fn page(world: &World, path: &str) -> Value {
 }
 
 async fn tab(world: &World) -> Value {
-    page(world, &format!("/sites/{}?tab=backups", world.site.public_id)).await["backups"].clone()
+    page(world, &format!("/sites/{}/backups", world.site.public_id)).await["backups"].clone()
 }
 
 fn states(tab: &Value) -> Vec<&str> {
@@ -314,7 +314,7 @@ async fn four_hundred_sites_need_no_more_queries_than_five(app: Application) -> 
         let props = page(&world, path).await;
         (count.load(Ordering::SeqCst) - before, props)
     };
-    let site = format!("/sites/{}?tab=backups", world.site.public_id);
+    let site = format!("/sites/{}/backups", world.site.public_id);
 
     add(4).await?;
     // The first visit also notes when they were last active.

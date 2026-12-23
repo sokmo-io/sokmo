@@ -31,11 +31,14 @@ export type StoryStep =
     | { kind: 'log-line'; line: number };
 
 export interface SiteStory {
-    tone: 'bad' | 'warn';
+    /** It follows the title: `ok` only when the site is fine, `warn` only when the title names what needs a look. */
+    tone: 'bad' | 'warn' | 'ok';
     /** How the site is now. */
     title: string;
     /** Why, in sentences. Only what the panel knows, never a guess. */
     facts: string[];
+    /** On a site that is fine: what did not go live, in a few words. */
+    news?: { tone: 'bad' | 'warn'; text: string };
     /** What to do next: the page's one primary button. */
     step: StoryStep | null;
     more: StoryStep[];
@@ -51,6 +54,16 @@ export function siteState(site: SiteDetail, down = siteDown(site)): string {
     const sha = shortSha(site.release_sha);
     return site.status === 'up' ? `The site is up on ${sha}.` : `${sha} is live.`;
 }
+
+const SERVER_TROUBLE = 'The site is up, but its server needs a look.';
+
+/** Whether the release before still serves, so that what failed is news and no alarm. */
+const isFine = (site: SiteDetail) => Boolean(site.release_sha) && !site.release_unknown && !siteDown(site);
+
+const deployNews = ({ sha, status }: Pick<DeploymentRow, 'sha' | 'status'>): SiteStory['news'] =>
+    status === 'rolled_back'
+        ? { tone: 'warn', text: `${shortSha(sha)} was rolled back.` }
+        : { tone: 'bad', text: `The deploy of ${shortSha(sha)} failed.` };
 
 const failedStep = (steps: DeploymentStep[]) => steps.find((step) => step.status === 'failed');
 
@@ -199,14 +212,21 @@ export function siteStory({
     }
 
     if (running) return null;
+    const fine = isFine(site);
     const buildIsNewer = failedBuild && (!broken || Date.parse(failedBuild.failed_at) >= Date.parse(broken.created_at));
     if (failedBuild && buildIsNewer) {
-        return story('warn', [buildSentence(failedBuild)], build, broken ? log : null);
+        return {
+            ...story(fine ? 'ok' : 'warn', [buildSentence(failedBuild)], build, broken ? log : null),
+            ...(fine && { news: { tone: 'bad', text: `The build of ${failedBuild.sha} failed on GitHub.` } }),
+        };
     }
     if (!broken) return null;
     const facts = [outcome(broken, steps, site.release_sha), ...findings(broken)];
     if (failedBuild) facts.push(buildSentence(failedBuild));
-    return broken.cause === 'server' ? story('warn', facts, server, log, build) : story('warn', facts, log, build);
+    if (broken.cause === 'server') {
+        return { ...story('warn', facts, server, log, build), ...(fine && { title: SERVER_TROUBLE }) };
+    }
+    return { ...story(fine ? 'ok' : 'warn', facts, log, build), ...(fine && { news: deployNews(broken) }) };
 }
 
 /**
@@ -313,11 +333,14 @@ export function deployStory({
     if (line !== null) wanted.push({ kind: 'log-line', line });
 
     const [step = null, ...more] = wanted.filter((entry): entry is StoryStep => Boolean(entry));
+    const fine = isFine(site);
+    const serverTrouble = fine && newest && deployment.cause === 'server';
     return {
-        // A deploy that failed long ago, or that hurt nobody, is no alarm.
-        tone: down && newest ? 'bad' : 'warn',
-        title: siteState(site),
+        // A deploy that failed long ago is no alarm.
+        tone: down && newest ? 'bad' : fine && !serverTrouble ? 'ok' : 'warn',
+        title: serverTrouble ? SERVER_TROUBLE : siteState(site),
         facts,
+        ...(fine && !serverTrouble && { news: deployNews(deployment) }),
         said: key || deployment.findings?.length ? null : cause?.detail?.trim() || null,
         step,
         more,

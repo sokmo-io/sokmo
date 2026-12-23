@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 
 import Show from '@/pages/Servers/Show';
+import { serverParts } from '@/lib/serverParts';
 import type { ServerDetail, SiteUnit } from '@/types/models';
 import type { ServerShowPageProps, ServerTab } from '@/types/pages';
 
@@ -67,7 +68,8 @@ const page = (...args: Parameters<typeof props>) => {
     box.innerHTML = renderToStaticMarkup(<Show {...props(...args)} />);
     return box;
 };
-const tabs = (box: Element) => [...box.querySelectorAll('nav[aria-label="Parts of this server"] a')];
+const parts = (...args: Parameters<typeof props>) => serverParts(props(...args));
+const button = (box: Element) => box.querySelector('[data-part]')?.textContent;
 
 afterEach(() => {
     member.role = 'owner';
@@ -77,33 +79,33 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-it('has a tab for the sites only when they do not fit on the overview', () => {
-    expect(tabs(page('overview', 3)).map((tab) => tab.getAttribute('href'))).toEqual([
+it('has a page for the sites only when they do not fit on the overview', () => {
+    expect(parts('overview', 3).map((part) => part.href)).toEqual([
         '/servers/one',
         '/servers/one/access',
         '/servers/one/updates',
         '/servers/one/settings',
     ]);
+    expect(parts('overview', 6)[1]).toMatchObject({ href: '/servers/one/sites', count: { value: 1, words: 'down' } });
     const many = page('overview', 6);
-    expect(tabs(many)[1].getAttribute('href')).toBe('/servers/one/sites');
-    expect(tabs(many)[1].textContent).toBe('Sites1 down');
+    expect(button(many)).toBe('Page: Overview1 in Sites');
     expect(many.textContent).toContain('See all 6 sites');
-    // Opened by its address, the tab is there.
-    expect(tabs(page('sites', 2))[1].getAttribute('aria-current')).toBe('page');
+    // Opened by its address, the page is there.
+    expect(button(page('sites', 2))).toBe('Page: Sites1 down');
 });
 
 it('says the same state on every tab and shows one part at a time', () => {
-    const parts: Record<ServerTab, string> = {
+    const cards: Record<ServerTab, string> = {
         overview: 'answer-title',
         sites: 'sites-title',
         access: 'host-key',
         updates: 'system-title',
         settings: 'remove-server',
     };
-    for (const tab of Object.keys(parts) as ServerTab[]) {
+    for (const tab of Object.keys(cards) as ServerTab[]) {
         const box = page(tab, 8);
         expect(box.querySelector('header')?.textContent).toContain('1 site is down');
-        for (const [other, id] of Object.entries(parts)) {
+        for (const [other, id] of Object.entries(cards)) {
             const shown = other === tab || (tab === 'overview' && other === 'sites');
             expect(box.querySelector(`#${id}`) !== null, `${id} on ${tab}`).toBe(shown);
         }
@@ -116,9 +118,7 @@ it('has the same parts in the menu beside the page, with settings last', () => {
         <ServerPlace page={props('access', 8)} back={{ href: '/projects/p', label: 'Shop' }} />,
     );
     const links = [...box.querySelectorAll('nav[aria-label="Pages of web"] a')];
-    expect(links.map((link) => link.getAttribute('href'))).toEqual(
-        tabs(page('access', 8)).map((tab) => tab.getAttribute('href')),
-    );
+    expect(links.map((link) => link.getAttribute('href'))).toEqual(parts('access', 8).map((part) => part.href));
     expect(links.map((link) => link.textContent)).toEqual(['Overview', 'Sites1 down', 'Access', 'Updates', 'Settings']);
     expect(links.filter((link) => link.hasAttribute('aria-current')).map((link) => link.textContent)).toEqual([
         'Access',
@@ -180,7 +180,7 @@ it('asks for a restart in every state but a silent one, and counts it', () => {
     expect(down.querySelector('section[aria-labelledby="answer-title"]')?.textContent).toContain(
         'It also needs a restart to use its last updates.',
     );
-    expect(tabs(down).map((tab) => tab.textContent)).toContain('Updates1 to do');
+    expect(button(down)).toBe('Page: Overview1 in Updates');
     const silent = page('overview', 1, {
         reading,
         server: { ...server, provider: 'digitalocean', unreachable_since: at },

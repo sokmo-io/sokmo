@@ -18,8 +18,8 @@ it('goes back to the page you came from, with its filters', () => {
 
 it('does not swing between two pages', () => {
     const atShop = go(null, '/sites?q=shop', shop);
-    const atDeploy = go(atShop, `${shop}?tab=deployments`, deploy);
-    expect(back(atDeploy)).toBe(`${shop}?tab=deployments`);
+    const atDeploy = go(atShop, `${shop}/deployments`, deploy);
+    expect(back(atDeploy)).toBe(`${shop}/deployments`);
     expect(back(go(atDeploy, deploy, shop))).toBe('/sites?q=shop');
 });
 

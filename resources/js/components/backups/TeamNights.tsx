@@ -146,11 +146,7 @@ export function TeamSafety({
                                 {cause.kind === 'unplanned' && planAction ? (
                                     planAction
                                 ) : cause.sites.length === 1 ? (
-                                    <Button
-                                        size="sm"
-                                        variant="default"
-                                        href={`/sites/${cause.sites[0].id}?tab=backups`}
-                                    >
+                                    <Button size="sm" variant="default" href={`/sites/${cause.sites[0].id}/backups`}>
                                         Open the site
                                     </Button>
                                 ) : (
@@ -227,7 +223,7 @@ function SitesOfNight({
                             <NightMark state={test ? 'failed' : state} className="mt-[5px]" />
                             <span className="flex min-w-0 flex-1 flex-col">
                                 <Link
-                                    href={`/sites/${site.id}?tab=backups`}
+                                    href={`/sites/${site.id}/backups`}
                                     className="stretch-link text-[12.5px] leading-5 font-medium [overflow-wrap:anywhere] text-fg"
                                 >
                                     {site.name}

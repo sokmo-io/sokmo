@@ -77,7 +77,7 @@ export function useLogStream(siteId: string, source: string, paused: boolean) {
         try {
             const tail = await panelJson<{ lines: StreamLine[] }>({
                 method: 'get',
-                url: `/sites/${siteId}/logs?${params}`,
+                url: `/sites/${siteId}/logs/lines?${params}`,
                 signal: controller.signal,
             });
             if (controller.signal.aborted) return;

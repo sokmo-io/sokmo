@@ -296,7 +296,8 @@ export function AppSidebar({
     onToggleRail?: () => void;
 }) {
     const page = usePage();
-    const [path] = page.url.split('?');
+    // A deploy stands in the menu of its site, so this menu is at the sites too.
+    const path = page.component === 'Deployments/Show' ? '/sites' : page.url.split('?')[0];
     const user = page.props.auth?.user ?? null;
     const team = page.props.team ?? null;
 

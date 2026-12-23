@@ -35,8 +35,12 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
     const slots: Array<DayUptime | null> = [...Array.from({ length: offset }, () => null), ...days];
     const hd = hover !== null ? days[hover] : null;
     return (
-        <div className={cn('relative min-w-0', className)}>
-            <div {...controls} className="grid grid-flow-col grid-rows-7 gap-[3px]" style={{ gridAutoColumns: '11px' }}>
+        <div className={cn('relative w-full max-w-[330px] min-w-0', className)}>
+            <div
+                {...controls}
+                className="grid grid-flow-col grid-rows-7 gap-[3px]"
+                style={{ gridAutoColumns: 'minmax(0, 1fr)' }}
+            >
                 {slots.map((day, i) =>
                     day ? (
                         <i
@@ -44,7 +48,7 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
                             onPointerEnter={() => setHover(i - offset)}
                             data-state={stateOf(day.percent)}
                             className={cn(
-                                'ui-cell size-[11px] rounded-[2px]',
+                                'ui-cell aspect-square w-full rounded-[2px]',
                                 hover === i - offset && 'outline-2 outline-fg',
                             )}
                         />

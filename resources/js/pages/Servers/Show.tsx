@@ -16,6 +16,7 @@ import { ProviderChip, providerName } from '@/components/icons/Chips';
 import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
+import { PartPicker } from '@/components/PartPicker';
 import { Access } from '@/components/server/Access';
 import { InlineCode, PublicKey, ReadOnlyNote, Summary } from '@/components/server/bits';
 import { EditServer, ServerProject, useServerProject } from '@/components/server/EditServer';
@@ -24,7 +25,6 @@ import { focusRetrust, HostKeyCard } from '@/components/server/HostKey';
 import { NoSites, Overview } from '@/components/server/Overview';
 import { RemoveServer, RemoveServerButton } from '@/components/server/RemoveServer';
 import { ServerSites } from '@/components/server/ServerSites';
-import { ServerTabs } from '@/components/server/ServerTabs';
 import { Settings } from '@/components/server/Settings';
 import { Updates } from '@/components/server/Updates';
 import { RoleChip } from '@/components/ServerRole';
@@ -573,7 +573,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                 }
             />
 
-            {tab && <ServerTabs tab={tab} parts={serverParts(page)} />}
+            {tab && <PartPicker name={server.name} tab={tab} parts={serverParts(page)} />}
 
             {pinned && server.status === 'provisioning' && <NextStep after="server" id={server.id} />}
 

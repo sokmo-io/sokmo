@@ -15,8 +15,7 @@ use sokmo_mcp::ToolName;
 use crate::actions::backups::BackupPart;
 use crate::actions::updates::{self, UpdatesNote};
 use crate::http::handlers::{
-    agents, deployments, github_settings, notification_settings, servers, site_environments, sites, status_pages,
-    storage_connections,
+    agents, deployments, github_settings, notification_settings, servers, sites, status_pages, storage_connections,
 };
 use crate::http::server_marks::ServerMarks;
 use crate::models::{
@@ -661,11 +660,48 @@ pub struct SiteDetail {
     pub workers: i16,
     /// Queues in priority order; empty means the default queue...
     pub queues: Vec<String>,
+    pub to_look_at: SiteToLookAt,
+}
+
+/// What somebody has to look at, by the part of the site's page that has it. Its menu marks those.
+#[derive(Default, Serialize, db::FromRow)]
+pub struct SiteToLookAt {
+    /// The last deploy failed or was rolled back.
+    pub deploy: bool,
+    /// The schedule has no good backup since the last try.
+    pub backup: bool,
+    /// The newest backup did not restore.
+    pub restore_test: bool,
+    /// A site that was deployed has no worker running.
+    pub worker: bool,
+}
+
+impl SiteToLookAt {
+    async fn load(site: &Site) -> laravel::Result<Self> {
+        let id = i64::try_from(site.id)?;
+        let live = site.current_release_id.is_some();
+        let found = db::query!(
+            "SELECT COALESCE((
+                    SELECT status IN ('failed', 'rolled_back') FROM deployments
+                    WHERE site_id = {id} ORDER BY created_at DESC, id DESC LIMIT 1
+                ), false) AS deploy,
+                COALESCE(plan.every <> 'off' AND plan.failing_since IS NOT NULL, false) AS backup,
+                COALESCE(plan.every <> 'off' AND plan.test_failing_since IS NOT NULL, false) AS restore_test,
+                {live} AND EXISTS (
+                    SELECT 1 FROM daemons WHERE site_id = {id} AND kind = 'worker' AND status <> 'active'
+                ) AS worker
+             FROM (SELECT 1) AS one LEFT JOIN backup_plans AS plan ON plan.site_id = {id}"
+        )
+        .select_one_as()
+        .await?;
+        Ok(found.unwrap_or_default())
+    }
 }
 
 impl SiteDetail {
     pub async fn load(site: &Site) -> laravel::Result<Self> {
         let mut detail = Self::from(site);
+        detail.to_look_at = SiteToLookAt::load(site).await?;
         detail.repeated_releases = crate::actions::releases::repeated(site).await?;
         detail.project_id = Project::query()
             .filter(Project::id.eq(site.project_id))
@@ -731,6 +767,7 @@ impl From<&Site> for SiteDetail {
             www_redirect_from: site.www_redirect.then(|| sokmo_engine::www_counterpart(&site.domain)),
             workers: site.workers,
             queues: site.queues.0.clone(),
+            to_look_at: SiteToLookAt::default(),
         }
     }
 }
@@ -1360,7 +1397,7 @@ fn url_for(kind: TargetKind, public_id: Option<Uuid>) -> laravel::Result<Option<
     let url = match (kind, public_id) {
         (TargetKind::Deployment, Some(id)) => route!(deployments::show, id)?,
         (TargetKind::Site, Some(id)) => route!(sites::show, id)?,
-        (TargetKind::Environment, Some(id)) => route!(site_environments::edit, id)?,
+        (TargetKind::Environment, Some(id)) => route!(sites::show, id, "environment")?,
         (TargetKind::Server, Some(id)) => route!(servers::show, id)?,
         (TargetKind::Token, _) => route!(agents::index)?,
         (TargetKind::Channel, _) => route!(notification_settings::show)?,

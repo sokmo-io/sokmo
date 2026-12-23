@@ -159,7 +159,7 @@ impl Tests {
         let request = self
             .world
             .app
-            .get(format!("/sites/{}?tab=backups", self.world.site.public_id))
+            .get(format!("/sites/{}/backups", self.world.site.public_id))
             .acting_as(&self.world.owner);
         let page = Box::pin(request.into_future()).await;
         page.assert_ok();
@@ -377,7 +377,7 @@ async fn a_bad_backup_is_told_once_and_so_is_the_end_of_it(app: Application) -> 
     let text = message["text"].as_str().unwrap();
     assert!(text.starts_with("The backup from 2026-12-22 "), "{text}");
     assert!(text.contains("damaged or cut off"), "{text}");
-    assert!(message["url"].as_str().unwrap().ends_with("?tab=backups"));
+    assert!(message["url"].as_str().unwrap().ends_with("/backups"));
     assert!(diary().await?.contains(&"restore.tested failed".to_owned()));
 
     // It looks again the next night, and then weekly. That it still fails is not news.

@@ -72,5 +72,5 @@ async fn change(
     let seen = seen.first().or_abort(404)?;
     site_domains::make_main(user, site, choice, seen).await?;
     laravel::inertia::flash("success", format!("Changing the main domain to {}…", choice.domain))?;
-    Ok(redirect!(super::sites::show, site))
+    Ok(redirect!(super::sites::show, site, "settings"))
 }

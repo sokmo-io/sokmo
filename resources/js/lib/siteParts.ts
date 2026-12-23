@@ -1,0 +1,115 @@
+import type { InertiaLinkProps } from '@inertiajs/react';
+
+import type { SiteDetail } from '@/types/models';
+import type { SiteTab } from '@/types/pages';
+
+import type { PlacePart } from './placeParts';
+import { lookFor, siteStatus, type IconName, type StatusLook } from './status';
+
+const parts: Record<SiteTab, { label: string; icon: IconName; about: string; finds?: string; asks?: string[] }> = {
+    overview: { label: 'Overview', icon: 'overview', about: 'Health, uptime and the last deploy' },
+    deployments: {
+        label: 'Deployments',
+        icon: 'deploy',
+        about: 'Releases, their logs and roll back',
+        finds: 'commit build version history',
+        asks: ['deployments', 'rollback_target'],
+    },
+    logs: { label: 'Logs', icon: 'logs', about: 'What the app writes, live', finds: 'errors output laravel' },
+    environment: {
+        label: 'Environment',
+        icon: 'env',
+        about: 'The .env file and object storage',
+        finds: 'variables secrets keys s3 bucket',
+        asks: ['env_keys', 'env_plain', 'storage_connections'],
+    },
+    database: {
+        label: 'Database',
+        icon: 'database',
+        about: 'Size, tables and how to connect',
+        finds: 'postgresql tunnel sql',
+    },
+    backups: {
+        label: 'Backups',
+        icon: 'history',
+        about: 'Schedule, copies and restore',
+        finds: 'download test storage',
+        asks: ['backups'],
+    },
+    queue: {
+        label: 'Queue',
+        icon: 'worker',
+        about: 'Workers and what else keeps running',
+        finds: 'jobs scheduler processes daemons',
+        asks: ['daemons'],
+    },
+    settings: {
+        label: 'Settings',
+        icon: 'settings',
+        about: 'Domains, versions, SSH access, delete',
+        finds: 'php https certificate alias health check port branch user keys remove',
+        asks: ['domains', 'php', 'ssh_access'],
+    },
+};
+
+const order = Object.keys(parts) as SiteTab[];
+
+export const siteTabHref = (id: string, tab: SiteTab) => `/sites/${id}${tab === 'overview' ? '' : `/${tab}`}`;
+
+export const siteTabLabel = (tab: SiteTab) => parts[tab].label;
+
+/** The part that an address of this site opens, or null for another page. */
+export function siteTabAt(id: string, href: string): SiteTab | null {
+    const path = href.split(/[?#]/)[0];
+    return order.find((tab) => siteTabHref(id, tab) === path) ?? null;
+}
+
+const titled = new RegExp(`(<title[^>]*>)(?:(?:${order.map((tab) => parts[tab].label).join('|')}) of )?`);
+
+/** The tags that the server sent, with the title of another part: "Logs of shop". */
+function headOf(tab: SiteTab, head: unknown): unknown {
+    const words = tab === 'overview' ? '' : `${parts[tab].label} of `;
+    return Array.isArray(head) ? head.map((tag) => String(tag).replace(titled, `$1${words}`)) : head;
+}
+
+/**
+ * From one part to another of the same site: the page has what it needs, so it opens at once, and asks the server
+ * only for what may have changed since. Inertia takes the title when the page opens, so it is there from the start.
+ */
+export function siteTabVisit(tab: SiteTab): Pick<InertiaLinkProps, 'component' | 'only' | 'pageProps'> {
+    return {
+        component: 'Sites/Show',
+        only: ['tab', 'head', 'site', ...(parts[tab].asks ?? [])],
+        pageProps: (current: Record<string, unknown>) => ({ ...current, tab, head: headOf(tab, current.head) }),
+    };
+}
+
+/** The parts of a site's page, settings last. Each has an address of its own. */
+export function siteParts(site: SiteDetail): PlacePart<SiteTab>[] {
+    const { deploy = false, backup = false, restore_test = false, worker = false } = site.to_look_at ?? {};
+    const problems: Partial<Record<SiteTab, number>> = {
+        deployments: Number(deploy),
+        environment: Number(site.environment_status === 'failed'),
+        backups: Number(backup) + Number(restore_test),
+        queue: Number(worker),
+    };
+    return order.map((tab) => {
+        const value = problems[tab];
+        return {
+            tab,
+            label: parts[tab].label,
+            icon: parts[tab].icon,
+            about: parts[tab].about,
+            finds: parts[tab].finds,
+            href: siteTabHref(site.id, tab),
+            count: value ? { value, tone: 'warn', words: 'to look at' } : undefined,
+        };
+    });
+}
+
+/** The state of a site in a few words, for its menu. */
+export function siteLook(site: SiteDetail): StatusLook {
+    const look = lookFor(siteStatus, site.status);
+    if (site.environment_status !== 'pending') return look;
+    return { ...look, label: `${look.label} · environment pending`, tone: look.tone === 'ok' ? 'info' : look.tone };
+}

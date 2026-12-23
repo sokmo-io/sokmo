@@ -86,9 +86,9 @@ it.each([
         ),
     );
 
-    const from = { href: '/sites/shop?tab=environment', label: 'shop', scroll: 0 };
+    const from = { href: '/sites/shop/environment', label: 'shop', scroll: 0 };
     const back = renderToStaticMarkup(<CameFrom.Provider value={from}>{component}</CameFrom.Provider>);
-    expect(back).toContain('href="/sites/shop?tab=environment" aria-label="Back to shop"');
+    expect(back).toContain('href="/sites/shop/environment" aria-label="Back to shop"');
     expect(back).not.toContain('Back to Connections');
 });
 
@@ -99,9 +99,9 @@ it('shows Notifications as a page of the main menu, with a way back only to unfi
     expect(html).toMatch(/<h1[^>]*>Notifications<\/h1>/);
     expect(html).not.toContain('aria-label="Breadcrumb"');
 
-    const from = { href: '/sites/shop?tab=environment', label: 'shop', scroll: 0 };
+    const from = { href: '/sites/shop/environment', label: 'shop', scroll: 0 };
     expect(renderToStaticMarkup(<ReturnLink.Provider value={from}>{component}</ReturnLink.Provider>)).toMatch(
-        /href="\/sites\/shop\?tab=environment" aria-label="Back to shop".*?>shop<\/a>.*?aria-current="page"[^>]*>Notifications</s,
+        /href="\/sites\/shop\/environment" aria-label="Back to shop".*?>shop<\/a>.*?aria-current="page"[^>]*>Notifications</s,
     );
 });
 

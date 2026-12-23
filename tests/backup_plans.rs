@@ -488,7 +488,7 @@ async fn a_failure_is_told_once_and_so_is_the_end_of_it(app: Application) -> lar
     );
     let delivery = Delivery::query().first_or_fail().await?;
     let message = serde_json::to_value(&delivery.message)?;
-    assert!(message["url"].as_str().unwrap().ends_with("?tab=backups"));
+    assert!(message["url"].as_str().unwrap().ends_with("/backups"));
     assert!(message["text"].as_str().unwrap().starts_with("It failed twice."));
 
     // The next night fails too. That is not news.

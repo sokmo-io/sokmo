@@ -9,7 +9,11 @@ const page = vi.hoisted(() => ({ url: '/servers', component: 'Servers/Index', pr
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
-        <a href={href} aria-label={(rest as { 'aria-label'?: string })['aria-label']}>
+        <a
+            href={href}
+            aria-label={(rest as { 'aria-label'?: string })['aria-label']}
+            aria-current={(rest as { 'aria-current'?: 'page' })['aria-current']}
+        >
             {children}
         </a>
     ),
@@ -37,7 +41,8 @@ function open(component: string, url: string, props: Record<string, unknown> = {
     act(() => root.render(<AppLayout>page</AppLayout>));
 }
 const main = () => document.querySelector('aside[aria-label="Sidebar"]')!;
-const place = () => document.querySelector('aside[aria-label="This server"]');
+const place = (kind = 'server') => document.querySelector(`aside[aria-label="This ${kind}"]`);
+const site = { id: 'shop', name: 'shop', status: 'up', server_id: 'one' };
 const wide = () => main().className.includes('w-[232px]');
 const fold = () =>
     act(() => {
@@ -72,5 +77,34 @@ it('folds the main menu beside the menu of a server and keeps the choice for oth
 it('has no second menu while a server is being set up', () => {
     open('Servers/Show', '/servers/one', { server: { ...server, status: 'waiting' }, sites: [], tab: null });
     expect(place()).toBeNull();
+    expect(wide()).toBe(true);
+});
+
+it('has the same menu on every page of a site and on its deploys', () => {
+    open('Sites/Show', '/sites/shop', { site, tab: 'overview' });
+    const menu = place('site');
+    const current = () => {
+        const link = menu!.querySelector('nav [aria-current]');
+        return [link?.textContent, link?.getAttribute('aria-current')];
+    };
+    expect(wide()).toBe(false);
+    expect(current()).toEqual(['Overview', 'page']);
+    expect(menu!.querySelector('a')?.getAttribute('aria-label')).toBe('Back to Sites');
+
+    open('Sites/Show', '/sites/shop/logs', { site, tab: 'logs' });
+    expect(place('site')).toBe(menu);
+    expect(current()).toEqual(['Logs', 'page']);
+
+    open('Deployments/Show', '/deployments/one', { site });
+    expect(place('site')).toBe(menu);
+    expect(current()).toEqual(['Deployments', 'true']);
+    expect(menu!.querySelector('a')?.getAttribute('href')).toBe('/sites/shop/deployments');
+});
+
+it('has no second menu for a site that is being deleted', () => {
+    open('Sites/Show', '/sites/shop', { site: { ...site, removing: true }, tab: 'overview' });
+    expect(place('site')).toBeNull();
+    open('Deployments/Show', '/deployments/one', { site: { ...site, removing: true } });
+    expect(place('site')).toBeNull();
     expect(wide()).toBe(true);
 });

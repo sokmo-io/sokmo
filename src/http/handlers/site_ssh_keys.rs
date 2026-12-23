@@ -96,7 +96,7 @@ pub async fn store(
         format!("{} can now log in as {}.", key.name, site.unix_user()),
     )?;
 
-    Ok(redirect!(sites::show, &site))
+    Ok(redirect!(sites::show, &site, "settings"))
 }
 
 pub async fn destroy(
@@ -112,7 +112,7 @@ pub async fn destroy(
         .first()
         .await?
     else {
-        return Ok(redirect!(sites::show, &site));
+        return Ok(redirect!(sites::show, &site, "settings"));
     };
     grant.delete().await?;
     let mut site = site;
@@ -143,7 +143,7 @@ pub async fn destroy(
         )?,
     }
 
-    Ok(redirect!(sites::show, &site))
+    Ok(redirect!(sites::show, &site, "settings"))
 }
 
 /// The site page's "SSH access" panel.

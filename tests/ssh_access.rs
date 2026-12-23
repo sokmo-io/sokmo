@@ -605,7 +605,7 @@ async fn only_the_sites_managers_can_change_ssh_grants(app: Application) -> lara
         .signed_in_as(&owner)
         .form(&form)
         .await
-        .assert_redirect_to(format!("/sites/{}", site.public_id));
+        .assert_redirect_to(format!("/sites/{}/settings", site.public_id));
     let grant = SiteSshKey::query()
         .filter(SiteSshKey::site_id.eq(site.id) & SiteSshKey::ssh_key_id.eq(key.id))
         .first_or_fail()
@@ -628,7 +628,7 @@ async fn only_the_sites_managers_can_change_ssh_grants(app: Application) -> lara
     app.delete(&revoke)
         .acting_as(&owner)
         .await
-        .assert_redirect_to(format!("/sites/{}", site.public_id));
+        .assert_redirect_to(format!("/sites/{}/settings", site.public_id));
     app.assert_model_missing(&grant).await;
     assert!(sent_keys(&runner).is_empty());
     Ok(())

@@ -1,0 +1,51 @@
+import { expect, it } from 'vite-plus/test';
+
+import type { SiteDetail } from '@/types/models';
+
+import { siteLook, siteParts, siteTabAt, siteTabVisit } from './siteParts';
+
+const site = { id: 'shop', name: 'shop', status: 'up' } as SiteDetail;
+const marks = (more: Partial<SiteDetail>) =>
+    siteParts({ ...site, ...more })
+        .filter((part) => part.count)
+        .map((part) => `${part.label} ${part.count!.value}`);
+
+it('gives every part an address and finds the part of an address', () => {
+    for (const { tab, href } of siteParts(site)) expect(siteTabAt('shop', `${href}?a=1#b`)).toBe(tab);
+    expect(siteTabAt('shop', '/sites/shop/nope')).toBeNull();
+    expect(siteTabAt('shop', '/sites/blog/logs')).toBeNull();
+    expect(siteTabAt('shop', '/deployments/one')).toBeNull();
+});
+
+it('marks a part only when somebody has to look at it', () => {
+    const fine = { deploy: false, backup: false, restore_test: false, worker: false };
+    expect(marks({})).toEqual([]);
+    expect(marks({ to_look_at: fine, environment_status: 'pending' })).toEqual([]);
+    expect(
+        marks({
+            to_look_at: { deploy: true, backup: true, restore_test: true, worker: true },
+            environment_status: 'failed',
+        }),
+    ).toEqual(['Deployments 1', 'Environment 1', 'Backups 2', 'Queue 1']);
+});
+
+it('opens a part at once with the title that the server will give it', () => {
+    const open = (tab: 'logs' | 'overview', title: string) => {
+        const props = siteTabVisit(tab).pageProps as (current: object) => Record<string, unknown>;
+        return props({ kept: 1, tab: 'queue', head: [`<title data-inertia="title">${title}</title>`] });
+    };
+    expect(open('logs', 'Queue of shop')).toEqual({
+        kept: 1,
+        tab: 'logs',
+        head: ['<title data-inertia="title">Logs of shop</title>'],
+    });
+    expect(open('overview', 'Queue of Logs of old')).toMatchObject({
+        head: ['<title data-inertia="title">Logs of old</title>'],
+    });
+    expect(open('logs', '$1 shop')).toMatchObject({ head: ['<title data-inertia="title">Logs of $1 shop</title>'] });
+});
+
+it('says when the environment still has to be applied', () => {
+    expect(siteLook({ ...site, environment_status: 'pending' })).toMatchObject({ tone: 'info' });
+    expect(siteLook({ ...site, status: 'down', environment_status: 'pending' })).toMatchObject({ tone: 'bad' });
+});

@@ -45,6 +45,7 @@ export function Banner({
     actions,
     wide = false,
     thin = false,
+    plain = false,
     className,
     role = 'status',
 }: {
@@ -60,6 +61,8 @@ export function Banner({
     wide?: boolean;
     /** Only a title: the action sits beside it on a phone too, as long as both fit. */
     thin?: boolean;
+    /** Good news: only the tile has the colour. */
+    plain?: boolean;
     className?: string;
     role?: 'status' | 'alert';
 }) {
@@ -71,7 +74,7 @@ export function Banner({
                 'gap-x-3.5 gap-y-2.5 rounded-lg border py-[11px] pr-3 pl-3.5',
                 thin ? 'flex flex-wrap items-center' : 'grid grid-cols-[28px_minmax(0,1fr)] items-start',
                 !thin && (wide ? 'xl:flex xl:items-center' : 'sm:flex sm:items-center'),
-                look.box,
+                plain ? 'border-line bg-panel' : look.box,
                 className,
             )}
         >

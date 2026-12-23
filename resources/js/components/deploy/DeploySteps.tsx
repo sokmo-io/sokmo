@@ -16,13 +16,14 @@ export interface TouchedRelease {
     sha: string;
     state: ReleaseState;
     note: string;
-    tone: 'ok' | 'bad' | 'warn' | 'muted';
+    tone: 'ok' | 'bad' | 'warn' | 'info' | 'muted';
 }
 
 const noteTone: Record<TouchedRelease['tone'], string> = {
     ok: 'text-success-fg',
     bad: 'text-danger-fg',
-    warn: 'text-info-fg',
+    warn: 'text-attention-fg',
+    info: 'text-info-fg',
     muted: 'text-fg-muted',
 };
 

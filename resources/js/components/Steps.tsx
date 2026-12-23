@@ -21,7 +21,7 @@ export type StepState = StepStatus | 'rolled-back';
  *   failed    a red diamond
  *   skipped   a short dash
  *   waiting   an empty ring
- *   rolled back the logo's two half-discs (the release put back below)
+ *   rolled back an arrow back
  */
 export function StepIcon({ state, size = 14, className }: { state: StepState; size?: number; className?: string }) {
     if (state === 'rolled-back') {

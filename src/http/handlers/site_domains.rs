@@ -119,7 +119,7 @@ pub async fn store(
     }
     let site = Box::pin(site_domains::set(&user, &site, &input.domain, input.role)).await?;
     inertia::flash("success", format!("Added {}.", input.domain))?;
-    Ok(redirect!(super::sites::show, &site))
+    Ok(redirect!(super::sites::show, &site, "settings"))
 }
 
 #[laravel::input]
@@ -145,7 +145,7 @@ pub async fn update(
             DomainRole::Redirect => format!("{name} redirects to {}.", site.domain),
         },
     )?;
-    Ok(redirect!(super::sites::show, &site))
+    Ok(redirect!(super::sites::show, &site, "settings"))
 }
 
 pub async fn destroy(
@@ -156,5 +156,5 @@ pub async fn destroy(
     user.authorize(SitePolicy::update, &site).await?;
     let site = Box::pin(site_domains::remove(&user, &site, &name)).await?;
     inertia::flash("success", format!("Removed {name}."))?;
-    Ok(redirect!(super::sites::show, &site))
+    Ok(redirect!(super::sites::show, &site, "settings"))
 }

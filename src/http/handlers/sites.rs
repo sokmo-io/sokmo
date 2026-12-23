@@ -9,7 +9,7 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::{Sometimes, invalid};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::OnceCell;
 
@@ -518,14 +518,58 @@ pub async fn store(
     Ok(redirect!(show, &site))
 }
 
+/// A part of the site page with an address of its own. The page itself is the overview.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteTab {
+    #[serde(skip_deserializing)]
+    Overview,
+    Deployments,
+    Logs,
+    Environment,
+    Database,
+    Backups,
+    Queue,
+    Settings,
+}
+
+#[derive(Deserialize)]
+pub struct SiteAddress {
+    site: String,
+    tab: Option<SiteTab>,
+}
+
+/// Where a link from before the tabs had addresses goes: `?tab=logs&source=web` is `/logs?source=web`.
+fn moved(site: Uuid, request: &Request) -> Option<Redirect> {
+    let mut query: Vec<(String, String)> = url::form_urlencoded::parse(request.uri().query()?.as_bytes())
+        .into_owned()
+        .collect();
+    let at = query.iter().position(|(name, _)| name == "tab")?;
+    let (_, tab) = query.remove(at);
+    let known = serde_json::from_value::<SiteTab>(json!(tab)).is_ok();
+    let mut to = format!("/sites/{site}");
+    if known {
+        to.push('/');
+        to.push_str(&tab);
+    }
+    if !query.is_empty() {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(query)
+            .finish();
+        to.push('?');
+        to.push_str(&query);
+    }
+    Some(Redirect::to(to))
+}
+
 pub async fn show(
     Authenticated(user): Authenticated<User>,
-    Params(id): Params<String>,
+    Params(address): Params<SiteAddress>,
     session: Session,
     request: Request,
 ) -> laravel::Result<Response> {
     // A poll can arrive after the worker has deleted the route model.
-    let id = id.parse::<Uuid>().map_err(|_| laravel::abort(404))?;
+    let id = address.site.parse::<Uuid>().map_err(|_| laravel::abort(404))?;
     let Some(site) = Site::query().filter(Site::public_id.eq(id)).first().await? else {
         let key = format!("removing_sites_{}", user.current_team_id);
         if session.get::<Vec<Uuid>>(&key).is_some_and(|ids| ids.contains(&id)) {
@@ -534,11 +578,26 @@ pub async fn show(
         return Err(laravel::abort(404));
     };
     user.authorize(SitePolicy::view, &site).await?;
+    if address.tab.is_none()
+        && let Some(moved) = moved(id, &request)
+    {
+        return Ok(moved.into_response());
+    }
     if site.removing() {
         watch_removal(&session, &site);
     }
 
-    head::merge(Head::new().title(&site.name));
+    let tab = address.tab.unwrap_or(SiteTab::Overview);
+    head::merge(Head::new().title(match tab {
+        SiteTab::Overview => site.name.clone(),
+        SiteTab::Deployments => format!("Deployments of {}", site.name),
+        SiteTab::Logs => format!("Logs of {}", site.name),
+        SiteTab::Environment => format!("Environment of {}", site.name),
+        SiteTab::Database => format!("Database of {}", site.name),
+        SiteTab::Backups => format!("Backups of {}", site.name),
+        SiteTab::Queue => format!("Queue of {}", site.name),
+        SiteTab::Settings => format!("Settings of {}", site.name),
+    }));
 
     let site_id = site.id;
     let team_id = site.team_id;
@@ -554,6 +613,7 @@ pub async fn show(
     Ok(inertia::render(
         "Sites/Show",
         props! {
+            tab,
             site => inertia::lazy(page.callback(async |page| {
                 let mut site = page.with_server().await?.clone();
                 site.load_missing(SiteDetail::relations()).await?;
@@ -841,7 +901,7 @@ pub async fn update(
 
     if !reconfigure {
         inertia::flash("success", "Site settings saved.")?;
-        return Ok(redirect!(show, &site));
+        return Ok(redirect!(show, &site, "settings"));
     }
 
     let started = site.setup_status != SetupStatus::Pending;
@@ -875,7 +935,7 @@ pub async fn update(
         inertia::flash("success", "Site settings saved. Its setup uses them.")?;
     }
 
-    Ok(redirect!(show, &site))
+    Ok(redirect!(show, &site, "settings"))
 }
 
 impl From<&Deployment> for DeploymentRow {

@@ -17,6 +17,22 @@ database moves from one side to the other when you choose to delete it too. The 
 back shows the release that serves now beside the one that comes back. Deleting a project shows that its servers and sites
 have to move first.
 
+A site has its own menu on wide screens, as a server does. The main menu folds to icons, and beside it stand Back, the name
+and state of the site, and its pages, with a mark where something needs a look. The site's pages start higher, the menu stays
+when you scroll, and it is there on the page of a deploy too. Another site from the menu opens on the same page. Each page has
+its own address, such as `/sites/{id}/logs`; old links with `?tab=` still work.
+
+On a phone and a tablet the row of tabs of a site or a server is one button now. It names the open page and says when another
+one needs a look. It opens a sheet from the bottom with every page and what is on it. A site's sheet has a search that also finds what is
+inside a page: "php" and "domain" lead to Settings.
+
+The releases of a site start with a timeline: how long each deploy took, how it ended, which release serves, and an arrow where
+Sokmo went back. A site that is up says so in calm green, also after a deploy that failed; yellow is only for what needs you.
+A site that is down no longer calls its release "Serving". Tables and logs are rounded cards like the rest.
+
+On a phone the top of a site's page takes less room: one line says what it runs on and which server has it, and **Details**
+opens the rest. A PHP site now shows the PHP version it runs on, not the one its release was built with.
+
 A server with both IPv4 and IPv6 connects when the panel has no IPv6 of its own. Behind a proxy such a server can call the
 panel over IPv6, and the panel kept that address and then could not sign in. It now tries the address first and uses the
 IPv4 one when nothing answers. While a server is set up, the checks that passed fold into one line, so the live output is on

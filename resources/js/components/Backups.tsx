@@ -621,7 +621,7 @@ function DetailsDialog({
                                 <dt className="text-fg-muted">Site</dt>
                                 <dd className="[overflow-wrap:anywhere]">
                                     <Link
-                                        href={`/sites/${shown.site_id}?tab=backups`}
+                                        href={`/sites/${shown.site_id}/backups`}
                                         className="tap-compact text-accent-fg hover:underline"
                                     >
                                         {shown.domain}

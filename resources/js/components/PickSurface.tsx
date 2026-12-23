@@ -10,6 +10,9 @@ export type PickOpen = 'sheet' | 'menu' | null;
 
 export const openPicker = (): PickOpen => (window.matchMedia('(width < 1024px)').matches ? 'sheet' : 'menu');
 
+/** With more choices than this, the list gets a search. */
+export const FEW = 7;
+
 /** Kept free between the menu, its button and the edge of the screen. */
 const GAP = 4;
 const EDGE = 8;

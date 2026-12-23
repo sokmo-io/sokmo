@@ -65,6 +65,14 @@ it.each(['Rust', 'PHP', 'Go', 'Ubuntu', 'PostgreSQL', 'Caddy'])('uses a hidden m
     expect(html).toContain('</svg>' + name);
 });
 
+it('names the PHP version a site runs on, not the one its release was built with', () => {
+    const chip = (runtime: string, runs: string | null, builtWith: string) =>
+        render(<RuntimeChip runtime={runtime} runs={runs} builtWith={builtWith} />);
+    expect(chip('php', '8.5', 'PHP 8.4.29')).toContain('</svg>PHP 8.5<');
+    expect(chip('php', null, 'PHP 8.4.29')).toContain('</svg>PHP<');
+    expect(chip('go', null, 'Go 1.27.1')).toContain('</svg>Go 1.27.1<');
+});
+
 it.each(['DigitalOcean', 'Hetzner', 'Vultr', 'Akamai', 'Linode', 'Google Cloud', 'UpCloud', 'AWS', 'Own server'])(
     'labels %s and distinguishes neutral glyphs',
     (name) => {

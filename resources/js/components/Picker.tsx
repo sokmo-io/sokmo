@@ -6,10 +6,7 @@ import { searchRows } from '@/lib/siteSearch';
 
 import { control } from './Field';
 import { PickList, type PickItem } from './PickList';
-import { openPicker, PickSurface, type PickOpen } from './PickSurface';
-
-/** With more choices than this, the list gets a search. */
-const FEW = 7;
+import { FEW, openPicker, PickSurface, type PickOpen } from './PickSurface';
 
 export type PickOption = Omit<PickItem, 'current'>;
 

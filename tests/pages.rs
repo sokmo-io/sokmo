@@ -314,6 +314,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("www_redirect", false)
                 .equals("workers", 1)
                 .equals("queues", json!([]))
+                .has("to_look_at")
         })
         .has_count("deployments", 3)
         .first("deployments", |deployment| {
@@ -356,15 +357,10 @@ async fn the_environment_page_shows_keys_but_never_values(app: Application) -> l
     let owner = demo_owner(&app).await?;
     let shop = site("shop.example.com").await?;
 
-    // The old address leads to the Environment tab of the site page.
-    app.get(format!("/sites/{}/environment?key=APP_ENV", shop.public_id))
-        .acting_as(&owner)
-        .await
-        .assert_redirect_to(format!("/sites/{}?tab=environment&key=APP_ENV", shop.public_id));
     let response = support::assert_page_hides(
         &app,
         &owner,
-        &format!("/sites/{}", shop.public_id),
+        &format!("/sites/{}/environment?key=APP_ENV", shop.public_id),
         &["base64:", "postgres://"],
     )
     .await;
@@ -751,15 +747,15 @@ async fn all_site_tabs_hide_secrets_and_remote_credentials(app: Application) -> 
     let mut site = Site::factory().recycle(&team).create().await?;
     support::seed_secrets(&mut site).await?;
     for tab in [
-        "overview",
-        "deployments",
-        "logs",
-        "environment",
-        "database",
-        "queue",
-        "settings",
+        "",
+        "/deployments",
+        "/logs",
+        "/environment",
+        "/database",
+        "/queue",
+        "/settings",
     ] {
-        let path = format!("/sites/{}?tab={tab}", site.public_id);
+        let path = format!("/sites/{}{tab}", site.public_id);
         let response = support::assert_page_hides(
             &app,
             &owner,
@@ -812,5 +808,86 @@ async fn all_site_tabs_hide_secrets_and_remote_credentials(app: Application) -> 
     data.equals("database.facts.largest.0.name", "[redacted]")
         .equals("queue_status.failed.0.error", "[redacted]");
     support::assert_no_secrets(&json!(data.page().props));
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_part_of_a_site_has_an_address(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let url = format!("/sites/{}", site.public_id);
+    app.get(&url)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("tab", "overview");
+    for tab in [
+        "deployments",
+        "logs",
+        "environment",
+        "database",
+        "backups",
+        "queue",
+        "settings",
+    ] {
+        let path = format!("{url}/{tab}");
+        app.get(&path)
+            .acting_as(&owner)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component("Sites/Show")
+            .equals("tab", tab);
+        app.get(&path).acting_as(&other).await.assert_not_found();
+        // Links in old mails and messages.
+        app.get(format!("{url}?tab={tab}"))
+            .acting_as(&owner)
+            .await
+            .assert_redirect_to(&path);
+    }
+    for wrong in ["overview", "nope"] {
+        app.get(format!("{url}/{wrong}"))
+            .acting_as(&owner)
+            .await
+            .assert_not_found();
+        app.get(format!("{url}?tab={wrong}"))
+            .acting_as(&owner)
+            .await
+            .assert_redirect_to(&url);
+    }
+    app.get(format!("{url}?source=web&tab=logs&line=a%26b"))
+        .acting_as(&owner)
+        .await
+        .assert_redirect_to(format!("{url}/logs?source=web&line=a%26b"));
+    app.get(format!("{url}?tab=logs"))
+        .acting_as(&other)
+        .await
+        .assert_not_found();
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_says_which_of_its_parts_need_a_look(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let shop = site("shop.example.com").await?;
+    let look = async |expected: serde_json::Value| {
+        app.get(format!("/sites/{}", shop.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals("site.to_look_at", expected);
+    };
+    // The demo shop: its last deploy was rolled back.
+    look(json!({ "deploy": true, "backup": false, "restore_test": false, "worker": false })).await;
+
+    let id = i64::try_from(shop.id)?;
+    laravel::db::query!("UPDATE deployments SET status = 'succeeded' WHERE site_id = {id}")
+        .update()
+        .await?;
+    laravel::db::query!("UPDATE daemons SET status = 'failed' WHERE site_id = {id} AND kind = 'worker'")
+        .update()
+        .await?;
+    look(json!({ "deploy": false, "backup": false, "restore_test": false, "worker": true })).await;
     Ok(())
 }

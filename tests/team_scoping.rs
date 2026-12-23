@@ -35,10 +35,7 @@ async fn another_teams_records_are_not_found(app: Application) -> laravel::Resul
     let url = format!("/sites/{}", site.public_id);
     let env = format!("{url}/environment");
     app.get(&env).acting_as(&user).await.assert_not_found();
-    app.get(&env)
-        .acting_as(&other_owner)
-        .await
-        .assert_redirect_to(format!("{url}?tab=environment"));
+    app.get(&env).acting_as(&other_owner).await.assert_ok();
     let rollback = [
         ("release_id", releases[0].id.to_string()),
         ("sha", releases[0].sha.clone()),

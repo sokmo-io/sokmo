@@ -39,6 +39,10 @@ interface PageHeaderProps {
      * title, and the name, state, switcher and Back are in that menu.
      */
     part?: string;
+    /** A page below a part of a place, such as one deploy of a site. Back is in the menu of the place. */
+    within?: boolean;
+    /** In a place this stands in the top bar instead of the breadcrumb, whose names the menu has. */
+    address?: ReactNode;
     /** Something next to the title, such as a state label. */
     badge?: ReactNode;
     /** Classes for the actions' row, e.g. `max-sm:w-full` to let them fill a phone's width. */
@@ -152,6 +156,8 @@ export function PageHeader({
     menu,
     badge,
     part,
+    within,
+    address,
     actionsClassName,
     className,
 }: PageHeaderProps) {
@@ -173,8 +179,8 @@ export function PageHeader({
     const hasCrumbs = crumbs !== undefined && crumbs.length > 0;
     const path = hasCrumbs && (
         <div className="flex min-w-0 items-center gap-3 max-lg:hidden">
-            {back && !inPlace && <BackButton to={back} named={back.label !== above?.label} />}
-            <Crumbs crumbs={crumbs} plain={inPlace} />
+            {back && !inPlace && !within && <BackButton to={back} named={back.label !== above?.label} />}
+            {address ?? <Crumbs crumbs={crumbs} plain={inPlace} />}
         </div>
     );
     return (
@@ -191,7 +197,7 @@ export function PageHeader({
                 className={cn(
                     'flex flex-wrap items-end justify-between gap-x-4 gap-y-3',
                     // Not every page of a place has a line under its title: the buttons keep their spot.
-                    inPlace && 'lg:flex-nowrap lg:items-start',
+                    (inPlace || within) && 'lg:flex-nowrap lg:items-start',
                 )}
             >
                 <div className="flex min-w-0 flex-[1_1_auto] flex-col gap-[5px]">
@@ -243,7 +249,12 @@ export function PageHeader({
                         )}
                     </div>
                     {description && (
-                        <div className="max-w-[80ch] text-[12.5px] leading-relaxed text-pretty text-fg-muted">
+                        <div
+                            className={cn(
+                                'max-w-[80ch] text-[12.5px] leading-relaxed text-pretty text-fg-muted',
+                                inPlace && 'lg:max-w-none',
+                            )}
+                        >
                             {description}
                         </div>
                     )}
@@ -253,7 +264,7 @@ export function PageHeader({
                         className={cn(
                             'sm:ml-auto sm:w-auto',
                             !inPlace && 'page-actions',
-                            inPlace && 'lg:shrink-0',
+                            (inPlace || within) && 'lg:shrink-0',
                             !actions && 'max-lg:hidden',
                             actionsClassName,
                         )}

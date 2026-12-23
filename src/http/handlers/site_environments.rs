@@ -6,23 +6,6 @@ use crate::actions::environment_imports::{self, PastedKey};
 use crate::actions::environments::{self, UpdateEnvironment};
 use crate::models::{AuditLog, Site, SitePolicy, User};
 
-/// The environment is a tab of the site page. Old links (and `?key=`) land on it.
-pub async fn edit(Authenticated(user): Authenticated<User>, site: Site, request: Request) -> laravel::Result<Redirect> {
-    user.authorize(SitePolicy::view, &site).await?;
-    let key = request
-        .uri()
-        .query()
-        .and_then(|query| url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "key"))
-        .map(|(_, value)| value.into_owned())
-        .filter(|key| key.len() <= 128 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-    let mut to = format!("/sites/{}?tab=environment", site.public_id);
-    if let Some(key) = key {
-        to.push_str("&key=");
-        to.push_str(&key);
-    }
-    Ok(Redirect::to(to))
-}
-
 /// Sets or removes one key without echoing its value.
 pub async fn update(
     Authenticated(user): Authenticated<User>,

@@ -321,6 +321,49 @@ export function measure({ touch, width }) {
         else if (Math.abs(lower) > 1) report('uneven', el, `${lower.toFixed(1)} px from ${name(beside.el)}`);
     }
 
+    // Every surface has rounded corners: a card of its own, or the card that it fills.
+    const main = document.querySelector('main');
+    const corners = [
+        ['Top', 'Left'],
+        ['Top', 'Right'],
+        ['Bottom', 'Left'],
+        ['Bottom', 'Right'],
+    ];
+    const roundness = (style, [y, x]) => parseFloat(style[`border${y}${x}Radius`]);
+    for (const el of everything) {
+        if (!main?.contains(el) || el === main || el.closest('svg')) continue;
+        const box = el.getBoundingClientRect();
+        const style = getComputedStyle(el);
+        if (box.width < 120 || box.height < 24 || clear(style.backgroundColor)) continue;
+        const sharp = corners.filter((corner) => roundness(style, corner) < 2);
+        if (!sharp.length || layer(el)) continue;
+        let clipped = false;
+        let card = el.parentElement;
+        for (; card !== main && main.contains(card); card = card.parentElement) {
+            const around = getComputedStyle(card);
+            const rounded = corners.some((corner) => roundness(around, corner) >= 4);
+            if (rounded && around.overflowX !== 'visible') clipped = true;
+            if (rounded || !clear(around.backgroundColor)) break;
+        }
+        if (clipped) continue;
+        if (card === main || !main.contains(card)) {
+            // A band from edge to edge has no corners to see.
+            const page = main.getBoundingClientRect();
+            if (box.left > page.left + 1 || box.right < page.right - 1)
+                report('square', el, 'square corners on the page');
+            continue;
+        }
+        const around = card.getBoundingClientRect();
+        const look = getComputedStyle(card);
+        const out = sharp.find(
+            ([y, x]) =>
+                roundness(look, [y, x]) >= 6 &&
+                Math.abs(box[y.toLowerCase()] - around[y.toLowerCase()]) < 2 &&
+                Math.abs(box[x.toLowerCase()] - around[x.toLowerCase()]) < 2,
+        );
+        if (out) report('square', el, `its ${out.join(' ').toLowerCase()} corner sticks out of ${name(card)}`);
+    }
+
     if (layers.length) {
         const box = scope.getBoundingClientRect();
         if (layer(scope) && (box.top < -1 || box.bottom > vh + 1))

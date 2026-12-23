@@ -5,9 +5,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import Show from '@/pages/Sites/Show';
 import Deployment from '@/pages/Deployments/Show';
 import { QueuePanel } from '@/pages/Sites/Queue';
-import type { QueueStatus, SiteShowPageProps } from '@/types/pages';
+import { siteTabHref } from '@/lib/siteParts';
+import type { QueueStatus, SiteShowPageProps, SiteTab } from '@/types/pages';
 
-const mock = vi.hoisted(() => ({ request: vi.fn(), reload: vi.fn(), post: vi.fn(), start: vi.fn(), stop: vi.fn() }));
+const mock = vi.hoisted(() => ({
+    request: vi.fn(),
+    reload: vi.fn(),
+    post: vi.fn(),
+    visit: vi.fn(),
+    start: vi.fn(),
+    stop: vi.fn(),
+}));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: mock,
@@ -30,6 +38,7 @@ const site = {
     queues: ['high', 'default'],
 } as const;
 const props: SiteShowPageProps = {
+    tab: 'database',
     answers_day: {
         from: '2026-12-21T12:00:00Z',
         at: '2026-12-22T11:30:00Z',
@@ -84,7 +93,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
     mock.request.mockReset();
-    history.replaceState(null, '', '/sites/shop?tab=database');
+    history.replaceState(null, '', '/sites/shop/database');
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
@@ -93,6 +102,11 @@ afterEach(() => {
     localStorage.clear();
     vi.unstubAllGlobals();
 });
+/** The page that the server sends for the address of a part. */
+function open(tab: SiteTab, query = '') {
+    history.replaceState(null, '', siteTabHref('shop', tab) + query);
+    act(() => root.render(<Show key={tab} {...props} tab={tab} />));
+}
 function click(label: string, selector = 'button') {
     const button = Array.from(document.querySelectorAll<HTMLButtonElement>(selector)).find(
         (el) => el.querySelector('span:not(.grid)')?.textContent?.trim() === label || el.textContent?.trim() === label,
@@ -102,9 +116,7 @@ function click(label: string, selector = 'button') {
 
 it('opens Database, gates the tunnel by personal access and refreshes statistics', () => {
     act(() => root.render(<Show {...props} />));
-    expect(document.querySelector('[role="tablist"][aria-label="Site sections"]')?.textContent).toBe(
-        'OverviewDeploymentsLogsEnvironmentDatabaseBackupsQueueSettings',
-    );
+    expect(document.querySelector('[data-part="database"]')?.textContent).toBe('Page: Database');
     expect(document.body.textContent).toContain('PostgreSQL 18');
     expect(document.body.textContent).toContain('public.jobs');
     expect(document.body.textContent).toContain('SSH access in Settings');
@@ -134,19 +146,20 @@ it('opens Database, gates the tunnel by personal access and refreshes statistics
 });
 
 it('polls only on Queue and handles both empty states and per-instance unit states', () => {
-    act(() => root.render(<Show {...props} />));
-    click('Queue');
-    expect(location.search).toBe('?tab=queue');
+    open('queue');
     expect(mock.start).toHaveBeenCalled();
     expect(document.body.textContent).toContain('This app has no queue tables. Run its migrations.');
     expect(document.body.textContent).toContain('./store migrate --force');
     expect(document.body.textContent).toContain('shop-worker@1.serviceRunning');
     expect(document.body.textContent).toContain('shop-worker@2.serviceFailed');
-    act(() => root.render(<Show {...props} queue_status={{ state: 'unsupported', queues: [], failed: [] }} />));
+    act(() =>
+        root.render(
+            <Show key="queue" {...props} tab="queue" queue_status={{ state: 'unsupported', queues: [], failed: [] }} />,
+        ),
+    );
     expect(document.body.textContent).toContain('database queue driver');
     mock.stop.mockClear();
-    click('Database');
-    expect(location.search).toBe('?tab=database');
+    open('database');
     expect(mock.stop).toHaveBeenCalled();
 });
 
@@ -178,10 +191,9 @@ function journal(messages: string[], cursor: string | null, missing = false) {
 
 it('reopens a linked journal line and only remembers wrap and times across remounts', async () => {
     mock.request.mockResolvedValue(journal(['ready', 'started'], 's=1'));
-    act(() => root.render(<Show {...props} />));
-    await act(async () => click('Logs'));
+    await act(async () => open('logs'));
     await act(async () => click('Worker'));
-    expect(location.search).toBe('?tab=logs&source=worker');
+    expect(location.search).toBe('?source=worker');
     const tool = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
     act(() => tool('Wrap long lines').click());
     act(() => tool('Show times').click());
@@ -192,23 +204,22 @@ it('reopens a linked journal line and only remembers wrap and times across remou
     expect(localStorage.getItem('sokmo:log-times')).toBe('off');
     expect(localStorage.length).toBe(2);
 
-    await act(async () => root.render(<Show key="reload" {...props} />));
-    expect(mock.request.mock.lastCall?.[0].url).toBe('/sites/shop/logs?source=worker&lines=200');
+    await act(async () => root.render(<Show key="reload" {...props} tab="logs" />));
+    expect(mock.request.mock.lastCall?.[0].url).toBe('/sites/shop/logs/lines?source=worker&lines=200');
     expect(document.querySelector('#L2')?.classList.contains('bg-info-muted')).toBe(true);
     expect(tool('Wrap long lines').getAttribute('aria-pressed')).toBe('false');
     expect(tool('Show times').getAttribute('aria-pressed')).toBe('false');
     const live = Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Live');
     expect(live?.getAttribute('aria-pressed')).toBe('false');
     await act(async () => click('Web'));
-    expect(location.search).toBe('?tab=logs');
+    expect(location.search).toBe('');
     expect(location.hash).toBe('');
 });
 
 it('falls back to the web journal for an unknown source', async () => {
-    history.replaceState(null, '', '/sites/shop?tab=logs&source=unknown');
     mock.request.mockResolvedValueOnce(journal(['ready'], 's=1'));
-    await act(async () => root.render(<Show {...props} />));
-    expect(mock.request.mock.calls[0][0].url).toBe('/sites/shop/logs?source=web&lines=200');
+    await act(async () => open('logs', '?source=unknown'));
+    expect(mock.request.mock.calls[0][0].url).toBe('/sites/shop/logs/lines?source=web&lines=200');
 });
 
 it('reads the selected journal and filters framework levels, panics and stack frames', async () => {
@@ -229,10 +240,8 @@ it('reads the selected journal and filters framework levels, panics and stack fr
             ),
         )
         .mockResolvedValueOnce(journal([], null, true));
-    act(() => root.render(<Show {...props} />));
-    await act(async () => click('Logs'));
-    expect(location.search).toBe('?tab=logs');
-    expect(request.mock.calls[0][0].url).toBe('/sites/shop/logs?source=web&lines=200');
+    await act(async () => open('logs'));
+    expect(request.mock.calls[0][0].url).toBe('/sites/shop/logs/lines?source=web&lines=200');
     expect(document.body.textContent).toContain('web ready');
     await act(async () => click('Worker'));
     expect(request.mock.calls[1][0].url).toContain('source=worker');
@@ -263,8 +272,7 @@ it('polls only a visible live tab and keeps the cursor across idle polls', async
             .mockResolvedValueOnce(journal([], null))
             .mockResolvedValueOnce(journal(['second'], 's=a;i=2'))
             .mockResolvedValueOnce(journal([], null));
-        act(() => root.render(<Show {...props} />));
-        await act(async () => click('Logs'));
+        await act(async () => open('logs'));
         const tick = () =>
             act(async () => {
                 await vi.advanceTimersByTimeAsync(3000);
@@ -286,9 +294,9 @@ it('polls only a visible live tab and keeps the cursor across idle polls', async
         expect(request).toHaveBeenCalledTimes(3);
         click('Live');
         await act(async () => click('Worker'));
-        expect(request.mock.calls[3][0].url).toBe('/sites/shop/logs?source=worker&lines=200');
+        expect(request.mock.calls[3][0].url).toBe('/sites/shop/logs/lines?source=worker&lines=200');
         expect(document.body.textContent).toContain('No log lines yet');
-        click('Database');
+        open('database');
         await tick();
         expect(request).toHaveBeenCalledTimes(4);
     } finally {
@@ -303,13 +311,12 @@ it('loads a larger tail without duplicating lines or folding different workers t
         .mockResolvedValueOnce(journal([], null))
         .mockResolvedValueOnce(journal(messages, 's=c'))
         .mockResolvedValueOnce(journal(['@1 older', ...messages, '@2 newer'], 's=d'));
-    act(() => root.render(<Show {...props} />));
-    await act(async () => click('Logs'));
+    await act(async () => open('logs'));
     await act(async () => click('Worker'));
     expect(document.querySelectorAll('[data-line]')).toHaveLength(200);
     const first = document.querySelector('[data-line]')!.getAttribute('data-line');
     await act(async () => click('Load more'));
-    expect(request.mock.calls[2][0].url).toBe('/sites/shop/logs?source=worker&lines=400');
+    expect(request.mock.calls[2][0].url).toBe('/sites/shop/logs/lines?source=worker&lines=400');
     expect(document.querySelectorAll('[data-line]')).toHaveLength(202);
     expect(document.querySelector(`[data-line="${first}"]`)?.textContent).toContain('@1 job 0');
     expect(document.querySelector(`[data-line="${Number(first) - 1}"]`)?.textContent).toContain('@1 older');
@@ -408,15 +415,44 @@ it('shows a stopped scheduler with its last run and opens its log', () => {
         stopped_at: null,
     } as const;
     const live = { ...props.site, release_id: 1 };
-    act(() => root.render(<Show {...props} site={live} daemons={[scheduler]} />));
+    act(() => root.render(<Show {...props} tab="overview" site={live} daemons={[scheduler]} />));
     expect(document.body.textContent).toContain('Last seen running 3\u00a0min ago');
     expect(document.body.textContent).not.toContain('Open the log');
 
     act(() =>
-        root.render(<Show {...props} site={live} daemons={[{ ...scheduler, stopped_at: scheduler.checked_at }]} />),
+        root.render(
+            <Show
+                {...props}
+                tab="overview"
+                site={live}
+                daemons={[{ ...scheduler, stopped_at: scheduler.checked_at }]}
+            />,
+        ),
     );
     expect(document.body.textContent).toContain('Not running');
     expect(document.body.textContent).toContain('Scheduled tasks are not running. Last run 3\u00a0min ago');
     click('Open the log');
-    expect(location.search).toBe('?source=scheduler&tab=logs');
+    expect(mock.visit).toHaveBeenCalledWith('/sites/shop/logs?source=scheduler', expect.anything());
+});
+
+it('has sort buttons for the queues only when there is something to sort', () => {
+    const heads = () => [...document.querySelectorAll('[aria-labelledby="queues-title"] button')].length;
+    const show = (queues: QueueStatus) =>
+        act(() => root.render(<QueuePanel site={props.site} status={queues} canDeploy={false} />));
+    show(status);
+    expect(heads()).toBe(0);
+    if (status.state !== 'ready') throw new Error('the test needs a status that was read');
+    show({ ...status, queues: [...status.queues, { ...status.queues[0], queue: 'low' }] });
+    expect(heads()).toBeGreaterThan(0);
+});
+
+it('folds the facts of a site on a phone until somebody asks for them', () => {
+    open('overview');
+    const facts = document.getElementById('site-facts')!;
+    const button = facts.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(facts.className).toContain('max-sm:[&_[data-more]]:hidden');
+    act(() => button.click());
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(facts.className).not.toContain('max-sm:[&_[data-more]]:hidden');
 });

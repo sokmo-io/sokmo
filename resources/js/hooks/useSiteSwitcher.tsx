@@ -1,9 +1,11 @@
 import type { Switcher } from '@/components/CrumbSwitcher';
 import { SearchStatus } from '@/components/SearchStatus';
 import { loadSearchIndex, useSearchIndex } from '@/lib/searchIndex';
+import { siteTabHref } from '@/lib/siteParts';
 import { searchSites } from '@/lib/siteSearch';
 import { lookFor, siteStatus } from '@/lib/status';
 import type { PublicId } from '@/types/models';
+import type { SiteTab } from '@/types/pages';
 
 import { useFleetCounts } from './useFleetCounts';
 
@@ -11,7 +13,11 @@ import { useFleetCounts } from './useFleetCounts';
 const FEW = 10;
 
 /** The menu after a site's name that goes to another site: those on the same server first. */
-export function useSiteSwitcher(site: { id: PublicId; server_id?: PublicId }): Switcher | undefined {
+export function useSiteSwitcher(
+    site: { id: PublicId; server_id?: PublicId },
+    /** The open part. The other site opens on the same one. */
+    tab: SiteTab,
+): Switcher | undefined {
     const total = useFleetCounts().sites;
     const { index } = useSearchIndex();
     if (total < 2) {
@@ -27,7 +33,7 @@ export function useSiteSwitcher(site: { id: PublicId; server_id?: PublicId }): S
         return (query.trim() ? found : [...near, ...far]).map((other, at) => ({
             label: other.name,
             hint: other.domain,
-            href: `/sites/${other.id}`,
+            href: siteTabHref(other.id, tab),
             tone: lookFor(siteStatus, other.status).tone,
             current: other.id === site.id,
             group: headed ? (at < near.length ? 'On this server' : 'Other servers') : undefined,

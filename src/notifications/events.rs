@@ -21,7 +21,7 @@ pub async fn environment_failed(site: &Site, reason: &str) {
             title: format!("Could not apply the environment for {}", site.name),
             text: reason.to_owned(),
             severity: Severity::Danger,
-            url: Some(panel_url(&format!("/sites/{}?tab=environment", site.public_id))),
+            url: Some(panel_url(&format!("/sites/{}/environment", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain)],
         },
     })
@@ -291,10 +291,7 @@ pub async fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Ti
             title,
             text,
             severity,
-            url: Some(panel_url(&format!(
-                "/sites/{}?tab=logs&source=scheduler",
-                site.public_id
-            ))),
+            url: Some(panel_url(&format!("/sites/{}/logs?source=scheduler", site.public_id))),
             facts: vec![Fact::new("Site", site.domain.as_str())],
         },
     })
@@ -531,7 +528,7 @@ fn about_backups(
     severity: Severity,
 ) -> Notice {
     let (label, path) = match sites {
-        [site] => ("Site", format!("/sites/{}?tab=backups", site.site)),
+        [site] => ("Site", format!("/sites/{}/backups", site.site)),
         _ => ("Sites", "/backups".to_owned()),
     };
     let domains: Vec<String> = sites.iter().map(|site| site.domain.clone()).collect();

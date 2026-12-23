@@ -59,7 +59,7 @@ async fn save_and_restart_runs_once_off_request_and_checks_health(app: Applicati
     let job = save(&app, &owner, &site, true).await?;
     queue.assert_pushed_times::<PushEnvironment>(1);
     assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 0);
-    let path = format!("/sites/{}?tab=environment", site.public_id);
+    let path = format!("/sites/{}/environment", site.public_id);
     app.get(&path)
         .acting_as(&owner)
         .await

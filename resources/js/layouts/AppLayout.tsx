@@ -24,12 +24,13 @@ import { ariaKeys, dispatchHotkey, setHotkeysOn } from '@/lib/hotkeys';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { useShortcutLabel } from '@/components/CommandPalette';
 import { ServerPlace } from '@/components/server/ServerPlace';
+import { SitePlace } from '@/components/SitePlace';
 import { TopbarSlot, MobileBackSlot } from '@/components/TopbarSlot';
 import type { ServerDetail } from '@/types/models';
-import type { ServerShowPageProps } from '@/types/pages';
+import type { DeploymentShowPageProps, ServerShowPageProps, SiteShowPageProps } from '@/types/pages';
 import { loadsSearchIndex } from '@/lib/searchIndex';
 import type { Tone } from '@/lib/status';
-import { follow, type Trail } from '@/lib/trail';
+import { follow, pageOf, type Trail } from '@/lib/trail';
 
 /** Pages of the menu that a site or a deploy sends you to for one step. */
 const HELPERS = ['/notifications'];
@@ -58,7 +59,11 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     const { url, component, props } = usePage();
     const { auth, team, panel_updating } = props;
     /** A place has a menu of its own. The main menu is a rail beside it, whatever this person chose elsewhere. */
-    const place = component === 'Servers/Show' && (props as unknown as ServerShowPageProps).tab;
+    const server = component === 'Servers/Show' ? (props as unknown as ServerShowPageProps) : null;
+    const site = component === 'Sites/Show' ? (props as unknown as SiteShowPageProps) : null;
+    const deploy = component === 'Deployments/Show' ? (props as unknown as DeploymentShowPageProps) : null;
+    const ofSite = (site ?? deploy)?.site;
+    const place = Boolean(server?.tab || (ofSite && !ofSite.removing));
     const workspace = auth?.user && team ? `${auth.user.id}:${team.id}` : null;
     const title = usePageTitle();
     const [settingsOrigin, setSettingsOrigin] = useState<ContextType<typeof SettingsBackLink>>(null);
@@ -94,8 +99,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         [title, workspace],
     );
     const [collapsed, setCollapsed] = useSidebarCollapsed();
-    const rail = collapsed || Boolean(place);
-    const cameFrom = trail?.workspace === workspace && trail.to === path ? (trail.stops.at(-1) ?? null) : null;
+    const rail = collapsed || place;
+    const cameFrom =
+        trail?.workspace === workspace && pageOf(trail.to) === pageOf(path) ? (trail.stops.at(-1) ?? null) : null;
     const [backSlot, setBackSlot] = useState<HTMLElement | null>(null);
     const toggleRail = useCallback(() => {
         if (window.matchMedia(DESKTOP).matches && !place) setCollapsed(!collapsed);
@@ -145,7 +151,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                 >
                     <AppSidebar rail={rail} onToggleRail={place ? undefined : () => setCollapsed(!collapsed)} />
                 </aside>
-                {place && <ServerPlace page={props as unknown as ServerShowPageProps} back={cameFrom} />}
+                {place && server && <ServerPlace page={server} back={cameFrom} />}
+                {place && ofSite && <SitePlace site={ofSite} tab={site?.tab ?? null} back={cameFrom} />}
 
                 <div className="flex min-w-0 flex-1 flex-col">
                     <TopBar slotRef={setCrumbSlot} title={title} />
@@ -288,7 +295,15 @@ function MobileBar({ title, slotRef }: { title: string; slotRef: (node: HTMLElem
         <header className="mobile-header sticky top-0 z-30 flex items-center gap-1 border-b border-line bg-(--s-topbar) px-2 backdrop-blur-md sm:px-4 lg:hidden">
             <div ref={slotRef} className="flex shrink-0 empty:hidden" />
             {title ? (
-                <p title={title} className="min-w-0 truncate px-1.5 text-base font-semibold tracking-tight text-fg">
+                <p
+                    title={title}
+                    className={cn(
+                        'min-w-0 px-1.5 font-semibold tracking-tight text-fg',
+                        title.length > 22
+                            ? 'line-clamp-2 text-[13.5px] leading-[18px] [overflow-wrap:anywhere]'
+                            : 'truncate text-base',
+                    )}
+                >
                     {title}
                 </p>
             ) : (

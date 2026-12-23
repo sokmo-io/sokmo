@@ -147,20 +147,31 @@ export function ProviderChip({ provider, className }: { provider: string; classN
 
 export function RuntimeChip({
     runtime,
+    runs,
     builtWith,
     className,
 }: {
     runtime: string;
+    /** The PHP version of the site, such as `8.5`. A release built for another version runs on this one too. */
+    runs?: string | null;
     /** What compiled the live release, such as `Go 1.27.1`: it takes the name's place. */
     builtWith?: string | null;
     className?: string;
 }) {
     const item = brand(software, runtime, Terminal);
-    const versioned = builtWith?.startsWith(`${item.name} `) ? builtWith : null;
+    const php = runtime.toLowerCase() === 'php';
+    const built = !php && builtWith?.startsWith(`${item.name} `) ? builtWith : null;
+    const versioned = php && runs ? `${item.name} ${runs}` : built;
     return (
         <Chip
             item={versioned ? { ...item, name: versioned } : item}
-            title={versioned ? `The live release was built with ${versioned}` : undefined}
+            title={
+                built
+                    ? `The live release was built with ${built}`
+                    : versioned
+                      ? `This site runs on ${versioned}`
+                      : undefined
+            }
             markClassName={runtimeTints[runtime.toLowerCase()]}
             className={cn('font-mono text-[11px] leading-none whitespace-nowrap text-fg-2', className)}
         />

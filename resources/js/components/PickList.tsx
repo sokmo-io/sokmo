@@ -18,6 +18,8 @@ export interface PickItem {
     icon?: ReactNode;
     /** A second line under the name, such as the room on a server. */
     detail?: ReactNode;
+    /** After the name, such as a number that needs a look. */
+    mark?: ReactNode;
     /** Items of one group stand together under its name. */
     group?: string;
     current?: boolean;
@@ -285,6 +287,7 @@ export function PickList({
                                         <span className={cn('w-full basis-full', sheet && 'mt-1')}>{item.detail}</span>
                                     )}
                                 </span>
+                                {item.mark}
                                 {item.current && (
                                     <Check
                                         size={sheet ? 18 : 14}

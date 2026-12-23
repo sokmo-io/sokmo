@@ -17,23 +17,23 @@ export interface Part {
 }
 
 export const siteParts: Part[] = [
-    { key: 'logs', label: 'Logs of', icon: 'logs', keywords: 'error exception output', at: '?tab=logs' },
+    { key: 'logs', label: 'Logs of', icon: 'logs', keywords: 'error exception output', at: '/logs' },
     {
         key: 'domains',
         label: 'Domains and HTTPS of',
         icon: 'domain',
         keywords: 'ssl tls certificate dns alias www redirect',
-        at: '?tab=settings',
+        at: '/settings',
     },
     {
         key: 'database',
         label: 'Database of',
         icon: 'database',
         keywords: 'postgres postgresql sql mysql table',
-        at: '?tab=database',
+        at: '/database',
     },
-    { key: 'queue', label: 'Queue of', icon: 'worker', keywords: 'worker job failed', at: '?tab=queue' },
-    { key: 'backups', label: 'Backups of', icon: 'history', keywords: 'restore dump', at: '?tab=backups' },
+    { key: 'queue', label: 'Queue of', icon: 'worker', keywords: 'worker job failed', at: '/queue' },
+    { key: 'backups', label: 'Backups of', icon: 'history', keywords: 'restore dump', at: '/backups' },
     {
         key: 'processes',
         label: 'Processes of',
@@ -46,7 +46,7 @@ export const siteParts: Part[] = [
         label: 'Settings of',
         icon: 'settings',
         keywords: 'delete remove rename port',
-        at: '?tab=settings',
+        at: '/settings',
     },
 ];
 

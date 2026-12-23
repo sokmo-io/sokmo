@@ -18,7 +18,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, backup: Backup) -> 
         ),
     )?;
 
-    Ok(Redirect::to(format!("/sites/{}?tab=backups", site.public_id)))
+    Ok(Redirect::to(format!("/sites/{}/backups", site.public_id)))
 }
 
 /// Removes the database that the site does not use.
