@@ -62,8 +62,8 @@ pub use passkey::Passkey;
 pub use release::{Release, ReleaseFactory, artifact_digest, short_sha};
 pub use remembered_device::RememberedDevice;
 pub use server::{
-    AgentPhase, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, Provider, ProvisionStep, Server, ServerFactory,
-    ServerPolicy, ServerRole, ServerStatus, WebServer,
+    AgentPhase, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, PostgresChoice, PostgresVersion, Provider,
+    ProvisionStep, Server, ServerFactory, ServerPolicy, ServerRole, ServerStatus, WebServer,
 };
 pub(crate) use server_metric::MetricAlert;
 pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMetric};

@@ -231,6 +231,32 @@ fn the_scripts_and_the_panel_agree_on_the_oldest_agent() {
     assert!(script.contains(&format!("needs Sokmo agent {major}.{minor}.{patch}, which")));
 }
 
+#[test]
+fn the_first_step_asks_for_a_newer_agent_only_when_the_choice_needs_it() {
+    let script = include_str!("../ops/provision/01-connect.sh");
+    let from = script.find("needs='' instead=''").unwrap();
+    let to = script.find("if [[ -n $needs && ").unwrap();
+    let block = format!("{}\nprintf '%s|%s' \"$needs\" \"$instead\"", &script[from..to]);
+    for (role, version, says) in [
+        ("app_database", "15", "PostgreSQL 15|PostgreSQL 17 or newer"),
+        ("database", "16", "PostgreSQL 16|PostgreSQL 17 or newer"),
+        ("app_database", "17", "|"),
+        ("database", "", "|"),
+        ("app", "15", "|"),
+    ] {
+        let output = std::process::Command::new("bash")
+            .args(["-c", &block])
+            .env("SOKMO_SERVER_ROLE", role)
+            .env("SOKMO_POSTGRES_VERSION", version)
+            .env_remove("SOKMO_WEB_SERVER")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), says, "{role} {version}");
+    }
+    let (major, minor, patch) = sokmo_engine::agent::OLDER_POSTGRES_AGENT;
+    assert!(script.contains(&format!("$needs needs Sokmo agent {major}.{minor}.{patch}, which")));
+}
+
 /// A droplet, or a server added by its address, has no report. Its first step finds out.
 #[laravel::test]
 async fn the_first_step_ends_the_setup_when_the_agent_is_too_old(app: Application) -> laravel::Result<()> {

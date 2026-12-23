@@ -29,8 +29,8 @@ use crate::http::resources::{
 };
 use crate::http::server_contents::{ServerContents, ServerLists};
 use crate::models::{
-    AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
-    PROVISION_STEPS, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
+    AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, PROVISION_STEPS, PostgresChoice,
+    PostgresVersion, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
     User, WebServer,
 };
 use crate::services::digitalocean::SCOPES;
@@ -58,7 +58,7 @@ pub struct NewServer {
     pub size_label: Option<String>,
     /// The PostgreSQL major version to install. Without one, [`POSTGRES_DEFAULT`].
     #[fill(skip)]
-    #[validate(between(17, 19).message("Pick PostgreSQL 17, 18 or 19."))]
+    #[validate(PostgresVersion)]
     pub postgres_version: Option<i16>,
 }
 
@@ -288,7 +288,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     Ok(inertia::render(
         "Servers/Create",
         props! {
-            postgres_versions => POSTGRES_VERSIONS,
+            postgres_versions => PostgresChoice::all(),
             postgres_default => POSTGRES_DEFAULT,
             missing_address => crate::actions::connect::missing_address(),
         },

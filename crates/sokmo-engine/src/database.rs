@@ -1,4 +1,20 @@
-//! PostgreSQL ownership checks shared by root setup and the helper.
+//! The PostgreSQL versions a server can have, and the ownership checks shared by root setup and the helper.
+
+/// The PostgreSQL major versions a server may run, newest first: each one that postgresql.org still
+/// repairs. `ops/provision/05-postgresql.sh` has the same list.
+pub const POSTGRES_VERSIONS: [i16; 5] = [19, 18, 17, 16, 15];
+
+/// The month of its last fixes, from <https://www.postgresql.org/support/versioning/>.
+pub fn postgres_until(version: i16) -> Option<&'static str> {
+    Some(match version {
+        15 => "November 2027",
+        16 => "November 2028",
+        17 => "November 2029",
+        18 => "November 2030",
+        19 => "November 2031",
+        _ => return None,
+    })
+}
 
 /// A friendly or legacy database name.
 pub fn is_identifier(name: &str) -> bool {
@@ -129,8 +145,9 @@ COMMIT;
 
 // The runner cuts lines at 16 KiB. Split JSON on character boundaries, including for UTF-8 errors.
 /// Fixed read-only site report. Laravel for Rust and Laravel PHP name and type some queue columns
-/// differently, so it looks at them first.
-pub const QUEUE: &str = r"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+/// differently, so it looks at them first. Only PostgreSQL 16 and later can check JSON without an
+/// error. For 15 it takes the names out of the text, and leaves out one with an escaped character.
+pub const QUEUE: &str = r#"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
 SET LOCAL search_path = pg_catalog;
 SET LOCAL TIME ZONE 'UTC';
 SELECT to_regclass('public.jobs') IS NOT NULL AND to_regclass('public.failed_jobs') IS NOT NULL AS ready \gset
@@ -139,7 +156,14 @@ SELECT CASE WHEN created.atttypid = 'timestamptz'::regtype OR created.atttypid =
         THEN 'created_at' ELSE 'to_timestamp(created_at)' END AS created,
     CASE WHEN 'job_id' = ANY (failed.names) THEN 'job_id::text'
         WHEN 'uuid' = ANY (failed.names) THEN 'coalesce(uuid::text, id::text)' ELSE 'id::text' END AS job,
-    CASE WHEN 'exception' = ANY (failed.names) THEN 'exception' ELSE 'error' END AS error
+    CASE WHEN 'exception' = ANY (failed.names) THEN 'exception' ELSE 'error' END AS error,
+    CASE WHEN current_setting('server_version_num')::int >= 160000
+        THEN $$CASE WHEN pg_input_is_valid(payload, 'jsonb') THEN payload::jsonb END$$
+        ELSE $$jsonb_build_object(
+            'displayName', (regexp_match(payload,
+                '"(?:displayName|display_name)"\s*:\s*("(?:[^"\\[:cntrl:]]|\\["\\/bfnrt])*")'))[1]::jsonb,
+            'job', (regexp_match(payload,
+                '"job"\s*:\s*("(?:[^"\\[:cntrl:]]|\\["\\/bfnrt])*")'))[1]::jsonb)$$ END AS data
 FROM pg_attribute created, (
     SELECT array_agg(attname::text) AS names FROM pg_attribute
     WHERE attrelid = to_regclass('public.failed_jobs') AND attnum > 0 AND NOT attisdropped
@@ -158,8 +182,7 @@ WITH jobs AS (
     FROM jobs FULL JOIN failures USING (queue) ORDER BY queue
 ), recent AS MATERIALIZED (
     SELECT id, :job AS job_id, queue, failed_at, left(:error, 8192) AS error,
-        CASE WHEN octet_length(payload) <= 1048576 AND pg_input_is_valid(payload, 'jsonb')
-            THEN payload::jsonb END AS data
+        CASE WHEN octet_length(payload) <= 1048576 THEN :data END AS data
     FROM public.failed_jobs ORDER BY failed_at DESC, id DESC LIMIT 50
 ), details AS (
     SELECT job_id, queue, failed_at::timestamptz AS failed_at, error,
@@ -179,4 +202,4 @@ SELECT substr(body, pos, 3000) FROM report, generate_series(1, length(body), 300
 SELECT json_build_object('state', 'missing', 'queues', json_build_array(), 'failed', json_build_array());
 \endif
 COMMIT;
-";
+"#;

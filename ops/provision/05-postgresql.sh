@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sokmo provision step 5/8: PostgreSQL.
 # Adds the PostgreSQL project's apt repository (PGDG), installs the major version
-# in SOKMO_POSTGRES_VERSION (17, 18 or 19; 18 when unset) and makes sure its
+# in SOKMO_POSTGRES_VERSION (15 to 19; 18 when unset) and makes sure its
 # cluster runs on port 5432, listening on localhost and optionally a private address. Lets unattended-upgrades
 # install PGDG's minor releases, which carry security fixes; a major upgrade is
 # never automatic. Safe to rerun.
@@ -45,7 +45,7 @@ key_file=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
 # Fingerprint published on https://www.postgresql.org/download/linux/ubuntu/
 key_fingerprint=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 
-[[ $pg_version =~ ^(17|18|19)$ ]] || fail 3 "SOKMO_POSTGRES_VERSION must be 17, 18 or 19, got '$pg_version'."
+[[ $pg_version =~ ^1[5-9]$ ]] || fail 3 "SOKMO_POSTGRES_VERSION must be 15, 16, 17, 18 or 19, got '$pg_version'."
 [[ $EUID -eq 0 ]] || fail 2 "This step must run as root."
 check_ubuntu || exit 2
 [[ ${VERSION_CODENAME:-} =~ ^[a-z]+$ ]] || fail 2 "Missing or invalid VERSION_CODENAME in /etc/os-release."

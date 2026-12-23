@@ -98,11 +98,13 @@ async fn a_server_runs_the_postgresql_version_chosen_for_it(app: Application) ->
         ])
     };
 
-    add("sg-pg-19", "19").await.assert_redirect();
-    let server = Server::first_where(Server::name.eq("sg-pg-19")).await?.or_abort(404)?;
-    assert_eq!(server.postgres_version, 19);
+    for (name, version) in [("sg-pg-19", "19"), ("sg-pg-15", "15")] {
+        add(name, version).await.assert_redirect();
+        let server = Server::first_where(Server::name.eq(name)).await?.or_abort(404)?;
+        assert_eq!(server.postgres_version.to_string(), version);
+    }
 
-    for version in ["16", "20"] {
+    for version in ["14", "20", "x"] {
         add("sg-pg-old", version)
             .await
             .assert_redirect_back_with_errors(&["postgres_version"]);

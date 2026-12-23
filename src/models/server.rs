@@ -7,6 +7,7 @@ use laravel::db::Builder;
 use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::validation::{Field, RuleError, ValidationRule};
 use serde::{Deserialize, Serialize};
 
 use crate::models::{
@@ -20,9 +21,48 @@ use crate::services::dns::Addresses;
 pub const PROVISION_STEPS: [(&str, &str); 8] = sokmo_engine::PROVISION_STEPS;
 
 /// The PostgreSQL major versions a new server may run, newest first. Each is supported upstream
-/// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04 and 26.04 LTS. `NewServer` checks the same
-/// range; change both together.
-pub const POSTGRES_VERSIONS: [i16; 3] = [19, 18, 17];
+/// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04 and 26.04 LTS.
+pub use sokmo_engine::database::POSTGRES_VERSIONS;
+use sokmo_engine::database::postgres_until;
+
+/// One of them, for a person who adds a server.
+#[derive(Serialize)]
+pub struct PostgresChoice {
+    version: i16,
+    /// The month of its last fixes.
+    until: &'static str,
+}
+
+impl PostgresChoice {
+    pub fn all() -> Vec<Self> {
+        let choice = |version| {
+            Some(Self {
+                version,
+                until: postgres_until(version)?,
+            })
+        };
+        POSTGRES_VERSIONS.into_iter().filter_map(choice).collect()
+    }
+}
+
+/// Checks that a form asks for one of [`POSTGRES_VERSIONS`], or for none.
+pub struct PostgresVersion;
+
+impl ValidationRule for PostgresVersion {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let Some(value) = field.value.filter(|value| !value.is_null()) else {
+            return Ok(());
+        };
+        let asked = value.as_str().or_else(|| Some(value.as_number()?.as_str()));
+        if POSTGRES_VERSIONS
+            .iter()
+            .any(|version| asked == Some(&version.to_string()))
+        {
+            return Ok(());
+        }
+        Err(field.reject("Pick PostgreSQL 15, 16, 17, 18 or 19."))
+    }
+}
 
 /// The version new servers get unless one is chosen: the newest that has had a year of fixes. A
 /// `.0` release is new; it becomes the default once its first minor releases are out.
@@ -220,6 +260,9 @@ impl Server {
         let mut version = self.required_agent_for_databases().await?;
         if self.role.can_create_site() && self.web_server != WebServer::Caddy {
             version = version.max(sokmo_engine::agent::WEB_SERVER_AGENT);
+        }
+        if self.role != ServerRole::App && self.postgres_version < 17 {
+            version = version.max(sokmo_engine::agent::OLDER_POSTGRES_AGENT);
         }
         let php = Site::server_id.eq(self.id) & Site::runtime.eq(Runtime::Php);
         if self.role.can_create_site() && Site::query().filter(php).exists().await? {

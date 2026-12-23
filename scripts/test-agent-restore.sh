@@ -2,7 +2,7 @@
 # Proves on a real server that a restore only adds a database beside the site's, that a switch and
 # the way back work under load, and that whatever goes wrong leaves nothing behind. It kills
 # processes, restarts PostgreSQL and fills the disk for a moment, so run it only on a server you
-# can throw away. Needs root, PostgreSQL 17 or later on port 5432, the sokmo-agent to test at
+# can throw away. Needs root, PostgreSQL 15 or later on port 5432, the sokmo-agent to test at
 # /usr/sbin/sokmo-agent, and: apt-get install age python3-cryptography. The last part needs a
 # server for databases only, with its firewall on.
 #

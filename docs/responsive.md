@@ -22,7 +22,7 @@ dropdb sokmo_layout                                       # when you are done
 
 It opens two browsers. With `--browsers 4` it takes about five minutes. For one page or size: `--page sites --view 320,1440`. `--shots folder`
 saves a picture of each state and `--json file` the full list. A new page of the panel needs a line in
-`scripts/responsive/pages.mjs`, also in `fleetPages` when it grows with the number of sites or servers. When a page needs GitHub first, give it `answers`, what the panel would return for an address, and `press`, the buttons to press before it is measured. `seen` names the labels that a person must see without scrolling on a screen of 800 pixels or taller; one that is lower counts as `below-fold`.
+`scripts/responsive/pages.mjs`, also in `fleetPages` when it grows with the number of sites or servers. When a page needs GitHub first, give it `answers`, what the panel would return for an address, and `press`, the buttons, closed parts and choices of a dialog to press before it is measured. `seen` names the labels that a person must see without scrolling on a screen of 800 pixels or taller; one that is lower counts as `below-fold`.
 
 ## Look at it with 1, 10 and 400 sites
 

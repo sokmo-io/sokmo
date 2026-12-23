@@ -230,6 +230,8 @@ impl Host for Local {
 
 struct Fixture {
     host: Local,
+    /// The major version of the server.
+    version: u16,
     database: DatabaseIdentity,
     id: String,
 }
@@ -240,12 +242,15 @@ impl Fixture {
     /// A site's role and database, with the kinds of things a Laravel app has.
     fn new(name: &str) -> Self {
         let bin = std::env::var("SOKMO_TEST_PG_BIN").expect("SOKMO_TEST_PG_BIN");
+        let host = Local {
+            bin,
+            port: 5432,
+            free: Cell::new(None),
+        };
+        let version = query(&host, "postgres", "SHOW server_version_num;").unwrap();
         let fixture = Self {
-            host: Local {
-                bin,
-                port: 5432,
-                free: Cell::new(None),
-            },
+            host,
+            version: (version.trim().parse::<u32>().unwrap() / 10_000) as u16,
             database: DatabaseIdentity {
                 name: format!("sokmo_5r_{name}"),
                 owner: "owner-1".into(),
@@ -317,19 +322,19 @@ impl Fixture {
         Restore {
             host: &self.host,
             programs: self.programs(),
-            version: 18,
+            version: self.version,
             id: &self.id,
             database: &self.database,
         }
     }
 
     fn dump(&self) -> Vec<u8> {
-        let output = self
-            .programs()
-            .command("pg_dump")
-            .args(["--format=custom", "--compress=zstd", "--dbname", &self.database.name])
-            .output()
-            .unwrap();
+        let mut command = self.programs().command("pg_dump");
+        command.arg("--format=custom");
+        if self.version > 15 {
+            command.arg("--compress=zstd");
+        }
+        let output = command.args(["--dbname", &self.database.name]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         output.stdout
     }
@@ -423,7 +428,10 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     let restored = status.restored.unwrap();
     assert_eq!((restored.tables, restored.rows), (4, 40_010));
     assert!(restored.bytes > 1_000_000);
-    assert_eq!((status.bytes, status.postgres), (object.len() as u64, Some(18)));
+    assert_eq!(
+        (status.bytes, status.postgres),
+        (object.len() as u64, Some(fixture.version))
+    );
     // The site's database is as it was, and the login is gone.
     assert_eq!(fixture.count(&live), "20001");
     assert_eq!(fixture.left(), [live.clone(), copy.clone()]);
@@ -540,7 +548,7 @@ fn a_restore_that_fails_leaves_nothing_and_says_why() {
     assert_eq!(status.restored.unwrap().rows, 40_010);
 
     let mut old = fixture.restore();
-    old.version = 17;
+    old.version -= 1;
     let storage = Storage::new(object.clone(), []);
     let problem = old.run(
         &mut super::tests::status(&fixture.id),

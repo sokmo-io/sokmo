@@ -11,6 +11,7 @@ import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { MissingAddress } from '@/components/MissingAddress';
 import { PageHeader } from '@/components/PageHeader';
+import { PostgresVersion } from '@/components/PostgresVersion';
 import { RoleChoices } from '@/components/ServerRole';
 import { ServerSource } from '@/components/ServerSource';
 import { Time } from '@/components/Time';
@@ -353,25 +354,13 @@ function Order({
                     error={errors.size}
                 />
                 {data.role !== 'app' && (
-                    <details open={errors.postgres_version ? true : undefined}>
-                        <summary className="cursor-pointer py-1 text-ui text-fg-2">Advanced</summary>
-                        <Field className="mt-3" label="PostgreSQL version" error={errors.postgres_version}>
-                            {({ id, describedBy, invalid }) => (
-                                <Picker
-                                    label="PostgreSQL version"
-                                    id={id}
-                                    describedBy={describedBy}
-                                    invalid={invalid}
-                                    value={String(data.postgres_version)}
-                                    options={postgres_versions.map((version) => ({
-                                        value: String(version),
-                                        label: String(version),
-                                    }))}
-                                    onChange={(version) => set('postgres_version', Number(version))}
-                                />
-                            )}
-                        </Field>
-                    </details>
+                    <PostgresVersion
+                        versions={postgres_versions}
+                        suggested={postgres_default}
+                        value={data.postgres_version}
+                        onChange={(version) => set('postgres_version', version)}
+                        error={errors.postgres_version}
+                    />
                 )}
                 <FormAlert messages={[errors.attempt, errors.replaces, errors.price_monthly]} />
                 <ActionBar cancel="/servers" busy={form.processing}>

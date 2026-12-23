@@ -319,7 +319,9 @@ async function checkPage(tab, page, view, found) {
     }
     for (const text of page.press ?? [])
         await tab.evaluate(`(async () => {
-            [...document.querySelectorAll('main button')].find((button) => button.innerText.includes(${JSON.stringify(text)}))?.click();
+            ['main button', 'main summary', 'dialog[open] :is(button, summary, label)']
+                .flatMap((where) => [...document.querySelectorAll(where)])
+                .find((button) => button.textContent.includes(${JSON.stringify(text)}))?.click();
             await new Promise((r) => setTimeout(r, 800));
         })()`);
     if (page.seen && view.height >= 800)
@@ -327,6 +329,8 @@ async function checkPage(tab, page, view, found) {
     await picture('');
     add('', await measured());
 
+    // A dialog that `press` opened covers the rest of the page.
+    if (await tab.evaluate(`Boolean(document.querySelector('dialog[open]'))`)) return;
     const openers = await tab.evaluate(`(${String(markOpeners)})(${JSON.stringify(page.open ?? [])})`);
     for (const { mark, label } of openers) {
         // What every page has (search, account, the More sheet) is opened once, on the overview.

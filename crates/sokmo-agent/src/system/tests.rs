@@ -586,9 +586,12 @@ fn provision_and_configure_agree() {
     assert!(packages.contains(NEEDRESTART));
     assert!(packages.contains(JOURNAL.trim_end()));
     assert!(include_str!("../../../../ops/provision/04-ssh-keys-only.sh").contains(SSH_POLICY.trim_end()));
-    for v in ["17", "18", "19"] {
+    let step = include_str!("../../../../ops/provision/05-postgresql.sh");
+    assert!(step.contains("pg_version =~ ^1[5-9]$"));
+    assert_eq!(sokmo_engine::database::POSTGRES_VERSIONS, [19, 18, 17, 16, 15]);
+    for v in ["15", "16", "17", "18", "19"] {
         let config = postgres_config::settings(v, &Tuning::new(4096, 60_000_000_000), "pg_stat_statements");
-        assert_eq!(config.contains("effective_io_concurrency = 200"), v == "17");
+        assert_eq!(config.contains("effective_io_concurrency = 200"), v < "18");
         for setting in [
             "max_connections = 150",
             "shared_buffers = 768MB",

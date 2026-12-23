@@ -589,6 +589,9 @@ pub const ENVIRONMENT_AGENT: (u64, u64, u64) = (0, 10, 0);
 /// Set up, deploy and change Laravel PHP sites.
 pub const PHP_AGENT: (u64, u64, u64) = (0, 13, 0);
 
+/// Look after PostgreSQL 15 and 16. Older agents refuse every server but one with 17, 18 or 19.
+pub const OLDER_POSTGRES_AGENT: (u64, u64, u64) = (0, 15, 0);
+
 /// Serve sites with a web server other than Caddy. Older agents know no other.
 pub const WEB_SERVER_AGENT: (u64, u64, u64) = (0, 15, 0);
 

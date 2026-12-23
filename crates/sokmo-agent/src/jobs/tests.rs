@@ -889,5 +889,12 @@ fn the_dump_uses_the_servers_own_version() {
         ["-u", "postgres", "--", "/usr/lib/postgresql/18/bin/pg_dump"]
     );
     assert_eq!(args[args.len() - 2..], ["--dbname", "shop"]);
-    assert!(args.contains(&"--lock-wait-timeout=60s"));
+    assert!(args.contains(&"--lock-wait-timeout=60s") && args.contains(&"--compress=zstd"));
+}
+
+#[test]
+fn postgresql_15_cannot_compress_with_zstd() {
+    let command = pg_dump("15", "shop");
+    assert!(command.get_args().any(|arg| arg == "--format=custom"));
+    assert!(!command.get_args().any(|arg| arg.to_string_lossy().contains("compress")));
 }

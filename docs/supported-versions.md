@@ -14,6 +14,18 @@ From version 1 on, this page will name an end date for each version.
 Found a weakness? Report it in private: the [security policy](../SECURITY.md#reporting-a-vulnerability) says how, and what
 to send.
 
+## PostgreSQL on your servers
+
+| PostgreSQL | Fixes until | In Sokmo |
+|---|---|---|
+| 19 | November 2031 | Offered |
+| 18 | November 2030 | Suggested, and the default |
+| 17 | November 2029 | Offered |
+| 16 | November 2028 | Offered, needs sokmo-agent 0.15.0 |
+| 15 | November 2027 | Offered, needs sokmo-agent 0.15.0 |
+
+14 had its last release in November 2026 and is not offered. A server keeps the major version it was added with.
+
 ## What is inside a release
 
 Each release has a list of its parts: every library in it, with version and licence. With it you, or a scanner, can see
