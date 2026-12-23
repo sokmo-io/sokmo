@@ -1,5 +1,6 @@
 import { Button } from '@/components/Button';
 import { Banner } from '@/components/FormAlert';
+import { useRetry } from '@/components/php/useRetry';
 import { useRoomy } from '@/hooks/useWide';
 import { formatList, plural } from '@/lib/format';
 import { siteTabHref } from '@/lib/siteParts';
@@ -8,14 +9,48 @@ import type { AppNews as News } from '@/types/pages';
 
 /** What the app asks for since its last deploy and the site does not give it. Sokmo changes nothing itself. */
 export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: News; canManage: boolean }) {
-    const { php, extensions, queue, sha } = news;
+    const { php, extensions, failing, queue, sha } = news;
     const add = extensions.flatMap(({ id }) => (id ? [id] : []));
     const names = formatList(extensions.map(({ name }) => name));
     const [first] = extensions;
+    const [broken] = failing;
+    const lost = formatList(failing.map(({ name }) => name));
+    const { retry, sending, refused } = useRetry(siteId);
     // On a phone a banner is one row with a few words, and the sentence stands in its sheet.
     const roomy = useRoomy();
     return (
         <>
+            {broken && (
+                <Banner
+                    tone="danger"
+                    folded
+                    title={!roomy && `PHP does not load ${lost}`}
+                    actions={
+                        canManage && (
+                            <Button
+                                size="sm"
+                                variant="default"
+                                icon="refresh"
+                                loading={sending.length > 0}
+                                loadingText="Starting…"
+                                onClick={() => retry(failing.flatMap(({ id }) => (id ? [id] : [])))}
+                            >
+                                Try again
+                            </Button>
+                        )
+                    }
+                >
+                    {failing.length === 1 && broken.by && broken.by !== 'composer.json'
+                        ? `PHP does not load the extension ${lost}, which the package ${broken.by} needs. `
+                        : `PHP does not load the ${failing.length > 1 ? 'extensions' : 'extension'} ${lost}, which release ${sha} needs. `}
+                    Parts of the app can fail.
+                    {refused && (
+                        <span role="alert" className="mt-0.5 block text-danger-fg">
+                            {refused.why}
+                        </span>
+                    )}
+                </Banner>
+            )}
             {php && (
                 <Banner
                     tone="warning"

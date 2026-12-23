@@ -28,6 +28,8 @@ use crate::registry::Record;
 const STATE: &str = "/var/lib/sokmo/php-extensions.json";
 const PHPDISMOD: &str = "/usr/sbin/phpdismod";
 const APT_CACHE: &str = "/usr/bin/apt-cache";
+/// Installs a package over itself, also an ini file that is gone.
+const RENEW: [&str; 3] = ["--reinstall", "-o", "Dpkg::Options::=--force-confmiss"];
 
 const SERVICE_PATH: &str = "/etc/systemd/system/sokmo-php-extensions.service";
 /// Without the two log lines, systemd would write three lines each minute.
@@ -143,15 +145,25 @@ fn everywhere(host: &impl Host, version: PhpVersion) -> Result<BTreeSet<String>>
     Ok(modules)
 }
 
-/// Makes the folder of the site's extensions, or repairs it. One that is on for every site gets no link,
-/// because PHP complains when it reads the same one twice.
-pub fn link(host: &impl Host, site: &SiteTarget) -> Result<()> {
-    let (Some(folder), Some(version)) = (site.php_ini_folder(), site.php) else {
-        return Ok(());
-    };
+/// Makes the folder of the site's extensions, or repairs it. Those that are `held` back get no link.
+pub fn link(host: &impl Host, site: &SiteTarget, held: PhpExtensions) -> Result<()> {
+    match site.php_ini_folder() {
+        Some(folder) => link_in(host, site, &folder, site.php_extensions.without(held)),
+        None => Ok(()),
+    }
+}
+
+/// Where a change tries what will be in the folder that the live site reads.
+pub fn trial_folder(site: &SiteTarget) -> String {
+    format!("{FOLDERS}/{}/trial", site.slug())
+}
+
+/// One that is on for every site gets no link, because PHP complains when it reads the same one twice.
+pub fn link_in(host: &impl Host, site: &SiteTarget, folder: &str, extensions: PhpExtensions) -> Result<()> {
+    let Some(version) = site.php else { return Ok(()) };
     let everywhere = everywhere(host, version)?;
     let mut links = BTreeMap::new();
-    for module in site.php_extensions.iter().flat_map(|extension| extension.modules) {
+    for module in extensions.iter().flat_map(|extension| extension.modules) {
         if everywhere.contains(*module) {
             continue;
         }
@@ -160,7 +172,31 @@ pub fn link(host: &impl Host, site: &SiteTarget) -> Result<()> {
         let Some(text) = host.config(&ini)? else { continue };
         links.insert(format!("{}-{module}.ini", priority(&text)), ini);
     }
-    host.link(&folder, &links)
+    host.link(folder, &links)
+}
+
+/// Those of the site that PHP does not load now, besides those that are `held` back already.
+pub fn broken(host: &impl Host, site: &SiteTarget, held: PhpExtensions) -> Result<PhpExtensions> {
+    let (Some(folder), Some(version)) = (site.php_ini_folder(), site.php) else {
+        return Ok(PhpExtensions::none());
+    };
+    let php = Php::new(host, Duration::ZERO);
+    let of = |names: Vec<String>| PhpExtensions::of(names.iter().map(String::as_str));
+    let on = site.php_extensions.without(held);
+    let broken = of(php.failing(version, on, &folder))?;
+    if broken != on || on.iter().count() < 2 {
+        return Ok(broken);
+    }
+    // One that ends PHP at its start makes all of them look broken. So each is asked for alone.
+    let trial = trial_folder(site);
+    let mut alone = PhpExtensions::none();
+    for extension in on.iter() {
+        let one = PhpExtensions::of([extension.id])?;
+        link_in(host, site, &trial, one.with_needs())?;
+        alone = alone.and(of(php.failing(version, one, &trial))?);
+    }
+    host.link(&trial, &BTreeMap::new())?;
+    Ok(if alone.is_empty() { on } else { alone })
 }
 
 /// Where an ini file stands among the others, read like Debian's own `phpenmod` does.
@@ -202,7 +238,19 @@ impl<H: Host> Php<'_, H> {
     /// Installs what is missing of `wanted`, turned off for every site. The names of those that the
     /// server cannot install go to `missing`. The caller has the [`lock`].
     pub fn add_extensions(&self, version: PhpVersion, wanted: PhpExtensions, missing: &mut Vec<String>) -> Result<()> {
-        self.add_extension_packages(version, wanted, missing)
+        self.add_extension_packages(version, wanted, false, missing)
+            .map_err(super::with_reason)
+    }
+
+    /// Like [`Php::add_extensions`], and installs the newest packages also over those that are there:
+    /// a file of theirs can be damaged or gone.
+    pub fn renew_extensions(
+        &self,
+        version: PhpVersion,
+        wanted: PhpExtensions,
+        missing: &mut Vec<String>,
+    ) -> Result<()> {
+        self.add_extension_packages(version, wanted, true, missing)
             .map_err(super::with_reason)
     }
 
@@ -210,6 +258,7 @@ impl<H: Host> Php<'_, H> {
         &self,
         version: PhpVersion,
         wanted: PhpExtensions,
+        renew: bool,
         missing: &mut Vec<String>,
     ) -> Result<()> {
         let mut state = State::read(self.host)?;
@@ -225,20 +274,27 @@ impl<H: Host> Php<'_, H> {
             installed.iter().any(|package| package.finished && package.name == name)
         };
         let before = self.installed(version)?;
-        let absent: Vec<_> = wanted.iter().filter(|extension| !has(&before, extension)).collect();
+        let absent: Vec<_> = wanted
+            .iter()
+            .filter(|extension| renew || !has(&before, extension))
+            .collect();
         if absent.is_empty() {
             return Ok(());
         }
         self.repair()?;
         let packages: Vec<_> = absent.iter().map(|extension| extension.package(version)).collect();
-        let mut plan = self.plan(&packages);
-        if plan.is_err() {
+        if renew {
+            // Without an answer, the newest that the server knows has to do.
+            self.apt_get(&["update"])?;
+        }
+        let mut plan = self.plan(&packages, renew);
+        if plan.is_err() && !renew {
             // The lists can be old.
             self.apt_get(&["update"])?;
-            plan = self.plan(&packages);
+            plan = self.plan(&packages, renew);
         }
         let Ok(plan) = plan else {
-            let alone = |extension: &&Extension| self.plan(&[extension.package(version)]).is_err();
+            let alone = |extension: &&Extension| self.plan(&[extension.package(version)], renew).is_err();
             let mut names: Vec<_> = absent.iter().copied().filter(alone).collect();
             if names.is_empty() {
                 names = absent;
@@ -255,9 +311,21 @@ impl<H: Host> Php<'_, H> {
                 state.packages.insert(name.into(), false);
             }
         }
+        if renew {
+            // Its package can turn it on for every site again. One that somebody turned on stays on.
+            let on = everywhere(self.host, version)?;
+            for extension in &absent {
+                if let Some(off) = state.packages.get_mut(&extension.package(version)) {
+                    *off &= extension.modules.iter().any(|module| on.contains(*module));
+                }
+            }
+        }
         state.save(self.host)?;
 
         let mut args = vec!["install", "-y", "--no-remove", "--no-install-recommends"];
+        if renew {
+            args.extend(RENEW);
+        }
         args.extend(packages.iter().map(String::as_str));
         let download: Vec<_> = args.iter().copied().chain(["--download-only"]).collect();
         if !self.apt_get(&download)? {
@@ -278,7 +346,7 @@ impl<H: Host> Php<'_, H> {
     }
 
     /// What apt would do. It changes nothing and needs no lock.
-    fn plan(&self, packages: &[String]) -> Result<String> {
+    fn plan(&self, packages: &[String], renew: bool) -> Result<String> {
         let mut args = vec![
             "-s",
             "-o",
@@ -288,6 +356,9 @@ impl<H: Host> Php<'_, H> {
             "--no-remove",
             "--no-install-recommends",
         ];
+        if renew {
+            args.extend(RENEW);
+        }
         args.extend(packages.iter().map(String::as_str));
         self.host.exec(APT_GET, &args)
     }
@@ -419,20 +490,21 @@ impl<H: Host> Php<'_, H> {
         Ok(versions)
     }
 
-    pub(super) fn site_extensions(&self, records: &[Record]) -> Result<Vec<SiteExtensions>> {
-        let mut asked: Vec<(PhpVersion, PhpExtensions, Vec<String>)> = Vec::new();
+    pub fn site_extensions(&self, records: &[Record]) -> Result<Vec<SiteExtensions>> {
+        let mut asked: Vec<((PhpVersion, PhpExtensions, PhpExtensions), Vec<String>)> = Vec::new();
         let mut sites = Vec::new();
         for record in records {
             let site = record.site.target()?;
             let (on, Some(version), Some(folder)) = (site.php_extensions, site.php, site.php_ini_folder()) else {
                 continue;
             };
-            let same = asked.iter().find(|(v, e, _)| (*v, *e) == (version, on));
-            let failing = match same {
-                Some((_, _, failing)) => failing.clone(),
+            // Those that are held back have no link there, so PHP does not name them either.
+            let question = (version, on, record.site.php_extensions_held);
+            let failing = match asked.iter().find(|(other, _)| *other == question) {
+                Some((_, failing)) => failing.clone(),
                 None => {
                     let failing = self.failing(version, on, &folder);
-                    asked.push((version, on, failing.clone()));
+                    asked.push((question, failing.clone()));
                     failing
                 }
             };
@@ -482,12 +554,14 @@ pub fn look_after(host: &impl Host, now: Duration) -> Result<()> {
     let mut packages = BTreeSet::new();
     let mut folders = BTreeSet::new();
     for record in host.records()?.iter().filter(|record| record.site.php.is_some()) {
-        for site in change::possible(host, record)? {
+        for (site, held) in change::possible(host, record)? {
             let Some(version) = site.php else { continue };
             packages.extend(site.php_extensions.iter().map(|extension| extension.package(version)));
-            if let Some(folder) = folder(site.slug(), version, site.php_extensions) {
-                note(&format!("site {}", site.id), link(host, &site));
-                folders.insert(folder);
+            // A change that was cut off can want the same folder. The site's record comes first.
+            if let Some(folder) = folder(site.slug(), version, site.php_extensions)
+                && folders.insert(folder)
+            {
+                note(&format!("site {}", site.id), link(host, &site, held));
             }
         }
     }

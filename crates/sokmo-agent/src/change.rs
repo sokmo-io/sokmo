@@ -68,6 +68,9 @@ struct Marker {
     /// Absent, the extensions stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     extensions: Option<Chosen>,
+    /// The ones that are held back afterwards. Absent, they stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<PhpExtensions>,
 }
 
 /// Extensions, and when the temporary ones among them end, in seconds since 1970.
@@ -85,6 +88,17 @@ impl Marker {
                 .settings
                 .is_none_or(|settings| settings == record.site.php_settings)
             && self.extensions.is_none_or(|chosen| chosen == Chosen::of(record))
+            && self.held.is_none_or(|held| held == record.site.php_extensions_held)
+    }
+
+    /// Whether only the end of the temporary ones moves, which no process reads.
+    fn only_time(mut self, record: &Record) -> bool {
+        let Some(chosen) = &mut self.extensions else {
+            return false;
+        };
+        let moves = chosen.until != record.site.php_extensions_until;
+        chosen.until = record.site.php_extensions_until;
+        moves && self.done(record)
     }
 
     /// Whether workers have to start again. The settings are only for web pages.
@@ -93,6 +107,7 @@ impl Marker {
             || self
                 .extensions
                 .is_some_and(|chosen| chosen.on != record.site.php_extensions)
+            || self.held.is_some_and(|held| held != record.site.php_extensions_held)
     }
 }
 
@@ -113,6 +128,8 @@ pub struct Wanted<'a> {
     pub settings: Option<PhpSettings>,
     /// `None` keeps the ones the site has. Without a time, the time that the site has stays too.
     pub extensions: Option<Chosen>,
+    /// Those that PHP does not load, to try them again. All else stays as it is.
+    pub again: PhpExtensions,
     pub health_path: &'a str,
 }
 
@@ -129,7 +146,46 @@ impl Wanted<'_> {
                 on: chosen.on,
                 until: until(chosen),
             }),
+            held: self.held(record),
         }
+    }
+
+    /// A choice keeps those that are held back and that it still has. Another version tries all of them.
+    fn held(&self, record: &Record) -> Option<PhpExtensions> {
+        let held = record.site.php_extensions_held;
+        let on = self.extensions.map_or(record.site.php_extensions, |chosen| chosen.on);
+        let next = if record.site.php == Some(self.version) {
+            held.without(self.retried(record)).within(on)
+        } else {
+            PhpExtensions::none()
+        };
+        (next != held).then_some(next)
+    }
+
+    /// Those that are held back and come back: also what they need, and what needs them.
+    fn retried(&self, record: &Record) -> PhpExtensions {
+        let held = record.site.php_extensions_held;
+        self.again.with_needs().with_users(held).within(held)
+    }
+}
+
+/// What the health page answered before a change.
+#[derive(Clone, Copy, PartialEq)]
+enum Before {
+    Well,
+    /// Only a retry goes on then: a missing extension can be the reason.
+    Badly(Option<u16>),
+}
+
+impl Before {
+    /// Whether the site is at least as good as it was.
+    fn allows(self, status: Option<u16>) -> bool {
+        status == Some(200)
+            || match self {
+                Self::Well => false,
+                Self::Badly(None) => status.is_some(),
+                Self::Badly(before) => status == before,
+            }
     }
 }
 
@@ -155,7 +211,11 @@ pub fn configure(host: &impl Host) -> Result<()> {
 /// What can be refused at once. It changes nothing and waits for nothing.
 pub fn check(host: &impl Host, wanted: &Wanted) -> Result<()> {
     find(host, wanted)?;
-    let missing = extensions::unavailable(host, wanted.version, wanted_extensions(host, wanted)?)?;
+    let needed = match wanted.again.is_empty() {
+        true => wanted_extensions(host, wanted)?,
+        false => wanted.again,
+    };
+    let missing = extensions::unavailable(host, wanted.version, needed)?;
     ensure!(
         missing.is_empty(),
         "The server cannot install {} for PHP {}. Nothing was changed",
@@ -165,14 +225,18 @@ pub fn check(host: &impl Host, wanted: &Wanted) -> Result<()> {
     Ok(())
 }
 
-/// The extensions that the site has after the change.
+/// The extensions whose packages the change needs: all that the site has afterwards, or those that it
+/// tries again.
 pub fn wanted_extensions(host: &impl Host, wanted: &Wanted) -> Result<PhpExtensions> {
-    if let Some(chosen) = wanted.extensions {
-        return Ok(chosen.on);
-    }
     let records = host.records()?;
     let record = records.iter().find(|record| record.site.id == wanted.site);
-    Ok(record.map(|record| record.site.php_extensions).unwrap_or_default())
+    if !wanted.again.is_empty() {
+        return Ok(record.map(|record| wanted.retried(record)).unwrap_or_default());
+    }
+    Ok(match wanted.extensions {
+        Some(chosen) => chosen.on,
+        None => record.map(|record| record.site.php_extensions).unwrap_or_default(),
+    })
 }
 
 fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, Option<String>)> {
@@ -185,8 +249,15 @@ fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, Option
         .context("This server has no such site")?;
     let now = record.site.php.context("Only a Laravel PHP site has a PHP version")?;
     let marker = wanted.marker(record);
+    if !wanted.again.is_empty() {
+        let same = Marker { held: None, ..marker };
+        ensure!(
+            same.done(record) && wanted.again.without(record.site.php_extensions).is_empty(),
+            JobProblem::SiteChanged
+        );
+    }
     ensure!(
-        !marker.done(record),
+        !marker.done(record) || !wanted.again.is_empty(),
         "This site already runs PHP {now} with these settings"
     );
     ensure!(
@@ -255,11 +326,13 @@ pub fn pending(host: &impl Host, record: &Record) -> Result<Option<SiteFiles>> {
         .transpose()
 }
 
-/// The site as its record says, and as it is after a change that has begun.
-pub fn possible(host: &impl Host, record: &Record) -> Result<Vec<SiteTarget>> {
-    let mut sites = vec![record.site.target()?];
+/// The site as its record says, and as it is after a change that has begun, each with the extensions
+/// that are held back.
+pub fn possible(host: &impl Host, record: &Record) -> Result<Vec<(SiteTarget, PhpExtensions)>> {
+    let mut sites = vec![(record.site.target()?, record.site.php_extensions_held)];
     if let Some(marker) = marker(host, record.site.id)? {
-        sites.push(after(record, marker).site.target()?);
+        let next = after(record, marker).site;
+        sites.push((next.target()?, next.php_extensions_held));
     }
     Ok(sites)
 }
@@ -287,6 +360,9 @@ fn after(record: &Record, marker: Marker) -> Record {
     if let Some(chosen) = marker.extensions {
         next.site.php_extensions = chosen.on;
         next.site.php_extensions_until = chosen.until;
+    }
+    if let Some(held) = marker.held {
+        next.site.php_extensions_held = held;
     }
     next
 }
@@ -409,6 +485,9 @@ fn undo(host: &impl Host, record: &Record, site: &SiteTarget) -> Result<()> {
                 host.install(&file.path, Some(old))?;
             }
         }
+        if marker.held.is_some() {
+            extensions::link(host, site, record.site.php_extensions_held)?;
+        }
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
         let verb = restart(release::live(host, site).is_ok_and(|folder| folder.is_none()));
         restarted = systemctl(host, &[verb], &[site.web_unit()]);
@@ -448,16 +527,18 @@ pub fn end_temporary(host: &impl Host, id: u64) -> Result<()> {
     if busy(host, &site)? {
         return Ok(());
     }
+    let (lasting, held) = (record.site.php_extensions.lasting(), record.site.php_extensions_held);
     let marker = Marker {
         php: record.site.php.context("Not a PHP site")?,
         settings: None,
         extensions: Some(Chosen {
-            on: record.site.php_extensions.lasting(),
+            on: lasting,
             until: None,
         }),
+        held: (held.within(lasting) != held).then_some(held.within(lasting)),
     };
     let (next, files) = on(host, record, marker)?;
-    extensions::link(host, &next.site.target()?)?;
+    extensions::link(host, &next.site.target()?, next.site.php_extensions_held)?;
     write(host, id, marker, &files)?;
     // PHP-FPM ends its requests first, and visitors wait on the socket.
     let restarted = systemctl(host, &["try-restart"], &[site.web_unit()]).and(systemctl(
@@ -607,6 +688,8 @@ struct Begun {
     folder: Option<String>,
     next: Record,
     files: SiteFiles,
+    /// The web unit as the trial runs it. It can read another folder of extensions.
+    trial: String,
     _hold: Lock,
 }
 
@@ -631,24 +714,32 @@ impl<'a, H: Host> Change<'a, H> {
     pub fn run(&self, wanted: &Wanted, tell: Tell) -> Result<()> {
         tell(Told::Step(JobStep::Checking))?;
         let begun = self.begin(wanted).map_err(|error| or(error, JobProblem::SiteChanged))?;
-        // Otherwise the new version gets the blame for what is already broken.
-        self.healthy(&begun, wanted, None, 1, tell, JobProblem::SiteUnhealthy)?;
+        let Some(begun) = begun else { return Ok(()) };
+        let before = match self.ask(&begun, wanted, None, 1, Before::Well) {
+            Ok(_) => Before::Well,
+            Err(status) if !wanted.again.is_empty() => Before::Badly(status),
+            // Otherwise the new version gets the blame for what is already broken.
+            Err(status) => {
+                tell(Told::Health(status))?;
+                return Err(JobProblem::SiteUnhealthy.into());
+            }
+        };
         let old = begun.record.site.php.context("Not a PHP site")?;
         if old != wanted.version {
             self.check_release(&begun, wanted.version, tell)
                 .map_err(|error| or(error, JobProblem::CheckFailed))?;
         }
         tell(Told::Step(JobStep::Trying))?;
-        self.try_out(&begun, wanted, tell)
+        self.try_out(&begun, wanted, before, tell)
             .map_err(|error| or(error, JobProblem::TrialFailed))?;
         tell(Told::Step(JobStep::Changing))?;
-        if let Err(error) = self.switch(&begun, wanted, tell) {
+        if let Err(error) = self.switch(&begun, wanted, before, tell) {
             // Without a marker nothing was written yet.
             if !self.host.exists(&registry::changing(wanted.site)).unwrap_or(true) {
                 return Err(or(error, JobProblem::SiteChanged));
             }
             let _ = tell(Told::Step(JobStep::Restoring));
-            let back = self.go_back(&begun, wanted);
+            let back = self.go_back(&begun, wanted, before);
             return Err(error.context(back.map_or_else(|_| JobProblem::PhpNotRestored, |()| JobProblem::PhpUndone)));
         }
         if old != wanted.version
@@ -660,24 +751,72 @@ impl<'a, H: Host> Change<'a, H> {
         Ok(())
     }
 
-    fn begin(&self, wanted: &Wanted) -> Result<Begun> {
+    /// Before the packages of a retry: takes what PHP does not load out of the folder that the site
+    /// reads. From here on a new file of theirs cannot reach the live site, also not with a restart,
+    /// before a trial. Returns whether there is something to try again.
+    pub fn hold_back(&self, wanted: &Wanted) -> Result<bool> {
+        self.take_out(wanted)
+            .map_err(|error| or(error, JobProblem::SiteChanged))
+    }
+
+    fn take_out(&self, wanted: &Wanted) -> Result<bool> {
         let _locks = site_locks(self.host)?;
+        let _hold = self.repaired(wanted)?;
+        let (mut record, site, _) = find(self.host, wanted)?;
+        let held = record.site.php_extensions_held;
+        let broken = extensions::broken(self.host, &site, held)?;
+        let all = held.and(broken).with_users(site.php_extensions);
+        if all != held {
+            record.site.php_extensions_held = all;
+            record.save(self.host)?;
+        }
+        extensions::link(self.host, &site, all)?;
+        Ok(!wanted.retried(&record).is_empty())
+    }
+
+    /// The caller has the locks for sites.
+    fn repaired(&self, wanted: &Wanted) -> Result<Lock> {
         let hold = try_hold(self.host, wanted.site)?.context(JobProblem::SiteBusy)?;
         if let Some(record) = self.host.records()?.iter().find(|r| r.site.id == wanted.site) {
             repair(self.host, record)?;
         }
+        Ok(hold)
+    }
+
+    /// `None`: it is done already.
+    fn begin(&self, wanted: &Wanted) -> Result<Option<Begun>> {
+        let _locks = site_locks(self.host)?;
+        let hold = self.repaired(wanted)?;
         let (record, site, folder) = find(self.host, wanted)?;
+        let marker = wanted.marker(&record);
+        if marker.only_time(&record) {
+            after(&record, marker).save(self.host)?;
+            return Ok(None);
+        }
         let _installed = Php::new(self.host, Duration::ZERO).reserve(wanted.version)?;
-        let (next, files) = on(self.host, &record, wanted.marker(&record))?;
-        extensions::link(self.host, &next.site.target()?).context(JobProblem::ExtensionsNotLoaded)?;
-        Ok(Begun {
+        let (next, files) = on(self.host, &record, marker)?;
+        let target = next.site.target()?;
+        let held = next.site.php_extensions_held;
+        let mut trial = files.web.contents.clone();
+        // The live site reads this folder, so the trial gets one of its own.
+        let linked = match target.php_ini_folder() {
+            Some(live) if site.php_ini_folder().as_ref() == Some(&live) => {
+                let own = extensions::trial_folder(&site);
+                trial = trial.replace(&live, &own);
+                extensions::link_in(self.host, &target, &own, target.php_extensions.without(held))
+            }
+            _ => extensions::link(self.host, &target, held),
+        };
+        linked.context(JobProblem::ExtensionsNotLoaded)?;
+        Ok(Some(Begun {
             record,
             site,
             folder,
             next,
             files,
+            trial,
             _hold: hold,
-        })
+        }))
     }
 
     /// Composer's own check and the extensions of every package, in the live release.
@@ -707,7 +846,11 @@ impl<'a, H: Host> Change<'a, H> {
     /// extensions are asked for by name, from the PHP of the web pages and from that of the workers and
     /// the terminal.
     fn check_extensions(&self, begun: &Begun, version: PhpVersion, tell: Tell) -> Result<()> {
-        let on = begun.next.site.php_extensions;
+        let on = begun
+            .next
+            .site
+            .php_extensions
+            .without(begun.next.site.php_extensions_held);
         if on.is_empty() {
             return Ok(());
         }
@@ -716,7 +859,7 @@ impl<'a, H: Host> Change<'a, H> {
         for (program, name) in [("/usr/sbin/php-fpm", "web"), ("/usr/bin/php", "terminal")] {
             let unit = format!("{}-trial-{name}.service", begun.site.slug());
             let kind = ["--pipe", "--wait", "--service-type=exec"];
-            let mut args = sandbox_args(&begun.site, version, &begun.files.web.contents, &self.job, &unit, &kind)?;
+            let mut args = sandbox_args(&begun.site, version, &begun.trial, &self.job, &unit, &kind)?;
             args.extend([format!("{program}{version}"), "-m".into()]);
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             // One that crashes PHP leaves no answer.
@@ -732,28 +875,37 @@ impl<'a, H: Host> Change<'a, H> {
         Err(JobProblem::ExtensionsNotLoaded.into())
     }
 
-    fn try_out(&self, begun: &Begun, wanted: &Wanted, tell: Tell) -> Result<()> {
-        self.check_extensions(begun, wanted.version, tell)?;
-        if begun.folder.is_none() {
-            return Ok(());
-        }
+    fn try_out(&self, begun: &Begun, wanted: &Wanted, before: Before, tell: Tell) -> Result<()> {
+        let result = self
+            .check_extensions(begun, wanted.version, tell)
+            .and_then(|()| match begun.folder {
+                Some(_) => self.try_page(begun, wanted, before, tell),
+                None => Ok(()),
+            });
+        let tidied = self
+            .host
+            .link(&extensions::trial_folder(&begun.site), &Default::default());
+        result.and(tidied)
+    }
+
+    fn try_page(&self, begun: &Begun, wanted: &Wanted, before: Before, tell: Tell) -> Result<()> {
         let Begun { site, files, .. } = begun;
         let result = (|| {
             let pool = &files.php.as_ref().context("Not a PHP site")?.pool;
             self.host
                 .install(&trial_pool_path(site), Some(&trial_pool(site, &pool.contents)?))?;
-            let args = trial_args(site, wanted.version, &files.web.contents, &self.job)?;
+            let args = trial_args(site, wanted.version, &begun.trial, &self.job)?;
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             self.host.exec(SYSTEMD_RUN, &args)?;
             let socket = (trial_socket(site), begun.record.uid);
-            self.healthy(begun, wanted, Some(socket), 1, tell, JobProblem::TrialFailed)
+            self.healthy(begun, wanted, Some(socket), 1, before, tell, JobProblem::TrialFailed)
         })();
         let ended = end_trial(self.host, site);
         result.and(ended)
     }
 
-    fn switch(&self, begun: &Begun, wanted: &Wanted, tell: Tell) -> Result<()> {
-        let Begun { site, files, .. } = begun;
+    fn switch(&self, begun: &Begun, wanted: &Wanted, before: Before, tell: Tell) -> Result<()> {
+        let Begun { site, files, next, .. } = begun;
         {
             // `configure` can have run since, and a developer with a login can move `current`.
             let _locks = site_locks(self.host)?;
@@ -763,11 +915,12 @@ impl<'a, H: Host> Change<'a, H> {
                 JobProblem::SiteChanged
             );
             write(self.host, site.id, wanted.marker(&record), files)?;
+            extensions::link(self.host, &next.site.target()?, next.site.php_extensions_held)?;
         }
         // systemd holds the socket meanwhile, so visitors wait.
         let verb = restart(begun.folder.is_none());
         systemctl(self.host, &[verb], &[site.web_unit()])?;
-        self.healthy(begun, wanted, None, PASSES, tell, JobProblem::PhpUndone)?;
+        self.healthy(begun, wanted, None, PASSES, before, tell, JobProblem::PhpUndone)?;
         if wanted.marker(&begun.record).moves_workers(&begun.record) {
             tell(Told::Step(JobStep::RestartingWorkers))?;
             systemctl(self.host, &[verb], &site.worker_units())?;
@@ -779,32 +932,62 @@ impl<'a, H: Host> Change<'a, H> {
         if self.host.config(&files.site.path)?.as_ref() != Some(&files.site.contents) {
             crate::site_file(self.host, files.web_server, &files.site, true)?;
         }
-        begun.next.save(self.host)?;
+        next.save(self.host)?;
         // The change is done. If this fails, the next command of the site takes it away.
         let _ = self.host.install(&registry::changing(site.id), None);
         Ok(())
     }
 
-    fn go_back(&self, begun: &Begun, wanted: &Wanted) -> Result<()> {
+    fn go_back(&self, begun: &Begun, wanted: &Wanted, before: Before) -> Result<()> {
         {
             let _locks = site_locks(self.host)?;
             undo(self.host, &begun.record, &begun.site)?;
         }
         // What the new version answered matters more than what the old one answers.
         let mut silent = |_| Ok(());
-        self.healthy(begun, wanted, None, PASSES, &mut silent, JobProblem::PhpNotRestored)
+        self.healthy(
+            begun,
+            wanted,
+            None,
+            PASSES,
+            before,
+            &mut silent,
+            JobProblem::PhpNotRestored,
+        )
     }
 
-    /// Asks the live site, or the trial on `socket` with its owner, for the health page.
+    #[allow(clippy::too_many_arguments)]
     fn healthy(
         &self,
         begun: &Begun,
         wanted: &Wanted,
         socket: Option<(String, u32)>,
         passes: u32,
+        before: Before,
         tell: Tell,
         problem: JobProblem,
     ) -> Result<()> {
+        match self.ask(begun, wanted, socket, passes, before) {
+            // It works as badly as before. That is worth telling.
+            Ok(status) if before != Before::Well => tell(Told::Health(Some(status).filter(|status| *status != 200))),
+            Ok(_) => Ok(()),
+            Err(status) => {
+                tell(Told::Health(status))?;
+                Err(problem.into())
+            }
+        }
+    }
+
+    /// Asks the live site, or the trial on `socket` with its owner, for the health page, until it is as
+    /// good as `before` for so many times in a row. Returns its last answer.
+    fn ask(
+        &self,
+        begun: &Begun,
+        wanted: &Wanted,
+        socket: Option<(String, u32)>,
+        passes: u32,
+        before: Before,
+    ) -> Result<u16, Option<u16>> {
         let (socket, owner) = match socket {
             Some((socket, owner)) => (socket, Some(owner)),
             // Only root can write where this one is.
@@ -812,7 +995,7 @@ impl<'a, H: Host> Change<'a, H> {
         };
         // Before the first deploy there is no page to ask for.
         let Some(release) = begun.release() else {
-            return Ok(());
+            return Ok(200);
         };
         let page = Page {
             domain: &begun.site.domain,
@@ -823,16 +1006,18 @@ impl<'a, H: Host> Change<'a, H> {
         let mut passed = 0;
         loop {
             let status = self.host.page(&socket, owner, &page, ANSWER).ok();
-            if status == Some(200) {
-                passed += 1;
-                if passed == passes {
-                    return Ok(());
+            match status.filter(|_| before.allows(status)) {
+                Some(status) => {
+                    passed += 1;
+                    if passed == passes {
+                        return Ok(status);
+                    }
                 }
-            } else {
-                passed = 0;
-                if Instant::now() >= give_up {
-                    tell(Told::Health(status))?;
-                    return Err(problem.into());
+                None => {
+                    passed = 0;
+                    if Instant::now() >= give_up {
+                        return Err(status);
+                    }
                 }
             }
             std::thread::sleep(self.pause);

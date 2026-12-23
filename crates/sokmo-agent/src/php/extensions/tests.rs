@@ -318,7 +318,7 @@ fn what_a_person_installed_or_turned_on_is_left_alone() {
     let site = server.site(&["imagick", "soap"]);
     assert_eq!(server.add(&["imagick", "soap"]), (vec![], None));
     assert_eq!(server.state().unwrap().into_keys().collect::<Vec<_>>(), ["php8.5-soap"]);
-    link(&server, &site).unwrap();
+    link(&server, &site, PhpExtensions::none()).unwrap();
     let folder = site.php_ini_folder().unwrap();
     assert_eq!(
         server.links.borrow()[&folder].keys().collect::<Vec<_>>(),
@@ -398,6 +398,50 @@ fn one_that_cannot_be_installed_is_named_before_anything_changes() {
 }
 
 #[test]
+fn a_package_is_renewed_over_itself_and_stays_off_for_the_other_sites() {
+    let renew = |server: &Server, names: &[&str]| {
+        server.calls.take();
+        let mut missing = Vec::new();
+        let wanted = PhpExtensions::of(names.iter().copied()).unwrap();
+        let result = server.php().renew_extensions(V, wanted, &mut missing);
+        (missing, result.err().map(|error| error.downcast().unwrap()))
+    };
+    let server = Server::new();
+    server.add(&["soap"]);
+    assert_eq!(renew(&server, &["soap"]), (vec![], None));
+    let calls = server.calls.borrow().clone();
+    let at = |text: &str| calls.iter().position(|call| call.contains(text)).expect(text);
+    assert!(at(" update") < at("--download-only") && at("--download-only") < at("phpdismod"));
+    let real = calls.iter().rfind(|call| call.contains(" install ")).unwrap();
+    for part in [
+        "--no-remove",
+        "--reinstall",
+        "Dpkg::Options::=--force-confmiss",
+        "php8.5-soap",
+    ] {
+        assert!(real.contains(part), "{part} in {real}");
+    }
+    assert!(server.state().unwrap()["php8.5-soap"]);
+    // One that a person turned on for every site stays on, and one that a person installed stays theirs.
+    server.on.borrow_mut().insert("soap".into());
+    server.installed.borrow_mut().insert("php8.5-imagick".into());
+    assert_eq!(renew(&server, &["soap", "imagick"]), (vec![], None));
+    assert!(server.on.borrow().contains("soap"));
+    assert_eq!((server.called("phpdismod"), server.state().unwrap().len()), (0, 1));
+    // The source has it no more.
+    server.broken.set("php8.5-soap");
+    let failed = Some(JobProblem::ExtensionsUnavailable);
+    assert_eq!(renew(&server, &["soap"]), (vec!["soap".into()], failed));
+    assert_eq!(server.called("--download-only"), 0);
+    // A site that has it stays its user while PHP does not load it.
+    let site = server.site(&["soap"]);
+    server.records.borrow_mut()[0].site.php_extensions_held = site.php_extensions;
+    server.on.borrow_mut().remove("soap");
+    server.a_minute_later();
+    assert!(server.has("soap") && server.links.borrow().is_empty());
+}
+
+#[test]
 fn an_extension_that_stays_on_for_every_site_is_a_failure() {
     let server = Server::new();
     server.dismod_works.set(false);
@@ -437,7 +481,7 @@ fn folders_are_repaired_and_old_ones_go() {
     let server = Server::new();
     server.add(&["soap"]);
     let old = server.site(&["imagick"]);
-    link(&server, &old).unwrap();
+    link(&server, &old, PhpExtensions::none()).unwrap();
     let site = server.site(&["soap"]);
     server.a_minute_later();
     let folder = site.php_ini_folder().unwrap();
@@ -462,7 +506,7 @@ fn a_status_says_what_there_is_and_what_does_not_load() {
     server.add(&["imagick", "soap"]);
     server.on.borrow_mut().insert("soap".into());
     let site = server.site(&["imagick", "sybase"]);
-    link(&server, &site).unwrap();
+    link(&server, &site, PhpExtensions::none()).unwrap();
     // Its ini file is there and leads nowhere.
     let folder = site.php_ini_folder().unwrap();
     server

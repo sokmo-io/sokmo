@@ -646,9 +646,20 @@ impl PhpExtensions {
         all
     }
 
+    /// With those of `among` that need one of these.
+    pub fn with_users(self, among: Self) -> Self {
+        let needed = |extension: &Extension| extension.needs.iter().any(|id| self.contains(id));
+        self.and(among.filter(needed))
+    }
+
     /// Those that are not among `others`.
     pub fn without(self, others: Self) -> Self {
         Self(self.0 & !others.0)
+    }
+
+    /// Those that are also among `others`.
+    pub fn within(self, others: Self) -> Self {
+        Self(self.0 & others.0)
     }
 
     /// Those of both.
@@ -701,12 +712,19 @@ pub struct ExtensionChoice {
     /// it is only needed to turn one on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
+    /// Those that PHP does not load on this site: the server installs their newest packages and tries
+    /// them again. The choice itself stays as it is.
+    #[serde(default, skip_serializing_if = "PhpExtensions::is_empty")]
+    pub again: PhpExtensions,
 }
 
 impl ExtensionChoice {
     /// Checks the needs and the time.
     pub fn validate(self) -> Result<(), ValidationError> {
         self.on.validate()?;
+        if !self.again.without(self.on).is_empty() || (!self.again.is_empty() && self.minutes.is_some()) {
+            return Err(ValidationError::PhpExtension);
+        }
         match self.minutes {
             Some(minutes) if !self.on.temporary() || !MINUTES.contains(&minutes) => {
                 Err(ValidationError::PhpExtensionTime)
@@ -853,6 +871,7 @@ mod tests {
         let choice = |on: &str, minutes| ExtensionChoice {
             on: some(on).unwrap(),
             minutes,
+            again: PhpExtensions::none(),
         };
         choice(r#"["xdebug","imagick"]"#, Some(60)).validate().unwrap();
         // The site can have a time already, which only the server knows.
@@ -872,6 +891,33 @@ mod tests {
             some(r#"["gmp"]"#).unwrap()
         );
         assert!(serde_json::from_str::<ExtensionChoice>(r#"{"on":[],"package":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn only_one_that_the_site_has_is_tried_again() {
+        let choice = |text| serde_json::from_str::<ExtensionChoice>(text).unwrap();
+        let again = r#"{"on":["imagick","xdebug"],"again":["imagick"]}"#;
+        choice(again).validate().unwrap();
+        assert_eq!(serde_json::to_string(&choice(again)).unwrap(), again);
+        // An answer to an older question has no such field.
+        assert_eq!(
+            serde_json::to_string(&choice(r#"{"on":["gmp"]}"#)).unwrap(),
+            r#"{"on":["gmp"]}"#
+        );
+        for bad in [
+            r#"{"on":["gmp"],"again":["imagick"]}"#,
+            r#"{"on":["xdebug"],"minutes":60,"again":["xdebug"]}"#,
+        ] {
+            assert!(choice(bad).validate().is_err(), "{bad}");
+        }
+        let both = some(r#"["memcached","msgpack"]"#).unwrap();
+        let of = |text, among| some(text).unwrap().with_users(among);
+        assert_eq!(of(r#"["msgpack"]"#, both), both);
+        assert_eq!(of(r#"["memcached"]"#, both), some(r#"["memcached"]"#).unwrap());
+        assert_eq!(
+            of(r#"["msgpack"]"#, some("[]").unwrap()),
+            some(r#"["msgpack"]"#).unwrap()
+        );
     }
 
     #[test]

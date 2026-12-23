@@ -352,6 +352,292 @@ fn a_site_that_goes_takes_its_folders_along_and_no_other() {
     assert_eq!(server.links.borrow().keys().collect::<Vec<_>>(), [&other]);
 }
 
+/// The same choice, and these are tried again.
+fn again(on: &[&str], names: &[&str]) -> Wanted<'static> {
+    Wanted {
+        again: PhpExtensions::of(names.iter().copied()).unwrap(),
+        ..with(on)
+    }
+}
+
+fn held(server: &Server) -> Vec<&'static str> {
+    server.record().site.php_extensions_held.into()
+}
+
+/// A live site with these extensions, of which `bad` does not load any more.
+fn broken_site(names: &[&str], bad: &'static str) -> Server {
+    let server = Server::new();
+    assert_eq!(server.run_to(&with(names)).1, None);
+    server.broken.set(("", bad));
+    server.restart_web();
+    server.forget_calls();
+    server
+}
+
+impl Server {
+    fn restart_web(&self) {
+        systemctl(self, &["restart"], &["app-1-web.service".into()]).unwrap();
+    }
+
+    /// The whole job. `packages` is what apt does in its middle.
+    fn retry(&self, wanted: &Wanted, packages: impl FnOnce()) -> (Vec<Told>, Option<JobProblem>) {
+        assert!(self.change().hold_back(wanted).unwrap());
+        packages();
+        self.run_to(wanted)
+    }
+}
+
+#[test]
+fn one_that_is_tried_again_comes_back_after_a_trial_of_its_own() {
+    let server = broken_site(&["imagick", "soap"], "imagick");
+    let wanted = again(&["imagick", "soap"], &["imagick"]);
+    check(&server, &wanted).unwrap();
+    assert!(server.change().hold_back(&wanted).unwrap());
+    // Whatever apt brings now, the live site does not read it: also not after a restart.
+    server.whole(OLD);
+    assert_eq!((on_now(&server).len(), held(&server)), (2, vec!["imagick"]));
+    assert_eq!(server.called("restart") + server.called("write /etc/"), 0);
+    server.broken.set(("", ""));
+    server.restart_web();
+    assert!(!server.web_has.borrow().contains("IMAGICK") && server.web_has.borrow().contains("SOAP"));
+
+    server.forget_calls();
+    let (told, problem) = server.run_to(&wanted);
+    assert_eq!(problem, None);
+    assert_eq!(
+        steps(&told),
+        [
+            JobStep::Checking,
+            JobStep::Trying,
+            JobStep::Changing,
+            JobStep::RestartingWorkers
+        ]
+    );
+    assert_eq!(health(&told), None);
+    server.whole(OLD);
+    assert!(held(&server).is_empty() && server.web_has.borrow().contains("IMAGICK"));
+    let trial = "--setenv=PHP_INI_SCAN_DIR=:/etc/sokmo-php.d/app-1/trial ";
+    assert_eq!(server.called(trial), 3);
+    assert_eq!(server.links.borrow().len(), 1);
+    // A press on an old page finds nothing to do.
+    assert!(!server.change().hold_back(&wanted).unwrap());
+    server.whole(OLD);
+}
+
+#[test]
+fn one_that_still_does_not_work_leaves_the_site_as_it_was() {
+    let wanted = again(&["imagick", "soap"], &["imagick"]);
+    // It does not load.
+    let server = broken_site(&["imagick", "soap"], "imagick");
+    let (told, problem) = server.retry(&wanted, || {});
+    assert_eq!(problem, Some(JobProblem::ExtensionsNotLoaded));
+    assert_eq!(missing(&told), ["imagick"]);
+    server.untouched();
+    assert_eq!((on_now(&server).len(), held(&server)), (2, vec!["imagick"]));
+    // It loads, and the page breaks with it: in the trial, or only live.
+    let server = broken_site(&["imagick", "soap"], "imagick");
+    let (told, problem) = server.retry(&wanted, || {
+        server.broken.set(("", ""));
+        server.tried.set(500);
+    });
+    assert_eq!(problem, Some(JobProblem::TrialFailed));
+    assert_eq!(health(&told), Some(Some(500)));
+    server.untouched();
+    let server = broken_site(&["imagick", "soap"], "imagick");
+    assert!(server.change().hold_back(&wanted).unwrap());
+    server.broken.set(("", ""));
+    let bad = |what: Told| {
+        match what {
+            Told::Step(JobStep::Changing) => server.live.set([500, 500]),
+            Told::Step(JobStep::Restoring) => server.live.set([200, 200]),
+            _ => {}
+        }
+        Ok(())
+    };
+    let error = server.change().run(&wanted, &mut { bad }).unwrap_err();
+    assert_eq!(error.downcast::<JobProblem>().unwrap(), JobProblem::PhpUndone);
+    server.whole(OLD);
+    assert_eq!(held(&server), ["imagick"]);
+    assert!(!server.web_has.borrow().contains("IMAGICK"));
+    // It is still in the status as one that does not load.
+    let sites = Php::new(&server, Duration::ZERO)
+        .site_extensions(&server.records().unwrap())
+        .unwrap();
+    assert_eq!(
+        (sites[0].on, &sites[0].failing[..]),
+        (wanted.extensions.unwrap().on, &["imagick".to_owned()][..])
+    );
+}
+
+#[test]
+fn a_page_that_is_broken_by_the_missing_extension_does_not_stop_the_retry() {
+    let wanted = again(&["imagick"], &["imagick"]);
+    // Every other change still refuses.
+    let server = broken_site(&["imagick"], "imagick");
+    server.page_needs.set("imagick");
+    assert_eq!(server.run_to(&with(&[])).1, Some(JobProblem::SiteUnhealthy));
+    let (told, problem) = server.retry(&wanted, || server.broken.set(("", "")));
+    assert_eq!((problem, health(&told)), (None, Some(None)));
+    server.whole(OLD);
+    assert!(held(&server).is_empty());
+
+    // The page has another problem too. Both are as bad as before, and the extension is back.
+    let server = broken_site(&["imagick"], "imagick");
+    server.live.set([503, 503]);
+    server.tried.set(503);
+    let (told, problem) = server.retry(&wanted, || server.broken.set(("", "")));
+    assert_eq!((problem, health(&told)), (None, Some(Some(503))));
+    server.whole(OLD);
+    assert!(held(&server).is_empty());
+
+    // Another error than before is no repair, and no answer is worse than any.
+    for tried in [500, 1] {
+        let server = broken_site(&["imagick"], "imagick");
+        server.live.set([503, 503]);
+        server.tried.set(tried);
+        let (_, problem) = server.retry(&wanted, || server.broken.set(("", "")));
+        assert_eq!(problem, Some(JobProblem::TrialFailed));
+        server.untouched();
+    }
+}
+
+#[test]
+fn a_php_that_ends_with_an_extension_comes_back_without_it() {
+    let server = broken_site(&["imagick", "soap"], "");
+    server.crashes.set("imagick");
+    server.live.set([1, 1]);
+    let wanted = again(&["imagick", "soap"], &["imagick"]);
+    // The other one only looks broken.
+    assert!(server.change().hold_back(&wanted).unwrap());
+    assert_eq!(held(&server), ["imagick"]);
+    assert!(!server.links.borrow().keys().any(|folder| folder.ends_with("trial")));
+    assert_eq!(server.run_to(&wanted).1, Some(JobProblem::ExtensionsNotLoaded));
+    server.restart_web();
+    assert!(server.web_has.borrow().contains("SOAP"));
+    // Any answer is better than none.
+    server.crashes.set("");
+    server.tried.set(500);
+    let answers = |what: Told| {
+        if matches!(what, Told::Step(JobStep::Changing)) {
+            server.live.set([500, 500]);
+        }
+        Ok(())
+    };
+    server.change().run(&wanted, &mut { answers }).unwrap();
+    server.whole(OLD);
+    assert!(held(&server).is_empty());
+}
+
+#[test]
+fn another_change_keeps_what_is_held_back() {
+    let server = broken_site(&["imagick", "soap"], "imagick");
+    let wanted = again(&["imagick", "soap"], &["imagick"]);
+    assert_eq!(server.retry(&wanted, || {}).1, Some(JobProblem::ExtensionsNotLoaded));
+    // Its settings, and another extension. The broken one stops neither.
+    let settings = Wanted {
+        settings: Some(CHOSEN),
+        ..chosen()
+    };
+    assert_eq!(server.run_to(&settings).1, None);
+    assert_eq!(server.run_to(&with(&["imagick", "soap", "gmp"])).1, None);
+    server.whole(OLD);
+    assert_eq!((on_now(&server).len(), held(&server)), (3, vec!["imagick"]));
+    // It is no part of the choice any more, so a new one starts fresh.
+    assert_eq!(server.run_to(&with(&["soap"])).1, None);
+    assert!(held(&server).is_empty());
+    server.whole(OLD);
+    // Another version tries all of them.
+    let server = broken_site(&["imagick"], "imagick");
+    let wanted = again(&["imagick"], &["imagick"]);
+    assert_eq!(server.retry(&wanted, || {}).1, Some(JobProblem::ExtensionsNotLoaded));
+    let (told, problem) = server.run();
+    assert_eq!(
+        (problem, missing(&told)),
+        (Some(JobProblem::ExtensionsNotLoaded), vec!["imagick".to_owned()])
+    );
+    assert_eq!(held(&server), ["imagick"]);
+    server.broken.set(("", ""));
+    assert_eq!(server.run().1, None);
+    server.whole(NEW);
+    assert!(held(&server).is_empty());
+}
+
+#[test]
+fn a_retry_changes_nothing_else() {
+    let server = broken_site(&["imagick"], "imagick");
+    for wrong in [
+        again(&["imagick", "soap"], &["imagick"]),
+        again(&["imagick"], &["soap"]),
+        Wanted {
+            version: NEW,
+            ..again(&["imagick"], &["imagick"])
+        },
+        Wanted {
+            settings: Some(CHOSEN),
+            ..again(&["imagick"], &["imagick"])
+        },
+    ] {
+        assert!(check(&server, &wrong).is_err());
+        let error = server.change().hold_back(&wrong).unwrap_err();
+        assert_eq!(error.downcast::<JobProblem>().unwrap(), JobProblem::SiteChanged);
+    }
+    server.untouched();
+    assert!(held(&server).is_empty());
+}
+
+#[test]
+fn a_retry_that_was_cut_off_at_any_moment_is_repaired() {
+    let wanted = again(&["imagick", "soap"], &["imagick"]);
+    let try_it = |server: &Server| -> Result<()> {
+        if server.change().hold_back(&wanted)? {
+            server.broken.set(("", ""));
+            server.change().run(&wanted, &mut |_| Ok(()))?;
+        }
+        Ok(())
+    };
+    let last = {
+        let server = broken_site(&["imagick", "soap"], "imagick");
+        try_it(&server).unwrap();
+        server.count.get()
+    };
+    let mut ended = [0, 0];
+    for moment in 1..=last + 1 {
+        let server = broken_site(&["imagick", "soap"], "imagick");
+        server.kill_at.set(moment);
+        let _ = try_it(&server);
+        server.trial.set(None);
+        server.revive();
+        repair_all(&server).unwrap();
+        look_after(&server, now()).unwrap();
+        server.whole(OLD);
+        assert!(
+            !server.links.borrow().keys().any(|folder| folder.ends_with("trial")),
+            "{moment}"
+        );
+        let has = server.web_has.borrow().contains("IMAGICK");
+        assert!(server.web_has.borrow().contains("SOAP"));
+        assert!(!has || held(&server).is_empty(), "{moment}");
+        ended[usize::from(has)] += 1;
+    }
+    assert!(ended[0] > 0 && ended[1] > 0, "{ended:?}");
+}
+
+#[test]
+fn a_longer_time_asks_nothing_of_the_site() {
+    let server = debugged();
+    server.live.set([500, 500]);
+    let until = in_an_hour() + 7200;
+    let longer = Wanted {
+        extensions: choice(&["imagick", "xdebug"], Some(until)),
+        ..with(&[])
+    };
+    check(&server, &longer).unwrap();
+    assert_eq!(server.run_to(&longer).1, None);
+    assert_eq!(server.record().site.php_extensions_until, Some(until));
+    assert_eq!(*server.calls.borrow(), ["write /var/lib/sokmo/sites/1.json"]);
+    server.whole(OLD);
+}
+
 /// `site apply` comes from the panel, which only knows what it asked for last.
 #[test]
 fn only_a_job_changes_the_extensions_of_a_site() {

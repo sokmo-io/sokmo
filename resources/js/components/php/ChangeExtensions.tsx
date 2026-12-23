@@ -106,6 +106,7 @@ export function ChangeExtensions({
                         {slow.length > 0 && (
                             <HowLong
                                 xdebug={slow.some((one) => one.id === 'xdebug')}
+                                many={slow.length > 1}
                                 minutes={minutes}
                                 ends={new Date(now + Number(minutes) * 60_000).toISOString()}
                                 already={until}
@@ -270,14 +271,20 @@ function Chip({ fresh = false, gone = false, children }: { fresh?: boolean; gone
 }
 
 /** Xdebug and PCOV end by themselves, so nobody can forget them. */
-function HowLong({
-    xdebug,
+export function HowLong({
+    xdebug = false,
+    many = false,
+    times = TIMES,
     minutes,
     ends,
     already,
     onChange,
 }: {
-    xdebug: boolean;
+    /** Shows how much slower it makes a page. */
+    xdebug?: boolean;
+    /** More than one ends then. */
+    many?: boolean;
+    times?: typeof TIMES;
     minutes: string;
     ends: string;
     already?: string;
@@ -305,10 +312,10 @@ function HowLong({
                     label="For how long"
                     value={minutes}
                     onChange={onChange}
-                    options={TIMES.map((time) => ({ value: String(time.minutes), label: time.label }))}
+                    options={times.map((time) => ({ value: String(time.minutes), label: time.label }))}
                 />
                 <p role="status" className="text-[12px] leading-4 text-fg-muted">
-                    Turns off by itself {formatNear(ends)}
+                    {many ? 'They turn off by themselves' : 'Turns off by itself'} {formatNear(ends)}
                     {already && ', together with the one that is on'}
                 </p>
             </div>

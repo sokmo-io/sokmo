@@ -128,6 +128,10 @@ pub struct SiteSpec {
     /// When the temporary ones among them end, in seconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php_extensions_until: Option<u64>,
+    /// Those of them that PHP reads nothing about, because they did not load. The site keeps them in its
+    /// choice until somebody tries them again or removes them. Only the agent writes this.
+    #[serde(default, skip_serializing_if = "PhpExtensions::is_empty")]
+    pub php_extensions_held: PhpExtensions,
     /// Other hostnames that redirect to the primary one. Agents before 0.14 refuse this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<String>,
@@ -227,6 +231,7 @@ pub fn apply(
         php_settings: site.php_settings,
         php_extensions: site.php_extensions,
         php_extensions_until: None,
+        php_extensions_held: PhpExtensions::none(),
         redirects: site.redirects.clone(),
         web_server,
     };

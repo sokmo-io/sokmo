@@ -384,6 +384,8 @@ export interface SitePhp {
     problem?: string;
     /** The version that built the live release, when it is another one. */
     built_for?: string;
+    /** What is still wrong after a retry of an extension that worked. */
+    note?: string;
     /** The change that goes on, or the last one when it failed. */
     change?: {
         from: string;
@@ -391,7 +393,14 @@ export interface SitePhp {
         /** It gives the site other values, and the version stays. */
         settings: boolean;
         /** Extensions come or go, and the version stays. */
-        extensions?: { added: string[]; removed: string[] };
+        extensions?: {
+            added: string[];
+            removed: string[];
+            /** Installed and tried again, because PHP did not load them. */
+            again?: string[];
+            /** Xdebug and PCOV, when they only get more time. */
+            longer?: string[];
+        };
         state: 'queued' | 'running' | 'failed';
         log: OutputLine[];
         error: string | null;
@@ -795,6 +804,10 @@ export interface AuditMeta {
     /** A site’s main domain, branch, health path, PHP version or PHP extensions before and after a change. */
     from?: string;
     to?: string;
+    /** PHP extensions that a site already had: tried again, with more time, or ended by themselves. */
+    again?: string;
+    longer?: string;
+    ended?: string;
     /** The PHP settings that somebody changed, in words. */
     changed?: string[];
     /** The domain a site got, lost or uses in another way. */

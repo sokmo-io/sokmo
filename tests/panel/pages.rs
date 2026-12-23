@@ -847,6 +847,51 @@ async fn no_diary_entry_shows_its_internal_action_name(app: Application) -> lara
 }
 
 #[laravel::test]
+async fn the_diary_says_what_happened_to_the_extensions_a_site_already_had(app: Application) -> laravel::Result<()> {
+    use app::http::resources::DiaryEntry;
+    use app::models::{ActorType, AuditLog};
+    use laravel::model::create;
+
+    let team_id = demo_owner(&app).await?.current_team_id;
+    let mut entries = Vec::new();
+    for (result, meta) in [
+        ("done", json!({ "ended": "xdebug" })),
+        ("started", json!({ "again": "imagick" })),
+        ("failed", json!({ "again": "imagick" })),
+        ("done", json!({ "again": "imagick" })),
+        ("started", json!({ "longer": "xdebug for 4 hours" })),
+        ("done", json!({ "longer": "xdebug" })),
+    ] {
+        entries.push(
+            create!(AuditLog {
+                team_id,
+                actor_type: ActorType::User,
+                actor_name: "Alex",
+                action: "site.php_extensions",
+                target: "shop",
+                result,
+                meta,
+            })
+            .await?,
+        );
+    }
+    let diary = DiaryEntry::for_team(team_id, entries).await?;
+    let said: Vec<&str> = diary.iter().map(|entry| entry.text.as_str()).collect();
+    assert_eq!(
+        said,
+        [
+            "turned off xdebug on shop, because the time was over.",
+            "asked to try imagick again on shop.",
+            "couldn’t bring imagick back on shop.",
+            "brought imagick back on shop.",
+            "asked to keep xdebug for 4 hours on shop.",
+            "keeps xdebug on shop.",
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn deployment_and_site_show_the_saved_diagnosis(app: Application) -> laravel::Result<()> {
     let owner = demo_owner(&app).await?;
     let shop = site("shop.example.com").await?;

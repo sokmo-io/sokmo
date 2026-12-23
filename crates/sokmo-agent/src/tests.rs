@@ -21,6 +21,7 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
         php_settings: Default::default(),
         php_extensions: Default::default(),
         php_extensions_until: None,
+        php_extensions_held: Default::default(),
         redirects: vec![],
         web_server: WebServer::Caddy,
     }

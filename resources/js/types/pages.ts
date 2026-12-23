@@ -537,6 +537,8 @@ export interface AppNews {
     php: { runs: string; asked: string | null; blocked_by: string | null; suggested: string | null } | null;
     /** The PHP extensions that it needs and the site lacks. */
     extensions: MissingExtension[];
+    /** Those that it needs and the site has, but PHP does not load. */
+    failing: MissingExtension[];
     /** `sync`: the app runs its jobs at once, so the workers have nothing to do. */
     queue: { workers: number; sync: boolean } | null;
 }

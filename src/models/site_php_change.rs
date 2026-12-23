@@ -129,6 +129,19 @@ impl SitePhpChange {
         Some((to.without(from), from.without(to)))
     }
 
+    /// Those that were installed and tried again.
+    pub fn again(&self) -> PhpExtensions {
+        self.to_extensions.as_ref().map(|to| to.again).unwrap_or_default()
+    }
+
+    /// The temporary ones when they only get a later end.
+    pub fn longer(&self) -> PhpExtensions {
+        match (&self.from_extensions, &self.to_extensions) {
+            (Some(from), Some(to)) if from.on == to.on && to.minutes.is_some() => to.on.without(to.on.lasting()),
+            _ => PhpExtensions::none(),
+        }
+    }
+
     /// Whether the version that it left is being removed.
     pub fn removing(&self) -> bool {
         self.leftover.is_some_and(|left| PhpLeftover::MOVING.contains(&left))

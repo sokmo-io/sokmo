@@ -90,6 +90,10 @@ export function withNeeds(all: PhpExtensions, ids: string[]): PhpExtension[] {
     return all.list.filter((one) => canChoose(one) && !one.on && (ids.includes(one.id) || needs.includes(one.id)));
 }
 
+/** The times that end later than `until`, counted from `now`. */
+export const longerTimes = (until: string, now: number) =>
+    TIMES.filter(({ minutes }) => now + minutes * 60_000 > Date.parse(until) + 60_000);
+
 export const TIMES = [
     { minutes: 5, label: '5 min' },
     { minutes: 30, label: '30 min' },

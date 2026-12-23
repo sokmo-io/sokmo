@@ -170,3 +170,27 @@ it('says which extension comes, and which one did not', () => {
     act(() => root.render(<PhpNews php={{ ...php, change: { ...change, state: 'failed' } }} site={site} canManage />));
     expect(document.body.textContent).toContain('imagick was not added');
 });
+
+it('says what a retry and more time do, and what is still wrong afterwards', () => {
+    const says = (state: 'running' | 'failed', extensions: object) => {
+        const change = {
+            from: '8.4',
+            to: '8.4',
+            settings: false,
+            extensions: { added: [], removed: [], ...extensions },
+            state,
+            log: [],
+            error: null,
+            started_at: new Date().toISOString(),
+            finished_at: null,
+        };
+        act(() => root.render(<PhpNews php={{ ...php, change }} site={site} canManage />));
+        return document.body.textContent;
+    };
+    expect(says('running', { again: ['imagick'] })).toContain('Bringing imagick back on shop');
+    expect(says('failed', { again: ['imagick', 'gmp'] })).toContain('imagick and gmp are not back');
+    expect(says('running', { longer: ['xdebug'] })).toContain('Keeping xdebug on shop for longer');
+    expect(says('failed', { longer: ['xdebug'] })).toContain('The time of xdebug did not change');
+    act(() => root.render(<PhpNews php={{ ...php, note: '/up still answers 500.' }} site={site} canManage />));
+    expect(document.body.textContent).toBe('/up still answers 500.');
+});

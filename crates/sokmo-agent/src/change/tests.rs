@@ -50,6 +50,11 @@ struct Server {
     workers_read: RefCell<Option<String>>,
     /// Extensions with links that the program with this name does not load.
     broken: Cell<(&'static str, &'static str)>,
+    /// PHP ends at its start with this one.
+    crashes: Cell<&'static str>,
+    /// The page answers 500 without this one. The live PHP has what it loaded at its last start.
+    page_needs: Cell<&'static str>,
+    web_has: RefCell<String>,
     /// On for every site.
     everywhere: Cell<&'static [&'static str]>,
     dir: tempfile::TempDir,
@@ -81,6 +86,9 @@ impl Server {
             web_reads: RefCell::default(),
             workers_read: RefCell::default(),
             broken: Cell::new(("", "")),
+            crashes: Cell::new(""),
+            page_needs: Cell::new(""),
+            web_has: RefCell::default(),
             everywhere: Cell::new(&[]),
             dir: tempfile::tempdir().unwrap(),
         };
@@ -188,7 +196,13 @@ impl Server {
             (&*self.web_reads.borrow(), &*self.workers_read.borrow()),
             (&folder, &folder)
         );
-        assert!(folder.is_none_or(|folder| self.links.borrow().contains_key(&folder)));
+        let loads = !record
+            .site
+            .php_extensions
+            .without(record.site.php_extensions_held)
+            .is_empty();
+        let links = folder.map(|folder| self.links.borrow().contains_key(&folder));
+        assert!(links.is_none_or(|links| links == loads));
         assert_eq!(*self.pool.borrow(), self.file(POOL));
         assert_eq!(*self.front.borrow(), self.file(FRONT));
         assert_eq!(self.trial.get(), None);
@@ -218,6 +232,7 @@ fn wanted() -> Wanted<'static> {
         version: NEW,
         settings: None,
         extensions: None,
+        again: PhpExtensions::none(),
         health_path: "/up",
     }
 }
@@ -279,13 +294,19 @@ impl Server {
     /// What `php -m` says when it reads this folder too.
     fn modules(&self, program: &str, folder: Option<&str>) -> String {
         let links = self.links.borrow();
+        // A folder without any link is gone.
         let own = folder
-            .map(|folder| &links[folder])
+            .and_then(|folder| links.get(folder))
             .into_iter()
             .flat_map(|links| links.values());
         let own = own.map(|ini| ini.rsplit('/').next().unwrap().trim_end_matches(".ini"));
         let (bad_program, bad) = self.broken.get();
-        own.chain(self.everywhere.get().iter().copied())
+        let own: Vec<_> = own.collect();
+        if own.contains(&self.crashes.get()) {
+            return String::new();
+        }
+        own.into_iter()
+            .chain(self.everywhere.get().iter().copied())
             .filter(|module| *module != bad || !program.contains(bad_program))
             .fold("[PHP Modules]\nCore\n".into(), |all, module| {
                 all + &module.to_uppercase() + "\n"
@@ -376,6 +397,9 @@ impl Host for Server {
             "/run/app-1-web.sock" => {
                 assert_eq!(owner, None);
                 let version = self.web.get().context("nobody answers")?;
+                if !self.web_has.borrow().contains(&self.page_needs.get().to_uppercase()) {
+                    return Ok(500);
+                }
                 if self.pool.borrow().contains("memory_limit") {
                     self.chosen.get()
                 } else {
@@ -448,6 +472,8 @@ impl Host for Server {
                     self.web.set(starts.then_some(version));
                     self.pool.replace(self.file(POOL));
                     self.web_reads.replace(folder("app-1-web.service"));
+                    self.web_has
+                        .replace(self.modules("php-fpm8.4", self.web_reads.borrow().as_deref()));
                     ensure!(starts, "PHP-FPM did not start");
                 } else {
                     assert_eq!(
@@ -497,6 +523,7 @@ impl Host for Server {
                 );
                 String::new()
             }
+            ("/usr/bin/env", _) => self.modules(args[1], args[0].strip_prefix("PHP_INI_SCAN_DIR=:")),
             ("/usr/bin/apt-cache", "pkgnames") => {
                 "php8.4-imagick\nphp8.4-soap\nphp8.4-xdebug\nphp8.5-imagick\nphp8.5-xdebug\n".into()
             }

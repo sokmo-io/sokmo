@@ -315,7 +315,18 @@ function sentence(entry: AuditEntry): string {
             : `saw that ${target} no longer has the address ${from}.`;
     }
     if (entry.action === 'site.php_extensions') {
-        const { from, to } = entry.meta ?? {};
+        const { from, to, again, longer, ended } = entry.meta ?? {};
+        if (ended) return `turned off ${ended} on ${target}, because the time was over.`;
+        if (again) {
+            if (entry.result === 'started') return `asked to try ${again} again on ${target}.`;
+            return kind === 'failed'
+                ? `couldn’t bring ${again} back on ${target}.`
+                : `brought ${again} back on ${target}.`;
+        }
+        if (longer) {
+            if (entry.result === 'started') return `asked to keep ${longer} on ${target}.`;
+            return kind === 'failed' ? `couldn’t keep ${longer} on ${target}.` : `keeps ${longer} on ${target}.`;
+        }
         const was = from && to ? `: ${to}, before ${from}` : '';
         if (entry.result === 'started') return `asked for other PHP extensions for ${target}${was}.`;
         return kind === 'failed'

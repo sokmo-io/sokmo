@@ -21,7 +21,7 @@
 #        ./test-agent-change-php.sh all      every check but the restart of the server, about 25 minutes
 #        ./test-agent-change-php.sh values   memory, processes, uploads and the other values, about 8 minutes
 #        ./test-agent-change-php.sh more     system commands, the hard memory limit and the other settings, about 6 minutes
-#        ./test-agent-change-php.sh extensions   extensions for one site and not for the other, about 15 minutes
+#        ./test-agent-change-php.sh extensions   extensions for one site and not for the other, about 20 minutes
 #        ./test-agent-change-php.sh usage    the numbers of what PHP used, about 5 minutes
 #        ./test-agent-change-php.sh crash    leaves a site in the middle of a change and restarts the server
 #        ./test-agent-change-php.sh after    once it is back: the site must be whole again. Then it cleans up.
@@ -678,6 +678,19 @@ loads() { # <unit> <extension>: its main process has it
     pid=$(main_pid "$1")
     [[ $pid != 0 ]] && grep -q "/$2\.so" "/proc/$pid/maps"
 }
+again() { # <site> <names that it has, with commas> <one to try again>: sets $answer
+    local names=${2//,/'","'}
+    extensions="{\"on\":[\"$names\"],\"again\":[\"$3\"]}"
+    change "$1" "$(version_of "$1")"
+    extensions=''
+}
+again_well() { again "$@" && [[ $(field state <<<"$answer") == succeeded ]]; }
+# PHP starts without it from now on. The running processes keep the old file.
+damage() { # <module>
+    mv "$1" "$1.away"
+    echo damaged >"$1"
+    rm "$1.away"
+}
 modules_of() { as "$1" sh -c "cd '$(base "$1")' && php -m"; }
 # The last command of a deploy keeps the site for it a little longer.
 deploy_over() { [[ ! -s "$registry/$1.deploying" || $(<"$registry/$1.deploying") -le $(date +%s) ]]; }
@@ -702,9 +715,14 @@ lacks_extension() { # <site> <extension>
 needs_imagick() {
     sed -i "0,/^<?php/s//<?php if (! extension_loaded('imagick')) { fwrite(STDERR, 'no imagick'); exit(1); }/" artisan
 }
+# Its health page answers only with it.
+page_needs_gmp() {
+    sed -i "2i if (\$_SERVER['REQUEST_URI'] === '/up' \&\& ! extension_loaded('gmp')) { http_response_code(500); exit; }" \
+        public/index.php
+}
 
 extensions() {
-    local id='' answer='' before='' pid step module state=/var/lib/sokmo/php-extensions.json
+    local id='' answer='' before='' pid step module until state=/var/lib/sokmo/php-extensions.json
     exec 3>&1
     trap clean EXIT
     set_up
@@ -772,6 +790,73 @@ extensions() {
     check "once it is whole, acme gets it" gets_well 1 imagick,gmp
     has_extension 1 gmp
 
+    echo "== One that PHP no longer loads comes back"
+    damage "$module"
+    check "acme restarts" "$agent" unit 1 restart web </dev/null
+    check "without it" wait_for 40 fails loads acme-web.service gmp
+    loaded
+    check "one more try repairs it" again_well 1 imagick,gmp gmp
+    unloaded
+    same "no request was lost" "$lost" 0
+    has_extension 1 gmp
+    has_extension 1 imagick
+    lacks_extension 2 gmp
+    check "it is off for the rest of the server" fails compgen -G '/etc/php/8.4/*/conf.d/*gmp.ini'
+    whole 1 8.4
+
+    echo "== Also when the site does not answer without it"
+    pack efefefe page_needs_gmp
+    check "a release whose health page needs it" deploy 1 efefefe
+    sleep 41
+    damage "$module"
+    check "acme restarts" "$agent" unit 1 restart web </dev/null
+    check "its health page fails" wait_for 40 fails up 1
+    gets 1 imagick,gmp,soap
+    same "another change is refused" "$(field problem <<<"$answer")" site_unhealthy
+    loaded
+    check "one more try brings the site back" again_well 1 imagick,gmp gmp
+    unloaded
+    same "no request was lost" "$lost" 0
+    has_extension 1 gmp
+    whole 1 8.4
+
+    echo "== When the newest package does not load either"
+    damage "$module"
+    # From here on apt puts the good file beside it.
+    dpkg-divert --quiet --local --no-rename --divert "$module.good" --add "$module"
+    check "acme restarts" "$agent" unit 1 restart web </dev/null
+    check "its health page fails" wait_for 40 fails up 1
+    pid=$(main_pid acme-web.service)
+    loaded
+    again 1 imagick,gmp gmp
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "the trial finds it" "$(field problem <<<"$answer")" extensions_not_loaded
+    check "and names it" has "$answer" '"missing":["gmp"]'
+    same "PHP was not touched" "$(main_pid acme-web.service)" "$pid"
+    check "it is held back" in_record '"php_extensions_held":\["gmp"\]'
+    check "and stays the choice of the site" in_record '"php_extensions":\[[^]]*"gmp"'
+    has_extension 1 imagick
+    rm "$module"
+    dpkg-divert --quiet --local --no-rename --remove "$module"
+    rm "$module.good"
+
+    echo "== When the site has another problem too"
+    in_live "2i if (\$_SERVER['REQUEST_URI'] === '/up') { http_response_code(503); exit; }" public/index.php
+    unit 1 reload web
+    sleep 3
+    check "its health page fails" wait_for 40 fails up 1
+    loaded
+    check "gmp comes back all the same" again_well 1 imagick,gmp gmp
+    unloaded
+    same "no request was lost" "$lost" 0
+    check "the web pages have it" wait_for 40 loads acme-web.service gmp
+    check "nothing is held back" fails in_record php_extensions_held
+    same "the page answers as before" "$(code 1 /up)" 503
+    check "a good release is deployed" deploy 1 abcabca
+    sleep 41
+    whole 1 8.4
+
     echo "== Killed in the middle, under load"
     for step in checking trying changing restarting_workers 0.3 1.1 2.3 4; do
         if in_record '"gmp"'; then extensions='{"on":["imagick"]}'; else extensions='{"on":["imagick","gmp"]}'; fi
@@ -830,6 +915,11 @@ extensions() {
     echo "== Xdebug ends by itself, under load"
     check "acme gets it for 5 minutes" gets_well 1 soap,xdebug 5
     has_extension 1 xdebug
+    pid=$(main_pid acme-web.service)
+    until=$(field php_extensions_until <"$registry/1.json")
+    check "it gets an hour" gets_well 1 soap,xdebug 60
+    check "which ends later" test "$(field php_extensions_until <"$registry/1.json")" -gt "$((until + 3000))"
+    same "and PHP was not touched" "$(main_pid acme-web.service)" "$pid"
     check "the timer is on after a restart of the server" systemctl is-enabled --quiet sokmo-php-extensions.timer
     loaded
     sed -i 's/"php_extensions_until":[0-9]*/"php_extensions_until":1/' "$registry/1.json"

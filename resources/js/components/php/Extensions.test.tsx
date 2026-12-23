@@ -169,3 +169,43 @@ it('goes back to the list when nobody adds anything', () => {
     expect(text()).toContain('Laravel or Sokmo needs them');
     expect(button('Remove xml')).toBeUndefined();
 });
+
+const broken = (id: string) => list.map((row) => (row.id === id ? { ...row, failing: true } : row));
+
+it('tries one that PHP does not load again with one press', () => {
+    show({ list: broken('gmp') });
+    expect(text()).toContain('PHP does not load gmp');
+    expect(text()).toContain('install its newest package and test it beside the running site');
+    expect(button('Remove gmp')).toBeDefined();
+    press('Try gmp again');
+    expect(put.mock.calls[0]!.slice(0, 2)).toEqual(['/sites/shop/php-extensions', { again: ['gmp'] }]);
+    act(() => void put.mock.calls[0]![2].onStart());
+    expect(button('Remove gmp')!.disabled).toBe(true);
+    act(() => {
+        put.mock.calls[0]![2].onError({ extensions: 'web-1 is busy with a backup.' });
+        put.mock.calls[0]![2].onFinish();
+    });
+    expect(document.querySelector('[role=alert]')!.textContent).toBe('web-1 is busy with a backup.');
+    press('Find an extension');
+    expect(text()).toContain('Press to try again.');
+    act(() => document.querySelector<HTMLButtonElement>('dialog [aria-label="Try gmp again"]')!.click());
+    expect(put.mock.calls[1]![1]).toEqual({ again: ['gmp'] });
+    show({ list: broken('gmp') }, true);
+    expect(button('Try gmp again')).toBeUndefined();
+});
+
+it('gives Xdebug more time, but never less', () => {
+    const on = list.map((row) => (row.id === 'xdebug' ? { ...row, on: true } : row));
+    const until = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+    show({ list: on, until: until(45) });
+    press('Keep xdebug on for longer');
+    expect(text()).toContain('Keep XDEBUG on for longer?');
+    expect(button('30 min')).toBeUndefined();
+    press('4 hours');
+    act(() => primary().click());
+    expect(put.mock.calls[0]!.slice(0, 2)).toEqual(['/sites/shop/php-extensions', { minutes: 240 }]);
+    act(() => void put.mock.calls[0]![2].onSuccess());
+    expect(text()).not.toContain('Keep XDEBUG on for longer?');
+    show({ list: on, until: until(1440) });
+    expect(button('Keep xdebug on for longer')).toBeUndefined();
+});
