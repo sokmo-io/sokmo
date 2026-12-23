@@ -96,6 +96,7 @@ async fn every_sensitive_action_asks_first_and_changes_nothing(app: Application)
             format!("{site_url}/environment/reveal"),
             json!({"key": "APP_ENV"}),
         ),
+        ("POST", format!("{site_url}/database/login"), json!({"purpose": "show"})),
         ("POST", "/servers/droplets".to_owned(), json!({})),
         ("POST", format!("{server_url}/droplet"), json!({})),
         ("PUT", "/digitalocean".to_owned(), json!({"api_token": "x"})),

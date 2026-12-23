@@ -591,6 +591,8 @@ export interface SiteShowPageProps {
     /** Developer SSH access to the site’s Unix user. */
     ssh_access?: SshAccess;
     database?: SiteDatabase | null;
+    /** Used and total bytes of the disk the database is on; null when the server has not told lately. */
+    database_disk?: [number, number] | null;
     database_choice?: 'local' | 'server' | 'none';
     database_host?: {
         id: string;
@@ -674,6 +676,19 @@ export interface SiteDatabase {
         tables: number;
         largest: Array<{ name: string; bytes: number }>;
     };
+}
+
+/** The app's own login, as somebody's computer uses it. Only in the answer to a confirmed request. */
+export interface AppLogin {
+    host: string;
+    port: number;
+    database: string;
+    user: string;
+    password: string;
+    /** All of it in one address. */
+    url: string;
+    /** The address is the near end of the SSH tunnel. */
+    tunnel: boolean;
 }
 
 export interface QueueStatus {

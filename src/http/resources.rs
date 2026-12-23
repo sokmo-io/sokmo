@@ -1465,6 +1465,9 @@ pub struct AuditDetail {
     /// Only the panel's records went, because the server did not answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panel_only: Option<bool>,
+    /// Whether somebody looked at a database login or copied it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
     /// How many sites went with a server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites: Option<u64>,
@@ -1554,6 +1557,9 @@ impl AuditDetail {
             domain: meta
                 .filter(|_| entry.action.starts_with("site.domain."))
                 .and_then(|m| text(m.get("domain"))),
+            how: meta
+                .filter(|_| entry.action == "site.database_login")
+                .and_then(|m| text(m.get("how"))),
             restart: environment.and_then(|m| m["restart"].as_bool()),
             restarted: environment.and_then(|m| m["restarted"].as_bool()),
             database: meta
@@ -1778,6 +1784,14 @@ fn describe(entry: &AuditLog) -> String {
                 .and_then(Value::as_str)
                 .unwrap_or("a Config value");
             format!("revealed {key} on {target}{over_mcp}.")
+        }
+        ("site.database_login", "succeeded") => {
+            let copied = entry.meta.as_ref().is_some_and(|meta| meta["how"] == "copied");
+            if copied {
+                format!("copied the database login of {target}.")
+            } else {
+                format!("looked at the database password of {target}.")
+            }
         }
         ("environment.show", _) => {
             let key = entry.meta.as_ref().and_then(|meta| meta["key"].as_str());

@@ -64,12 +64,13 @@ it('keeps the repositories on screen while they are asked for again', async () =
 
 it('has the labels of the database tab in place before the numbers', () => {
     const labels = () => [...document.querySelectorAll('dt')].map((label) => label.textContent);
-    show(<DatabasePanel siteId="shop" />);
+    const site = { id: 'shop', name: 'store', runtime: 'rust' as const };
+    show(<DatabasePanel site={site} />);
     const before = labels();
     expect(text()).toContain('Largest tables');
     expect(bars()).toBeGreaterThan(0);
     const facts = { version: 18, connections: 2, bytes: 4096, tables: 1, largest: [{ name: 'jobs', bytes: 1024 }] };
-    show(<DatabasePanel siteId="shop" database={{ name: 'shop', role: 'shop', facts }} />);
+    show(<DatabasePanel site={site} database={{ name: 'shop', role: 'shop', facts }} />);
     expect(labels()).toEqual(before);
     expect(bars()).toBe(0);
 });

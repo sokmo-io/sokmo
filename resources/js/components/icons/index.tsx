@@ -473,6 +473,40 @@ export const Command = glyph(
 export const Filter = glyph('Filter', <path d="M1.5 2.5h13v1.75l-5 5V13l-3 1V9.25l-5-5Z" {...tint} />);
 export const Sort = glyph('Sort', <path d="M5 13.5v-11m-3 3 3-3 3 3m3-3v11m-3-3 3 3 3-3" />);
 
+export const Fingerprint = glyph(
+    'Fingerprint',
+    <>
+        <path d="M2.6 4.4a6.4 6.4 0 0 1 10.8 0" />
+        <path d="M3 11.4c.3-1 .5-2 .5-3.1V7.6a4.5 4.5 0 0 1 9 0v.9c0 1.2-.1 2.4-.4 3.5" />
+        <path d="M5.2 13.4c.4-1.4.6-2.9.6-4.4V7.6a2.2 2.2 0 0 1 4.4 0v1.2c0 1.8-.2 3.6-.7 5.2" />
+        <path d="M8 7.6v1.2c0 2-.3 3.9-.9 5.7" />
+    </>,
+);
+/** A phone that shows a code. */
+export const PhoneCode = glyph(
+    'PhoneCode',
+    <>
+        <rect x="3.5" y="1.5" width="9" height="13" rx="2" {...tint} />
+        <path d="M5.9 6h.01M8 6h.01M10.1 6h.01M5.9 9h.01M8 9h.01M10.1 9h.01" strokeWidth="1.8" />
+        <path d="M7 12.2h2" />
+    </>,
+);
+/** A field with a hidden word. */
+export const PasswordField = glyph(
+    'PasswordField',
+    <>
+        <rect x="1.5" y="4" width="13" height="8" rx="2" {...tint} />
+        <path d="M4.8 8h.01M8 8h.01M11.2 8h.01" strokeWidth="2.2" />
+    </>,
+);
+export const Eye = glyph(
+    'Eye',
+    <>
+        <path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5Z" />
+        <circle cx="8" cy="8" r="2" />
+    </>,
+);
+
 export const Copy = glyph(
     'Copy',
     <>

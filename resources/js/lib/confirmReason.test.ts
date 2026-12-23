@@ -1,0 +1,16 @@
+import { expect, it } from 'vite-plus/test';
+
+import { confirmReason } from './confirmReason';
+
+it.each([
+    ['post', '/sites/1/database/login', { purpose: 'copy' }, 'Copy the database login'],
+    ['post', '/sites/1/environment/reveal', undefined, 'Show a hidden value'],
+    ['delete', '/sites/1', undefined, 'Remove a site'],
+    ['delete', 'http://panel.example.com/servers/1?force=1', undefined, 'Remove a server'],
+    ['post', '/servers/1/root-keys/claim', undefined, 'Give an SSH key access'],
+    ['delete', '/settings/team/members/1', undefined, 'Remove a person from the team'],
+    ['patch', '/settings/security/passkeys/1', undefined, 'Change how you sign in'],
+    ['post', '/something/new', undefined, 'Continue with a sensitive action'],
+])('%s %s', (method, address, data, text) => {
+    expect(confirmReason(method, address, data).text).toBe(text);
+});

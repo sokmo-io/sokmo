@@ -256,7 +256,7 @@ pub fn hide(line: &str, mut parts: Vec<Range<usize>>) -> String {
     shown
 }
 
-fn urlencoding_decode(value: &str) -> Result<String, std::string::FromUtf8Error> {
+pub(crate) fn urlencoding_decode(value: &str) -> Result<String, std::string::FromUtf8Error> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;

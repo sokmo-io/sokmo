@@ -1,211 +1,426 @@
 import { Link, router } from '@inertiajs/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Cell, DataTable, Row } from '@/components/DataTable';
+import { CopyConnection, ShowPassword } from '@/components/database/AppLogin';
+import { DatabaseSpace } from '@/components/database/Space';
 import { Banner } from '@/components/FormAlert';
+import { FoldedCard } from '@/components/Phone';
+import { PartMark } from '@/components/icons/Chips';
+import { SiteMark } from '@/components/SiteMark';
 import { Skeleton } from '@/components/Skeleton';
+import { StatusMark } from '@/components/StatusLed';
 import { Unknown } from '@/components/Unknown';
 import { useRoomy } from '@/hooks/useWide';
-import { bytesColumn, exactBytes, formatBytes, formatNumber } from '@/lib/format';
 import { cn } from '@/lib/cn';
-import type { SiteDatabase, SshAccess, SiteShowPageProps } from '@/types/pages';
+import { exactBytes, formatBytes, plural } from '@/lib/format';
+import type { SiteDetail } from '@/types/models';
+import type { SiteDatabase, SiteShowPageProps, SshAccess } from '@/types/pages';
+
+type Host = SiteShowPageProps['database_host'];
 
 export function DatabasePanel({
-    siteId,
+    site,
     database,
+    disk,
     access,
     host,
+    canManage = false,
 }: {
-    siteId: string;
+    site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name'>;
     database?: SiteDatabase | null;
+    disk?: [number, number] | null;
     access?: SshAccess;
-    host?: SiteShowPageProps['database_host'];
+    host?: Host;
+    canManage?: boolean;
 }) {
     const [busy, setBusy] = useState(false);
     function load(refresh: boolean) {
         router.reload({
-            only: ['database', 'ssh_access', 'database_host', 'database_choice'],
+            only: ['database', 'database_disk', 'ssh_access', 'database_host', 'database_choice'],
             headers: refresh ? { 'X-Sokmo-Refresh': 'database' } : {},
             onStart: () => setBusy(true),
             onFinish: () => setBusy(false),
         });
     }
-    useEffect(() => load(false), [siteId, host?.network]);
+    useEffect(() => load(false), [site.id, host?.network]);
     const loading = database === undefined;
     const facts = database?.facts;
-    const sizes = bytesColumn(facts?.largest.map((table) => table.bytes) ?? []);
     const name = host?.database ?? database?.name;
-    const role = host?.database ?? database?.role;
-    // On a phone what is not known is one sentence, not rows of dashes.
-    const short = !useRoomy() && !loading;
-    const unavailable = 'Database statistics are unavailable. Check site setup and the server connection.';
-    const rows: Array<[string, string | null | undefined, string?]> = [
-        ['Database', name],
-        ['Role', role],
-        ['Size', facts && formatBytes(facts.bytes), facts && exactBytes(facts.bytes)],
-        ['Active connections', facts && formatNumber(facts.connections)],
-        ['Tables', facts && formatNumber(facts.tables)],
-    ];
     return (
-        <div className="grid min-w-0 gap-3.5 text-ui tabular-nums lg:grid-cols-2">
-            <Card as="section">
-                <CardHeader
-                    title={facts ? `PostgreSQL ${facts.version}` : 'Database'}
-                    icon="database"
-                    actions={
-                        <Button size="sm" icon="refresh" loading={busy} onClick={() => load(true)}>
-                            Refresh
-                        </Button>
-                    }
-                />
-                {host && (
-                    <p className="px-4 pb-3 text-ui text-fg-muted">
-                        Hosted on{' '}
-                        <Link className="tap-compact text-fg underline" href={'/servers/' + host.id}>
-                            {host.name}
-                        </Link>{' '}
-                        ·{' '}
-                        {host.network === 'private'
-                            ? 'private network'
-                            : host.network === 'public'
-                              ? 'over the internet, encrypted'
-                              : 'awaiting setup'}
-                    </p>
+        <div className="flex min-w-0 flex-col gap-3.5 text-ui tabular-nums">
+            <div
+                className={cn(
+                    'flex items-center gap-x-4 gap-y-2',
+                    !loading && !facts && 'max-sm:flex-col max-sm:items-stretch',
                 )}
-                {loading && (
-                    <p role="status" className="sr-only">
-                        Reading database statistics…
+            >
+                {loading || facts ? (
+                    <p
+                        className="flex min-w-0 flex-1 items-start gap-2 text-[13px] leading-5 text-fg-2"
+                        role={loading ? 'status' : undefined}
+                    >
+                        <span className="grid h-5 place-items-center">
+                            <StatusMark tone={facts ? 'ok' : 'neutral'} size={9} />
+                        </span>
+                        {facts ? (
+                            <span>
+                                <b className="font-medium text-fg">PostgreSQL {facts.version}</b> answers.
+                            </span>
+                        ) : (
+                            'Reading the database…'
+                        )}
                     </p>
-                )}
-                {short && !facts && (
-                    <div className="px-4 pt-1 pb-4" role="status">
-                        <Banner tone="warning">{unavailable}</Banner>
+                ) : (
+                    <div className="min-w-0 flex-1" role="status">
+                        <Banner tone="warning">
+                            Sokmo cannot read the database now. Check site setup and the server connection.
+                        </Banner>
                     </div>
                 )}
-                <dl className="mx-4 mb-3 divide-y divide-line empty:hidden">
-                    {(short ? rows.filter(([, value]) => value) : rows).map(([label, value, exact]) => (
-                        <div key={label} className="flex gap-4 py-2">
-                            <dt className="shrink-0 text-fg-muted">{label}</dt>
-                            <dd title={exact} className="min-w-0 flex-1 text-right font-mono [overflow-wrap:anywhere]">
-                                {value ?? (loading ? <Skeleton className="w-20" /> : <Unknown />)}
-                            </dd>
-                        </div>
-                    ))}
-                </dl>
-            </Card>
-            <Card as="section" className={cn(short && !facts && 'hidden')}>
-                <CardHeader id="largest-title" title="Largest tables" description="Including indexes" />
-                {/* The height of five rows, the most there are, so the card below never moves. */}
-                <div className="min-h-[13rem] max-sm:min-h-0">
-                    {loading || facts?.largest.length ? (
-                        // Only the five largest, so there is nothing to sort.
-                        <DataTable
-                            labelledBy="largest-title"
-                            columns={[
-                                { key: 'name', label: 'Table', width: 'minmax(0, 1fr)' },
-                                {
-                                    key: 'size',
-                                    label: facts ? `Size, ${sizes.unit}` : 'Size',
-                                    width: '6rem',
-                                    align: 'right',
-                                },
-                            ]}
-                        >
-                            {loading &&
-                                Array.from({ length: 5 }, (_, row) => (
-                                    <Row key={row} className="grid [grid-template-columns:var(--columns)] py-2">
-                                        <Cell head>
-                                            <code>
-                                                <Skeleton className="w-36" />
-                                            </code>
-                                        </Cell>
-                                        <Cell className="num text-right">
-                                            <Skeleton className="w-10" />
-                                        </Cell>
-                                    </Row>
-                                ))}
-                            {facts?.largest.map((table) => (
-                                <Row key={table.name} className="grid [grid-template-columns:var(--columns)] py-2">
-                                    <Cell head>
-                                        <code className="[overflow-wrap:anywhere]">{table.name}</code>
-                                    </Cell>
-                                    <Cell title={exactBytes(table.bytes)} className="num text-right text-fg-muted">
-                                        {sizes.format(table.bytes)}
-                                    </Cell>
-                                </Row>
-                            ))}
-                        </DataTable>
-                    ) : (
-                        <p className="px-4 pb-4 text-fg-muted" role="status">
-                            {facts ? 'No tables yet.' : unavailable}
-                        </p>
-                    )}
+                <Button variant="default" size="sm" icon="refresh" loading={busy} onClick={() => load(true)}>
+                    Refresh
+                </Button>
+            </div>
+            <div className={cn('grid grid-cols-1 gap-3.5', (loading || facts) && 'xl:grid-cols-[minmax(0,1fr)_336px]')}>
+                <div className="contents xl:flex xl:min-w-0 xl:flex-col xl:gap-3.5">
+                    <AppConnection
+                        site={site}
+                        host={host}
+                        name={name}
+                        user={host?.database ?? database?.role}
+                        loading={loading}
+                        answers={!!facts}
+                        canManage={canManage}
+                        tunnel={access?.database_tunnel}
+                    />
+                    <FromYourComputer
+                        siteId={site.id}
+                        access={access}
+                        host={host}
+                        name={name}
+                        user={host?.database ?? database?.role}
+                        canManage={canManage}
+                    />
+                    <LargestTables facts={facts} loading={loading} />
                 </div>
-            </Card>
-            <Card as="section" className="lg:col-span-2">
-                <CardHeader title="Connect from your computer" icon="ssh-key" />
-                <div className="flex flex-col gap-2 px-4 pb-4 text-fg-muted">
-                    {!access?.database_tunnel ? (
-                        <p>
-                            You need a site key.{' '}
-                            <Link
-                                className="text-fg underline"
-                                href={`/sites/${siteId}/settings`}
-                                onSuccess={() => {
-                                    document.getElementById('ssh-access-title')?.scrollIntoView({ block: 'center' });
-                                }}
-                            >
-                                SSH access in Settings
-                            </Link>
-                        </p>
-                    ) : loading || (name && role) ? (
-                        <>
-                            {host ? (
-                                <p>
-                                    The tunnel goes through the app server to the database server{' '}
-                                    {host.network === 'private'
-                                        ? 'over the private network.'
-                                        : 'over an encrypted internet connection.'}
-                                </p>
-                            ) : (
-                                <p>
-                                    Keep this SSH tunnel open while you use your database client. Tunnels require
-                                    sokmo-agent 0.7.3 or later.
-                                </p>
-                            )}
-                            <ConnectionLine label="SSH tunnel" value={access.database_tunnel} />
-                            <ConnectionLine
-                                label="Connection URL"
-                                value={name && role && `postgres://${role}@127.0.0.1:5433/${name}`}
-                            />
-                            <p>
-                                Use the password from <code>DATABASE_URL</code> (Secret). Sokmo cannot show it here.
-                            </p>
-                        </>
-                    ) : (
-                        <p>Connection details will appear when the database is available.</p>
-                    )}
-                </div>
-            </Card>
+                {(loading || facts) && (
+                    <DatabaseSpace
+                        server={host?.name ?? site.server_name}
+                        facts={facts}
+                        disk={disk}
+                        loading={loading}
+                        className="max-xl:order-first max-sm:order-none"
+                    />
+                )}
+            </div>
         </div>
     );
 }
 
-function ConnectionLine({ label, value }: { label: string; value?: string }) {
+/** The app, what it signs in with, and its database. */
+function AppConnection({
+    site,
+    host,
+    name,
+    user,
+    loading,
+    answers,
+    canManage,
+    tunnel,
+}: {
+    site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name'>;
+    host?: Host;
+    name?: string;
+    user?: string;
+    loading: boolean;
+    /** The database answered just now, so the line to it is green. */
+    answers: boolean;
+    canManage: boolean;
+    tunnel?: string | null;
+}) {
+    const unknown = loading ? <Skeleton className="w-20" /> : <Unknown />;
+    const line = answers ? 'bg-cell-ok' : 'bg-line-strong';
+    const way = !host
+        ? 'Same server'
+        : host.network === 'private'
+          ? 'Private network'
+          : host.network === 'public'
+            ? 'Internet, encrypted'
+            : 'Waiting for setup';
     return (
-        <div className="flex items-center gap-3 rounded-md bg-subtle px-3 py-2">
-            <code className="min-w-0 flex-1 text-fg [overflow-wrap:anywhere]">
+        <Card as="section" aria-labelledby="app-login-title">
+            <CardHeader id="app-login-title" title="How your app gets in" icon="link" />
+            <div className="flex flex-col gap-4 border-t border-line-muted p-4">
+                <p className="text-[12.5px] leading-[18px] text-fg-2">
+                    Sokmo made this login and gave it to the app. There is nothing for you to copy.
+                </p>
+                <dl className="grid grid-cols-[minmax(0,1fr)_minmax(28px,0.5fr)_minmax(0,1fr)] items-center gap-y-2">
+                    <End
+                        label="App"
+                        mark={<SiteMark site={site} size={22} />}
+                        name={site.name}
+                        place={host && site.server_name}
+                    />
+                    <div aria-hidden="true" className="relative flex items-center">
+                        <i className={cn('size-1.5 shrink-0 rounded-full', line)} />
+                        <i className={cn('h-px flex-1', line)} />
+                        <i className={cn('size-1.5 shrink-0 rounded-full', line)} />
+                        <span className="absolute inset-x-1 top-full pt-1 text-center text-[11.5px] leading-4 text-fg-muted max-sm:hidden">
+                            {way}
+                        </span>
+                    </div>
+                    <End
+                        label="Database"
+                        mark={<PartMark part="postgresql" size={22} />}
+                        name={name ?? unknown}
+                        place={
+                            host && (
+                                <Link className="tap-compact text-fg-2 underline" href={'/servers/' + host.id}>
+                                    {host.name}
+                                </Link>
+                            )
+                        }
+                    />
+                    <p className="col-span-3 text-center text-[11.5px] leading-4 text-fg-muted sm:sr-only">{way}</p>
+                </dl>
+                <dl className="grid grid-cols-1 divide-line-muted rounded-lg border border-line bg-sunken max-sm:divide-y sm:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] sm:divide-x">
+                    <div className="flex min-h-14 min-w-0 flex-col justify-center px-3.5 py-2.5">
+                        <dt className="text-[11.5px] leading-4 text-fg-muted">User</dt>
+                        <dd className="font-mono text-[12.5px] leading-5 text-fg [overflow-wrap:anywhere]">
+                            {user ?? unknown}
+                        </dd>
+                    </div>
+                    <div className="flex min-h-14 min-w-0 items-center gap-3 px-3.5 py-2.5">
+                        <div className="min-w-0 flex-1">
+                            <dt className="text-[11.5px] leading-4 text-fg-muted">Password</dt>
+                            <dd className="truncate text-[12.5px] leading-5 text-fg">
+                                {canManage ? (
+                                    <>
+                                        <span aria-hidden="true" className="tracking-[0.15em] text-fg-2">
+                                            ••••••••••
+                                        </span>
+                                        <span className="sr-only">Hidden</span>
+                                    </>
+                                ) : (
+                                    'Owners and admins can see it'
+                                )}
+                            </dd>
+                        </div>
+                        {canManage && <ShowPassword siteId={site.id} tunnel={tunnel} />}
+                    </div>
+                </dl>
+            </div>
+        </Card>
+    );
+}
+
+function End({ label, mark, name, place }: { label: string; mark: ReactNode; name: ReactNode; place?: ReactNode }) {
+    return (
+        <div className="flex min-w-0 items-center gap-3 rounded-lg border border-line-strong bg-subtle px-3.5 py-3 max-sm:flex-col max-sm:items-start max-sm:gap-2 max-sm:px-3">
+            <span className="grid size-6 shrink-0 place-items-center">{mark}</span>
+            <div className="w-full min-w-0">
+                <dt className="text-[11.5px] leading-4 text-fg-muted">{label}</dt>
+                <dd
+                    title={typeof name === 'string' ? name : undefined}
+                    className="text-[13px] leading-5 font-medium text-fg max-sm:line-clamp-2 max-sm:min-h-10 max-sm:[overflow-wrap:anywhere] sm:truncate"
+                >
+                    {name}
+                </dd>
+                {place && <dd className="truncate text-[11.5px] leading-4 text-fg-muted">on {place}</dd>}
+            </div>
+        </div>
+    );
+}
+
+function FromYourComputer({
+    siteId,
+    access,
+    host,
+    name,
+    user,
+    canManage,
+}: {
+    siteId: string;
+    access?: SshAccess;
+    host?: Host;
+    name?: string;
+    user?: string;
+    canManage: boolean;
+}) {
+    const tunnel = access?.database_tunnel;
+    const roomy = useRoomy();
+    const steps = (
+        <>
+            {!tunnel ? (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-3 p-4">
+                    <p className="min-w-0 flex-[1_1_16rem] text-[12.5px] leading-[18px] text-fg-2">
+                        The database is not open to the internet. You reach it over SSH, and for that you need a key on
+                        this site.
+                    </p>
+                    <Link
+                        className="tap-compact text-[12.5px] text-fg underline"
+                        href={`/sites/${siteId}/settings`}
+                        onSuccess={() => {
+                            document.getElementById('ssh-access-title')?.scrollIntoView({ block: 'center' });
+                        }}
+                    >
+                        SSH access in Settings
+                    </Link>
+                </div>
+            ) : (
+                <ol className="divide-y divide-line-muted">
+                    <Step number={1} title="Open the tunnel">
+                        <p>
+                            Run this in a terminal and leave it open.
+                            {host &&
+                                ` It goes through the app server to the database server ${
+                                    host.network === 'private'
+                                        ? 'over the private network.'
+                                        : 'over an encrypted internet connection.'
+                                }`}
+                        </p>
+                        <CommandLine label="Copy command" value={tunnel} />
+                    </Step>
+                    <Step
+                        number={2}
+                        title="Paste the connection"
+                        action={canManage && <CopyConnection siteId={siteId} />}
+                    >
+                        {canManage ? (
+                            <p>Host, port, database, user and password in one go. The password is not shown.</p>
+                        ) : (
+                            <>
+                                <p>
+                                    The password is in <code>DATABASE_URL</code> in the site’s environment. Owners and
+                                    admins can see it here.
+                                </p>
+                                <CommandLine
+                                    label="Copy address"
+                                    value={name && user && `postgres://${user}@127.0.0.1:5433/${name}`}
+                                />
+                            </>
+                        )}
+                    </Step>
+                </ol>
+            )}
+        </>
+    );
+    // Hardly anybody opens a tunnel on a phone.
+    if (!roomy)
+        return (
+            <FoldedCard icon="terminal" title="Look inside from your computer" line="With a database app, over SSH">
+                <div className="-mx-4 border-t border-line-muted">{steps}</div>
+            </FoldedCard>
+        );
+    return (
+        <Card as="section" aria-labelledby="from-computer-title">
+            <CardHeader
+                id="from-computer-title"
+                title="Look inside from your computer"
+                icon="terminal"
+                description="With a database app such as TablePlus or DBeaver"
+            />
+            <div className="border-t border-line-muted">{steps}</div>
+        </Card>
+    );
+}
+
+function Step({
+    number,
+    title,
+    action,
+    children,
+}: {
+    number: number;
+    title: string;
+    action?: ReactNode;
+    children: ReactNode;
+}) {
+    return (
+        <li className="grid grid-cols-[24px_minmax(0,1fr)] gap-x-3 px-4 py-3.5">
+            <span
+                aria-hidden="true"
+                className="num grid size-6 place-items-center rounded-full bg-raised text-[12px] font-semibold text-fg"
+            >
+                {number}
+            </span>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-3">
+                <div className="flex min-w-0 flex-[1_1_15rem] flex-col gap-1.5 text-[12.5px] leading-[18px] text-fg-muted">
+                    <h3 className="text-[13px] leading-6 font-medium text-fg">{title}</h3>
+                    {children}
+                </div>
+                {action}
+            </div>
+        </li>
+    );
+}
+
+function CommandLine({ label, value }: { label: string; value?: string }) {
+    return (
+        <div className="flex items-center gap-3 rounded-lg border border-line bg-sunken py-1.5 pr-1.5 pl-3">
+            <code className="min-w-0 flex-1 text-[12px] leading-[18px] text-fg [overflow-wrap:anywhere]">
                 {value ?? <Skeleton className="w-64" />}
             </code>
-            <CopyButton
-                size="sm"
-                label={`Copy ${label}`}
-                value={value ?? ''}
-                className={value ? undefined : 'invisible'}
-            />
+            <CopyButton size="sm" aria-label={label} value={value ?? ''} className={value ? undefined : 'invisible'} />
         </div>
+    );
+}
+
+function LargestTables({ facts, loading }: { facts?: SiteDatabase['facts']; loading: boolean }) {
+    const tables = facts?.largest ?? [];
+    const most = Math.max(1, ...tables.map((table) => table.bytes));
+    if (!loading && !facts) return null;
+    return (
+        <Card as="section" aria-labelledby="largest-title" className="xl:flex-1">
+            <CardHeader
+                id="largest-title"
+                title="Largest tables"
+                icon="database"
+                description={
+                    facts && facts.tables > tables.length
+                        ? `${tables.length} of ${plural(facts.tables, 'table')}, with indexes`
+                        : 'With indexes'
+                }
+            />
+            {facts && tables.length === 0 ? (
+                <p className="border-t border-line-muted p-4 text-fg-muted" role="status">
+                    No tables yet. Your app makes them when its migrations run.
+                </p>
+            ) : (
+                <ol aria-labelledby="largest-title" className="border-t border-line-muted py-2">
+                    {(loading ? Array.from({ length: 5 }, () => null) : tables).map((table, index) => (
+                        <li
+                            key={table?.name ?? index}
+                            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 gap-y-1.5 px-4 py-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_76px]"
+                        >
+                            <code title={table?.name} className="truncate text-[12.5px] leading-5 text-fg">
+                                {table ? table.name.replace(/^public\./, '') : <Skeleton className="w-32" />}
+                            </code>
+                            <span
+                                title={table ? exactBytes(table.bytes) : undefined}
+                                className="num text-right text-[12.5px] leading-5 whitespace-nowrap text-fg-2 sm:order-last"
+                            >
+                                {table ? formatBytes(table.bytes) : <Skeleton className="w-12" />}
+                            </span>
+                            <span
+                                aria-hidden="true"
+                                className="block h-2 overflow-hidden rounded-[3px] bg-raised max-sm:col-span-2"
+                            >
+                                <i
+                                    className={cn(
+                                        'block h-full min-w-[3px] rounded-[3px] bg-cell-ok',
+                                        !table && 'hidden',
+                                    )}
+                                    style={{ width: `${((table?.bytes ?? 0) / most) * 100}%` }}
+                                />
+                            </span>
+                        </li>
+                    ))}
+                </ol>
+            )}
+        </Card>
     );
 }

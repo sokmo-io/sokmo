@@ -740,6 +740,9 @@ pub async fn show(
             database => inertia::optional(page.callback(async move |page| {
                 Ok::<_, laravel::Error>(site_data::database(page.with_server().await?, refresh).await.ok())
             })),
+            database_disk => inertia::optional(page.callback(async |page| {
+                database_disk(page.site.database_server_id.unwrap_or(page.site.server_id)).await
+            })),
             worker_states => inertia::optional(page.callback(async |page| {
                 Ok::<_, laravel::Error>(site_data::workers(page.with_server().await?).await.ok())
             })),
@@ -840,6 +843,17 @@ async fn pulse(site_id: u64) -> laravel::Result<Vec<PulseCheck>> {
         .map(PulseCheck::from)
         .collect();
     Ok(pulse)
+}
+
+/// Used and total bytes of the disk that PostgreSQL keeps its files on, when the server told them lately.
+async fn database_disk(server_id: u64) -> laravel::Result<Option<(i64, i64)>> {
+    let lately = laravel::now().timestamp().minus(METRICS_FRESH_SECONDS.seconds());
+    Ok(ServerMetric::query()
+        .filter(ServerMetric::server_id.eq(server_id) & ServerMetric::captured_at.ge(lately))
+        .order_by(ServerMetric::captured_at.desc())
+        .first()
+        .await?
+        .and_then(|metric| metric.root_used_bytes.zip(metric.root_total_bytes)))
 }
 
 async fn database_host(site: &Site) -> laravel::Result<Option<serde_json::Value>> {

@@ -235,6 +235,7 @@ const verbs: Record<string, Verb> = {
     'environment.push': verb('pushed the environment to', 'push the environment to'),
     get_env: verb('revealed a Config value on', 'reveal a Config value on'),
     'environment.reveal': verb('revealed a Config value on', 'reveal a Config value on'),
+    'site.database_login': verb('looked at the database password of', 'look at the database password of'),
     'environment.show': verb('made settings readable on', 'make settings readable on'),
     'server.connect.create': verb('made an install command for', 'make an install command for'),
     create_connect_command: verb('made an install command for', 'make an install command for'),
@@ -407,6 +408,9 @@ function sentence(entry: AuditEntry): string {
     }
     if ((entry.action === 'environment.reveal' || entry.action === 'get_env') && entry.result === 'succeeded') {
         return `revealed ${entry.meta?.key ?? 'a Config value'} on ${target}${over}.`;
+    }
+    if (entry.action === 'site.database_login' && entry.meta?.how === 'copied') {
+        return `copied the database login of ${target}.`;
     }
     if (entry.action === 'environment.show') {
         return `made ${entry.meta?.key ?? 'a setting'} readable on ${target}.`;

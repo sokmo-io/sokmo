@@ -1,6 +1,7 @@
 import { HttpCancelledError, HttpResponseError, type HttpClient } from '@inertiajs/core';
 import { http } from '@inertiajs/react';
 
+import { confirmReason, type Reason } from './confirmReason';
 import { expiredPage, promptReload, responseStatus } from './panelHttp';
 
 /** On a 423, the panel lists here how this person can confirm: "password code passkey". */
@@ -9,6 +10,8 @@ const HEADER = 'x-sokmo-confirm';
 interface Question {
     id: number;
     methods: string[];
+    /** What the person is about to do. */
+    reason: Reason;
 }
 
 /*
@@ -44,9 +47,9 @@ export function answer(id: number, confirmed: boolean): void {
     settle?.(confirmed);
 }
 
-function ask(methods: string[], signal?: AbortSignal): Promise<boolean> {
+function ask(methods: string[], reason: Reason, signal?: AbortSignal): Promise<boolean> {
     if (!answered) {
-        question = { id: nextId++, methods };
+        question = { id: nextId++, methods, reason };
         answered = new Promise((settle) => {
             resolve = settle;
         });
@@ -67,7 +70,11 @@ export function confirmingClient(client: HttpClient): HttpClient {
                 } catch (error) {
                     const methods = error instanceof HttpResponseError && error.response.headers[HEADER];
                     if (!methods || responseStatus(error) !== 423 || listeners.size === 0) throw error;
-                    const confirmed = await ask(methods.split(' '), config.signal);
+                    const confirmed = await ask(
+                        methods.split(' '),
+                        confirmReason(config.method, config.url, config.data),
+                        config.signal,
+                    );
                     if (!confirmed || config.signal?.aborted) {
                         throw new HttpCancelledError('Not confirmed', config.url);
                     }

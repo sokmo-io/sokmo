@@ -451,7 +451,8 @@ it('shows the remote tunnel only for a developer with a site grant', () => {
         available: [],
         shared_sites: ['other.test'],
     };
-    const hint = render(<DatabasePanel siteId="shop" host={host} access={access} />);
+    const site = { id: 'shop', name: 'store', runtime: 'rust' as const };
+    const hint = render(<DatabasePanel site={site} host={host} access={access} />);
     expect(hint).toContain('href="/servers/db"');
     expect(hint).toContain('db-1');
     expect(hint).toContain('SSH access in Settings');
@@ -461,7 +462,7 @@ it('shows the remote tunnel only for a developer with a site grant', () => {
         const address = network === 'private' ? '10.2.4.5' : '203.0.113.9';
         const tunnel = `ssh -N -L 5433:${address}:5432 -p 2200 shop@203.0.113.8`;
         const html = render(
-            <DatabasePanel siteId="shop" host={{ ...host, network }} access={{ ...access, database_tunnel: tunnel }} />,
+            <DatabasePanel site={site} host={{ ...host, network }} access={{ ...access, database_tunnel: tunnel }} />,
         );
         expect(html).toContain(tunnel);
         expect(html).toContain('postgres://shop_2@127.0.0.1:5433/shop_2');

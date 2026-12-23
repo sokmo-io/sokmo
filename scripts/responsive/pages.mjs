@@ -720,6 +720,90 @@ const restoreTests = (state) => ({
     overdue: state === 'overdue',
 });
 
+const gigabyte = 1024 ** 3;
+const longDatabase = 'customer_support_europe_acme_logistics';
+const database = (more = {}) => ({
+    name: longDatabase,
+    role: longDatabase,
+    facts: {
+        version: 18,
+        bytes: 6.4 * gigabyte,
+        connections: 7,
+        tables: 134,
+        largest: [
+            { name: 'public.warehouse_shipment_tracking_event_histories', bytes: 2.9 * gigabyte },
+            { name: 'reporting.monthly_customer_invoice_line_item_totals', bytes: 1.6 * gigabyte },
+            { name: 'public.orders', bytes: 0.8 * gigabyte },
+            { name: 'public.failed_jobs', bytes: 41 * 1024 ** 2 },
+            { name: 'public.cache', bytes: 9 * 1024 },
+        ],
+        ...more,
+    },
+});
+const tunnel = {
+    can_connect: true,
+    agent: true,
+    user: 'customer-support-europe',
+    host: '203.0.113.218',
+    port: 22022,
+    keys: [],
+    available: [],
+    shared_sites: [],
+    database_tunnel: 'ssh -N -L 5433:10.114.0.27:5432 -p 22022 customer-support-europe@203.0.113.218',
+};
+const remoteHost = {
+    id: 'db',
+    name: 'production-frankfurt-shared-database-server-1',
+    database: longDatabase,
+    network: 'private',
+    restart_required: false,
+};
+const databaseProps = {
+    database: database(),
+    database_disk: [97 * gigabyte, 160 * gigabyte],
+    database_host: null,
+    ssh_access: tunnel,
+    can_manage: true,
+};
+/** The page of a site's database. The example server cannot be asked, so its answers stand here. */
+const databasePages = [
+    { name: 'site-database-full', props: databaseProps },
+    { name: 'site-database-remote', props: { ...databaseProps, database_host: remoteHost, can_manage: false } },
+    {
+        name: 'site-database-new',
+        props: {
+            ...databaseProps,
+            database: database({ bytes: 7.6 * 1024 ** 2, tables: 0, connections: 0, largest: [] }),
+            ssh_access: { ...tunnel, database_tunnel: null },
+        },
+    },
+    {
+        name: 'site-database-busy',
+        props: {
+            ...databaseProps,
+            database: database({ connections: 30, bytes: 96 * gigabyte }),
+            database_disk: [152 * gigabyte, 160 * gigabyte],
+        },
+    },
+    { name: 'site-database-gone', props: { ...databaseProps, database: null, database_disk: null } },
+    {
+        name: 'site-database-login',
+        props: databaseProps,
+        press: ['Show password'],
+        answers: {
+            '/database/login': {
+                host: '127.0.0.1',
+                port: 5433,
+                database: longDatabase,
+                user: longDatabase,
+                password: 'only-an-example-of-thirty-two-ab',
+                url: 'postgres://example',
+                tunnel: true,
+            },
+        },
+    },
+];
+
 export function pages({ longSite, shop, longServer, longProject, server, provisioning, failed, longDeploy, deploy }) {
     const tabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'backups', 'queue', 'settings'];
     return [
@@ -922,6 +1006,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             path: `/sites/${longSite}${tab === 'overview' ? '' : `/${tab}`}`,
             open: ['Delete site'],
         })),
+        ...databasePages.map(({ name, ...page }) => ({ name, path: `/sites/${longSite}/database`, ...page })),
         { name: 'shop-overview', path: `/sites/${shop}` },
         {
             name: 'site-php-setup',

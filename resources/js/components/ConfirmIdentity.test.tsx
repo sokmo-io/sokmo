@@ -53,6 +53,7 @@ beforeEach(() => {
 afterEach(() => {
     act(() => root.unmount());
     document.body.replaceChildren();
+    localStorage.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
 });
@@ -117,8 +118,8 @@ it('calls the action off on cancel, and asks again the next time', async () => {
 it('takes a code when the account has an authenticator app', async () => {
     methods = 'password code passkey';
     const { sent } = await start();
-    expect(button('Use a passkey')).toBeUndefined();
-    act(() => button('Use your authenticator app')!.click());
+    expect(button('Passkey')).toBeUndefined();
+    act(() => button('2FA code')!.click());
     await answerWith('12');
     expect(dialog().textContent).toContain('Enter the six-digit code');
     await answerWith('123 456');
@@ -135,13 +136,13 @@ it('takes a passkey, and stays open when the browser prompt is dismissed', async
         .mockRejectedValueOnce(new DOMException('', 'NotAllowedError'))
         .mockResolvedValueOnce('signed');
     const { sent } = await start();
-    await act(async () => button('Use a passkey')!.click());
+    await act(async () => button('Continue with passkey')!.click());
     expect(dialog().open).toBe(true);
     expect(dialog().querySelector('[role=alert]')).not.toBeNull();
     expect(dialog().querySelector('[aria-invalid=true]')).toBeNull();
 
     await act(async () => {
-        button('Use a passkey')!.click();
+        button('Continue with passkey')!.click();
         await new Promise((done) => setTimeout(done));
     });
     expect(get).toHaveBeenLastCalledWith(expect.any(AbortSignal), 'confirm');
@@ -162,4 +163,40 @@ it('leaves every other refusal alone', async () => {
     const { sent } = await start();
     expect(dialog().open).toBe(false);
     await expect(sent).rejects.toBeInstanceOf(HttpResponseError);
+});
+
+it('begins with the passkey, and next time with the way that worked', async () => {
+    methods = 'password code passkey';
+    vi.spyOn(passkeys, 'usePasskeySupport').mockReturnValue(true);
+    const pressed = () => dialog().querySelector('[aria-pressed=true]')?.textContent;
+    await start();
+    expect(Array.from(dialog().querySelectorAll('[aria-pressed]'), (way) => way.textContent)).toEqual([
+        'Passkey',
+        '2FA code',
+        'Password',
+    ]);
+    expect(pressed()).toBe('Passkey');
+    act(() => button('Password')!.click());
+    await answerWith('right');
+
+    confirmed = false;
+    await start();
+    expect(pressed()).toBe('Password');
+});
+
+it('stops waiting for the device when another way is chosen', async () => {
+    methods = 'password passkey';
+    vi.spyOn(passkeys, 'usePasskeySupport').mockReturnValue(true);
+    const get = vi.spyOn(passkeys, 'getPasskey').mockReturnValue(new Promise(() => {}));
+    await start();
+    await act(async () => button('Continue with passkey')!.click());
+    act(() => button('Password')!.click());
+    expect(get.mock.calls[0][0].aborted).toBe(true);
+    expect(dialog().querySelector('input[type=password]')).not.toBeNull();
+});
+
+it('says what the question is for, and offers no choice with one way', async () => {
+    await start({ method: 'post', url: '/sites/1/database/login', data: { purpose: 'show' } });
+    expect(dialog().textContent).toContain('Show the database password');
+    expect(dialog().querySelector('[aria-pressed]')).toBeNull();
 });
