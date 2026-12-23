@@ -548,6 +548,16 @@ impl Extension {
         format!("php{version}-{}", self.id)
     }
 
+    /// The word for it that Composer and `php -m` use, such as `pdo_dblib` for `sybase`.
+    pub fn called(&self) -> &'static str {
+        if self.modules.contains(&self.id) {
+            self.id
+        } else {
+            // The one before it is what these need, such as `mysqlnd` for `pdo_mysql`.
+            self.modules[self.modules.len() - 1]
+        }
+    }
+
     /// Whether a person can add it to a site.
     pub fn offered(&self) -> bool {
         matches!(self.kind, ExtensionKind::Optional | ExtensionKind::Temporary)
@@ -566,7 +576,8 @@ impl Extension {
         EXTENSIONS.iter().find(|extension| extension.modules.contains(&name))
     }
 
-    fn by_id(id: &str) -> Option<&'static Self> {
+    /// The extension with this [`Self::id`].
+    pub fn by_id(id: &str) -> Option<&'static Self> {
         EXTENSIONS.iter().find(|extension| extension.id == id)
     }
 }
@@ -633,6 +644,16 @@ impl PhpExtensions {
             }
         }
         all
+    }
+
+    /// Those that are not among `others`.
+    pub fn without(self, others: Self) -> Self {
+        Self(self.0 & !others.0)
+    }
+
+    /// Those of both.
+    pub fn and(self, others: Self) -> Self {
+        Self(self.0 | others.0)
     }
 
     fn filter(self, keep: impl Fn(&Extension) -> bool) -> Self {
@@ -820,6 +841,10 @@ mod tests {
         let both = alone.with_needs();
         assert_eq!(both, some(r#"["memcached","msgpack"]"#).unwrap());
         both.validate().unwrap();
+        assert_eq!(
+            (both.without(alone).and(alone), alone.without(both)),
+            (both, some("[]").unwrap())
+        );
         some(r#"["msgpack"]"#).unwrap().validate().unwrap();
     }
 
@@ -882,6 +907,11 @@ mod tests {
         assert_eq!(
             [id("imagick"), id("PDO_Dblib"), id("zend-opcache"), id("acme")],
             [Some("imagick"), Some("sybase"), Some("opcache"), None]
+        );
+        let called = |id| Extension::by_id(id).unwrap().called();
+        assert_eq!(
+            ["odbc", "sybase", "mysql"].map(called),
+            ["odbc", "pdo_dblib", "pdo_mysql"]
         );
     }
 

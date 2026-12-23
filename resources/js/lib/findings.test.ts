@@ -34,6 +34,7 @@ const php: PhpFindings = {
     suggested: '8.5',
     reason: 'newest',
     package: null,
+    addable_extensions: [],
     missing_extensions: [],
 };
 
@@ -110,8 +111,11 @@ it('gives the reason for a PHP version', () => {
 
 it('says what a PHP app still needs', () => {
     const app = detection({}, { workflow: true, workflow_file: 'deploy.yml', workflow_php: '8.4' });
-    expect(phpNeeds({ ...php, missing_extensions: ['imagick', 'rdkafka'] }, '8.5', app)).toEqual([
-        expect.stringContaining('extensions imagick and rdkafka, which Sokmo does not install'),
+    expect(
+        phpNeeds({ ...php, addable_extensions: ['imagick', 'rdkafka'], missing_extensions: ['acme'] }, '8.5', app),
+    ).toEqual([
+        expect.stringContaining('extensions imagick and rdkafka. Add them on the PHP page'),
+        expect.stringContaining('extension acme, which Sokmo does not offer'),
         expect.stringContaining('Set PHP_VERSION to 8.5 in deploy.yml, or choose 8.4'),
     ]);
     expect(phpNeeds(php, '8.4', app)).toEqual([]);

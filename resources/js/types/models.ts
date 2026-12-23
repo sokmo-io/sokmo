@@ -374,6 +374,8 @@ export interface SitePhp {
         version: string;
         state: PhpState;
         installed: boolean;
+        /** Extensions of the site that the server cannot give to this version. */
+        lacks?: string[];
         /** The days of its last fixes of all kinds and of its last security fixes, such as "2027-12-31". */
         all_until: string;
         until: string;
@@ -388,6 +390,8 @@ export interface SitePhp {
         to: string;
         /** It gives the site other values, and the version stays. */
         settings: boolean;
+        /** Extensions come or go, and the version stays. */
+        extensions?: { added: string[]; removed: string[] };
         state: 'queued' | 'running' | 'failed';
         log: OutputLine[];
         error: string | null;
@@ -491,6 +495,52 @@ export interface PhpValues {
     changed_at?: Timestamp;
     /** What the last change replaced. */
     before?: { settings: PhpSettings; actor: string; at: Timestamp | null };
+}
+
+/** One package of PHP extensions. */
+export interface PhpExtension {
+    id: string;
+    /** As Composer calls it. */
+    called: string;
+    /** What PHP calls its parts. */
+    modules: string[];
+    name: string;
+    about: string;
+    note: string;
+    group: 'basics' | 'pictures' | 'documents' | 'databases' | 'cache' | 'queues' | 'services' | 'data' | 'errors';
+    /** `needed`: every site has it. `temporary`: it ends by itself. `octane`: it comes with Laravel Octane. */
+    kind: 'needed' | 'optional' | 'temporary' | 'octane';
+    /** Others that a site gets with it. */
+    needs: string[];
+    on: boolean;
+    /** Somebody turned it on for the whole server. */
+    everywhere: boolean;
+    /** False when the server cannot give it to the PHP version of the site. */
+    available: boolean;
+    /** The site has it, and PHP does not load it. */
+    failing: boolean;
+    /** The first few that need it, the app itself as `composer.json`. */
+    needed_by: string[];
+    needed_more: number;
+}
+
+/** What the app needs and the site lacks. `id` is null when Sokmo does not offer it. */
+export interface MissingExtension {
+    id: string | null;
+    name: string;
+    by: string | null;
+}
+
+export interface PhpExtensions {
+    list: PhpExtension[];
+    /** What PHP brings itself. */
+    built_in: string[];
+    /** When the temporary ones end. */
+    until?: Timestamp;
+    /** Null while Sokmo did not read the app. `packages`: composer.lock told what they need. */
+    app: { sha: string; live: boolean; packages: boolean; missing: MissingExtension[] } | null;
+    /** Why nothing can change now. */
+    problem?: string;
 }
 
 export interface FreeSpace {
@@ -735,7 +785,7 @@ export interface AuditMeta {
     /** What moved, when it was more than one. */
     names?: string[];
     previous_name?: string;
-    /** A site’s main domain, branch, health path or PHP version before and after a change. */
+    /** A site’s main domain, branch, health path, PHP version or PHP extensions before and after a change. */
     from?: string;
     to?: string;
     /** The PHP settings that somebody changed, in words. */

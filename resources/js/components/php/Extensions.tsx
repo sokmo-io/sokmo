@@ -1,0 +1,373 @@
+import { useEffect, useState, type ReactNode } from 'react';
+
+import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
+import { Icon } from '@/components/Icon';
+import { Release, Trash } from '@/components/icons';
+import { StatusMark } from '@/components/StatusLed';
+import { Tip } from '@/components/Tip';
+import { useNow } from '@/hooks/useNow';
+import { useUrlState } from '@/hooks/useUrlState';
+import { useRoomy } from '@/hooks/useWide';
+import { cn } from '@/lib/cn';
+import { formatList, formatNear, plural } from '@/lib/format';
+import { called, canChoose, failing, neededBy, toAdd } from '@/lib/phpExtensions';
+import type { MissingExtension, PhpExtension, PhpExtensions, SiteDetail } from '@/types/models';
+
+import { ChangeExtensions, type Change } from './ChangeExtensions';
+import { ExtensionMark, MarkTile } from './ExtensionMark';
+import { ExtensionPicker } from './ExtensionPicker';
+
+const code = 'font-mono text-[0.95em] text-fg';
+
+const names = (list: string[]): ReactNode =>
+    list.map((name, index) => (
+        <span key={name}>
+            {index > 0 && (index === list.length - 1 ? ' and ' : ', ')}
+            <code className={code}>{name}</code>
+        </span>
+    ));
+
+/** The PHP extensions of a site: what the app lacks, what the site has, and all others behind one button. */
+export function Extensions({
+    site,
+    version,
+    all,
+    neighbours,
+    locked,
+}: {
+    site: SiteDetail;
+    version: string;
+    all: PhpExtensions;
+    /** The other sites on the server. */
+    neighbours: number;
+    locked: boolean;
+}) {
+    const roomy = useRoomy();
+    const [finding, setFinding] = useState(false);
+    const [change, setChange] = useState<Change | null>(null);
+    // The site's page links here with the ones that the app needs.
+    const [asked, setAsked] = useUrlState('add', '');
+    useEffect(() => {
+        const add = asked.split(',').filter((id) => all.list.some((one) => one.id === id && canChoose(one) && !one.on));
+        if (add.length > 0 && !locked) setChange({ add });
+        else if (asked) setAsked('');
+    }, []);
+    const now = useNow(60_000);
+    const until = all.until && Date.parse(all.until) > now ? all.until : undefined;
+    const wanted = toAdd(all);
+    const add = wanted.filter((id) => all.list.some((one) => one.id === id && one.available));
+    const urgent = (one: PhpExtension) => one.failing || wanted.includes(one.id);
+    const problems = all.list.filter(urgent);
+    const added = all.list.filter((one) => canChoose(one) && one.on && !urgent(one));
+    const others = (all.app?.missing ?? []).filter(({ id }) => id === null);
+    const always = all.list.filter((one) => one.kind === 'needed' && !urgent(one));
+
+    const buttons = (
+        <div className="flex shrink-0 justify-end gap-2 max-sm:px-4 max-sm:pt-1 max-sm:pb-4 max-sm:flex-wrap max-sm:*:flex-auto">
+            <Button variant="default" icon="search" aria-haspopup="dialog" onClick={() => setFinding(true)}>
+                Find an extension
+            </Button>
+            {!locked && add.length > 1 && (
+                <Button variant="primary" aria-haspopup="dialog" onClick={() => setChange({ add })}>
+                    {add.length === 2 ? 'Add both' : `Add all ${add.length}`}
+                </Button>
+            )}
+        </div>
+    );
+
+    return (
+        <Card as="section" aria-label="PHP extensions">
+            <div className="flex items-center gap-3 px-4 py-2.5">
+                <div className="flex min-h-8 min-w-0 flex-1 items-center gap-3">
+                    <Icon name={Release} className="text-fg-muted" />
+                    <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 max-sm:flex-col">
+                        <h2 className="text-[13px] leading-5 font-medium text-fg max-sm:text-[14px]">Extensions</h2>
+                        <p className="min-w-0 text-[12px] leading-4 text-fg-muted">
+                            <Sentence all={all} site={site} version={version} until={until} />
+                        </p>
+                    </div>
+                </div>
+                {roomy && buttons}
+            </div>
+            {problems.length + others.length > 0 && (
+                <ul className="grid gap-2 px-4 pt-1 pb-4">
+                    {problems.map((one) => (
+                        <Problem
+                            key={one.id}
+                            one={one}
+                            by={neededBy(one) ?? all.app?.missing.find(({ id }) => id === one.id)?.by ?? null}
+                            version={version}
+                            choose={locked ? null : setChange}
+                            alone={add.length === 1}
+                        />
+                    ))}
+                    {others.map((one) => (
+                        <NotOffered key={one.name} one={one} />
+                    ))}
+                </ul>
+            )}
+            {added.length > 0 && (
+                <ul
+                    className={cn(
+                        'grid gap-x-6 gap-y-1 px-4 pb-3',
+                        // One or two would hang at the left of three columns.
+                        added.length > 1 && 'sm:grid-cols-2',
+                        added.length > 2 && added.length !== 4 && 'xl:grid-cols-3',
+                        problems.length + others.length > 0 && 'border-t border-line-muted pt-3',
+                    )}
+                >
+                    {added.map((one) => (
+                        <Added key={one.id} one={one} until={until} choose={locked ? null : setChange} />
+                    ))}
+                </ul>
+            )}
+            <div className="flex items-start gap-x-5 gap-y-2 border-t border-line-muted px-4 py-3 max-sm:hidden">
+                <p className="shrink-0 pt-1 text-[12px] leading-4 text-fg-muted">{always.length} on every site</p>
+                <ul className="flex min-w-0 flex-wrap gap-1.5">
+                    {always.map((one) => (
+                        <li
+                            key={one.id}
+                            className="inline-flex h-6 items-center rounded-full border border-line px-2.5 text-[12px] leading-4 text-fg-2"
+                        >
+                            {one.name}
+                        </li>
+                    ))}
+                </ul>
+            </div>
+            {!roomy && buttons}
+            <p className="border-t border-line-muted px-4 py-3 text-[12px] leading-4 text-fg-muted sm:hidden">
+                {plural(always.length, 'extension')} that Laravel or Sokmo needs {always.length > 1 ? 'are' : 'is'} on
+                every site.
+            </p>
+            <ExtensionPicker
+                open={finding && !change}
+                close={() => setFinding(false)}
+                all={all}
+                site={site}
+                version={version}
+                until={until}
+                choose={locked ? null : setChange}
+            />
+            {change && (
+                <ChangeExtensions
+                    site={site}
+                    version={version}
+                    all={all}
+                    neighbours={neighbours}
+                    until={until}
+                    change={change}
+                    close={(done) => {
+                        setChange(null);
+                        setAsked('');
+                        // The progress stands at the top of the page.
+                        if (done) setFinding(false);
+                    }}
+                />
+            )}
+        </Card>
+    );
+}
+
+const problemRow =
+    'grid min-w-0 grid-cols-[2.5rem_minmax(0,1fr)_auto] items-center gap-3 rounded-lg border p-3 max-sm:grid-cols-[2.5rem_minmax(0,1fr)]';
+
+const smallName = 'text-[11.5px] leading-4 font-normal text-fg-muted';
+
+function Name({ one }: { one: PhpExtension }) {
+    return (
+        <h3 className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13.5px] leading-5 font-semibold text-fg">
+            {one.name}
+            {one.called !== one.name && <code className={smallName}>{one.called}</code>}
+        </h3>
+    );
+}
+
+/** One that the app lacks, or that PHP does not load. */
+function Problem({
+    one,
+    by,
+    version,
+    choose,
+    alone,
+}: {
+    one: PhpExtension;
+    by: string | null;
+    version: string;
+    choose: ((change: Change) => void) | null;
+    /** The only one to add, so its button is the one to press. */
+    alone: boolean;
+}) {
+    const adds = !one.on;
+    return (
+        <li
+            className={cn(
+                problemRow,
+                one.failing ? 'border-danger-line bg-danger-muted' : 'border-attention-line bg-attention-muted',
+            )}
+        >
+            <MarkTile>
+                <ExtensionMark one={one} size={22} />
+            </MarkTile>
+            <div className="grid min-w-0 gap-0.5">
+                <Name one={one} />
+                <p className="text-[12px] leading-4 text-pretty [overflow-wrap:anywhere] text-fg-2">
+                    {one.failing
+                        ? 'It is on for this site, but PHP starts without it.'
+                        : one.available
+                          ? one.about
+                          : `The server does not have it for PHP ${version}. Another version can have it.`}
+                    {by && (
+                        <span className="text-fg-muted">
+                            {' '}
+                            {by === 'composer.json' ? 'Your composer.json asks for it.' : `${by} needs it.`}
+                        </span>
+                    )}
+                </p>
+            </div>
+            {choose && (one.on || one.available) && (
+                <Button
+                    variant={adds && alone ? 'primary' : 'default'}
+                    aria-haspopup="dialog"
+                    aria-label={`${adds ? 'Add' : 'Remove'} ${one.called}`}
+                    className="max-sm:col-span-2"
+                    onClick={() => choose(adds ? { add: [one.id] } : { remove: [one.id] })}
+                >
+                    {adds ? 'Add' : 'Remove'}
+                </Button>
+            )}
+        </li>
+    );
+}
+
+function NotOffered({ one: { name, by } }: { one: MissingExtension }) {
+    return (
+        <li className={cn(problemRow, 'border-dashed border-line-strong')}>
+            <MarkTile>
+                <Release size={22} className="text-fg-subtle" />
+            </MarkTile>
+            <div className="grid min-w-0 gap-0.5 sm:col-span-2">
+                <h3 className="text-[13.5px] leading-5 font-semibold [overflow-wrap:anywhere] text-fg">{name}</h3>
+                <p className="text-[12px] leading-4 text-pretty [overflow-wrap:anywhere] text-fg-2">
+                    Sokmo does not offer it.
+                    {by && (
+                        <span className="text-fg-muted">
+                            {' '}
+                            {by === 'composer.json' ? 'Your composer.json asks for it.' : `${by} needs it.`}
+                        </span>
+                    )}
+                </p>
+            </div>
+        </li>
+    );
+}
+
+/** One that the site has. */
+function Added({
+    one,
+    until,
+    choose,
+}: {
+    one: PhpExtension;
+    until?: string;
+    choose: ((change: Change) => void) | null;
+}) {
+    const by = neededBy(one);
+    return (
+        <li className="flex min-w-0 items-center gap-3 py-1.5">
+            <MarkTile>
+                <ExtensionMark one={one} size={22} />
+            </MarkTile>
+            <div className="grid min-w-0 flex-1 gap-0.5">
+                <Name one={one} />
+                <p className="flex min-w-0 items-start gap-1.5 text-[12px] leading-4 text-fg-muted">
+                    <span className="grid h-4 shrink-0 place-items-center">
+                        <StatusMark tone="ok" size={8} pulse={false} />
+                    </span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                        <span className="text-fg-2">
+                            {one.kind === 'temporary' && until ? `On until ${formatNear(until)}` : 'On'}
+                        </span>
+                        {by && ` · for ${by}`}
+                    </span>
+                </p>
+            </div>
+            {choose && (
+                <Tip text={`Remove ${one.called}`}>
+                    <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-label={`Remove ${one.called}`}
+                        onClick={() => choose({ remove: [one.id] })}
+                        className="ui-press grid size-8 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-danger-fg pointer-coarse:size-10"
+                    >
+                        <Trash size={16} aria-hidden="true" />
+                    </button>
+                </Tip>
+            )}
+        </li>
+    );
+}
+
+/** How the site stands, in one sentence. */
+function Sentence({
+    all,
+    site,
+    version,
+    until,
+}: {
+    all: PhpExtensions;
+    site: SiteDetail;
+    version: string;
+    until?: string;
+}) {
+    const broken = failing(all);
+    const { app } = all;
+    const wanted = toAdd(all);
+    const others = (app?.missing ?? []).filter(({ id }) => id === null).map(({ name }) => name);
+    const lacking = all.list.filter((one) => wanted.includes(one.id) && !one.available).map((one) => one.called);
+    const who = app && !app.live ? `Release ${app.sha}` : 'This app';
+    const mark = (tone: 'warn' | 'bad', text: ReactNode) => (
+        <span className="inline-flex items-start gap-2 text-fg-2">
+            <span className="grid h-4 place-items-center">
+                <StatusMark tone={tone} size={9} pulse={false} />
+            </span>
+            <span>{text}</span>
+        </span>
+    );
+    if (broken.length > 0) return mark('bad', <>PHP does not load {names(broken.map((one) => one.called))}</>);
+    if (lacking.length > 0) {
+        return mark(
+            'warn',
+            <>
+                {who} needs {names(lacking)}, which {site.server_name} does not have for PHP {version}
+            </>,
+        );
+    }
+    if (wanted.length > 0) {
+        return mark(
+            'warn',
+            <>
+                {who} needs {names(called(all, wanted))}
+            </>,
+        );
+    }
+    if (others.length > 0) {
+        return mark(
+            'warn',
+            <>
+                {who} needs {names(others)}, which Sokmo does not offer
+            </>,
+        );
+    }
+    const slow = all.list.filter((one) => one.kind === 'temporary' && one.on).map((one) => one.name);
+    if (until && slow.length > 0) {
+        return (
+            <>
+                {formatList(slow)} {slow.length > 1 ? 'are' : 'is'} on until {formatNear(until)}
+            </>
+        );
+    }
+    if (!app) return <>Sokmo knows what this app needs after its next deploy</>;
+    return <>{app.packages ? 'This app has everything it needs' : 'This app has everything composer.json asks for'}</>;
+}

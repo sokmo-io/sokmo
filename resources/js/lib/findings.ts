@@ -81,6 +81,9 @@ export interface PhpFindings {
     suggested: string | null;
     reason: 'newest' | 'platform' | 'app' | 'package' | 'only' | 'unknown';
     package: string | null;
+    /** What it needs and a person can add to the site. */
+    addable_extensions: string[];
+    /** What it needs and Sokmo does not offer. */
     missing_extensions: string[];
 }
 
@@ -362,17 +365,20 @@ export function anyPhp({ suggested, choices }: PhpDefaults): PhpFindings {
         suggested,
         reason: 'newest',
         package: null,
+        addable_extensions: [],
         missing_extensions: [],
     };
 }
 
 /** What a PHP app needs that the server or the build does not give it yet. */
 export function phpNeeds(php: PhpFindings, chosen: string | null, detection?: Detection): string[] {
-    const missing = php.missing_extensions;
+    const { addable_extensions: add, missing_extensions: missing } = php;
     const built = detection?.workflow ? detection.workflow_php : null;
     return [
+        add.length > 0 &&
+            `Your app needs the PHP extension${add.length > 1 ? 's' : ''} ${listed(add)}. Add ${add.length > 1 ? 'them' : 'it'} on the PHP page of the site before the first deploy.`,
         missing.length > 0 &&
-            `Your app needs the PHP extension${missing.length > 1 ? 's' : ''} ${listed(missing)}, which Sokmo does not install. A deploy stops without ${missing.length > 1 ? 'them' : 'it'}.`,
+            `Your app needs the PHP extension${missing.length > 1 ? 's' : ''} ${listed(missing)}, which Sokmo does not offer. A deploy stops without ${missing.length > 1 ? 'them' : 'it'}.`,
         built &&
             chosen &&
             built !== chosen &&

@@ -7,6 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::PhpVersion;
+use sokmo_engine::php::extensions::PhpExtensions;
 use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::{SiteTarget, ValidationError, Workers};
 
@@ -66,6 +67,8 @@ pub struct Site {
     pub php_version: Option<String>,
     /// What somebody chose for the PHP of its web pages. Nothing means Sokmo's defaults.
     pub php_settings: Option<Json<PhpSettings>>,
+    /// The PHP extensions that somebody added. See [`Site::chosen_extensions`].
+    pub php_extensions: Option<Json<ChosenExtensions>>,
     pub port: i32,
     pub current_release_id: Option<u64>,
     #[default]
@@ -277,6 +280,12 @@ impl Site {
             .unwrap_or_default()
     }
 
+    /// Without those whose time is over: the server ends them by itself.
+    pub fn chosen_extensions(&self) -> ChosenExtensions {
+        let chosen = self.php_extensions.as_ref().map(|chosen| chosen.0);
+        chosen.unwrap_or_default().now()
+    }
+
     pub fn database_identity(&self) -> sokmo_engine::agent::DatabaseIdentity {
         sokmo_engine::agent::DatabaseIdentity {
             name: self.database_name(),
@@ -304,7 +313,7 @@ impl Site {
             },
             php: self.php().filter(|_| self.runtime == Runtime::Php),
             php_settings: self.chosen_php(),
-            // The agent keeps what a job gave the site.
+            // The agent keeps what a job gave the site, and refuses them for a site that it does not know.
             php_extensions: Default::default(),
             binary_name: self.binary_name.clone(),
             user: self.unix_user(),
@@ -359,6 +368,28 @@ pub fn environment_key(line: &str) -> Option<&str> {
     let (key, _) = line.trim_start_matches("export ").split_once('=')?;
 
     Some(key.trim())
+}
+
+/// Extensions that somebody added to the PHP of a site.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenExtensions {
+    pub on: PhpExtensions,
+    /// When the temporary ones among them end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Timestamp>,
+}
+
+impl ChosenExtensions {
+    /// Without the temporary ones when their time is over.
+    pub fn now(self) -> Self {
+        match self.until {
+            Some(until) if until <= laravel::now().timestamp() => Self {
+                on: self.on.lasting(),
+                until: None,
+            },
+            _ => self,
+        }
+    }
 }
 
 pub struct SitePolicy;

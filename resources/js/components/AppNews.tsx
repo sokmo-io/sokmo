@@ -1,14 +1,17 @@
 import { Button } from '@/components/Button';
 import { Banner } from '@/components/FormAlert';
 import { useRoomy } from '@/hooks/useWide';
-import { plural } from '@/lib/format';
+import { formatList, plural } from '@/lib/format';
 import { siteTabHref } from '@/lib/siteParts';
 import type { PublicId } from '@/types/models';
 import type { AppNews as News } from '@/types/pages';
 
 /** What the app asks for since its last deploy and the site does not give it. Sokmo changes nothing itself. */
-export function AppNews({ siteId, news }: { siteId: PublicId; news: News }) {
-    const { php, queue, sha } = news;
+export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: News; canManage: boolean }) {
+    const { php, extensions, queue, sha } = news;
+    const add = extensions.flatMap(({ id }) => (id ? [id] : []));
+    const names = formatList(extensions.map(({ name }) => name));
+    const [first] = extensions;
     // On a phone a banner is one row with a few words, and the sentence stands in its sheet.
     const roomy = useRoomy();
     return (
@@ -27,6 +30,35 @@ export function AppNews({ siteId, news }: { siteId: PublicId; news: News }) {
                     {php.blocked_by
                         ? `In release ${sha} the package ${php.blocked_by} does not accept PHP ${php.runs}, which this site runs.`
                         : `Release ${sha} asks for ${php.asked ? `PHP ${php.asked}` : 'another PHP version'}. This site runs ${php.runs}.`}
+                </Banner>
+            )}
+            {first && (
+                <Banner
+                    tone="warning"
+                    folded
+                    title={!roomy && `The app needs ${names}`}
+                    actions={
+                        canManage &&
+                        add.length > 0 && (
+                            <Button
+                                size="sm"
+                                variant="default"
+                                href={`${siteTabHref(siteId, 'php')}?add=${add.join(',')}`}
+                            >
+                                Add{' '}
+                                {add.length > 1
+                                    ? plural(add.length, 'extension')
+                                    : extensions.find(({ id }) => id)?.name}
+                            </Button>
+                        )
+                    }
+                >
+                    {extensions.length === 1 && first.by && first.by !== 'composer.json'
+                        ? `In release ${sha} the package ${first.by} needs the PHP extension ${names}. `
+                        : `Release ${sha} needs the PHP ${extensions.length > 1 ? 'extensions' : 'extension'} ${names}. `}
+                    {add.length > 0
+                        ? `This site does not have ${extensions.length > 1 ? 'them' : 'it'}.`
+                        : `Sokmo does not offer ${extensions.length > 1 ? 'them' : 'it'}.`}
                 </Banner>
             )}
             {queue && (

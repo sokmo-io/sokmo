@@ -20,7 +20,7 @@ use sokmo_engine::php::Day;
 
 pub use apps::Apps;
 use other::other_app;
-pub use php::{Php, accepted};
+pub use php::{BUILT_IN, Php, accepted};
 pub use read::{Entry, Found, Repository, TIME, read, read_again};
 
 /// The files of one commit that Sokmo has looked at. Each path starts at the app's folder.

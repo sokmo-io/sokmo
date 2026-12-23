@@ -61,6 +61,7 @@ const phpApp: Detection = {
             suggested: '8.5',
             reason: 'newest',
             package: null,
+            addable_extensions: [],
             missing_extensions: [],
         },
     },

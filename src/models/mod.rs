@@ -24,6 +24,7 @@ mod release;
 mod remembered_device;
 mod server;
 mod server_metric;
+mod server_php_report;
 mod server_update;
 mod site;
 mod site_app_reading;
@@ -69,9 +70,12 @@ pub use server::{
 };
 pub(crate) use server_metric::MetricAlert;
 pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMetric};
+pub use server_php_report::{ExtensionReport, ServerPhpReport};
 pub use server_update::ServerUpdate;
-pub use site::{PHP_PROGRAM, Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};
-pub use site_app_reading::{AppFacts, AskedPhp, RefusedPhp, SiteAppReading};
+pub use site::{
+    ChosenExtensions, PHP_PROGRAM, Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key,
+};
+pub use site_app_reading::{AppFacts, AskedExtension, AskedExtensions, AskedPhp, RefusedPhp, SiteAppReading};
 pub use site_database::SiteDatabase;
 pub use site_domain_change::{DomainChangeState, DomainRole, SiteDomainChange};
 pub use site_favicon::{FaviconVersion, SiteFavicon};

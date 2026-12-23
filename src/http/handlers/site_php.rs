@@ -5,13 +5,17 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sokmo_engine::php::extensions::Extension;
 use sokmo_engine::php::more::PhpMore;
 use sokmo_engine::php::settings::{PhpSettings, PhpStart};
 use sokmo_engine::php::{PhpDates, PhpState, PhpVersion};
 
+use crate::actions::php_extensions::{self, Ask};
 use crate::actions::php_leftovers::{self, Leftover};
 use crate::actions::php_versions;
-use crate::models::{PhpChangeState, PhpLine, Release, Runtime, Site, SitePhpChange, SitePolicy, User};
+use crate::models::{
+    ExtensionReport, PhpChangeState, PhpLine, Release, Runtime, Site, SitePhpChange, SitePolicy, User,
+};
 use crate::services::github::GitHub;
 
 #[laravel::input]
@@ -110,6 +114,33 @@ pub async fn choose(
     Ok(redirect!(super::sites::show, &site, "php"))
 }
 
+/// What comes and what goes. The others stay, also those that somebody else added a moment ago.
+#[laravel::input]
+#[validate(authorize(SitePolicy::update, route))]
+pub struct NewPhpExtensions {
+    #[validate(max_items(55), each(max_length(32)))]
+    pub add: Option<Vec<String>>,
+    #[validate(max_items(55), each(max_length(32)))]
+    pub remove: Option<Vec<String>>,
+    /// For Xdebug and PCOV, which end by themselves.
+    #[validate(between(5, 1440))]
+    pub minutes: Option<u32>,
+}
+
+pub async fn extend(
+    Authenticated(user): Authenticated<User>,
+    site: Site,
+    Valid(input): Valid<NewPhpExtensions>,
+) -> laravel::Result<Redirect> {
+    let ask = Ask {
+        add: input.add.unwrap_or_default(),
+        remove: input.remove.unwrap_or_default(),
+        minutes: input.minutes,
+    };
+    Box::pin(php_versions::extend(&user, &site, &ask)).await?;
+    Ok(redirect!(super::sites::show, &site, "php"))
+}
+
 /// The PHP version of a site and what it can change to.
 #[derive(Serialize)]
 pub struct SitePhp {
@@ -133,6 +164,9 @@ struct Choice {
     state: PhpState,
     /// Another site on the server runs it. Otherwise it may have to be installed first.
     installed: bool,
+    /// Extensions of the site that the server cannot give to this version.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lacks: Vec<&'static str>,
     #[serde(flatten)]
     dates: PhpDates,
 }
@@ -144,6 +178,9 @@ struct Change {
     to: String,
     /// Whether the settings change, and not the version.
     settings: bool,
+    /// Set when extensions change, and not the version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extensions: Option<Changed>,
     state: PhpChangeState,
     log: Vec<PhpLine>,
     error: Option<String>,
@@ -152,6 +189,13 @@ struct Change {
     /// The version is still on the server, and nothing uses it.
     #[serde(skip_serializing_if = "Option::is_none")]
     leftover: Option<Leftover>,
+}
+
+/// By the names that Composer has for them.
+#[derive(Serialize)]
+struct Changed {
+    added: Vec<&'static str>,
+    removed: Vec<&'static str>,
 }
 
 impl SitePhp {
@@ -175,6 +219,12 @@ impl SitePhp {
             Some(change) => php_leftovers::shown(site.server_id, change).await?,
             None => None,
         };
+        let extensions = site.chosen_extensions().on;
+        let report = match extensions.is_empty() {
+            true => ExtensionReport::default(),
+            false => php_extensions::report(site.server_id).await?,
+        };
+        let called = |extension: &Extension| extension.called();
         let has = |version: PhpVersion| installed.iter().any(|name| name == version.as_str());
         let live = version;
         let choices = PhpVersion::ALL
@@ -184,6 +234,10 @@ impl SitePhp {
                 version,
                 state: version.state(today),
                 installed: has(version),
+                lacks: match version == live {
+                    true => Vec::new(),
+                    false => report.lacking(extensions, version).into_iter().map(called).collect(),
+                },
                 dates: version.dates(),
             })
             .filter(|choice| choice.state != PhpState::Ended || choice.version == live)
@@ -195,6 +249,11 @@ impl SitePhp {
             problem: php_versions::cannot_change(&site.server, site),
             built_for: built_with.filter(|built| built != version.as_str()),
             change: change.map(|change| Change {
+                // First, because the others move out of the change.
+                extensions: change.extensions().map(|(added, removed)| Changed {
+                    added: added.iter().map(called).collect(),
+                    removed: removed.iter().map(called).collect(),
+                }),
                 from: change.from_version,
                 to: change.to_version,
                 settings: change.to_settings.is_some(),

@@ -6,9 +6,10 @@ use laravel::model::row;
 use serde::Serialize;
 
 use crate::actions::environments;
+use crate::actions::php_extensions::{self, Missing};
 use crate::models::{
-    AppFacts, AskedPhp, Deployment, DeploymentStatus, GitHubApp, RefusedPhp, Release, Runtime, Site, SiteAppReading,
-    short_sha,
+    AppFacts, AskedExtension, AskedExtensions, AskedPhp, Deployment, DeploymentStatus, GitHubApp, RefusedPhp, Release,
+    Runtime, Site, SiteAppReading, short_sha,
 };
 use crate::services::github::GitHub;
 use crate::services::recognise::{Certainty, Feature, Kind, Project};
@@ -82,6 +83,18 @@ fn facts(project: &Project, had_jobs: Option<bool>) -> AppFacts {
                     blocked_by: choice.blocked_by.clone(),
                 })
                 .collect(),
+            extensions: Some(AskedExtensions {
+                list: php
+                    .extensions
+                    .iter()
+                    .map(|one| AskedExtension {
+                        name: one.name.clone(),
+                        by: one.by.clone(),
+                        more: one.more,
+                    })
+                    .collect(),
+                packages: php.locked,
+            }),
         }),
         jobs,
         jobs_began: jobs && had_jobs == Some(false),
@@ -95,6 +108,8 @@ pub struct AppNews {
     /// Whether that release is the live one. The newest can have failed for this reason.
     pub live: bool,
     pub php: Option<PhpNews>,
+    /// The PHP extensions that it needs and the site does not have.
+    pub extensions: Vec<Missing>,
     pub queue: Option<QueueNews>,
 }
 
@@ -132,11 +147,16 @@ pub async fn news(site: &Site, newest: Option<u64>) -> laravel::Result<Option<Ap
             suggested: php.suggested.clone(),
         })
     });
+    let asked = reading.facts.php.as_ref().and_then(|php| php.extensions.as_ref());
+    let extensions = match asked {
+        Some(asked) => php_extensions::news(site, asked).await?,
+        None => Vec::new(),
+    };
     let queue = (live && reading.facts.jobs_began).then(|| QueueNews {
         workers: site.workers,
         sync: environments::plain_value(site, "QUEUE_CONNECTION").as_deref() == Some("sync"),
     });
-    if php.is_none() && queue.is_none() {
+    if php.is_none() && extensions.is_empty() && queue.is_none() {
         return Ok(None);
     }
     let sha: Option<String> = Release::query()
@@ -147,6 +167,7 @@ pub async fn news(site: &Site, newest: Option<u64>) -> laravel::Result<Option<Ap
         sha: short_sha(&sha).to_owned(),
         live,
         php,
+        extensions,
         queue,
     }))
 }

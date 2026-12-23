@@ -44,6 +44,8 @@ import type {
     ServerUpdates,
     OutputLine,
     SiteDetail,
+    MissingExtension,
+    PhpExtensions,
     PhpValues,
     SitePhp,
     SiteDomains,
@@ -533,6 +535,8 @@ export interface AppNews {
     /** Whether that release is the live one. */
     live: boolean;
     php: { runs: string; asked: string | null; blocked_by: string | null; suggested: string | null } | null;
+    /** The PHP extensions that it needs and the site lacks. */
+    extensions: MissingExtension[];
     /** `sync`: the app runs its jobs at once, so the workers have nothing to do. */
     queue: { workers: number; sync: boolean } | null;
 }
@@ -583,6 +587,7 @@ export interface SiteShowPageProps {
     php?: SitePhp | null;
     /** The PHP tab, loaded when it opens. */
     php_values?: PhpValues | null;
+    php_extensions?: PhpExtensions | null;
     /** Developer SSH access to the site’s Unix user. */
     ssh_access?: SshAccess;
     database?: SiteDatabase | null;

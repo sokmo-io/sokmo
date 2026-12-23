@@ -1,11 +1,12 @@
 import { router } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { Extensions } from '@/components/php/Extensions';
 import { MoreSettings } from '@/components/php/More';
 import { PhpNumberRow, PhpRow, quietLink } from '@/components/php/Rows';
 import { MemoryBar, MemoryPicture, ServerMemory } from '@/components/php/ServerMemory';
@@ -18,7 +19,8 @@ import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { cn } from '@/lib/cn';
-import { formatMonth, plural } from '@/lib/format';
+import { formatList, formatMonth, plural } from '@/lib/format';
+import { canChoose } from '@/lib/phpExtensions';
 import {
     maxMemory,
     megabytes,
@@ -34,13 +36,14 @@ import {
     type PhpNumber,
     type PhpUse,
 } from '@/lib/phpValues';
-import type { PhpSettings, PhpValues, SiteDetail, SitePhp } from '@/types/models';
+import type { PhpExtensions, PhpSettings, PhpValues, SiteDetail, SitePhp } from '@/types/models';
 
 /** The PHP of a site: its version, and what its pages may use. */
 export function PhpPanel({
     site,
     php,
     values,
+    extensions,
     canManage,
     onDirty,
 }: {
@@ -48,6 +51,7 @@ export function PhpPanel({
     php: SitePhp;
     /** Null while it loads. */
     values?: PhpValues | null;
+    extensions?: PhpExtensions | null;
     canManage: boolean;
     onDirty: (dirty: boolean) => void;
 }) {
@@ -58,7 +62,7 @@ export function PhpPanel({
         const last = moved.current;
         moved.current = php.change;
         if (!last || moving || php.change?.state === 'failed' || last.state === 'failed') return;
-        notify('success', last.settings ? `${site.name} has the new values` : `${site.name} runs PHP ${php.version}`);
+        notify('success', done(site.name, last, php.version));
     }, [moving]);
     const own = php.choices.find((choice) => choice.version === php.version);
     const ended = php.state === 'ended';
@@ -105,13 +109,38 @@ export function PhpPanel({
                     locked={!canManage || Boolean(values.problem) || phpWorks(php)}
                     moving={phpWorks(php)}
                     onDirty={onDirty}
-                />
+                >
+                    {extensions && (
+                        <Extensions
+                            site={site}
+                            version={php.version}
+                            all={extensions}
+                            neighbours={values.neighbours}
+                            locked={!canManage || Boolean(extensions.problem) || phpWorks(php)}
+                        />
+                    )}
+                </Values>
             ) : (
                 <Loading />
             )}
-            {versions && <ChangePhp site={site} php={php} close={() => setVersions(false)} />}
+            {versions && (
+                <ChangePhp
+                    site={site}
+                    php={php}
+                    extensions={extensions?.list.filter((one) => one.on && canChoose(one)).map((one) => one.called)}
+                    close={() => setVersions(false)}
+                />
+            )}
         </>
     );
+}
+
+function done(site: string, { settings, extensions }: NonNullable<SitePhp['change']>, version: string): string {
+    if (extensions) {
+        const { added, removed } = extensions;
+        return added.length > 0 ? `${site} has ${formatList(added)}` : `${formatList(removed)} is off for ${site}`;
+    }
+    return settings ? `${site} has the new values` : `${site} runs PHP ${version}`;
 }
 
 function Loading() {
@@ -136,12 +165,15 @@ function Values({
     locked,
     moving,
     onDirty,
+    children,
 }: {
     site: SiteDetail;
     values: PhpValues;
     locked: boolean;
     moving: boolean;
     onDirty: (dirty: boolean) => void;
+    /** Stands between the values and the ones that few apps need. */
+    children: ReactNode;
 }) {
     const { chosen, usual, limits, before } = values;
     const [draft, setDraft] = useState(chosen);
@@ -333,6 +365,7 @@ function Values({
                     </fieldset>
                     {use && <ServerMemory site={site} values={values} use={use} className="max-xl:order-1" />}
                 </div>
+                {children}
                 <MoreSettings values={values} draft={draft} locked={locked} change={setDraft} />
 
                 {!dirty && !locked && (before || Object.keys(chosen).length > 0) && (

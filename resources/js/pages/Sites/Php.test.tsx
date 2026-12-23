@@ -11,6 +11,7 @@ const put = vi.hoisted(() => vi.fn());
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     router: { put },
+    usePage: () => ({ url: '/sites/shop/php', props: {} }),
 }));
 
 let root: Root;

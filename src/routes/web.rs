@@ -207,6 +207,7 @@ pub fn routes(route: &mut Router) {
             .group(|route| {
                 route.put("/sites/{site}/php-version", site_php::update);
                 route.put("/sites/{site}/php-settings", site_php::choose);
+                route.put("/sites/{site}/php-extensions", site_php::extend);
                 route.delete("/sites/{site}/php-leftover", site_php_leftovers::destroy);
             });
         route.get("/sites/{site}/branch", site_branches::show);
