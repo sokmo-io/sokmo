@@ -1,3 +1,4 @@
+import type { ServerLists } from './pages';
 import type { FleetCountsProp, Id, PublicId, Runtime, ServerMarks, ServerRole, ServerStatus } from './models';
 
 /** The fleet's overall state: ok = every site up, deploying = a deploy is running,
@@ -67,6 +68,8 @@ export interface PaletteServer {
     status?: ServerStatus;
     open_alerts?: string[];
     marks?: ServerMarks;
+    /** The pages it has besides those of every server. */
+    lists?: ServerLists;
     /** It is set up, but the last checks could not reach it. */
     unreachable?: boolean;
     /** For "Copy the IP of …" and the SSH command. */

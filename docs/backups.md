@@ -59,6 +59,8 @@ Point at a night, tap it or use the arrow keys to read it. A press opens its cop
 
 **All sites.** The **Backups** page says how many sites have a copy from last night: the newest night whose time has passed. Under it stands every cause with one action, such as "35 sites have no schedule" or "2 sites have a copy that does not restore". With two or more servers, a table shows each server by night. A mark is the worst of its sites, and opens the list of them. The number beside it counts the sites without a copy, failed and missed together. A project's page counts good backups from the last 24 hours.
 
+**One server.** The **Backups** page of a server is the same list for its sites only, wherever their databases are. On a database server it lists the sites whose databases it keeps. **All** goes back to every server with the same search and filters. The schedule for new sites belongs to the team, so it is only on the page for all sites. A server without a site that has a database does not have this page.
+
 Below that stands every site with a database, problems first. The filters count the same night in the same way, so their numbers are those of the top card:
 
 | Filter | Meaning |

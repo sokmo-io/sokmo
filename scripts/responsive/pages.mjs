@@ -86,13 +86,53 @@ const app = {
     unread: ['composer.lock', 'package.json'],
 };
 
+const longDatabases = Array.from({ length: 9 }, (_, id) => ({
+    name: `customer_support_and_warehouse_synchronisation_europe_${id}`,
+    site_id: String(id),
+    site_name: id % 3 === 0 ? `customer-support-and-warehouse-synchronisation-portal-${id}` : `shop-${id}`,
+    status: id === 1 ? 'down' : 'up',
+    app_server: 'acme-logistics-eu-central-production-app-server-01',
+    app_server_id: 'a',
+}));
+const longSizes = Object.fromEntries(longDatabases.map(({ name }, id) => [name, 734_003_200 * (9 - id)]));
+
+/** Sites on the backups pages, one in each state. */
+const coverage = ['problem', 'unplanned', 'pending', 'good', 'good', 'good', 'unplanned'].map((state, id) => ({
+    id: String(id),
+    name: `Acme Logistics Europe customer support ${id}`,
+    domain: `customer-support-${id}.europe.acme-logistics.example.com`,
+    server_id: String(id % 2),
+    server: `production-frankfurt-web-server-${id % 2}`,
+    project_id: String(id % 2),
+    project: `Acme Logistics Europe customer support ${id % 2}`,
+    state,
+    every: state === 'unplanned' ? 'off' : 'six_hours',
+    keep_days: state === 'unplanned' ? null : 90,
+    storage: 'a',
+    next_run_at: state === 'unplanned' ? null : soon,
+    last_good_at: state === 'good' || state === 'problem' ? before : null,
+    bytes: 734_003_200,
+    needs_agent: id === 6 ? { id: 'a', name: 'production-frankfurt-web-server-1', switching: false } : null,
+    active: null,
+    reason: state === 'problem' ? longText : null,
+    test_failed: id === 3 ? longText : undefined,
+    nights: ['sssssssfssmsff', 'uuuuuuuuuuuuuu', 'uuuuuuuuuuuuud', 'ssssssssssssts'][Math.min(id, 3)],
+    night_reasons:
+        state === 'problem'
+            ? [
+                  [12, 0],
+                  [13, 0],
+              ]
+            : undefined,
+}));
+
 /** The create page after a repository was chosen, with what Sokmo read in it. */
-const chosen = (name, project, rest, { press = [], seen, servers } = {}) => ({
+const chosen = (name, project, rest, { press = [], seen, path = '/sites/create', ...props } = {}) => ({
     name: `site-create-${name}`,
-    path: '/sites/create',
+    path,
     press: [repository, ...press],
     seen,
-    props: { github_connected: true, ...(servers && { servers }) },
+    props: { github_connected: true, ...props },
     answers: {
         'create/repositories': {
             repositories: [{ full_name: repository, private: true, pushed_at: before, default_branch: 'main' }],
@@ -146,6 +186,12 @@ const oldServer = {
     php_problem:
         'Laravel PHP sites need sokmo-agent 0.13.0 or later, and production-frankfurt-web-server-1 has 0.12.0. Servers install a new agent by themselves within a day of its release.',
 };
+const longNamed = {
+    ...oldServer,
+    name: 'acme-logistics-eu-central-production-app-server-01',
+    project_id: 'p',
+    php_problem: undefined,
+};
 const repositories = [
     chosen(
         'ordinary',
@@ -193,6 +239,16 @@ const repositories = [
         { press: ['See details'] },
     ),
     chosen('php-refused', phpApp, { runtime: 'php' }, { servers: [oldServer], press: ['See workflow'] }),
+    // Opened from a server: it is known, and so is the place of a new database.
+    chosen('from-server', rust, unsure, {
+        path: '/sites/create?server=a',
+        servers: [longNamed, { ...longNamed, id: 'b' }],
+    }),
+    chosen('from-database-server', { ...rust, database: found('postgresql', 'Cargo.toml') }, unsure, {
+        path: '/sites/create?database_server=db',
+        servers: [{ ...longNamed, role: 'app' }],
+        database_servers: [{ id: 'db', name: 'production-frankfurt-shared-database-server-1', project_id: 'p' }],
+    }),
     chosen('php-by-hand', null, { runtime: 'php' }, { press: ['Advanced'] }),
     chosen(
         'other',
@@ -441,6 +497,32 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         { name: 'server-create', path: '/servers/create' },
         { name: 'server-long', path: `/servers/${longServer}` },
         { name: 'server-sites', path: `/servers/${longServer}/sites` },
+        {
+            name: 'server-databases',
+            path: `/servers/${longServer}/databases`,
+            props: { server: { role: 'database' }, databases: longDatabases, database_sizes: longSizes },
+        },
+        { name: 'server-databases-few', path: `/servers/${server}/databases` },
+        {
+            name: 'server-database-only',
+            path: `/servers/${longServer}`,
+            props: { server: { role: 'database' }, sites: [], databases: longDatabases, database_sizes: longSizes },
+        },
+        {
+            name: 'server-backups',
+            path: `/servers/${longServer}/backups`,
+            open: ['Turn on', 'Change', 'Select'],
+            props: {
+                backups: {
+                    sites: coverage,
+                    nights: { dates: nights.map(({ date }) => date), reasons: [longText] },
+                    summary: { sites: 7, fresh: 3, unplanned: 2, next_run_at: soon, stored_bytes: null },
+                    without_database: 3,
+                    ...backupSetup,
+                    can_plan: true,
+                },
+            },
+        },
         { name: 'server-access', path: `/servers/${longServer}/access` },
         { name: 'server-updates', path: `/servers/${longServer}/updates` },
         {
@@ -574,35 +656,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             open: ['Turn on', 'Change', 'Select', 'Show the sites'],
             props: {
                 view: 'sites',
-                sites: ['problem', 'unplanned', 'pending', 'good', 'good', 'good', 'unplanned'].map((state, id) => ({
-                    id: String(id),
-                    name: `Acme Logistics Europe customer support ${id}`,
-                    domain: `customer-support-${id}.europe.acme-logistics.example.com`,
-                    server_id: String(id % 2),
-                    server: `production-frankfurt-web-server-${id % 2}`,
-                    project_id: String(id % 2),
-                    project: `Acme Logistics Europe customer support ${id % 2}`,
-                    state,
-                    every: state === 'unplanned' ? 'off' : 'six_hours',
-                    keep_days: state === 'unplanned' ? null : 90,
-                    storage: 'a',
-                    next_run_at: state === 'unplanned' ? null : soon,
-                    last_good_at: state === 'good' || state === 'problem' ? before : null,
-                    bytes: 734_003_200,
-                    needs_agent:
-                        id === 6 ? { id: 'a', name: 'production-frankfurt-web-server-1', switching: false } : null,
-                    active: null,
-                    reason: state === 'problem' ? longText : null,
-                    test_failed: id === 3 ? longText : undefined,
-                    nights: ['sssssssfssmsff', 'uuuuuuuuuuuuuu', 'uuuuuuuuuuuuud', 'ssssssssssssts'][Math.min(id, 3)],
-                    night_reasons:
-                        state === 'problem'
-                            ? [
-                                  [12, 0],
-                                  [13, 0],
-                              ]
-                            : undefined,
-                })),
+                sites: coverage,
                 nights: { dates: nights.map(({ date }) => date), reasons: [longText] },
                 summary: { sites: 7, fresh: 3, unplanned: 2, next_run_at: soon, stored_bytes: 734_003_200 },
                 new_sites: { every: 'six_hours', keep_days: 90, storage: 'a' },
@@ -937,7 +991,7 @@ export function fleetPages({ server, project, site }) {
         { name: 'sites-search', path: '/sites?q=shop' },
         { name: 'servers', path: '/servers' },
         { name: 'server', path: `/servers/${server}` },
-        ...['sites', 'access', 'updates', 'settings'].map((tab) => ({
+        ...['sites', 'databases', 'backups', 'access', 'updates', 'settings'].map((tab) => ({
             name: `server-${tab}`,
             path: `/servers/${server}/${tab}`,
         })),

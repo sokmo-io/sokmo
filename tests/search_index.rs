@@ -12,7 +12,11 @@ async fn it_lists_the_teams_sites_and_servers_and_no_others(app: Application) ->
     let (owner, team) = support::owner().await?;
     let (mut site, releases) = support::site_with_releases(&team, 1).await?;
     let mut server = Server::find_or_fail(site.server_id).await?;
-    update!(server { ssh_port: 2222 }).await?;
+    update!(server {
+        ssh_port: 2222,
+        host_key: "ssh-ed25519 AAAAexample"
+    })
+    .await?;
     let server_project = Project::find_or_fail(server.project_id).await?;
     // Its own project, not the one of its server.
     let project = create!(Project {
@@ -47,6 +51,7 @@ async fn it_lists_the_teams_sites_and_servers_and_no_others(app: Application) ->
                 "unreachable": false,
                 "open_alerts": [],
                 "marks": {"down": 0, "slow": 0, "failed": 0, "disk_almost_full": false},
+                "lists": {"sites": true, "databases": false, "backups": false},
                 "ip_address": server.ip_address.to_string(),
                 "ssh_port": 2222,
                 "project_id": server_project.public_id,

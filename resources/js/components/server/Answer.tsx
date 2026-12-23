@@ -12,8 +12,9 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { StatusMark } from '@/components/StatusLed';
 import { formatBytes, formatLatency, formatList, formatNumber, formatPercent, plural, pluralWord } from '@/lib/format';
 import { tabHref } from '@/lib/serverParts';
+import { siteTabHref } from '@/lib/siteParts';
 import { restartsNeeded } from '@/lib/serverRestarts';
-import type { ServerAnswer } from '@/lib/serverState';
+import type { ServerAnswer, ServerTrouble } from '@/lib/serverState';
 import { siteCellState } from '@/lib/siteState';
 import { tidyNote } from '@/lib/status';
 import type { SiteUnit } from '@/types/models';
@@ -24,6 +25,17 @@ import type { FixKind } from './FixDialog';
 const NAMED = 3;
 const link = 'tap-compact text-accent-fg hover:underline [overflow-wrap:anywhere]';
 
+/** Where its problem is explained: a failed deploy with the deploys, the rest on the site's overview. */
+const problemHref = (site: SiteUnit) =>
+    siteTabHref(site.id, siteCellState(site) === 'failed' ? 'deployments' : 'overview');
+
+/** The list of sites with only the ones that the answer speaks of. Two kinds at once stand on top of the whole list. */
+const listFilter: Partial<Record<ServerTrouble, string>> = {
+    down: '?status=down',
+    slow: '?status=slow',
+    failed: '?status=failed-deploy',
+};
+
 function Names({ sites, detail }: { sites: SiteUnit[]; detail?: (site: SiteUnit) => string | undefined }) {
     const rest = sites.length - NAMED;
     return (
@@ -31,7 +43,7 @@ function Names({ sites, detail }: { sites: SiteUnit[]; detail?: (site: SiteUnit)
             {sites.slice(0, NAMED).map((site, i) => (
                 <Fragment key={site.id}>
                     {i > 0 && ', '}
-                    <Link href={`/sites/${site.id}`} className={link}>
+                    <Link href={problemHref(site)} className={link}>
                         {site.name}
                     </Link>
                     {detail?.(site) && ` ${detail(site)}`}
@@ -80,11 +92,11 @@ export function Answer({
     const provider = server.provider !== 'custom' && providerName(server.provider);
     const openSites =
         about.length === 1 ? (
-            <Button href={`/sites/${about[0].id}`} variant="primary">
-                Open the site
+            <Button href={problemHref(about[0])} variant="primary">
+                {trouble === 'failed' ? 'See its deploys' : 'Open the site'}
             </Button>
         ) : (
-            <Button href={tabHref(server.id, 'sites')} variant="primary">
+            <Button href={tabHref(server.id, 'sites') + ((trouble && listFilter[trouble]) ?? '')} variant="primary">
                 See the sites
             </Button>
         );

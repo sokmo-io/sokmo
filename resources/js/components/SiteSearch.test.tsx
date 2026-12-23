@@ -257,6 +257,59 @@ it('names each site at once when there are only a few', async () => {
     expect(visit).toHaveBeenCalledWith('/sites/shop/logs');
 });
 
+it('opens a page of a server by its words, and asks which server when there are many', async () => {
+    const lists = { sites: true, databases: false, backups: true };
+    const servers = Array.from({ length: 20 }, (_, at) => ({
+        id: `web-${at}`,
+        name: `web-${at}`,
+        status: 'ready',
+        lists,
+    }));
+    servers[7] = { ...servers[7], lists: { sites: false, databases: true, backups: false } };
+    search.mockResolvedValue({ ...answer, servers });
+    openSearch();
+    await settle();
+    type('server backups');
+    expect(rows()[0]).toBe('Backups of…');
+    expect(commands()[0]).toBe('asks-server-backups');
+    key('Enter');
+    expect(input().placeholder).toBe('Which server?');
+    // One without backups has no such page.
+    expect(rows()).not.toContain('web-7');
+    type('web-3');
+    key('Enter');
+    expect(visit).toHaveBeenCalledWith('/servers/web-3/backups');
+
+    act(() => openPalette());
+    for (const [words, to] of [
+        ['web-7 databases', '/servers/web-7/databases'],
+        ['sites web-12', '/servers/web-12/sites'],
+        ['web-12 settings', '/servers/web-12/settings'],
+        ['shop deployments', '/sites/shop/deployments'],
+        ['shop logs', '/sites/shop/logs'],
+    ]) {
+        type(words);
+        key('Enter');
+        expect(visit).toHaveBeenLastCalledWith(to);
+        act(() => openPalette());
+    }
+    type('web-7 backups');
+    expect(commands()).not.toContain('backups-web-7');
+});
+
+it('looks for a server called “server” before it takes the word for a kind', async () => {
+    const lists = { sites: true, databases: false, backups: true };
+    search.mockResolvedValue({
+        ...answer,
+        servers: [...answer.servers, { id: 'x', name: 'old-server', status: 'ready', lists }],
+    });
+    openSearch();
+    await settle();
+    type('server backups');
+    expect(commands()).toContain('backups-x');
+    expect(commands()).not.toContain('asks-server-backups');
+});
+
 it('offers a viewer only what a viewer may open', async () => {
     (page.props.teams as Array<{ role: string }>)[0].role = 'viewer';
     fleet(400);

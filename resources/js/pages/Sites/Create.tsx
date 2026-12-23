@@ -43,6 +43,7 @@ import {
 import { roomiest } from '@/lib/serverRoom';
 import { checkUserName, suggestUser, SiteUser } from '@/components/SiteUser';
 import { Alert, ChevronRight, Key } from '@/components/icons';
+import { Icon, type IconSource } from '@/components/Icon';
 import { plural } from '@/lib/format';
 
 import { Button } from '@/components/Button';
@@ -200,6 +201,40 @@ function TryAgain({ onClick }: { onClick: () => void }) {
     );
 }
 
+/** An answer that is known already, with the way to change it. */
+function Known({
+    id,
+    name,
+    icon,
+    change,
+    onChange,
+}: {
+    id?: string;
+    name: string;
+    icon: IconSource;
+    change: string;
+    onChange: () => void;
+}) {
+    return (
+        <div className="flex min-h-10 min-w-0 items-center gap-2.5 rounded-lg border border-line bg-subtle py-1.5 pr-1.5 pl-3">
+            <Icon name={icon} size={16} className="shrink-0 text-fg-2" />
+            <span className="min-w-0 flex-1 truncate text-ui font-medium text-fg" title={name}>
+                {name}
+            </span>
+            <Button
+                id={id}
+                type="button"
+                size="sm"
+                variant="invisible"
+                aria-label={`${name}. ${change}`}
+                onClick={onChange}
+            >
+                Change
+            </Button>
+        </div>
+    );
+}
+
 export default function SitesCreate({
     servers,
     has_database_servers,
@@ -218,8 +253,16 @@ export default function SitesCreate({
     const typedDomain = (useQueryParam('domain') ?? '').trim().toLowerCase();
     // A site can only go on a ready server; never preselect one that is setting up or failed.
     const ready = servers.filter(isReady);
-    const preselected: PublicId =
-        ready.find((server) => server.id === wanted)?.id ?? (ready.length === 1 ? ready[0].id : '');
+    const fromServer = ready.find((server) => server.id === wanted);
+    // "Add a database" on a server that keeps databases for others.
+    const wantedHost = useQueryParam('database_server');
+    const fromHost = hosts.find((host) => host.id === wantedHost);
+    // Only a server of the same project can use it.
+    const near = fromHost ? ready.filter((server) => server.project_id === fromHost.project_id) : ready;
+    const preselected: PublicId = fromServer?.id ?? (near.length === 1 ? near[0].id : '');
+    /** Asks for a server that the page before this one had named. */
+    const [otherServer, setOtherServer] = useState(false);
+    const [otherDatabase, setOtherDatabase] = useState(false);
     const [changing, setChanging] = useState<{ app?: boolean; program?: boolean }>({});
     const [detailsOpen, setDetailsOpen] = useState(false);
     const [byHand, setByHand] = useState(false);
@@ -232,10 +275,12 @@ export default function SitesCreate({
     }
 
     function defaults(id: string) {
-        const remote = ready.find((s) => s.id === id)?.role === 'app';
+        const near = hostsFor(id);
+        const chosen = near.find((host) => host.id === fromHost?.id);
+        const remote = chosen !== undefined || ready.find((s) => s.id === id)?.role === 'app';
         return {
             database: remote ? ('server' as const) : ('local' as const),
-            database_server_id: remote ? (hostsFor(id)[0]?.id ?? null) : null,
+            database_server_id: remote ? ((chosen ?? near[0])?.id ?? null) : null,
         };
     }
     const form = useForm<SiteForm>({
@@ -297,6 +342,9 @@ export default function SitesCreate({
     const name = slugify(draft);
     const nameError = checkSiteName(name, taken);
     const temporary = ip && name ? temporaryAddress(name, ip) : null;
+    // Back to the server that this was opened from.
+    const from = fromServer ?? fromHost;
+    const cancel = from ? `/servers/${from.id}` : '/sites';
     const php = runtime === 'php' ? (project?.php ?? anyPhp(phpDefaults)) : null;
     const php_version = php && (form.data.php_version ?? php.suggested);
     const health_path = form.data.health_path ?? healthPath(project);
@@ -328,7 +376,14 @@ export default function SitesCreate({
         form.data.project_id ? suitable.filter((one) => one.project_id === form.data.project_id) : suitable,
     );
     const mixed = new Set(servers.map((one) => one.web_server)).size > 1;
-    const listedServers = suggested ? [suggested, ...servers.filter((one) => one !== suggested)] : servers;
+    const offered = fromHost ? servers.filter((one) => one.project_id === fromHost.project_id) : servers;
+    const listedServers =
+        suggested && offered.includes(suggested) ? [suggested, ...offered.filter((one) => one !== suggested)] : offered;
+    const knownServer = !otherServer && server?.id === fromServer?.id && !form.errors.server_id ? server : undefined;
+    const knownHost =
+        !otherDatabase && host?.id === fromHost?.id && form.data.database === 'server' && !database.field
+            ? host
+            : undefined;
     const waiting = source.loading && !source.data && !byHand;
     const fields = !waiting && !found.length;
     const hasBranch = branches.data?.branches.includes(branch);
@@ -502,6 +557,7 @@ export default function SitesCreate({
     if (!github_connected) {
         const query = new URLSearchParams({ new_site: 'true' });
         if (server_id) query.set('server', server_id);
+        if (fromHost) query.set('database_server', fromHost.id);
         if (domain) query.set('domain', domain);
         return (
             <>
@@ -866,59 +922,78 @@ export default function SitesCreate({
                                 >
                                     {({ id, describedBy, invalid }) => (
                                         <>
-                                            <Picker
-                                                label="Server"
-                                                id={id}
-                                                describedBy={describedBy}
-                                                invalid={invalid}
-                                                value={form.data.server_id}
-                                                placeholder="Pick a ready server"
-                                                searchPlaceholder="Find a server"
-                                                note={
-                                                    has_database_servers &&
-                                                    'Servers that only run databases can’t host sites, so they are not listed.'
-                                                }
-                                                options={listedServers.map((server) => ({
-                                                    value: server.id,
-                                                    label: server.name,
-                                                    hint:
-                                                        [
-                                                            // First, because a long project name is cut off.
-                                                            isReady(server)
-                                                                ? php && server.php_problem
-                                                                    ? 'Not ready for PHP'
-                                                                    : server.sites !== undefined &&
-                                                                      plural(server.sites, 'site')
-                                                                : (serverState[server.status ?? ''] ?? server.status),
-                                                            mixed && server.web_server && partName(server.web_server),
-                                                            showProject &&
-                                                                projects.find((p) => p.id === server.project_id)?.name,
-                                                        ]
-                                                            .filter(Boolean)
-                                                            .join(' · ') || undefined,
-                                                    detail: isReady(server) && server.sites !== undefined && (
-                                                        <span className="grid gap-1">
-                                                            {server === suggested && (
-                                                                <span className="text-[11.5px] leading-4 text-accent-fg">
-                                                                    Suggested: most free memory
-                                                                </span>
-                                                            )}
-                                                            <ServerRoom server={server} />
-                                                        </span>
-                                                    ),
-                                                    disabled: !isReady(server),
-                                                }))}
-                                                onChange={(next) => {
-                                                    const address = ready.find((s) => s.id === next)?.ip_address;
-                                                    if (address && domain === temporary)
-                                                        set('domain', temporaryAddress(name, address));
-                                                    form.setData((data) => ({ ...data, ...defaults(next) }));
-                                                    form.clearErrors('database', 'database_server_id');
-                                                    set('server_id', next);
-                                                    set('share_with', null);
-                                                    form.clearErrors('name', 'share_with', 'user_name', 'server_id');
-                                                }}
-                                            />
+                                            {knownServer ? (
+                                                <Known
+                                                    id={id}
+                                                    name={knownServer.name}
+                                                    icon="server"
+                                                    change="Choose another server"
+                                                    onChange={() => setOtherServer(true)}
+                                                />
+                                            ) : (
+                                                <Picker
+                                                    label="Server"
+                                                    id={id}
+                                                    describedBy={describedBy}
+                                                    invalid={invalid}
+                                                    value={form.data.server_id}
+                                                    placeholder="Pick a ready server"
+                                                    searchPlaceholder="Find a server"
+                                                    note={
+                                                        has_database_servers &&
+                                                        'Servers that only run databases can’t host sites, so they are not listed.'
+                                                    }
+                                                    options={listedServers.map((server) => ({
+                                                        value: server.id,
+                                                        label: server.name,
+                                                        hint:
+                                                            [
+                                                                // First, because a long project name is cut off.
+                                                                isReady(server)
+                                                                    ? php && server.php_problem
+                                                                        ? 'Not ready for PHP'
+                                                                        : server.sites !== undefined &&
+                                                                          plural(server.sites, 'site')
+                                                                    : (serverState[server.status ?? ''] ??
+                                                                      server.status),
+                                                                mixed &&
+                                                                    server.web_server &&
+                                                                    partName(server.web_server),
+                                                                showProject &&
+                                                                    projects.find((p) => p.id === server.project_id)
+                                                                        ?.name,
+                                                            ]
+                                                                .filter(Boolean)
+                                                                .join(' · ') || undefined,
+                                                        detail: isReady(server) && server.sites !== undefined && (
+                                                            <span className="grid gap-1">
+                                                                {server === suggested && (
+                                                                    <span className="text-[11.5px] leading-4 text-accent-fg">
+                                                                        Suggested: most free memory
+                                                                    </span>
+                                                                )}
+                                                                <ServerRoom server={server} />
+                                                            </span>
+                                                        ),
+                                                        disabled: !isReady(server),
+                                                    }))}
+                                                    onChange={(next) => {
+                                                        const address = ready.find((s) => s.id === next)?.ip_address;
+                                                        if (address && domain === temporary)
+                                                            set('domain', temporaryAddress(name, address));
+                                                        form.setData((data) => ({ ...data, ...defaults(next) }));
+                                                        form.clearErrors('database', 'database_server_id');
+                                                        set('server_id', next);
+                                                        set('share_with', null);
+                                                        form.clearErrors(
+                                                            'name',
+                                                            'share_with',
+                                                            'user_name',
+                                                            'server_id',
+                                                        );
+                                                    }}
+                                                />
+                                            )}
                                             {php && server && !form.errors.server_id && (
                                                 <PhpOnServer server={server} version={php_version} />
                                             )}
@@ -1021,45 +1096,54 @@ export default function SitesCreate({
                                                 {database.field}
                                             </p>
                                         )}
-                                        <div className="flex flex-col gap-2 sm:flex-row">
-                                            {(
-                                                [
-                                                    ['local', 'This server'],
-                                                    ['server', 'A database server'],
-                                                    ['none', 'None'],
-                                                ] as const
-                                            ).map(([value, label]) =>
-                                                value === 'local' && server.role === 'app' ? null : (
-                                                    <label
-                                                        key={value}
-                                                        className="flex flex-1 cursor-pointer items-center gap-2 rounded-lg border border-line bg-subtle px-3 py-2.5 text-ui text-fg-2 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
-                                                    >
-                                                        <input
-                                                            type="radio"
-                                                            className="size-3.5 accent-accent-fg"
-                                                            name="database"
-                                                            value={value}
-                                                            checked={form.data.database === value}
-                                                            onChange={() => {
-                                                                form.clearErrors('database', 'database_server_id');
-                                                                form.setData((data) => ({
-                                                                    ...data,
-                                                                    database: value,
-                                                                    database_server_id:
-                                                                        value === 'server'
-                                                                            ? (database_servers[0]?.id ?? null)
-                                                                            : null,
-                                                                }));
-                                                            }}
-                                                        />
-                                                        {label}
-                                                    </label>
-                                                ),
-                                            )}
-                                        </div>
+                                        {knownHost ? (
+                                            <Known
+                                                name={knownHost.name}
+                                                icon="database"
+                                                change="Choose another place for the database"
+                                                onChange={() => setOtherDatabase(true)}
+                                            />
+                                        ) : (
+                                            <div className="flex flex-col gap-2 sm:flex-row">
+                                                {(
+                                                    [
+                                                        ['local', 'This server'],
+                                                        ['server', 'A database server'],
+                                                        ['none', 'None'],
+                                                    ] as const
+                                                ).map(([value, label]) =>
+                                                    value === 'local' && server.role === 'app' ? null : (
+                                                        <label
+                                                            key={value}
+                                                            className="flex flex-1 cursor-pointer items-center gap-2 rounded-lg border border-line bg-subtle px-3 py-2.5 text-ui text-fg-2 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
+                                                        >
+                                                            <input
+                                                                type="radio"
+                                                                className="size-3.5 accent-accent-fg"
+                                                                name="database"
+                                                                value={value}
+                                                                checked={form.data.database === value}
+                                                                onChange={() => {
+                                                                    form.clearErrors('database', 'database_server_id');
+                                                                    form.setData((data) => ({
+                                                                        ...data,
+                                                                        database: value,
+                                                                        database_server_id:
+                                                                            value === 'server'
+                                                                                ? (database_servers[0]?.id ?? null)
+                                                                                : null,
+                                                                    }));
+                                                                }}
+                                                            />
+                                                            {label}
+                                                        </label>
+                                                    ),
+                                                )}
+                                            </div>
+                                        )}
                                         {form.data.database === 'server' && (
                                             <>
-                                                {database_servers.length ? (
+                                                {!knownHost && database_servers.length ? (
                                                     <Picker
                                                         label="Database server"
                                                         name="database_server_id"
@@ -1190,7 +1274,7 @@ export default function SitesCreate({
                                     </div>
                                 </details>
                             </div>
-                            <ActionBar sticky cancel="/sites" busy={form.processing}>
+                            <ActionBar sticky cancel={cancel} busy={form.processing}>
                                 <Button
                                     type="submit"
                                     icon="site"

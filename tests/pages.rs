@@ -206,6 +206,86 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
 }
 
 #[laravel::test]
+async fn the_lists_of_a_server_have_the_fields_of_the_page(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let server = Server::first_where(Server::name.eq("sg-prod-1")).await?.or_abort(404)?;
+    let page = async |tab: &str| {
+        let page = app
+            .get(format!("/servers/{}/{tab}", server.public_id))
+            .acting_as(&owner)
+            .await;
+        page.assert_ok()
+            .assert_inertia()
+            .component("Servers/Show")
+            .equals("tab", tab)
+            .equals("lists", json!({ "sites": true, "databases": true, "backups": true }));
+        page
+    };
+
+    page("sites")
+        .await
+        .assert_inertia()
+        .has_count("sites", 3)
+        .equals("sites_total", 3)
+        .has("read_at")
+        .first("sites", |site| {
+            site.has("id")
+                .equals("name", "admin")
+                .has("domain")
+                .has("runtime")
+                .has("project_id")
+                .has("server_id")
+                .equals("server_name", "sg-prod-1")
+                .has("repository")
+                .has("release_message")
+                .has("setup_failed")
+                .has("removing")
+                .has("status")
+                .has("release_sha")
+                .has("last_deploy_at")
+                .has("response_ms")
+                .has("pulse")
+        })
+        .equals("sites.2.deploy_failed", true);
+
+    page("databases")
+        .await
+        .assert_inertia()
+        .has_count("databases", 3)
+        .first("databases", |database| {
+            database
+                .has("name")
+                .has("site_id")
+                .equals("site_name", "admin")
+                .has("status")
+                .has("response_ms")
+                .equals("app_server", "sg-prod-1")
+                .has("app_server_id")
+                .equals("network", serde_json::Value::Null)
+        });
+
+    page("backups")
+        .await
+        .assert_inertia()
+        .has_count("backups.sites", 3)
+        .scope("backups", |backups| {
+            backups
+                .has("sites")
+                .has("nights.dates")
+                .has("nights.reasons")
+                .equals("summary.sites", 3)
+                .equals("summary.stored_bytes", serde_json::Value::Null)
+                .equals("without_database", 0)
+                .has("storage")
+                .has("backup_key")
+                .has("can_download_key")
+                .has("can_plan")
+                .has("can_manage")
+        });
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Result<()> {
     let owner = demo_owner(&app).await?;
     let shop = site("shop.example.com").await?;

@@ -1,104 +1,247 @@
 import { Link } from '@inertiajs/react';
+import { useDeferredValue, useMemo } from 'react';
 
 import { Card, CardHeader } from '@/components/Card';
-import { ShortList } from '@/components/ShortList';
+import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
+import { ChevronRight } from '@/components/icons';
+import { ListToolbar } from '@/components/ListToolbar';
 import { StatusMark } from '@/components/StatusLed';
+import { useTableSort } from '@/hooks/useTableSort';
+import { useUrlState } from '@/hooks/useUrlState';
 import { cn } from '@/lib/cn';
-import { exactBytes, formatBytes } from '@/lib/format';
+import { compareText, exactBytes, formatBytes, plural } from '@/lib/format';
+import { tabHref } from '@/lib/serverParts';
+import { searchRows } from '@/lib/siteSearch';
 import { cellLabel, cellTone, siteCellState } from '@/lib/siteState';
+import { sortRows, type Sorting } from '@/lib/sort';
 import type { ServerShowPageProps } from '@/types/pages';
 
-/** What a database server hosts, and for whom. */
-export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
-    const { server, databases = [], database_sizes } = page;
+type Hosted = NonNullable<ServerShowPageProps['databases']>[number];
+
+/** From this many on there is a search. */
+const SEARCH_FROM = 6;
+/** So many are on the overview of a server that only keeps databases. */
+const FEW = 5;
+
+/** The rows, with the largest first where the sizes are known, and what to say about them. */
+function useDatabases({ server, databases = [], database_sizes }: ServerShowPageProps) {
+    const keeps = server.role === 'database';
     const available = server.status === 'ready' && !server.unreachable_since;
-    const sizes = available ? database_sizes : undefined;
+    // Only a server that keeps databases for others tells them.
+    const sizes = keeps && available ? database_sizes : undefined;
     const known = Object.values(sizes ?? {});
-    const largest = Math.max(...known, 1);
-    const unknown = !available || (sizes && known.length === 0);
-    const measured = sizes !== undefined && !unknown;
-    const rows = databases.toSorted((a, b) => (sizes?.[b.name] ?? -1) - (sizes?.[a.name] ?? -1));
+    const measured = known.length > 0 ? sizes : undefined;
+    const rows = useMemo(
+        () =>
+            databases.toSorted(
+                (a, b) =>
+                    (measured?.[b.name] ?? -1) - (measured?.[a.name] ?? -1) || compareText(a.site_name, b.site_name),
+            ),
+        [databases, measured],
+    );
+    const columns = useMemo<Array<Column<Hosted>>>(
+        () => [
+            { key: 'site', label: 'Site', width: 'minmax(12rem, 1fr)', value: (db) => db.site_name },
+            { key: 'database', label: 'Database', width: 'minmax(9rem, 1fr)', value: (db) => db.name },
+            ...(keeps
+                ? [
+                      {
+                          key: 'server',
+                          label: 'Site runs on',
+                          width: 'minmax(8rem, 0.7fr)',
+                          value: (db: Hosted) => db.app_server,
+                      },
+                  ]
+                : []),
+            ...(measured
+                ? [{ key: 'size', label: 'Size', width: '11rem', value: (db: Hosted) => measured[db.name] }]
+                : []),
+        ],
+        [keeps, measured],
+    );
+    const words = !keeps
+        ? server.postgres_version && `PostgreSQL ${server.postgres_version}`
+        : measured
+          ? `${formatBytes(known.reduce((sum, size) => sum + size, 0))} in all`
+          : sizes || !available
+            ? 'Sizes unavailable'
+            : 'Loading sizes…';
+    return { rows, columns, words, measured, largest: Math.max(...known, 1), keeps };
+}
+
+type Databases = ReturnType<typeof useDatabases>;
+
+function DatabaseTable({
+    label,
+    list: { columns, measured, largest, keeps },
+    rows,
+    sorting,
+    onSort,
+}: {
+    label: string;
+    list: Databases;
+    rows: Hosted[];
+    sorting?: Sorting;
+    onSort?: (next: Sorting) => void;
+}) {
     return (
-        <Card as="section">
+        <DataTable
+            label={label}
+            columns={columns}
+            stack="44rem"
+            sorting={sorting}
+            onSort={onSort}
+            className={cn(!onSort && '[&_thead]:rounded-t-lg')}
+            order={measured ? 'largest first' : 'names of sites'}
+        >
+            {rows.map((db) => {
+                const state = siteCellState(db);
+                const size = measured?.[db.name];
+                return (
+                    <Row
+                        key={db.site_id}
+                        className={cn(
+                            'min-h-12 items-center py-2.5 transition-colors duration-100 hover:bg-hover',
+                            // Stacked: the site and its size, then the rest under the name.
+                            '@max-[44rem]:flex @max-[44rem]:flex-wrap @max-[44rem]:gap-y-0.5',
+                            columnsFrom['44rem'],
+                        )}
+                    >
+                        <Cell head className="flex items-center gap-2.5 @max-[44rem]:min-w-0 @max-[44rem]:flex-1">
+                            <StatusMark tone={cellTone[state]} label={cellLabel[state]} size={9} />
+                            <Link
+                                href={`/sites/${db.site_id}/database`}
+                                title={db.site_name}
+                                className="stretch-link min-w-0 truncate py-1 text-[13px] font-medium text-fg"
+                            >
+                                {db.site_name}
+                            </Link>
+                        </Cell>
+                        <Cell
+                            title={db.name}
+                            className="truncate font-mono text-[12px] text-fg-2 @max-[44rem]:order-2 @max-[44rem]:basis-full @max-[44rem]:pl-[19px] @max-[44rem]:text-fg-muted"
+                        >
+                            {db.name}
+                        </Cell>
+                        {keeps && (
+                            <Cell
+                                title={db.app_server}
+                                className="truncate text-[12px] text-fg-muted @max-[44rem]:order-3 @max-[44rem]:basis-full @max-[44rem]:pl-[19px]"
+                            >
+                                <span className="@min-[44rem]:hidden">on </span>
+                                {db.app_server}
+                            </Cell>
+                        )}
+                        {measured && (
+                            <Cell className="flex items-center gap-3 text-[12px] text-fg-muted @max-[44rem]:order-1">
+                                <span
+                                    aria-hidden="true"
+                                    className="block h-1 w-20 overflow-hidden rounded-[2px] bg-line-muted @max-[44rem]:hidden"
+                                >
+                                    {size !== undefined && (
+                                        <i
+                                            className="block h-full rounded-[2px] bg-accent-fg/60"
+                                            style={{ width: `${Math.max((size / largest) * 100, 2)}%` }}
+                                        />
+                                    )}
+                                </span>
+                                <span
+                                    className="nums whitespace-nowrap"
+                                    title={size === undefined ? undefined : exactBytes(size)}
+                                >
+                                    {size === undefined ? 'Unavailable' : formatBytes(size)}
+                                </span>
+                            </Cell>
+                        )}
+                    </Row>
+                );
+            })}
+        </DataTable>
+    );
+}
+
+/** Every database on a server and whose it is. */
+export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
+    const list = useDatabases(page);
+    const { rows, columns, words } = list;
+    const [query, setQuery] = useUrlState('q', '');
+    const typed = useDeferredValue(query).trim();
+    const [sorting, setSorting] = useTableSort('sokmo:server-databases-sort', columns);
+    const many = rows.length >= SEARCH_FROM;
+    const shown = useMemo(
+        () =>
+            searchRows(sortRows(rows, columns, sorting), many ? typed : '', (db) => [
+                db.site_name,
+                `${db.name} ${db.app_server}`,
+            ]),
+        [rows, columns, sorting, typed, many],
+    );
+    return (
+        <Card as="section" aria-labelledby="databases-title">
+            <h2 id="databases-title" className="sr-only">
+                Databases on {page.server.name}
+            </h2>
+            {many && (
+                <ListToolbar
+                    noun="databases"
+                    placeholder="Search by site or database"
+                    query={query}
+                    onQuery={setQuery}
+                />
+            )}
+            <p role="status" className="sr-only">
+                {typed && `${shown.length} of ${plural(rows.length, 'database')}.`}
+            </p>
+            {shown.length > 0 ? (
+                <DatabaseTable
+                    label="Databases"
+                    list={list}
+                    rows={shown}
+                    sorting={sorting}
+                    onSort={many ? setSorting : undefined}
+                />
+            ) : (
+                <p className="px-4 py-6 text-center text-ui text-fg-muted">
+                    {rows.length > 0 ? `No database matches “${typed}”.` : 'No databases yet.'}
+                </p>
+            )}
+            <p className="flex flex-wrap justify-between gap-x-4 gap-y-0.5 border-t border-line px-4 py-2.5 text-[12px] text-fg-muted">
+                <span>Each site gets its own database when you create it.</span>
+                <span className="nums">{[plural(rows.length, 'database'), words].filter(Boolean).join(' · ')}</span>
+            </p>
+        </Card>
+    );
+}
+
+/** The first databases, on the overview. The rest are on their own page. */
+export function FirstDatabases({ page }: { page: ServerShowPageProps }) {
+    const list = useDatabases(page);
+    const { rows, words } = list;
+    return (
+        <Card as="section" aria-labelledby="databases-title">
             <CardHeader
+                id="databases-title"
                 title="Databases"
                 beside
-                description={
-                    databases.length === 0
-                        ? undefined
-                        : unknown
-                          ? 'Sizes unavailable'
-                          : sizes
-                            ? `${formatBytes(known.reduce((sum, size) => sum + size, 0))} · largest first`
-                            : 'Loading sizes…'
+                description={rows.length > 0 && words}
+                actions={
+                    rows.length > FEW && (
+                        <Link
+                            href={tabHref(page.server.id, 'databases')}
+                            className="tap-compact inline-flex items-center gap-1 text-fg-muted hover:text-fg hover:underline"
+                        >
+                            See all
+                            <span className="sr-only"> {plural(rows.length, 'database')}</span>
+                            <ChevronRight size={14} aria-hidden="true" />
+                        </Link>
+                    )
                 }
             />
-            {databases.length ? (
-                <ShortList
-                    rows={rows}
-                    noun="database"
-                    label={`Databases on ${server.name}`}
-                    placeholder="Search by database or site"
-                    textOf={(db) => [db.name, db.site_name]}
-                    className={cn(
-                        'gap-x-px text-ui [&>li]:border-t [&>li]:border-line',
-                        !measured && 'grid grid-cols-1 lg:grid-cols-2',
-                    )}
-                >
-                    {(db) => (
-                        <li key={db.site_id} className="flex items-center justify-between gap-4 px-4 py-3">
-                            <div
-                                className={cn(
-                                    'min-w-0 flex-1',
-                                    !measured && 'sm:flex sm:items-baseline sm:justify-between sm:gap-4',
-                                )}
-                            >
-                                <code className="block truncate text-fg" title={db.name}>
-                                    {db.name}
-                                </code>
-                                <p className="truncate text-[12px] text-fg-muted max-sm:mt-0.5 sm:max-w-[60%]">
-                                    <StatusMark
-                                        tone={cellTone[siteCellState(db)]}
-                                        label={cellLabel[siteCellState(db)]}
-                                        size={9}
-                                        className="mr-1.5 inline"
-                                    />
-                                    Used by{' '}
-                                    <Link
-                                        className="tap-compact text-fg-2 hover:underline"
-                                        href={'/sites/' + db.site_id + '/database'}
-                                    >
-                                        {db.site_name}
-                                    </Link>
-                                </p>
-                            </div>
-                            {measured && (
-                                <span className="flex w-24 shrink-0 flex-col gap-1.5 text-right text-[12px] text-fg-muted sm:w-64 sm:flex-row sm:items-center sm:gap-4">
-                                    <span
-                                        title={db.name in sizes ? exactBytes(sizes[db.name]) : undefined}
-                                        className="nums sm:order-last sm:w-20 sm:shrink-0"
-                                    >
-                                        {db.name in sizes ? formatBytes(sizes[db.name]) : 'Unavailable'}
-                                    </span>
-                                    <span
-                                        aria-hidden="true"
-                                        className="block h-1 overflow-hidden rounded-[2px] bg-line-muted sm:flex-1"
-                                    >
-                                        {db.name in sizes && (
-                                            <i
-                                                className="block h-full rounded-[2px] bg-accent-fg/60"
-                                                style={{ width: `${Math.max((sizes[db.name] / largest) * 100, 2)}%` }}
-                                            />
-                                        )}
-                                    </span>
-                                </span>
-                            )}
-                        </li>
-                    )}
-                </ShortList>
+            {rows.length > 0 ? (
+                <DatabaseTable label={`Databases on ${page.server.name}`} list={list} rows={rows.slice(0, FEW)} />
             ) : (
                 <p className="px-4 pb-4 text-ui text-fg-muted">
-                    {available ? 'No databases yet. Choose this server when creating a site.' : 'No databases yet.'}
+                    No databases yet. Choose this server when creating a site.
                 </p>
             )}
         </Card>

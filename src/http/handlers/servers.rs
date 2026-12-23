@@ -20,12 +20,14 @@ use crate::http::changes::Changes;
 use crate::http::checks::AnswerTimes;
 use crate::http::daily;
 use crate::http::disk::DiskOutlook;
+use crate::http::handlers::backups::ServerBackups;
 use crate::http::handlers::projects::ProjectFilter;
+use crate::http::handlers::sites::site_rows;
 use crate::http::outages::OutageRow;
 use crate::http::resources::{
     MetricsSnapshot, MetricsWeek, ProjectRef, ServerCard, ServerMetrics, ServerReading, SiteCard, SiteState,
 };
-use crate::http::server_contents::ServerContents;
+use crate::http::server_contents::{ServerContents, ServerLists};
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
     PROVISION_STEPS, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
@@ -441,6 +443,8 @@ pub enum ServerTab {
     #[serde(skip_deserializing)]
     Overview,
     Sites,
+    Databases,
+    Backups,
     Access,
     Updates,
     Settings,
@@ -460,8 +464,22 @@ pub async fn show(
 ) -> laravel::Result<Response> {
     user.authorize(ServerPolicy::view, &server).await?;
     // Until the server is set up and its host key is known, there is one page with one thing to do.
-    let settled = server.status == ServerStatus::Ready && server.host_key.is_some();
-    if !settled && page.tab.is_some() {
+    let settled = server.settled();
+    let lists = if settled {
+        ServerLists::of(&server).await?
+    } else {
+        ServerLists::default()
+    };
+    let missing = match page.tab {
+        Some(ServerTab::Sites) => !lists.sites,
+        Some(ServerTab::Databases) => !lists.databases,
+        Some(ServerTab::Backups) => !lists.backups,
+        Some(_) => !settled,
+        None => false,
+    };
+    // An open page that asks again keeps its place: its last site may have gone a moment ago.
+    let asks_again = settled && request.header("x-inertia-partial-component").is_some();
+    if missing && !asks_again {
         return Ok(redirect!(show, &server).into_response());
     }
     let tab = settled.then(|| page.tab.unwrap_or(ServerTab::Overview));
@@ -587,9 +605,14 @@ pub async fn show(
     });
     let mut databases = Vec::new();
     let mut hosted_names = std::collections::HashSet::new();
-    if server.role == ServerRole::Database && on(&[ServerTab::Overview, ServerTab::Settings]) {
-        let hosted = server
-            .hosted_databases()
+    let keeps = server.role == ServerRole::Database;
+    if on(&[ServerTab::Databases]) || (keeps && on(&[ServerTab::Overview, ServerTab::Settings])) {
+        let here = if keeps {
+            server.hosted_databases()
+        } else {
+            Site::query().filter(Site::server_id.eq(id) & Site::database_server_id.is_null() & Site::databases.exists())
+        };
+        let hosted = here
             .filter(Site::team_id.eq(server.team_id))
             .with((Site::server, Site::latest_check))
             .order_by(Site::name)
@@ -612,7 +635,27 @@ pub async fn show(
     } else {
         None
     };
-    let database_server = (!hosted_names.is_empty()).then(|| server.clone());
+    // Only a server that keeps databases for others can say how large they are.
+    let database_server = (keeps && !hosted_names.is_empty()).then(|| server.clone());
+    let backups = if tab == Some(ServerTab::Backups) {
+        Some(Box::pin(ServerBackups::of(&user, &server)).await?)
+    } else {
+        None
+    };
+    // The same rows as in the list of all sites, and as there a poll gets only what changed.
+    let changes = Changes::asked_by(&request);
+    let rows = if tab == Some(ServerTab::Sites) {
+        let here = HashMap::from([(id, server.clone())]);
+        let changed = changes.of(sites.clone()).order_by(Site::domain).get().await?;
+        let total = if changes.is_partial() {
+            sites.clone().count().await?
+        } else {
+            changed.len() as u64
+        };
+        Some((site_rows(changed, &here).await?, total))
+    } else {
+        None
+    };
     let required = if on(&[ServerTab::Access]) {
         Some(server.required_agent().await?)
     } else {
@@ -629,6 +672,8 @@ pub async fn show(
     let (team_id, now) = (server.team_id, daily::local_now(&request));
     head::merge(Head::new().title(match tab {
         Some(ServerTab::Sites) => format!("Sites on {}", server.name),
+        Some(ServerTab::Databases) => format!("Databases on {}", server.name),
+        Some(ServerTab::Backups) => format!("Backups of {}", server.name),
         Some(ServerTab::Access) => format!("Access to {}", server.name),
         Some(ServerTab::Updates) => format!("Updates of {}", server.name),
         Some(ServerTab::Settings) => format!("Settings of {}", server.name),
@@ -644,7 +689,12 @@ pub async fn show(
             if on(&[ServerTab::Settings]) {
                 steps,
             }
-            if on(&[ServerTab::Overview, ServerTab::Sites]) {
+            lists,
+            if let Some((rows, total)) = rows {
+                sites => changes.prop(rows),
+                sites_total => total,
+                read_at => changes.read_at,
+            } else if on(&[ServerTab::Overview]) {
                 sites => inertia::lazy(async move || SiteCard::list(sites).await),
             } else {
                 sites => inertia::lazy(async move || SiteState::list(sites).await),
@@ -657,6 +707,9 @@ pub async fn show(
                 contents => inertia::lazy(async move || ServerContents::of(&carrier).await),
             }
             databases,
+            if let Some(backups) = backups {
+                backups,
+            }
             if let Some(host) = database_server {
                 database_sizes => inertia::optional(async move || {
                     let mut sizes = crate::actions::databases::sizes(&host).await.unwrap_or_default();

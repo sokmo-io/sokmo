@@ -1,3 +1,5 @@
+import type { ServerTab } from '@/types/pages';
+
 import type { IconName } from './status';
 
 /*
@@ -13,10 +15,19 @@ export interface Part {
     keywords: string;
     /** After `/sites/{id}` or `/servers/{id}`. */
     at: string;
+    /** Of a server: only those that have this page. */
+    tab?: ServerTab;
     manage?: boolean;
 }
 
 export const siteParts: Part[] = [
+    {
+        key: 'deployments',
+        label: 'Deployments of',
+        icon: 'deploy',
+        keywords: 'deploys releases history',
+        at: '/deployments',
+    },
     { key: 'logs', label: 'Logs of', icon: 'logs', keywords: 'error exception output', at: '/logs' },
     {
         key: 'domains',
@@ -58,12 +69,37 @@ export const serverParts: Part[] = [
         keywords: 'disk memory ram cpu load space monitoring',
         at: '',
     },
+    { key: 'sites', label: 'Sites on', icon: 'site', keywords: 'apps', at: '/sites', tab: 'sites' },
+    {
+        key: 'databases',
+        label: 'Databases on',
+        icon: 'database',
+        keywords: 'postgres postgresql sql',
+        at: '/databases',
+        tab: 'databases',
+    },
+    {
+        key: 'backups',
+        label: 'Backups of',
+        icon: 'history',
+        keywords: 'restore dump',
+        at: '/backups',
+        tab: 'backups',
+    },
+    { key: 'access', label: 'SSH access to', icon: 'ssh-key', keywords: 'key keys login', at: '/access' },
     {
         key: 'system',
         label: 'Updates of',
         icon: 'system',
         keywords: 'update upgrade reboot kernel package',
         at: '/updates',
+    },
+    {
+        key: 'server-settings',
+        label: 'Settings of',
+        icon: 'settings',
+        keywords: 'rename version address',
+        at: '/settings',
     },
     {
         key: 'remove',

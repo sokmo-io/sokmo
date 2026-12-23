@@ -1,6 +1,9 @@
-import { expect, it } from 'vite-plus/test';
+// @vitest-environment happy-dom
+import { afterEach, expect, it } from 'vite-plus/test';
 
-import { follow, type Trail } from './trail';
+import { follow, savedTrail, saveTrail, type Trail } from './trail';
+
+afterEach(() => sessionStorage.clear());
 
 const isMenu = (path: string) => ['/', '/sites', '/servers', '/deployments'].includes(path);
 const stop = (href: string, label = href) => ({ href, label, scroll: 0 });
@@ -43,6 +46,52 @@ it('starts again on a page of the menu, in another team and after a visit it did
     expect(go(atShop, shop, '/servers').stops).toEqual([]);
     expect(follow(atShop, stop(shop), deploy, 'b', isMenu).stops).toHaveLength(1);
     expect(go(atShop, blog, deploy).stops).toHaveLength(1);
+});
+
+it('takes the databases and backups of a server as its own pages', () => {
+    const web = '/servers/01a29dc9-fe1b-7662-a29d-3d07d70e6887';
+    expect(back(go(go(null, '/servers', web), `${web}/databases`, `${web}/backups`))).toBe('/servers');
+});
+
+it('survives a reload, for the same person and team only', () => {
+    const atShop = go(null, '/servers/1/sites?q=shop', shop);
+    saveTrail(atShop);
+    expect(savedTrail('a')).toEqual(atShop);
+    expect(savedTrail('b')).toBeNull();
+    expect(savedTrail(null)).toBeNull();
+    saveTrail(null);
+    expect(savedTrail('a')).toBeNull();
+});
+
+it.each([
+    'https://evil.example',
+    '//evil.example/servers',
+    '/\\evil.example',
+    '/\t/evil.example',
+    'javascript:alert(1)',
+    'servers/1',
+    '',
+    7,
+    null,
+])('never takes %j as the way back', (href) => {
+    const kept = { to: shop, workspace: 'a', stops: [{ href, label: 'Back', scroll: 0 }] };
+    sessionStorage.setItem('sokmo:trail', JSON.stringify(kept));
+    expect(savedTrail('a')).toBeNull();
+    sessionStorage.setItem('sokmo:trail', JSON.stringify({ ...kept, to: href, stops: [] }));
+    expect(savedTrail('a')).toBeNull();
+});
+
+it('takes nothing from a store that holds something else', () => {
+    for (const kept of [
+        '{',
+        'null',
+        '[]',
+        '{"to":"/x","workspace":"a","stops":"no"}',
+        '{"workspace":"a","to":"/x","stops":[null]}',
+    ]) {
+        sessionStorage.setItem('sokmo:trail', kept);
+        expect(savedTrail('a')).toBeNull();
+    }
 });
 
 it('stays short', () => {

@@ -13,8 +13,8 @@ use super::backup_nights::{self, TeamNights};
 use crate::actions::{backup_plans::MISSING_AFTER_DAYS, backups};
 use crate::http::resources::BackupRow;
 use crate::models::{
-    Backup, BackupDefault, BackupEvery, BackupKey, BackupKeyPolicy, BackupPolicy, BackupStatus, Server, Site,
-    StorageConnection, StorageOption, TeamRole, User, team_access,
+    Backup, BackupDefault, BackupEvery, BackupKey, BackupKeyPolicy, BackupPolicy, BackupStatus, Server, ServerRole,
+    Site, StorageConnection, StorageOption, TeamRole, User, team_access,
 };
 use crate::services::public_http::Resolver;
 
@@ -116,6 +116,49 @@ pub async fn index(
     ))
 }
 
+/// The backups of one server, for its own page: the same list as on the Backups page. What belongs to the whole
+/// team, such as the plan of new sites, stays there.
+#[derive(Serialize)]
+pub struct ServerBackups {
+    sites: Vec<SiteCoverage>,
+    nights: TeamNights,
+    summary: Summary,
+    without_database: i64,
+    storage: Vec<StorageOption>,
+    backup_key: Option<KeyState>,
+    can_download_key: bool,
+    can_plan: bool,
+    can_manage: bool,
+}
+
+impl ServerBackups {
+    pub async fn of(user: &User, server: &Server) -> laravel::Result<Self> {
+        user.authorize(BackupPolicy::view_any, ()).await?;
+        let mut sites = SiteCoverage::load(Of::Server(server)).await?;
+        let nights = backup_nights::of_server(server, &mut sites).await?;
+        let without_database = if server.role == ServerRole::Database {
+            0
+        } else {
+            let all = Site::query()
+                .filter(Site::server_id.eq(server.id) & Site::removing_at.is_null())
+                .count()
+                .await?;
+            i64::try_from(all)? - i64::try_from(sites.len())?
+        };
+        Ok(Self {
+            summary: Summary::of(&sites, None),
+            sites,
+            nights,
+            without_database,
+            storage: plan_storage(server.team_id).await?,
+            backup_key: KeyState::of(server.team_id).await?,
+            can_download_key: user.can(BackupKeyPolicy::download, ()).await?,
+            can_plan: user.can(BackupPolicy::plan, ()).await?,
+            can_manage: team_access(user, server.team_id, TeamRole::can_manage).await?.allowed(),
+        })
+    }
+}
+
 /// The team's connections. The first one is the best guess: what most plans use, or the last backup.
 async fn plan_storage(team_id: u64) -> laravel::Result<Vec<StorageOption>> {
     let team = i64::try_from(team_id)?;
@@ -152,9 +195,11 @@ pub enum Coverage {
 
 /// Whose sites to look at.
 #[derive(Clone, Copy)]
-pub enum Of {
+pub enum Of<'a> {
     Team(u64),
     Project(u64),
+    /// Its sites. Of a server that only keeps databases: the sites that these belong to.
+    Server(&'a Server),
     Site(u64),
 }
 
@@ -311,12 +356,16 @@ struct CoverageRow {
 
 impl SiteCoverage {
     /// The sites that have a database.
-    pub async fn load(of: Of) -> laravel::Result<Vec<Self>> {
-        let (team, project, site) = match of {
-            Of::Team(id) => (Some(i64::try_from(id)?), None, None),
-            Of::Project(id) => (None, Some(i64::try_from(id)?), None),
-            Of::Site(id) => (None, None, Some(i64::try_from(id)?)),
-        };
+    pub async fn load(of: Of<'_>) -> laravel::Result<Vec<Self>> {
+        let (mut team, mut project, mut site) = (None, None, None);
+        let (mut server, mut keeper) = (None, None);
+        match of {
+            Of::Team(id) => team = Some(i64::try_from(id)?),
+            Of::Project(id) => project = Some(i64::try_from(id)?),
+            Of::Server(of) if of.role == ServerRole::Database => keeper = Some(i64::try_from(of.id)?),
+            Of::Server(of) => server = Some(i64::try_from(of.id)?),
+            Of::Site(id) => site = Some(i64::try_from(id)?),
+        }
         let agent = sokmo_engine::agent::USER;
         let rows: Vec<CoverageRow> = db::query!(
             "SELECT sites.public_id AS id, sites.name, sites.domain, servers.public_id AS server_id,
@@ -343,7 +392,8 @@ impl SiteCoverage {
                 SELECT finished_at, bytes FROM backups WHERE site_id = sites.id AND status = 'succeeded'
                 ORDER BY finished_at DESC, id DESC LIMIT 1
              ) good ON true
-             WHERE sites.removing_at IS NULL AND (sites.team_id = {team} OR sites.project_id = {project} OR sites.id = {site})
+             WHERE sites.removing_at IS NULL AND (sites.team_id = {team} OR sites.project_id = {project} OR sites.id = {site}
+                    OR sites.server_id = {server} OR (sites.database_server_id = {keeper} AND sites.database_network IS NOT NULL))
                 AND EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id)
              ORDER BY sites.name, sites.id"
         )

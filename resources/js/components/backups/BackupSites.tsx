@@ -60,7 +60,9 @@ interface SitesViewProps {
     sites: BackupSite[];
     nights: TeamNights;
     summary: BackupSummary | null;
-    newSites: NewSitesPlan | null;
+    /** The sites of one server. What the whole team shares, such as the plan of new sites, is not for this page. */
+    ofServer?: boolean;
+    newSites?: NewSitesPlan | null;
     withoutDatabase: number;
     storage: StorageOption[];
     /** The owner has the key, so backups can start. */
@@ -74,7 +76,8 @@ export function SitesView({
     sites,
     nights,
     summary,
-    newSites,
+    ofServer = false,
+    newSites = null,
     withoutDatabase,
     storage,
     ready,
@@ -128,11 +131,11 @@ export function SitesView({
     const canSet = canPlan && ready && storage.length > 0;
     // Everyone at once is the moment to ask about the sites still to come.
     const everyone = useMemo(() => {
-        if (!planning?.length) return false;
+        if (!planning?.length || ofServer) return false;
         const ids = new Set(planning);
         const all = sites.every((site) => ids.has(site.id) || site.needs_agent);
         return all || (!newSites && unplanned.length > 0 && unplanned.every((site) => ids.has(site.id)));
-    }, [sites, unplanned, newSites, planning]);
+    }, [sites, unplanned, newSites, planning, ofServer]);
     const planned = useMemo(() => {
         const ids = new Set(planning);
         return sites.filter((site) => ids.has(site.id));
@@ -200,7 +203,7 @@ export function SitesView({
                         : 'Ask a deployer or admin of this team to turn it on.'
                 }
             />
-            <ServerNights sites={sites} nights={nights} />
+            {!ofServer && <ServerNights sites={sites} nights={nights} />}
             <Card as="section" aria-label="Sites">
                 {many && (
                     <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
@@ -336,7 +339,7 @@ export function SitesView({
                         ))}
                     </DataTable>
                 )}
-                {(newSites || canSet) && (
+                {!ofServer && (newSites || canSet) && (
                     <p className="flex flex-wrap items-center gap-x-2 border-t border-line px-4 py-2.5 text-[12px] text-fg-muted">
                         {newSites
                             ? `New sites join by themselves: ${planWords(newSites.every, newSites.keep_days).toLowerCase()}.`

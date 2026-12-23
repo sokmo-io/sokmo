@@ -199,10 +199,34 @@ it('offers editable fallbacks, respects a server link and avoids guessing betwee
     expect(view()).toContain('Pick a ready server');
     state.url += '?server=two';
     const html = view();
-    expect(html).toMatch(/role="combobox"[^>]*title="web-2"/);
+    // It is known already: named, and not asked again.
+    expect(html).toContain('aria-label="web-2. Choose another server"');
+    expect(html).not.toMatch(/role="combobox"[^>]*title="web/);
+    expect(html).toMatch(/href="\/servers\/two"[^>]*>(<[^>]*>)*Cancel</);
     expect(html).toContain('Binary name');
     expect(html).toContain('value="shop"');
     expect(html).not.toContain('needs a build workflow');
+});
+it('knows the database server that a new database is for, and offers only servers that reach it', () => {
+    state.selected = true;
+    state.detection = { runtime: 'rust', binary: 'shop', go_command: null, workflow: true };
+    const app = { ...server, role: 'app' as const, project_id: 'p' };
+    const hosts = [
+        { id: 'first', name: 'db-first', project_id: 'p' },
+        { id: 'db', name: 'db-main', project_id: 'p' },
+    ];
+    const view = (servers: ServerOption[]) =>
+        render(<Create {...naming} github_connected servers={servers} database_servers={hosts} />);
+    state.url += '?database_server=db';
+    const html = view([app, { ...second, role: 'app', project_id: 'other' }]);
+    expect(html).toContain('aria-label="db-main. Choose another place for the database"');
+    expect(html).not.toContain('web-2');
+    expect(html).toMatch(/href="\/servers\/db"[^>]*>(<[^>]*>)*Cancel</);
+    // One that is not in the list is not believed.
+    state.url = '/sites/create?database_server=gone&server=gone';
+    const plain = view([app]);
+    expect(plain).not.toContain('Choose another');
+    expect(plain).toMatch(/href="\/sites"[^>]*>(<[^>]*>)*Cancel</);
 });
 it('creates a Laravel PHP site with the suggested version, and asks no port or binary name', () => {
     state.selected = true;

@@ -21,7 +21,8 @@ interface GroupSectionProps {
     notes: Array<{ text: string; tone: 'bad' | 'warn' } | false>;
     /** The colours of its rows, as many as there are of each. The notes say the same. */
     bar: Array<[colour: string, rows: number]>;
-    selection: Selection;
+    /** Where rows can be chosen, the whole group can be too. */
+    selection?: Selection;
     /** Marks the heading while the keyboard is on it. */
     nav: { 'data-kbd-active'?: true; ref?: (node: HTMLElement | null) => void };
     /** How many of its rows `children` leaves out. */
@@ -50,7 +51,7 @@ export function GroupSection({
     const section = useRef<HTMLElement>(null);
     const ids = group.items.map((item) => item.id);
     const heading = groupHeading(group.id);
-    const picked = selection.on ? ids.filter((id) => selection.chosen.has(id)).length : 0;
+    const picked = selection?.on ? ids.filter((id) => selection.chosen.has(id)).length : 0;
 
     function showAll() {
         flushSync(onShowAll);
@@ -60,6 +61,7 @@ export function GroupSection({
     }
 
     function pick(all: boolean) {
+        if (!selection) return;
         const others = [...selection.chosen].filter((id) => !ids.includes(id));
         selection.set(all ? [...others, ...ids] : others);
     }
@@ -75,7 +77,7 @@ export function GroupSection({
                     stuck && open && 'shadow-stuck',
                 )}
             >
-                {selection.on && (
+                {selection?.on && (
                     <label className="grid shrink-0 cursor-pointer place-items-center self-stretch pr-1 pl-4 pointer-coarse:min-w-11">
                         <Checkbox
                             aria-label={`Select ${plural(ids.length, noun)} of ${group.name}`}

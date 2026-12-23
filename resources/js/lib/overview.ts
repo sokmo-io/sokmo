@@ -243,7 +243,7 @@ export function overviewLine(trouble: OverviewTrouble, inProject: (path: string)
                       tone: 'warn',
                       title: `${trouble.names[0]} waits for a restart`,
                       detail: 'Its updates need one',
-                      href: `/servers/${trouble.server_id}`,
+                      href: `/servers/${trouble.server_id}/updates`,
                   }
                 : {
                       key: 'restart',

@@ -205,7 +205,15 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
     ]
     .map(String::from)
     .to_vec();
-    for tab in ["", "/sites", "/access", "/updates", "/settings"] {
+    for tab in [
+        "",
+        "/sites",
+        "/databases",
+        "/backups",
+        "/access",
+        "/updates",
+        "/settings",
+    ] {
         pages.push(format!("/servers/{}{tab}", server.public_id));
     }
     for tab in ["", "/deployments", "/backups", "/deploy", "/domains"] {

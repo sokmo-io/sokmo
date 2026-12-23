@@ -1,9 +1,11 @@
 import type { Switcher } from '@/components/CrumbSwitcher';
 import { SearchStatus } from '@/components/SearchStatus';
 import { loadSearchIndex, useSearchIndex } from '@/lib/searchIndex';
+import { hasTab, tabHref } from '@/lib/serverParts';
 import { listedLook } from '@/lib/serverState';
 import { searchRows } from '@/lib/siteSearch';
 import type { PublicId } from '@/types/models';
+import type { ServerTab } from '@/types/pages';
 
 import { useFleetCounts } from './useFleetCounts';
 
@@ -13,8 +15,8 @@ const FEW = 10;
 /** The menu after a server's name that goes to another server: those of the same project first. */
 export function useServerSwitcher(
     server: { id: PublicId; project_id?: PublicId },
-    /** The open tab, such as `/updates`. The other server opens on the same one. */
-    tab = '',
+    /** The open part. The other server opens on the same one, or on its overview when it does not have it. */
+    tab: ServerTab | null = null,
 ): Switcher | undefined {
     const total = useFleetCounts().servers ?? 0;
     const { index } = useSearchIndex();
@@ -31,8 +33,7 @@ export function useServerSwitcher(
         return (query.trim() ? found : [...near, ...far]).map((other, at) => ({
             label: other.name,
             hint: other.ip_address,
-            // Only its overview lists what a database server has.
-            href: `/servers/${other.id}${tab === '/sites' && other.role === 'database' ? '' : tab}`,
+            href: tabHref(other.id, tab && hasTab(tab, other.lists) ? tab : 'overview'),
             tone: listedLook(other).tone,
             current: other.id === server.id,
             group: headed ? (at < near.length ? 'In this project' : 'Other projects') : undefined,

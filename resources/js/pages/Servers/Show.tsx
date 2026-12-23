@@ -23,12 +23,16 @@ import { EditServer, ServerProject, useServerProject } from '@/components/server
 import { FixDialog, type FixKind } from '@/components/server/FixDialog';
 import { focusRetrust, HostKeyCard } from '@/components/server/HostKey';
 import { NoSites, Overview } from '@/components/server/Overview';
+import { ServerBackups } from '@/components/server/ServerBackups';
+import { ServerDatabases } from '@/components/server/ServerDatabases';
+import { openAll, ServerScope, useHasOthers } from '@/components/server/ServerScope';
 import { RemoveServer, RemoveServerButton } from '@/components/server/RemoveServer';
 import { ServerSites } from '@/components/server/ServerSites';
 import { Settings } from '@/components/server/Settings';
 import { Updates } from '@/components/server/Updates';
 import { RoleChip } from '@/components/ServerRole';
 import { SetupBar } from '@/components/ServerRack';
+import { SitesList } from '@/components/SitesList';
 import { SshKeyFields } from '@/components/SshKeyFields';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { Time } from '@/components/Time';
@@ -37,15 +41,16 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useServerSwitcher } from '@/hooks/useServerSwitcher';
+import { useWide } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
 import { formatDuration, formatList, formatServerSize, plural } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
-import { partLabel, serverParts, tabHref } from '@/lib/serverParts';
+import { newDatabaseHref, partLabel, serverParts, tabHref } from '@/lib/serverParts';
 import { serverAnswer } from '@/lib/serverState';
 import { lookFor, provisionLabels, serverStatus } from '@/lib/status';
-import type { FoundRootKey, ProvisionStep, ServerDetail } from '@/types/models';
+import type { FoundRootKey, ProvisionStep, ServerDetail, SiteRow } from '@/types/models';
 import type { ServerShowPageProps, ServerTab } from '@/types/pages';
 
 function connectionChecks(server: ServerDetail): ChecklistItem[] {
@@ -226,7 +231,7 @@ export default function ServersShow(page: ServerShowPageProps) {
     }, [server.id, needsSizes]);
 
     const canRetrust = owner && pinned;
-    const switcher = useServerSwitcher(server, tab && tab !== 'overview' ? `/${tab}` : '');
+    const switcher = useServerSwitcher(server, tab);
     const answer = serverAnswer(server, sites, disk, page.reading);
 
     if (creating) {
@@ -394,7 +399,19 @@ export default function ServersShow(page: ServerShowPageProps) {
         /timed out|connection refused|no route to host|network is unreachable|connect to host|connection reset/i.test(
             server.provision_error ?? '',
         );
+    const hasOthers = useHasOthers();
+    const wide = useWide();
+    const shared = hasOthers && (tab === 'sites' || tab === 'backups') ? tab : null;
     const menu: MenuItem[] = [
+        ...(shared && !wide
+            ? [
+                  {
+                      label: `${partLabel(shared)} of all servers`,
+                      detail: 'With the same search and filters',
+                      onSelect: () => openAll(shared),
+                  },
+              ]
+            : []),
         ...(ready && !available
             ? []
             : [
@@ -404,6 +421,15 @@ export default function ServersShow(page: ServerShowPageProps) {
                       onSelect: () => copyText(ssh, 'the SSH command'),
                   },
               ]),
+        ...(tab === 'sites' && available && canManage
+            ? [
+                  {
+                      label: 'Create a status page',
+                      detail: 'For the people who use these sites',
+                      onSelect: () => router.visit(`/status-pages/create?server=${server.id}`),
+                  },
+              ]
+            : []),
         ...(available && canManage
             ? [
                   {
@@ -443,9 +469,17 @@ export default function ServersShow(page: ServerShowPageProps) {
         .filter(Boolean)
         .join(' · ');
     const provider = providerName(server.provider);
-    const canAdd = available && canManage && sites.length > 0 && (tab === 'overview' || tab === 'sites');
+    const listed = tab === 'sites' || tab === 'databases' || tab === 'backups';
+    const add =
+        !available || !canManage
+            ? null
+            : tab === 'databases'
+              ? { label: 'Add a database', icon: 'database' as const, href: newDatabaseHref(server) }
+              : sites.length > 0 && (tab === 'overview' || tab === 'sites')
+                ? { label: 'Add a site', icon: 'site' as const, href: `/sites/create?server=${server.id}` }
+                : null;
     // One solid button on a page: the answer has it before the header.
-    const headerLeads = tab === 'sites' || (tab === 'overview' && answer.trouble === null);
+    const headerLeads = tab === 'sites' || tab === 'databases' || (tab === 'overview' && answer.trouble === null);
 
     return (
         <>
@@ -522,13 +556,13 @@ export default function ServersShow(page: ServerShowPageProps) {
                     )
                 }
                 menu={
-                    (menu.length > 0 || canAdd) && (
+                    (menu.length > 0 || add) && (
                         <>
-                            {canAdd && tab === 'overview' && (
+                            {add && (
                                 <Link
-                                    href={`/sites/create?server=${server.id}`}
-                                    aria-label="Add a site"
-                                    title="Add a site"
+                                    href={add.href}
+                                    aria-label={add.label}
+                                    title={add.label}
                                     className={cn(
                                         'ui-press grid h-8 w-8 place-items-center rounded-md border lg:hidden pointer-coarse:h-9 pointer-coarse:w-9',
                                         headerLeads
@@ -547,14 +581,19 @@ export default function ServersShow(page: ServerShowPageProps) {
                 }
                 actions={
                     ready ? (
-                        canAdd && (
-                            <Button
-                                href={`/sites/create?server=${server.id}`}
-                                icon="site"
-                                variant={headerLeads ? 'primary' : 'default'}
-                            >
-                                Add a site
-                            </Button>
+                        (shared || add) && (
+                            <>
+                                {shared && <ServerScope list={shared} />}
+                                {add && (
+                                    <Button
+                                        href={add.href}
+                                        icon={add.icon}
+                                        variant={headerLeads ? 'primary' : 'default'}
+                                    >
+                                        {add.label}
+                                    </Button>
+                                )}
+                            </>
                         )
                     ) : (
                         <>
@@ -563,14 +602,8 @@ export default function ServersShow(page: ServerShowPageProps) {
                         </>
                     )
                 }
-                // There the button stands with the list, so the tabs come right after the name.
-                actionsClassName={
-                    tab === 'sites'
-                        ? 'max-lg:hidden'
-                        : ready && tab === 'overview'
-                          ? 'max-lg:hidden'
-                          : 'max-sm:justify-end!'
-                }
+                // There the button is a plus beside the name, so the pages come right after it.
+                actionsClassName={listed || (ready && tab === 'overview') ? 'max-lg:hidden' : 'max-sm:justify-end!'}
             />
 
             {tab && <PartPicker name={server.name} tab={tab} parts={serverParts(page)} />}
@@ -758,9 +791,11 @@ export default function ServersShow(page: ServerShowPageProps) {
                 <Overview key={server.id} page={page} answer={answer} onFix={setFix} />
             )}
             {tab === 'sites' && sites.length > 0 && (
-                <ServerSites key={server.id} server={server} sites={sites} manage={available && canManage} />
+                <SitesList key={server.id} server={server} sites={sites as SiteRow[]} />
             )}
             {tab === 'sites' && sites.length === 0 && <NoSites server={server} manage={canManage} />}
+            {tab === 'databases' && <ServerDatabases key={server.id} page={page} />}
+            {tab === 'backups' && page.backups && <ServerBackups key={server.id} backups={page.backups} />}
             {ready && (tab === null || tab === 'access') && <Access key={`access-${server.id}`} page={page} />}
             {ready && (tab === null || tab === 'updates') && (
                 <Updates key={`updates-${server.id}`} page={page} onFix={canManage ? setFix : undefined} />

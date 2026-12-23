@@ -30,7 +30,7 @@ import type { ServerDetail } from '@/types/models';
 import type { DeploymentShowPageProps, ServerShowPageProps, SiteShowPageProps } from '@/types/pages';
 import { loadsSearchIndex } from '@/lib/searchIndex';
 import type { Tone } from '@/lib/status';
-import { follow, pageOf, type Trail } from '@/lib/trail';
+import { follow, pageOf, savedTrail, saveTrail, type Trail } from '@/lib/trail';
 
 /** Pages of the menu that a site or a deploy sends you to for one step. */
 const HELPERS = ['/notifications'];
@@ -67,7 +67,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     const workspace = auth?.user && team ? `${auth.user.id}:${team.id}` : null;
     const title = usePageTitle();
     const [settingsOrigin, setSettingsOrigin] = useState<ContextType<typeof SettingsBackLink>>(null);
-    const [trail, setTrail] = useState<Trail | null>(null);
+    const [trail, setTrail] = useState<Trail | null>(() => savedTrail(workspace));
+    useEffect(() => saveTrail(trail), [trail]);
+    // After signing out nothing of it stays.
+    useEffect(() => () => saveTrail(null), []);
     const [task, setTask] = useState<{ href: string; label: string; scroll: number; to: string } | null>(null);
     const path = url.split(/[?#]/)[0];
     useEffect(
