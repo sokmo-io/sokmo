@@ -1,11 +1,36 @@
 import { Button } from '@/components/Button';
 import { Banner } from '@/components/FormAlert';
 import { useRetry } from '@/components/php/useRetry';
+import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
 import { formatList, plural } from '@/lib/format';
 import { siteTabHref } from '@/lib/siteParts';
 import type { PublicId } from '@/types/models';
-import type { AppNews as News } from '@/types/pages';
+import type { AppNews as News, PhpLimit } from '@/types/pages';
+
+/** Visitors got an error page because PHP ended their request. The PHP page has the value that decides it. */
+export function RanOut({ siteId, limit: { of, count, last } }: { siteId: PublicId; limit: PhpLimit }) {
+    const roomy = useRoomy();
+    const requests = plural(count, 'request');
+    const visitors = count > 1 ? 'their visitors' : 'the visitor';
+    return (
+        <Banner
+            tone="danger"
+            folded
+            title={!roomy && (of === 'memory' ? `${requests} ran out of memory` : `${requests} took too long`)}
+            actions={
+                <Button size="sm" variant="default" href={siteTabHref(siteId, 'php')}>
+                    Open PHP
+                </Button>
+            }
+        >
+            {of === 'memory'
+                ? `${requests} ran out of memory, and ${visitors} got an error page. Last `
+                : `${requests} took too long, so PHP stopped ${count > 1 ? 'them' : 'it'} and ${visitors} got an error page. Last `}
+            <Time at={last} />.
+        </Banner>
+    );
+}
 
 /** What the app asks for since its last deploy and the site does not give it. Sokmo changes nothing itself. */
 export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: News; canManage: boolean }) {

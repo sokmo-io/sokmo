@@ -554,6 +554,13 @@ export interface PasswordChange {
     at: string;
 }
 
+/** Requests that PHP ended in the last days, for the worst limit. */
+export interface PhpLimit {
+    of: 'memory' | 'seconds';
+    count: number;
+    last: string;
+}
+
 export interface SiteShowPageProps {
     /** The part that the address names. */
     tab: SiteTab;
@@ -563,6 +570,8 @@ export interface SiteShowPageProps {
     /** The newest build that failed on GitHub, until a good one comes after it. */
     failed_build?: FailedBuild | null;
     app_news?: AppNews | null;
+    /** Null while no request ran into a limit since the values changed. */
+    php_limit?: PhpLimit | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
     /** Whether the server's agent can follow a log, so the Logs tab gets it as one stream. */

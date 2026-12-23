@@ -1301,6 +1301,19 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             },
         },
         {
+            name: 'site-php-limit',
+            path: `/sites/${longSite}`,
+            props: { php_limit: { of: 'seconds', ...phpHit } },
+        },
+        {
+            name: 'site-php-limit-news',
+            path: `/sites/${longSite}`,
+            props: {
+                php_limit: { of: 'memory', count: 3, last: before },
+                app_news: { sha: 'a1b2c3d', live: true, php: null, extensions: [imagick], failing: [], queue: null },
+            },
+        },
+        {
             name: 'site-app-news',
             path: `/sites/${longSite}`,
             props: {

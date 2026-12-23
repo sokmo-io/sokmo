@@ -259,7 +259,7 @@ async fn total_memory(server: &Server) -> laravel::Result<Option<u64>> {
     Ok(bytes.flatten().and_then(|bytes| u64::try_from(bytes / MIB).ok()))
 }
 
-async fn last_change(site_id: u64) -> laravel::Result<Option<SitePhpChange>> {
+pub(super) async fn last_change(site_id: u64) -> laravel::Result<Option<SitePhpChange>> {
     SitePhpChange::query()
         .filter(SitePhpChange::site_id.eq(site_id) & SitePhpChange::state.eq(PhpChangeState::Done))
         .filter(SitePhpChange::to_settings.is_not_null())

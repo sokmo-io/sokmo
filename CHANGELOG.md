@@ -89,6 +89,9 @@ The page also shows what the site really used in the last 7 days: the largest pa
 the largest upload and the slowest request, each inside the line of its limit. When visitors ran into a limit, it says how
 often and when, and suggests values that help and still fit the server. When none did, one sentence at the top says so.
 
+The first page of a PHP site says when requests ran out of memory or time in the last seven days, with a button to the page
+where the limit is. It goes away when the limit changes.
+
 A site can have **PHP extensions** of its own, such as `imagick` for pictures or `soap` for older web services. The page PHP
 says in one sentence whether the app has everything it needs, from its `composer.json` and `composer.lock`, and adds what is
 missing with one button. When a deploy stopped because the app lacks one, its page names it and has the same button. The list

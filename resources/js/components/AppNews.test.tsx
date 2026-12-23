@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vite-plus/test';
 
 import type { AppNews as News } from '@/types/pages';
 
-import { AppNews } from './AppNews';
+import { AppNews, RanOut } from './AppNews';
 
 vi.mock('@inertiajs/react', () => ({ Link: 'a', router: {}, usePage: () => ({ url: '/', props: {} }) }));
 
@@ -48,4 +48,15 @@ it('names the extensions that the site lacks, with a button for the ones that ca
     expect(text({ extensions: [imagick] }, false)).not.toContain('Add');
     expect(text({ extensions: [acme] })).toBe('Release a1b2c3d needs the PHP extension acme. Sokmo does not offer it.');
     expect(text({ extensions: [acme, imagick] })).toContain('needs the PHP extensions acme and imagick.');
+});
+
+it('says that PHP ended requests, and leads to the value that decides it', () => {
+    const html = (of: 'memory' | 'seconds', count: number) =>
+        renderToStaticMarkup(<RanOut siteId="shop" limit={{ of, count, last: new Date().toISOString() }} />);
+    const said = (of: 'memory' | 'seconds', count: number) => html(of, count).replace(/<[^>]*>/g, '');
+    expect(said('memory', 3)).toContain('3 requests ran out of memory, and their visitors got an error page. Last ');
+    expect(said('seconds', 1)).toContain(
+        '1 request took too long, so PHP stopped it and the visitor got an error page. Last ',
+    );
+    expect(html('memory', 3)).toContain('href="/sites/shop/php"');
 });
