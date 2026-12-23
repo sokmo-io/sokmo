@@ -173,10 +173,11 @@ impl<H: Host> Restore<'_, H> {
             .arg("--list")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         let mut stdin = child.stdin.take().context("no input")?;
         let list = collect(child.stdout.take().context("no output")?, LIST_LIMIT);
+        let said = collect(child.stderr.take().context("no messages")?, 4096);
         let mut head = Vec::new();
         let mut buffer = vec![0; 64 * 1024];
         let mut broken = false;
@@ -199,7 +200,12 @@ impl<H: Host> Restore<'_, H> {
         drop(stdin);
         let done = child.wait()?.success();
         let list = list.join().unwrap_or_default();
-        Ok(if broken || !done {
+        // "unsupported version (1.16) in file header": a newer pg_dump wrote a kind of file that this one
+        // does not know.
+        let newer = said.join().unwrap_or_default().contains("unsupported version");
+        Ok(if !broken && !done && newer {
+            Err(JobProblem::OlderPostgres)
+        } else if broken || !done {
             Err(JobProblem::BackupDamaged)
         } else {
             Ok((head, list))

@@ -549,17 +549,29 @@ fn a_backup_of_an_older_version_comes_back_and_a_newer_one_does_not() {
         println!("A backup made with {made} on a server with {}", fixture.version);
         let (object, key) = seal(&dump);
         let (problem, status, _) = fixture.pour(&object, &key, Some(&copy));
-        assert_eq!(status.postgres, Some(made));
         if made > fixture.version {
-            assert_eq!(problem, Some(JobProblem::OlderPostgres));
+            assert_eq!(problem, Some(JobProblem::OlderPostgres), "{made}");
         } else {
-            assert_eq!(problem, None, "{made}");
+            assert_eq!((problem, status.postgres), (None, Some(made)));
             let restored = status.restored.unwrap();
             assert_eq!((restored.tables, restored.rows), (4, 40_010));
             assert_eq!(fixture.count(&copy), "20000");
             assert_eq!(fixture.restore().remove(&copy).unwrap(), None);
         }
-        assert_eq!(fixture.left(), [live.clone()]);
+        assert_eq!(fixture.left(), [live.as_str()]);
+    }
+
+    // A kind of file that no PostgreSQL knows yet, and one that is no backup at all.
+    let mut future = fixture.dump();
+    assert_eq!(&future[..6], b"PGDMP\x01");
+    future[6] = 200;
+    for (dump, expected) in [
+        (future, JobProblem::OlderPostgres),
+        (vec![7; 50_000], JobProblem::BackupDamaged),
+    ] {
+        let (object, key) = seal(&dump);
+        assert_eq!(fixture.pour(&object, &key, Some(&copy)).0, Some(expected));
+        assert_eq!(fixture.left(), [live.as_str()]);
     }
 }
 
