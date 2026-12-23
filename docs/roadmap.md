@@ -2,7 +2,7 @@
 
 > Updated 2026-12-23. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
 
-## v0.1: own use
+## v0.1: own use (done)
 
 - Laravel for Rust and Go apps on Ubuntu 24.04 or 26.04 LTS servers
 - Provision, sites, deploy from GitHub Actions with a health-checked rollback
@@ -13,7 +13,10 @@
 
 ## v0.2: first public release (PHP, backups and the installer ship together)
 
-- Laravel PHP sites (php-fpm, Composer, `artisan migrate`, workers, scheduler)
+- Laravel PHP sites (php-fpm, Composer, `artisan migrate`, workers, scheduler), PHP 8.3 to 8.6 for each site ([#4](https://github.com/sokmo-io/sokmo/issues/4))
+- PHP settings for each site, with what the site really used beside them ([#316](https://github.com/sokmo-io/sokmo/issues/316)), and PHP extensions ([#361](https://github.com/sokmo-io/sokmo/issues/361))
+- Caddy or Nginx, chosen when you add a server ([#52](https://github.com/sokmo-io/sokmo/issues/52), [#373](https://github.com/sokmo-io/sokmo/issues/373))
+- A new site filled in from its repository ([#237](https://github.com/sokmo-io/sokmo/issues/237))
 - Backups to S3-compatible storage, with a restore test every week ([#5](https://github.com/sokmo-io/sokmo/issues/5))
 - Deploys without a gap: the new release starts beside the old one ([#173](https://github.com/sokmo-io/sokmo/issues/173))
 - Work that keeps running on the server when the panel is away ([#172](https://github.com/sokmo-io/sokmo/issues/172))
@@ -24,14 +27,13 @@
 - A one-line installer and self-update for the panel
 - The rest of the MCP tools
 
-## v0.3: any repository, Caddy or Nginx
+## v0.3: any repository, more control
 
 - Code from any Git provider: GitLab, Bitbucket, Gitea and Forgejo, or any Git address with a deploy key and a Webhook URL ([#40](https://github.com/sokmo-io/sokmo/issues/40))
 - Builds on your own server or a build server, without a workflow file ([#39](https://github.com/sokmo-io/sokmo/issues/39))
-- Nginx beside Caddy, chosen when you add a server ([#52](https://github.com/sokmo-io/sokmo/issues/52))
 - MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
 - Point a domain at a site through Cloudflare in one press ([#240](https://github.com/sokmo-io/sokmo/issues/240))
-- More control over each site: background processes, commands, limits, a password, a pause
+- More control over each site: web server settings ([#326](https://github.com/sokmo-io/sokmo/issues/326)), your own steps in a deploy ([#325](https://github.com/sokmo-io/sokmo/issues/325)), background processes, limits, a password, a pause
 - Pages that update at once and cost nothing when nobody looks ([#46](https://github.com/sokmo-io/sokmo/issues/46)), over one shared connection to each server ([#47](https://github.com/sokmo-io/sokmo/issues/47))
 - Run one command from the site page ([#210](https://github.com/sokmo-io/sokmo/issues/210))
 
