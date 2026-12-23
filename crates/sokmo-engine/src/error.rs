@@ -43,6 +43,9 @@ pub enum ValidationError {
     /// A PHP site without a version, or a version for another kind of site.
     #[error("a PHP site needs a PHP version, and no other site has one")]
     PhpVersion,
+    /// A PHP value outside its range, or for another kind of site.
+    #[error("a PHP value is outside its range")]
+    PhpSettings,
     /// The binary name has characters a file name should not have.
     #[error("{0:?} is not a valid binary name: use letters, digits, dots, hyphens and underscores")]
     BinaryName(String),

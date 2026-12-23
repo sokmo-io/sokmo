@@ -534,11 +534,13 @@ fn wanted(work: &JobWork) -> Option<Wanted<'_>> {
             site,
             owner,
             version,
+            settings,
             health_path,
         } => Some(Wanted {
             site: *site,
             owner,
             version: *version,
+            settings: *settings,
             health_path,
         }),
         _ => None,

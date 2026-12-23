@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{DatabaseIdentity, HELPER};
 use crate::php::PhpVersion;
+use crate::php::settings::PhpSettings;
 use crate::restore::{Download, Restored, Space, is_copy_name, plain_url};
 use crate::target::validate_health_path;
 use crate::{RemoteCommand, ValidationError};
@@ -26,6 +27,9 @@ pub const BACKUP_AGENT: (u64, u64, u64) = (0, 12, 0);
 
 /// The first sokmo-agent that knows [`JobWork::ChangePhp`]. An older one answers "Invalid job request".
 pub const CHANGE_PHP_AGENT: (u64, u64, u64) = (0, 14, 0);
+
+/// The first sokmo-agent whose [`JobWork::ChangePhp`] takes settings.
+pub const PHP_SETTINGS_AGENT: (u64, u64, u64) = (0, 15, 0);
 
 /// The most parts one upload can have, by the rules of S3.
 pub const MAX_PARTS: usize = 10_000;
@@ -82,8 +86,9 @@ pub enum JobWork {
         /// The version to remove.
         version: PhpVersion,
     },
-    /// Move a live PHP site to another version, after a trial beside it. Installs the version when it
-    /// is missing. If anything fails or the job is cut off, the site is put back on its old version.
+    /// Move a live PHP site to another version or give it other settings, after a trial beside it.
+    /// Installs the version when it is missing. If anything fails or the job is cut off, the site is put
+    /// back as it was.
     ChangePhp {
         /// The registered site.
         site: u64,
@@ -91,6 +96,9 @@ pub enum JobWork {
         owner: String,
         /// The version to have afterwards.
         version: PhpVersion,
+        /// The settings to have afterwards. Absent, they stay. Agents before 0.15 refuse this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settings: Option<PhpSettings>,
         /// The page that must answer `200`, as in [`crate::SiteTarget::health_path`].
         health_path: String,
     },
@@ -271,8 +279,14 @@ impl JobRequest {
                 site,
                 owner,
                 health_path,
+                settings,
                 version: _,
-            } => *site > 0 && crate::database::valid_owner(owner) && validate_health_path(health_path).is_ok(),
+            } => {
+                *site > 0
+                    && crate::database::valid_owner(owner)
+                    && validate_health_path(health_path).is_ok()
+                    && settings.is_none_or(|settings| settings.validate().is_ok())
+            }
             JobWork::RestoreDatabase {
                 database,
                 download,
@@ -893,6 +907,7 @@ mod tests {
                     site,
                     owner,
                     version: PhpVersion::V8_5,
+                    settings: None,
                     health_path,
                 },
                 limits: JobLimits::PACKAGES,
@@ -920,6 +935,23 @@ mod tests {
         ] {
             assert!(start(&bad).is_err());
         }
+
+        let with = |memory| {
+            let mut request = good.clone();
+            if let JobWork::ChangePhp { settings, .. } = &mut request.work {
+                *settings = Some(PhpSettings {
+                    memory: Some(memory),
+                    ..PhpSettings::default()
+                });
+            }
+            start(&request)
+        };
+        let sent = String::from_utf8(with(256).unwrap().stdin.unwrap()).unwrap();
+        assert!(
+            sent.contains(r#""version":"8.5","settings":{"memory":256},"health_path""#),
+            "{sent}"
+        );
+        assert!(with(9000).is_err());
     }
 
     /// A panel or a status file from before a field was added.

@@ -9,11 +9,11 @@ import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Picker } from '@/components/Picker';
-import { ChangePhp, phpHelp, PhpNews, phpWorks } from '@/components/SitePhp';
 import { workflowFile } from '@/components/SiteSource';
 import { panelJson } from '@/lib/panelHttp';
+import { siteTabHref } from '@/lib/siteParts';
 import { checkPath } from '@/lib/validate';
-import type { SiteDetail, SitePhp } from '@/types/models';
+import type { SiteDetail } from '@/types/models';
 
 /** The build workflow of a branch, as `GET /sites/{site}/branch?branch=` finds it. */
 export interface BranchBuild {
@@ -25,10 +25,10 @@ export interface BranchBuild {
 }
 
 /** Which branch a site deploys and where Sokmo looks whether it is healthy. */
-export function SiteRunsCard({ site, php, canManage }: { site: SiteDetail; php?: SitePhp | null; canManage: boolean }) {
-    const [open, setOpen] = useState<'branch' | 'health' | 'php' | null>(null);
+export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage: boolean }) {
+    const [open, setOpen] = useState<'branch' | 'health' | null>(null);
     const close = () => setOpen(null);
-    const change = (what: 'branch' | 'health' | 'php', label: string) =>
+    const change = (what: 'branch' | 'health', label: string) =>
         canManage && (
             <Button size="sm" variant="default" aria-haspopup="dialog" onClick={() => setOpen(what)}>
                 Change<span className="sr-only"> {label}</span>
@@ -49,16 +49,16 @@ export function SiteRunsCard({ site, php, canManage }: { site: SiteDetail; php?:
                 >
                     {change('health', 'the health path')}
                 </Row>
-                {php && (
-                    <Row label="PHP version" value={php.version} help={php.problem ?? phpHelp(php)}>
-                        {!php.problem && !phpWorks(php) && change('php', 'PHP version')}
+                {site.runtime === 'php' && (
+                    <Row label="PHP version" value={site.php_version ?? undefined} help="With its memory and limits.">
+                        <Button size="sm" variant="default" href={siteTabHref(site.id, 'php')}>
+                            Open<span className="sr-only"> PHP</span>
+                        </Button>
                     </Row>
                 )}
             </dl>
-            {php && <PhpNews php={php} site={site} canManage={canManage} />}
             {open === 'branch' && <ChangeBranch site={site} close={close} />}
             {open === 'health' && <ChangeHealthPath site={site} close={close} />}
-            {open === 'php' && php && <ChangePhp site={site} php={php} close={close} />}
         </Card>
     );
 }

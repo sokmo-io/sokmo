@@ -11,6 +11,8 @@ use crate::registry::Access;
 const OLD: PhpVersion = PhpVersion::V8_4;
 const NEW: PhpVersion = PhpVersion::V8_5;
 const JOB: &str = "sokmo-job-x.service";
+const POOL: &str = "/etc/systemd/system/app-1-web.conf";
+const FRONT: &str = "/etc/caddy/sites/app-1.caddy";
 
 /// A server with one PHP site. A unit runs what its file said at the last `daemon-reload`.
 struct Server {
@@ -23,6 +25,12 @@ struct Server {
     live: Cell<[u16; 2]>,
     /// The same for the new version in the trial.
     tried: Cell<u16>,
+    /// What the live site answers with chosen settings, on any version.
+    chosen: Cell<u16>,
+    /// The pool that the live PHP-FPM read, and the file that the web server read.
+    pool: RefCell<String>,
+    front: RefCell<String>,
+    front_loads: Cell<bool>,
     workers_start: Cell<bool>,
     /// The errors of the release check.
     check: Cell<&'static str>,
@@ -46,6 +54,10 @@ impl Server {
             trial: Cell::new(None),
             live: Cell::new([200, 200]),
             tried: Cell::new(200),
+            chosen: Cell::new(200),
+            pool: RefCell::default(),
+            front: RefCell::default(),
+            front_loads: Cell::new(true),
             workers_start: Cell::new(true),
             check: Cell::new(""),
             current: Cell::new("releases/1111111aaaaaaa-7\n"),
@@ -77,12 +89,18 @@ impl Server {
         server.set(php::SETFACL, "");
         record.save(&server).unwrap();
         server.loaded.replace(server.files.borrow().clone());
+        server.pool.replace(server.file(POOL));
+        server.front.replace(server.file(FRONT));
         server.forget_calls();
         server
     }
 
     fn set(&self, path: &str, text: &str) {
         self.files.borrow_mut().insert(path.into(), text.into());
+    }
+
+    fn file(&self, path: &str) -> String {
+        self.files.borrow()[path].clone()
     }
 
     fn forget_calls(&self) {
@@ -117,8 +135,12 @@ impl Server {
 
     /// What it reported, and why it failed.
     fn run(&self) -> (Vec<Told>, Option<JobProblem>) {
+        self.run_to(&wanted())
+    }
+
+    fn run_to(&self, wanted: &Wanted) -> (Vec<Told>, Option<JobProblem>) {
         let mut told = Vec::new();
-        let result = self.change().run(&wanted(), &mut |what| {
+        let result = self.change().run(wanted, &mut |what| {
             told.push(what);
             Ok(())
         });
@@ -139,9 +161,14 @@ impl Server {
         assert_eq!(record.site.php, Some(version));
         for (path, text) in &record.installed {
             assert_eq!(self.files.borrow().get(path), Some(text), "{path}");
-            assert_eq!(self.loaded.borrow().get(path), Some(text), "loaded {path}");
+            assert!(
+                path == FRONT || self.loaded.borrow().get(path) == Some(text),
+                "loaded {path}"
+            );
         }
         assert_eq!((self.web.get(), self.workers.get()), (Some(version), Some(version)));
+        assert_eq!(*self.pool.borrow(), self.file(POOL));
+        assert_eq!(*self.front.borrow(), self.file(FRONT));
         assert_eq!(self.trial.get(), None);
         let left: Vec<_> = self
             .files
@@ -167,7 +194,26 @@ fn wanted() -> Wanted<'static> {
         site: 1,
         owner: "owner-1",
         version: NEW,
+        settings: None,
         health_path: "/up",
+    }
+}
+
+const CHOSEN: PhpSettings = PhpSettings {
+    memory: Some(256),
+    upload: Some(200),
+    processes: Some(12),
+    start: None,
+    seconds: None,
+    fields: None,
+};
+
+/// The same version with other settings.
+fn chosen() -> Wanted<'static> {
+    Wanted {
+        version: OLD,
+        settings: Some(CHOSEN),
+        ..wanted()
     }
 }
 
@@ -246,11 +292,15 @@ impl Host for Server {
             "/run/app-1-web.sock" => {
                 assert_eq!(owner, None);
                 let version = self.web.get().context("nobody answers")?;
-                self.live.get()[usize::from(version == NEW)]
+                if self.pool.borrow().contains("memory_limit") {
+                    self.chosen.get()
+                } else {
+                    self.live.get()[usize::from(version == NEW)]
+                }
             }
             "/run/app-1-trial/web.sock" => {
                 assert_eq!(owner, Some(1234));
-                assert_eq!(self.trial.get(), Some(NEW));
+                assert!(self.trial.get().is_some());
                 self.tried.get()
             }
             _ => bail!("unexpected {socket}"),
@@ -309,6 +359,7 @@ impl Host for Server {
                     let version = unit("app-1-web.service");
                     let starts = self.live.get()[usize::from(version == NEW)] != 0;
                     self.web.set(starts.then_some(version));
+                    self.pool.replace(self.file(POOL));
                     ensure!(starts, "PHP-FPM did not start");
                 } else {
                     assert_eq!(
@@ -319,6 +370,15 @@ impl Host for Server {
                     ensure!(self.workers_start.get() || version == OLD, "a worker did not start");
                     self.workers.set(Some(version));
                 }
+                String::new()
+            }
+            ("/usr/bin/caddy", _) => {
+                ensure!(self.front_loads.get(), "the configuration is broken");
+                String::new()
+            }
+            (SYSTEMCTL, "reload") => {
+                assert_eq!(args[1], "caddy");
+                self.front.replace(self.file(FRONT));
                 String::new()
             }
             (SYSTEMCTL, "try-reload-or-restart") => {
@@ -334,7 +394,11 @@ impl Host for Server {
                 assert!(args.contains(&"--unit=app-1-trial.service"));
                 assert!(self.files.borrow().contains_key(*args.last().unwrap()));
                 ensure!(self.tried.get() != 0, "PHP-FPM did not start");
-                self.trial.set(Some(NEW));
+                self.trial.set(
+                    PhpVersion::ALL
+                        .into_iter()
+                        .find(|version| args.contains(&&*format!("/usr/sbin/php-fpm{version}"))),
+                );
                 String::new()
             }
             _ => bail!("unexpected {program} {args:?}"),
@@ -384,7 +448,112 @@ fn a_change_is_tried_first_and_saved_last() {
 
     // The same version again is refused at once.
     let error = check(&server, &wanted()).unwrap_err().to_string();
-    assert_eq!(error, "This site already runs PHP 8.5");
+    assert_eq!(error, "This site already runs PHP 8.5 with these settings");
+}
+
+#[test]
+fn settings_change_like_a_version_and_stay_with_the_next_one() {
+    let server = Server::new();
+    let (told, problem) = server.run_to(&chosen());
+    assert_eq!(problem, None);
+    assert_eq!(steps(&told), [JobStep::Checking, JobStep::Trying, JobStep::Changing]);
+    assert!(!told.iter().any(|what| matches!(what, Told::OldPhp(_))));
+    server.whole(OLD);
+    let has_all = |server: &Server| {
+        assert_eq!(server.record().site.php_settings, CHOSEN);
+        let pool = server.pool.borrow();
+        for line in [
+            "pm.max_children = 12\n",
+            "php_value[memory_limit] = 256M\n",
+            "php_admin_value[upload_max_filesize] = 200M\n",
+        ] {
+            assert!(pool.contains(line), "{line} in {pool}");
+        }
+        assert!(server.front.borrow().contains("max_size 200MB"));
+    };
+    has_all(&server);
+    // The code runs on the same PHP, so only the live site and the trial are asked, and jobs go on.
+    assert_eq!(server.called("artisan") + server.called("worker"), 0);
+    let calls = server.calls.borrow().clone();
+    let at = |text: &str| calls.iter().position(|call| call.contains(text)).expect(text);
+    let order = [
+        at("ask /run/app-1-trial/web.sock"),
+        at("write /var/lib/sokmo/sites/1.changing"),
+        at(&format!("write {POOL}")),
+        at("restart app-1-web.service"),
+        at(&format!("write {FRONT}")),
+        at("reload caddy"),
+        at("write /var/lib/sokmo/sites/1.json"),
+    ];
+    assert!(order.is_sorted(), "{order:?} in {calls:#?}");
+    assert!(check(&server, &chosen()).is_err());
+
+    assert_eq!(server.run().1, None);
+    server.whole(NEW);
+    has_all(&server);
+
+    // Back to what Sokmo gives.
+    let back = Wanted {
+        settings: Some(PhpSettings::default()),
+        ..wanted()
+    };
+    assert_eq!(server.run_to(&back).1, None);
+    server.whole(NEW);
+    assert!(!server.pool.borrow().contains("memory_limit") && server.front.borrow().contains("max_size 64MB"));
+}
+
+#[test]
+fn settings_that_do_not_work_go_away_again() {
+    let server = Server::new();
+    server.tried.set(500);
+    assert_eq!(server.run_to(&chosen()).1, Some(JobProblem::TrialFailed));
+    server.untouched();
+
+    let server = Server::new();
+    server.chosen.set(500);
+    assert_eq!(server.run_to(&chosen()).1, Some(JobProblem::PhpUndone));
+    server.whole(OLD);
+    assert!(server.record().site.php_settings.is_default());
+    assert_eq!(server.called("worker"), 0);
+
+    // Somebody broke the web server's own configuration, and it goes on with the one it has.
+    let server = Server::new();
+    server.front_loads.set(false);
+    assert_eq!(server.run_to(&chosen()).1, Some(JobProblem::PhpUndone));
+    server.whole(OLD);
+    assert!(server.record().site.php_settings.is_default());
+}
+
+#[test]
+fn settings_that_were_cut_off_at_any_moment_are_repaired() {
+    for live in [200, 500] {
+        let last = {
+            let server = Server::new();
+            server.chosen.set(live);
+            server.run_to(&chosen());
+            server.count.get()
+        };
+        let mut ended = [0, 0];
+        for moment in 1..=last + 1 {
+            let server = Server::new();
+            server.chosen.set(live);
+            server.kill_at.set(moment);
+            let _ = server.change().run(&chosen(), &mut |_| Ok(()));
+            server.trial.set(None);
+            // The repair is cut off as well, at each of its own steps.
+            for again in 1.. {
+                server.forget_calls();
+                server.kill_at.set(again);
+                if repair_all(&server).is_ok() {
+                    break;
+                }
+            }
+            server.revive();
+            server.whole(OLD);
+            ended[usize::from(!server.record().site.php_settings.is_default())] += 1;
+        }
+        assert!(ended[0] > 0 && (live == 500 || ended[1] > 0), "{ended:?}");
+    }
 }
 
 #[test]
@@ -510,7 +679,7 @@ fn a_change_keeps_every_other_command_of_the_site_away() {
     let running = try_hold(&server, 1).unwrap().unwrap();
     server.set(&registry::changing(1), r#"{"php":"8.5"}"#);
     // Halfway through writing.
-    let (_, files) = on(&server, &record, NEW).unwrap();
+    let (_, files) = on(&server, &record, wanted().marker()).unwrap();
     server.set(&files.web.path, &files.web.contents);
 
     let says = |result: Result<()>| {
@@ -746,7 +915,7 @@ fn a_repair_that_is_killed_too_can_run_again() {
 #[test]
 fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
     let server = Server::new();
-    let (next, files) = on(&server, &server.record(), NEW).unwrap();
+    let (next, files) = on(&server, &server.record(), wanted().marker()).unwrap();
     let site = next.site.target().unwrap();
     let args = trial_args(&site, NEW, &files.web.contents, JOB).unwrap();
     for expected in [

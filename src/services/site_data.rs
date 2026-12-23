@@ -132,6 +132,7 @@ mod tests {
             base_dir: "/home/store/shop-example-com".into(),
             runtime: sokmo_engine::Runtime::Go,
             php: None,
+            php_settings: Default::default(),
             port: 8100,
             health_path: "/up".into(),
             binary_name: "shop".into(),

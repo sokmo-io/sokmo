@@ -1,0 +1,132 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import type { PhpValues, SiteDetail, SitePhp } from '@/types/models';
+
+import { PhpPanel } from './Php';
+
+const put = vi.hoisted(() => vi.fn());
+vi.mock('@inertiajs/react', async (original) => ({
+    ...(await original<typeof import('@inertiajs/react')>()),
+    router: { put },
+}));
+
+let root: Root;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    put.mockReset();
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+});
+
+const site = { id: 'shop', name: 'shop', server_name: 'web-1', health_path: '/up' } as SiteDetail;
+const php: SitePhp = { version: '8.4', state: 'supported', choices: [] };
+const values: PhpValues = {
+    chosen: {},
+    usual: { memory: 128, processes: 16, start: 'ready', upload: 64, seconds: 30, fields: 1000 },
+    limits: {
+        memory: [32, 2048],
+        processes: [1, 64],
+        upload: [1, 2048],
+        seconds: [5, 3600],
+        fields: [100, 100_000],
+    },
+    memory: { total: 3891, kept: 1152 },
+    neighbours: 2,
+};
+const dirty = vi.fn();
+const show = (more: Partial<PhpValues> = {}, canManage = true, at = php) =>
+    act(() =>
+        root.render(
+            <PhpPanel site={site} php={at} values={{ ...values, ...more }} canManage={canManage} onDirty={dirty} />,
+        ),
+    );
+const text = () => (document.body.textContent ?? '').replaceAll('\u00A0', ' ');
+const button = (name: string) =>
+    [...document.querySelectorAll('button')].find((one) =>
+        (one.getAttribute('aria-label') ?? one.textContent ?? '').startsWith(name),
+    );
+const press = (name: string) => act(() => button(name)!.click());
+
+it('says nothing about saving until a value differs', () => {
+    show();
+    expect(text()).toContain('Fits, also when all are busy');
+    expect(button('Review and save')).toBeUndefined();
+    press('More: Time');
+    expect(text()).toContain('1 value not saved');
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    press('Undo');
+    expect(button('Review and save')).toBeUndefined();
+    expect(dirty).toHaveBeenLastCalledWith(false);
+});
+
+it('suggests a number of processes when it is too much, and sends only what was chosen', () => {
+    show();
+    press('More: Memory');
+    press('More: Memory');
+    expect(text()).toContain('333 MB too much for web-1.');
+    press('Use 14');
+    expect(text()).not.toContain('too much for');
+    press('Review and save');
+    expect(text()).toContain('Visitors get them only when /up answers.');
+    press('Try and save');
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0]!.slice(0, 2)).toEqual(['/sites/shop/php-settings', { memory: 192, processes: 14 }]);
+    const options = put.mock.calls[0]![2];
+    act(() => void options.onError({ settings: 'web-1 is busy with a backup. Try again when it is done.' }));
+    expect(text()).toContain('web-1 is busy with a backup.');
+});
+
+it('brings back the old values and the defaults', () => {
+    show({ chosen: { memory: 256 }, before: { settings: { seconds: 60 }, actor: 'Sam', at: null } });
+    press('Bring back');
+    press('Review and save');
+    press('Try and save');
+    expect(put.mock.calls[0]![1]).toEqual({ seconds: 60 });
+    act(() => root.render(null));
+    show({ chosen: { memory: 256 } });
+    press('All back to default');
+    press('Review and save');
+    press('Try and save');
+    expect(put.mock.calls[1]![1]).toEqual({});
+});
+
+it('changes nothing for people who may not, or while something else runs', () => {
+    const locked = () => document.querySelector('fieldset')!.disabled;
+    show({}, false);
+    expect(locked()).toBe(true);
+    show({ problem: 'Changing PHP settings needs sokmo-agent 0.15.0 or later, and web-1 runs 0.14.0.' });
+    expect(locked()).toBe(true);
+    expect(text()).toContain('needs sokmo-agent 0.15.0');
+    show();
+    expect(locked()).toBe(false);
+});
+
+it('shows the values without a picture before the server was read', () => {
+    show({ memory: null, usual: { ...values.usual, processes: null, start: null } });
+    expect(text()).toContain('Memory for one request');
+    expect(text()).not.toContain('Server memory');
+});
+
+it('opens each value in a sheet on a phone', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    show();
+    expect(button('More: ')).toBeUndefined();
+    press('Memory for one request');
+    const sheet = document.querySelector('dialog[open]')!;
+    expect(sheet.textContent).toContain('memory_limit');
+    press('More: Memory');
+    press('More: Memory');
+    expect(sheet.textContent!.replaceAll('\u00A0', ' ')).toContain('16×192 MB=3 GB');
+    expect(sheet.textContent).toContain('are missing');
+    press('Done');
+    expect(document.querySelector('dialog[open]')).toBeNull();
+    expect(text()).toContain('was 128 MB');
+    expect(button('Review and save')).toBeDefined();
+});

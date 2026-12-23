@@ -1437,11 +1437,14 @@ pub struct AuditDetail {
     pub project: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_name: Option<String>,
-    /// The main domain, branch or health path of a site before and after a change.
+    /// The main domain, branch, health path or PHP version of a site before and after a change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The PHP settings that somebody changed, in words.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
     /// The domain a site got, lost or uses in another way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
@@ -1514,9 +1517,13 @@ impl AuditDetail {
         let moved = meta.filter(|_| {
             matches!(
                 entry.action.as_str(),
-                "site.main_domain" | "site.branch" | "site.health_path" | "server.address"
+                "site.main_domain" | "site.branch" | "site.health_path" | "site.php" | "server.address"
             )
         });
+        let list = |key: &str| -> Vec<String> {
+            let items = meta.and_then(|meta| meta[key].as_array()).into_iter().flatten();
+            items.filter_map(|item| text(Some(item))).collect()
+        };
         let detail = Self {
             email: about_member
                 .filter(|_| may_manage)
@@ -1553,10 +1560,8 @@ impl AuditDetail {
             keep_days: meta
                 .filter(|_| entry.action == "backup.plan")
                 .and_then(|meta| meta["keep_days"].as_u64()),
-            names: meta
-                .and_then(|meta| meta["names"].as_array())
-                .map(|names| names.iter().filter_map(|name| text(Some(name))).collect())
-                .unwrap_or_default(),
+            changed: list("changed"),
+            names: list("names"),
             server: meta
                 .filter(|_| entry.action == "database.revoke")
                 .and_then(|meta| text(meta.get("server"))),

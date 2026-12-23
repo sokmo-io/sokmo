@@ -7,6 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::PhpVersion;
+use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::{SiteTarget, ValidationError, Workers};
 
 use crate::models::{
@@ -63,6 +64,8 @@ pub struct Site {
     pub binary_name: String,
     /// Such as `8.5`, and only for Laravel PHP. Web, workers, scheduler and terminal all use it.
     pub php_version: Option<String>,
+    /// What somebody chose for the PHP of its web pages. Nothing means Sokmo's defaults.
+    pub php_settings: Option<Json<PhpSettings>>,
     pub port: i32,
     pub current_release_id: Option<u64>,
     #[default]
@@ -267,6 +270,13 @@ impl Site {
         self.php_version.as_deref()?.parse().ok()
     }
 
+    pub fn chosen_php(&self) -> PhpSettings {
+        self.php_settings
+            .as_ref()
+            .map(|settings| settings.0)
+            .unwrap_or_default()
+    }
+
     pub fn database_identity(&self) -> sokmo_engine::agent::DatabaseIdentity {
         sokmo_engine::agent::DatabaseIdentity {
             name: self.database_name(),
@@ -293,6 +303,7 @@ impl Site {
                 Runtime::Php => sokmo_engine::Runtime::Php,
             },
             php: self.php().filter(|_| self.runtime == Runtime::Php),
+            php_settings: self.chosen_php(),
             binary_name: self.binary_name.clone(),
             user: self.unix_user(),
             base_dir: self.base_dir(),

@@ -44,6 +44,7 @@ import type {
     ServerUpdates,
     OutputLine,
     SiteDetail,
+    PhpValues,
     SitePhp,
     SiteDomains,
     SiteRow,
@@ -504,6 +505,7 @@ export type SiteTab =
     | 'database'
     | 'backups'
     | 'queue'
+    | 'php'
     | 'settings';
 
 export interface SiteShowPageProps {
@@ -549,6 +551,8 @@ export interface SiteShowPageProps {
     setup_php?: OutputLine[];
     /** The PHP version of a Laravel PHP site; null for others. */
     php?: SitePhp | null;
+    /** The PHP tab, loaded when it opens. */
+    php_values?: PhpValues | null;
     /** Developer SSH access to the site’s Unix user. */
     ssh_access?: SshAccess;
     database?: SiteDatabase | null;

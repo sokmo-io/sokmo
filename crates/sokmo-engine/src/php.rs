@@ -1,6 +1,7 @@
 //! The PHP versions a server can have, and the agent's report about them.
 
 pub mod room;
+pub mod settings;
 
 use std::fmt;
 use std::str::FromStr;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::RemoteCommand;
 use crate::agent::HELPER;
 use crate::known::{self, Known};
+use settings::PhpSettings;
 
 /// A PHP version Sokmo installs. It becomes part of package, unit and file names, so nothing else
 /// parses.
@@ -185,6 +187,18 @@ pub struct PhpStatus {
     /// put it there, so it stays, and `terminal` has no effect.
     #[serde(default)]
     pub other_php: Option<String>,
+    /// The sites whose values somebody chose. Nothing from agents before 0.15.0.
+    #[serde(default)]
+    pub settings: Known<ChosenPhp>,
+}
+
+/// The chosen PHP values of a registered site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenPhp {
+    /// The site's ID.
+    pub site: u64,
+    /// What was chosen.
+    pub settings: PhpSettings,
 }
 
 /// A PHP version on a server.
@@ -336,6 +350,14 @@ mod tests {
             terminal: Some(PhpVersion::V8_5),
             suggested: Some(PhpVersion::V8_5),
             other_php: Some("/usr/local/bin/php".into()),
+            settings: vec![ChosenPhp {
+                site: 7,
+                settings: PhpSettings {
+                    memory: Some(256),
+                    ..PhpSettings::default()
+                },
+            }]
+            .into(),
         };
         let text = serde_json::to_string(&status).unwrap();
         assert_eq!(PhpStatus::parse(&format!("{text}\n")), Some(status));

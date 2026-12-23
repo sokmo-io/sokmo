@@ -199,6 +199,7 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(10).bucket("site-php"))
             .group(|route| {
                 route.put("/sites/{site}/php-version", site_php::update);
+                route.put("/sites/{site}/php-settings", site_php::choose);
                 route.delete("/sites/{site}/php-leftover", site_php_leftovers::destroy);
             });
         route.get("/sites/{site}/branch", site_branches::show);

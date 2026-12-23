@@ -127,6 +127,8 @@ export function SiteStoryBanner({
             title={title}
             wide={!thin}
             thin={thin}
+            // On a phone it would push the page away, and the overview tells it.
+            className={thin && tone === 'ok' ? 'max-sm:hidden' : undefined}
             meta={thin ? undefined : meta}
             detail={
                 <>

@@ -17,6 +17,12 @@ it('gives every part an address and finds the part of an address', () => {
     expect(siteTabAt('shop', '/deployments/one')).toBeNull();
 });
 
+it('has a page for PHP only for a site that runs it', () => {
+    const tabs = (runtime: SiteDetail['runtime']) => siteParts({ ...site, runtime }).map((part) => part.tab);
+    expect(tabs('php')).toContain('php');
+    expect(tabs('rust')).not.toContain('php');
+});
+
 it('marks a part only when somebody has to look at it', () => {
     const fine = { deploy: false, backup: false, restore_test: false, worker: false };
     expect(marks({})).toEqual([]);

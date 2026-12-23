@@ -1,0 +1,509 @@
+import { router } from '@inertiajs/react';
+import { useEffect, useRef, useState } from 'react';
+
+import { ActionBar } from '@/components/ActionBar';
+import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
+import { Banner, FormAlert } from '@/components/FormAlert';
+import { PhpNumberRow, PhpRow, quietLink } from '@/components/php/Rows';
+import { MemoryBar, MemoryPicture, ServerMemory } from '@/components/php/ServerMemory';
+import { Segmented } from '@/components/Segmented';
+import { StatusChip } from '@/components/SettingsNav';
+import { ChangePhp, phpMoves, PhpNews, phpWorks } from '@/components/SitePhp';
+import { Skeleton } from '@/components/Skeleton';
+import { StatusMark } from '@/components/StatusLed';
+import { Time } from '@/components/Time';
+import { notify } from '@/components/Toast';
+import { cn } from '@/lib/cn';
+import { formatMonth, plural } from '@/lib/format';
+import {
+    megabytes,
+    phpChanged,
+    phpNumbers,
+    phpUse,
+    sayPhp,
+    START,
+    startWords,
+    withPhp,
+    type PhpNumber,
+    type PhpUse,
+} from '@/lib/phpValues';
+import type { PhpSettings, PhpValues, SiteDetail, SitePhp } from '@/types/models';
+
+/** The PHP of a site: its version, and what its pages may use. */
+export function PhpPanel({
+    site,
+    php,
+    values,
+    canManage,
+    onDirty,
+}: {
+    site: SiteDetail;
+    php: SitePhp;
+    /** Null while it loads. */
+    values?: PhpValues | null;
+    canManage: boolean;
+    onDirty: (dirty: boolean) => void;
+}) {
+    const [versions, setVersions] = useState(false);
+    const moving = phpMoves(php);
+    const moved = useRef(php.change);
+    useEffect(() => {
+        const last = moved.current;
+        moved.current = php.change;
+        if (!last || moving || php.change?.state === 'failed' || last.state === 'failed') return;
+        notify('success', last.settings ? `${site.name} has the new values` : `${site.name} runs PHP ${php.version}`);
+    }, [moving]);
+    const own = php.choices.find((choice) => choice.version === php.version);
+    const ended = php.state === 'ended';
+    return (
+        <>
+            <PhpNews php={php} site={site} canManage={canManage} />
+            {values?.problem && canManage && <Banner tone="info">{values.problem}</Banner>}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <p className="flex min-w-0 flex-[1_1_320px] items-start gap-2 max-sm:flex-[1_1_9rem] text-[13px] leading-5 text-fg-2">
+                    <span className="grid h-5 place-items-center">
+                        <StatusMark tone={ended ? 'warn' : 'ok'} size={10} />
+                    </span>
+                    <span>
+                        <b className="font-medium text-fg">PHP {php.version}</b>{' '}
+                        {ended
+                            ? 'gets no security fixes any more. Change to a newer version.'
+                            : `gets ${php.state === 'security_only' ? 'security fixes only' : 'fixes'}${own ? `, until ${formatMonth(own.until).replace(' ', '\u00A0')}` : ''}.`}
+                        {!ended && (
+                            <span className="max-sm:hidden">
+                                {' '}
+                                The web part, workers, scheduler and terminal all run it.
+                            </span>
+                        )}
+                        {php.problem && !values?.problem && canManage && <> {php.problem}</>}
+                    </span>
+                </p>
+                {canManage && !php.problem && (
+                    <Button
+                        variant="default"
+                        icon="refresh"
+                        className="ml-auto"
+                        aria-haspopup="dialog"
+                        disabled={phpWorks(php)}
+                        onClick={() => setVersions(true)}
+                    >
+                        Change version
+                    </Button>
+                )}
+            </div>
+            {values ? (
+                <Values
+                    site={site}
+                    values={values}
+                    locked={!canManage || Boolean(values.problem) || phpWorks(php)}
+                    moving={phpWorks(php)}
+                    onDirty={onDirty}
+                />
+            ) : (
+                <Loading />
+            )}
+            {versions && <ChangePhp site={site} php={php} close={() => setVersions(false)} />}
+        </>
+    );
+}
+
+function Loading() {
+    return (
+        <Card>
+            <span role="status" className="sr-only">
+                Reading the PHP values…
+            </span>
+            <CardHeader title="Memory and processes" icon="memory" />
+            <div className="flex flex-col gap-6 border-t border-line-muted px-4 py-5">
+                <Skeleton className="w-2/3" />
+                <Skeleton className="w-1/2" />
+                <Skeleton className="w-3/5" />
+            </div>
+        </Card>
+    );
+}
+
+function Values({
+    site,
+    values,
+    locked,
+    moving,
+    onDirty,
+}: {
+    site: SiteDetail;
+    values: PhpValues;
+    locked: boolean;
+    moving: boolean;
+    onDirty: (dirty: boolean) => void;
+}) {
+    const { chosen, usual, limits, before } = values;
+    const [draft, setDraft] = useState(chosen);
+    const [asks, setAsks] = useState(false);
+    const [drags, setDrags] = useState(false);
+    const saved = JSON.stringify(chosen);
+    // After a failed change the values that somebody wanted are still here. After a good one they are the saved ones.
+    useEffect(() => setDraft(chosen), [saved]);
+    const changed = phpChanged(chosen, draft);
+    const dirty = changed.length > 0 && !moving;
+    useEffect(() => onDirty(dirty), [dirty]);
+    useEffect(() => () => onDirty(false), []);
+
+    const set = <K extends keyof PhpSettings>(key: K, value: PhpSettings[K]) =>
+        setDraft((now) => withPhp(now, key, value, usual));
+    const use = phpUse(values, draft);
+    const picture = use && <MemoryPicture values={values} use={use} />;
+    const row = (of: PhpNumber) => {
+        const standard = usual[of] ?? 0;
+        return {
+            of,
+            value: draft[of] ?? standard,
+            saved: chosen[of] ?? standard,
+            usual: standard,
+            limits: limits[of],
+            onChange: (value: number) => set(of, value),
+        };
+    };
+    const start = draft.start ?? usual.start;
+    const savedStart = chosen.start ?? usual.start;
+
+    return (
+        <>
+            <div
+                className={cn('flex min-w-0 flex-col gap-3.5', drags && 'php-dragging')}
+                onPointerDown={({ target }) => setDrags(target instanceof HTMLElement && target.matches('.php-handle'))}
+                onPointerUp={() => setDrags(false)}
+                onPointerCancel={() => setDrags(false)}
+            >
+                <div className={cn('grid grid-cols-1 gap-3.5', use && 'xl:grid-cols-[minmax(0,1fr)_336px]')}>
+                    <fieldset disabled={locked} className="contents xl:flex xl:min-w-0 xl:flex-col xl:gap-3.5">
+                        <legend className="sr-only">PHP values of {site.name}</legend>
+                        <Card as="section" aria-labelledby="php-use-title" className="max-xl:order-2">
+                            <CardHeader
+                                id="php-use-title"
+                                title="Memory and processes"
+                                icon="memory"
+                                description="For its web pages. Workers and commands have no limit."
+                            />
+                            <div className="divide-y divide-line-muted border-t border-line-muted">
+                                <PhpNumberRow
+                                    {...row('memory')}
+                                    fits={use ? Math.floor(use.room / use.processes) : undefined}
+                                    tooMuch={use?.tooMuch}
+                                    picture={picture}
+                                >
+                                    What one page may take before PHP stops it.
+                                </PhpNumberRow>
+                                {use && (
+                                    <PhpNumberRow
+                                        {...row('processes')}
+                                        fits={Math.floor(use.room / use.memory)}
+                                        tooMuch={use.tooMuch}
+                                        picture={picture}
+                                    >
+                                        How many pages it makes at the same time.
+                                    </PhpNumberRow>
+                                )}
+                                {start && savedStart && (
+                                    <PhpRow
+                                        name={START.name}
+                                        ini={START.ini}
+                                        custom={start === savedStart && start !== usual.start}
+                                        field={
+                                            <Segmented
+                                                filter={false}
+                                                label={START.name}
+                                                value={start}
+                                                onChange={(value) => set('start', value)}
+                                                options={[
+                                                    { value: 'ready', label: startWords.ready },
+                                                    { value: 'needed', label: startWords.needed },
+                                                ]}
+                                            />
+                                        }
+                                        below={
+                                            start !== savedStart ? (
+                                                <>
+                                                    was {startWords[savedStart].toLowerCase()} ·{' '}
+                                                    <button
+                                                        type="button"
+                                                        className={quietLink}
+                                                        onClick={() => set('start', savedStart)}
+                                                    >
+                                                        Undo<span className="sr-only"> {START.name}</span>
+                                                    </button>
+                                                </>
+                                            ) : null
+                                        }
+                                    >
+                                        {start === 'ready'
+                                            ? 'They wait for visitors, so each page starts at once.'
+                                            : 'They take no memory while nobody visits. The first visitor then waits a little.'}
+                                    </PhpRow>
+                                )}
+                            </div>
+                        </Card>
+                        <Card as="section" aria-labelledby="php-request-title" className="max-xl:order-3">
+                            <CardHeader id="php-request-title" title="What one request may do" icon="site" />
+                            <div className="divide-y divide-line-muted border-t border-line-muted">
+                                <PhpNumberRow {...row('upload')}>
+                                    For one file. The web server lets the same size through.
+                                </PhpNumberRow>
+                                <PhpNumberRow {...row('seconds')}>
+                                    Only the work of PHP counts, not waiting for the database.
+                                </PhpNumberRow>
+                                <PhpNumberRow {...row('fields')}>
+                                    PHP drops what is above it, and the visitor sees no error.
+                                </PhpNumberRow>
+                            </div>
+                        </Card>
+                    </fieldset>
+                    {use && <ServerMemory site={site} values={values} use={use} className="max-xl:order-1" />}
+                </div>
+
+                {!dirty && !locked && (before || Object.keys(chosen).length > 0) && (
+                    <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 text-[12px] leading-5 text-fg-muted">
+                        {before && (
+                            <p className="mr-auto min-w-0 [overflow-wrap:anywhere]">
+                                {before.actor} changed the values
+                                {before.at && (
+                                    <>
+                                        {' '}
+                                        <Time at={before.at} />
+                                    </>
+                                )}
+                                .{' '}
+                                <button type="button" className={quietLink} onClick={() => setDraft(before.settings)}>
+                                    Bring back the old ones
+                                </button>
+                            </p>
+                        )}
+                        {Object.keys(chosen).length > 0 && (
+                            <Button size="sm" variant="default" onClick={() => setDraft({})}>
+                                All back to default
+                            </Button>
+                        )}
+                    </div>
+                )}
+                {dirty && !locked && (
+                    <SaveBar
+                        site={site}
+                        count={changed.length}
+                        values={values}
+                        use={use}
+                        discard={() => setDraft(chosen)}
+                        setProcesses={(count) => set('processes', count)}
+                        review={() => setAsks(true)}
+                    />
+                )}
+            </div>
+            {asks && <Review site={site} values={values} draft={draft} close={() => setAsks(false)} />}
+        </>
+    );
+}
+
+function SaveBar({
+    site,
+    count,
+    values,
+    use,
+    discard,
+    setProcesses,
+    review,
+}: {
+    site: SiteDetail;
+    count: number;
+    values: PhpValues;
+    use: PhpUse | null;
+    discard: () => void;
+    setProcesses: (count: number) => void;
+    review: () => void;
+}) {
+    const fewer = use ? Math.floor(use.room / use.memory) : 0;
+    return (
+        <div
+            role="region"
+            aria-label="Values that are not saved"
+            className="php-save sticky bottom-[calc(var(--tabs-height)+8px)] z-20 flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg border border-line-strong bg-overlay px-4 py-3 shadow-popover lg:bottom-4"
+        >
+            <p className="flex min-w-0 flex-[1_1_180px] max-sm:flex-[1_1_7rem] items-start gap-2 text-[12.5px] leading-[18px] text-fg-2">
+                <span className="grid h-[18px] place-items-center">
+                    <StatusMark tone={use?.tooMuch ? 'warn' : 'neutral'} size={10} />
+                </span>
+                <span>
+                    {use?.tooMuch ? (
+                        <>
+                            <b className="font-semibold text-fg">
+                                {megabytes(-use.free)} too much for {site.server_name}.
+                            </b>{' '}
+                            {fewer > 0 &&
+                                `With ${megabytes(use.memory)} each, ${plural(fewer, 'process', 'processes')} fit.`}
+                        </>
+                    ) : (
+                        <b className="font-semibold text-fg">{plural(count, 'value')} not saved</b>
+                    )}
+                </span>
+            </p>
+            {/* Below this width the picture is not beside the values. */}
+            {use && (
+                <MemoryBar values={values} use={use} className="order-first h-2.5 w-full max-sm:hidden xl:hidden" />
+            )}
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                <Button variant="invisible" onClick={discard}>
+                    Discard
+                </Button>
+                {use?.tooMuch && fewer > 0 && (
+                    <Button variant="default" onClick={() => setProcesses(fewer)}>
+                        <span className="max-sm:hidden">Use </span>
+                        {plural(fewer, 'process', 'processes')}
+                    </Button>
+                )}
+                <Button onClick={review}>Review and save</Button>
+            </div>
+        </div>
+    );
+}
+
+function Review({
+    site,
+    values,
+    draft,
+    close,
+}: {
+    site: SiteDetail;
+    values: PhpValues;
+    draft: PhpSettings;
+    close: () => void;
+}) {
+    const { chosen, usual, neighbours } = values;
+    const [saving, setSaving] = useState(false);
+    const [errors, setErrors] = useState<Record<string, string>>({});
+    const [now, next] = [phpUse(values, chosen), phpUse(values, draft)];
+    const changed = phpChanged(chosen, draft);
+    const say = (key: keyof PhpSettings, settings: PhpSettings) => {
+        const value = settings[key] ?? usual[key];
+        if (key === 'start') return value ? startWords[value as 'ready' | 'needed'] : 'Automatic';
+        return value === null ? 'Automatic' : sayPhp(key, Number(value));
+    };
+    const cell = 'min-w-0 px-3 max-sm:px-2 py-2 [overflow-wrap:anywhere]';
+
+    function save() {
+        router.put(
+            `/sites/${site.id}/php-settings`,
+            { ...draft },
+            {
+                preserveScroll: true,
+                onStart: () => {
+                    setSaving(true);
+                    setErrors({});
+                },
+                onSuccess: close,
+                onError: setErrors,
+                onFinish: () => setSaving(false),
+            },
+        );
+    }
+
+    return (
+        <Dialog
+            open
+            onClose={close}
+            locked={saving}
+            className="w-[min(600px,calc(100vw-2rem))]"
+            title={`Give ${site.name} these values?`}
+            description={`Sokmo tries them beside the running site first. Visitors get them only when ${site.health_path} answers. Otherwise nothing changes.`}
+        >
+            <div className="flex flex-col gap-4 text-[12.5px]">
+                <div className="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1.1fr)] max-sm:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.25fr)]">
+                    <span />
+                    <span className={cn(cell, 'rounded-t-md border border-b-0 border-success-line bg-success-muted')}>
+                        <Column title="Now" tone="ok" chip="in use" />
+                    </span>
+                    <span className={cn(cell, 'ml-2 rounded-t-md border border-b-0 border-dashed border-line-strong')}>
+                        <Column title="New" tone="info" chip="tried first" />
+                    </span>
+                    {changed.map((key, index) => {
+                        const last = index === changed.length - 1 && !(now && next && now.most !== next.most);
+                        return (
+                            <div key={key} className="contents">
+                                <span className="border-t border-line-muted py-2 pr-2 text-fg-2">
+                                    {key === 'start' ? START.name : phpNumbers[key].name}
+                                </span>
+                                <span
+                                    className={cn(
+                                        cell,
+                                        'num border-x border-t border-success-line bg-success-muted text-fg-2',
+                                        last && 'rounded-b-md border-b',
+                                    )}
+                                >
+                                    {say(key, chosen)}
+                                </span>
+                                <b
+                                    className={cn(
+                                        cell,
+                                        'num ml-2 border-x border-t border-x-line-strong border-t-line-muted font-semibold text-fg [border-inline-style:dashed]',
+                                        last &&
+                                            'rounded-b-md border-b border-b-line-strong [border-bottom-style:dashed]',
+                                    )}
+                                >
+                                    {say(key, draft)}
+                                </b>
+                            </div>
+                        );
+                    })}
+                    {now && next && now.most !== next.most && (
+                        <>
+                            <span className="border-t border-line-muted py-2 pr-2 text-fg-2">At most, together</span>
+                            <span
+                                className={cn(
+                                    cell,
+                                    'flex flex-col gap-1.5 rounded-b-md border border-success-line bg-success-muted',
+                                )}
+                            >
+                                <span className="num text-fg-2">{megabytes(now.most)}</span>
+                                <MemoryBar values={values} use={now} className="h-3" />
+                            </span>
+                            <span
+                                className={cn(
+                                    cell,
+                                    'ml-2 flex flex-col gap-1.5 rounded-b-md border border-line-strong border-t-line-muted [border-bottom-style:dashed] [border-inline-style:dashed]',
+                                )}
+                            >
+                                <span className="num font-semibold text-fg">{megabytes(next.most)}</span>
+                                <MemoryBar values={values} use={next} className="h-3" />
+                            </span>
+                        </>
+                    )}
+                </div>
+                {next?.tooMuch && (
+                    <Banner tone="warning" title={`${megabytes(-next.free)} too much for ${site.server_name}`}>
+                        When all {next.processes} processes are full, the server stops some of them
+                        {neighbours > 0 && ', also those of your other sites'}.
+                    </Banner>
+                )}
+                <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
+                    <li>No request is lost. Deploys wait until it is done, a few seconds.</li>
+                    <li>The old values stay one press away on this page, and in the Diary.</li>
+                </ul>
+                <FormAlert messages={Object.values(errors)} />
+                <ActionBar cancel={close} busy={saving}>
+                    <Button onClick={save} data-autofocus loading={saving} loadingText="Starting…">
+                        Try and save
+                    </Button>
+                </ActionBar>
+            </div>
+        </Dialog>
+    );
+}
+
+function Column({ title, tone, chip }: { title: string; tone: 'ok' | 'info'; chip: string }) {
+    return (
+        <span className="flex flex-wrap items-center justify-between gap-x-2">
+            <b className="text-[13px] font-semibold text-fg">{title}</b>
+            <StatusChip tone={tone} className="bg-transparent! px-0!">
+                {chip}
+            </StatusChip>
+        </span>
+    );
+}

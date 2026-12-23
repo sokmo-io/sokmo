@@ -34,7 +34,7 @@ export function SitePlace({
             items={siteParts(site).map(({ tab: part, ...item }) => ({
                 ...item,
                 current: part === open && (tab ? 'page' : 'within'),
-                apart: part === 'settings',
+                apart: part === (site.runtime === 'php' ? 'php' : 'settings'),
                 visit: tab ? siteTabVisit(part) : undefined,
             }))}
         />

@@ -197,6 +197,7 @@ const verbs: Record<string, Verb> = {
     'password.update': verb('changed their password', 'change their password'),
     'site.setup': verb('set up', 'set up'),
     'site.php': verb('changed the PHP version of', 'change the PHP version of'),
+    'site.php_settings': verb('changed the PHP settings of', 'change the PHP settings of'),
     'server.php_remove': verb('removed a PHP version from', 'remove a PHP version from'),
     'server.create': verb('added the server', 'add the server'),
     'server.root_key.add': verb('added an SSH key to root on', 'add an SSH key to root on'),
@@ -318,6 +319,9 @@ function sentence(entry: AuditEntry): string {
         return kind === 'failed'
             ? `couldn’t make ${to} the main domain instead of ${from}.`
             : `changed the main domain from ${from} to ${to}.`;
+    }
+    if (entry.action === 'site.php_settings' && entry.result === 'started') {
+        return `asked for other PHP settings for ${target}.`;
     }
     if (entry.action === 'server.php_remove' && entry.meta?.version) {
         const what = `PHP ${entry.meta.version} from ${target}`;
@@ -905,7 +909,7 @@ const resultChip: Partial<Record<Tone, string>> = {
 function DiaryRow({ entry, href, open, onToggle, ...keys }: DiaryRowProps) {
     const kind = resultKind(entry.result);
     const tone = resultTone(entry.result);
-    const expandable = kind === 'denied' || kind === 'failed';
+    const expandable = kind === 'denied' || kind === 'failed' || Boolean(entry.meta?.changed);
     const text = sentence(entry);
     const detailsId = `diary-${entry.id}-details`;
     const meta = metaLine(entry);
@@ -996,6 +1000,7 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
             value: <span className="font-mono">{entry.target}</span>,
         });
     }
+    if (meta.changed) rows.push({ label: 'Changed', value: meta.changed.join(', ') });
     if (meta.names) {
         rows.push({ label: entry.action.startsWith('backup.') ? 'Sites' : 'Moved', value: meta.names.join(', ') });
     }
@@ -1028,7 +1033,14 @@ function DeniedDetails({ id, entry }: { id: string; entry: AuditEntry }) {
         label: 'When',
         value: <Time at={entry.created_at} mode="date" />,
     });
-    const thin = !meta.required_scope && !meta.held_scope && !meta.ip && !meta.reason && !meta.step && !meta.names;
+    const thin =
+        !meta.required_scope &&
+        !meta.held_scope &&
+        !meta.ip &&
+        !meta.reason &&
+        !meta.step &&
+        !meta.names &&
+        !meta.changed;
 
     return (
         <div

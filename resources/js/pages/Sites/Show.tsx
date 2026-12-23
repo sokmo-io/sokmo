@@ -62,6 +62,7 @@ import { isHostKeyMismatch } from '@/lib/hostKey';
 import { BackupsPanel } from '@/pages/Sites/Backups';
 import { DatabasePanel } from '@/pages/Sites/Database';
 import { LogsPanel } from '@/pages/Sites/Logs';
+import { PhpPanel } from '@/pages/Sites/Php';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
 import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, type StatusLook } from '@/lib/status';
@@ -129,6 +130,9 @@ function SchedulerDetail({ daemon, onOpenLog }: { daemon: Daemon; onOpenLog: () 
 }
 
 /** Errors the deploy and rollback actions can come back with. */
+/** The pages about something else than the release. Beside backups, "Roll back" would even read as one of data. */
+const ownWork = new Set<SiteTab>(['backups', 'database', 'php', 'settings']);
+
 const actionErrorKeys = ['deploy', 'sha', 'release_id'] as const;
 
 const restartable = (kind: Daemon['kind']): kind is RestartableDaemon => kind === 'web' || kind === 'worker';
@@ -177,6 +181,7 @@ export default function SitesShow({
     setup_stage,
     setup_php = [],
     php,
+    php_values,
     ssh_access,
     database,
     database_choice,
@@ -233,6 +238,7 @@ export default function SitesShow({
         'setup_stage',
         'setup_php',
         'php',
+        'php_values',
         'database_host',
         'database_choice',
         'releases_kept',
@@ -435,7 +441,7 @@ export default function SitesShow({
                     },
                 ]}
                 title={site.name}
-                part={siteTabLabel(tab)}
+                part={tab === 'php' && php ? `PHP ${php.version}` : siteTabLabel(tab)}
                 address={<SiteAddress site={site} className="text-[13px]" />}
                 badge={
                     <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -520,13 +526,9 @@ export default function SitesShow({
                         </div>
                     )
                 }
-                // On a phone these stay at the bottom of the screen. Beside backups, "Roll back" would read as one of data.
+                // On a phone these stay at the bottom of the screen, except where they stand in the way of something else.
                 actionsClassName={
-                    dirty || tab === 'backups'
-                        ? 'max-lg:hidden'
-                        : canDeploy && !beforeFirst
-                          ? 'site-actions'
-                          : undefined
+                    dirty || ownWork.has(tab) ? 'max-lg:hidden' : canDeploy && !beforeFirst ? 'site-actions' : undefined
                 }
                 actions={
                     <>
@@ -726,6 +728,17 @@ export default function SitesShow({
                         worker={daemons.find((daemon) => daemon.kind === 'worker')}
                         states={worker_states}
                     />
+                ) : tab === 'php' ? (
+                    php && (
+                        <PhpPanel
+                            key={site.id}
+                            site={site}
+                            php={php}
+                            values={php_values}
+                            canManage={canManage}
+                            onDirty={setDirty}
+                        />
+                    )
                 ) : tab === 'settings' ? (
                     <FormLayout
                         aside={
@@ -744,7 +757,7 @@ export default function SitesShow({
                         }
                     >
                         <SiteDomainsCard site={site} domains={domains} canManage={canManage} />
-                        <SiteRunsCard site={site} php={php} canManage={canManage} />
+                        <SiteRunsCard site={site} canManage={canManage} />
                         <SiteSettingsCard
                             onDirty={setDirty}
                             site={site}

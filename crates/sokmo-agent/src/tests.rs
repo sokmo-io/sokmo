@@ -18,6 +18,7 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
         binary_name: "app".into(),
         runtime: None,
         php: None,
+        php_settings: Default::default(),
         redirects: vec![],
         web_server: WebServer::Caddy,
     }

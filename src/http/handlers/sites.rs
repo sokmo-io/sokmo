@@ -14,6 +14,7 @@ use serde_json::json;
 use tokio::sync::OnceCell;
 
 use crate::actions::environments::PlainSettings;
+use crate::actions::php_settings::PhpValues;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::{failed_builds, php_versions, projects, site_data, sites, status_pages};
@@ -553,6 +554,7 @@ pub enum SiteTab {
     Database,
     Backups,
     Queue,
+    Php,
     Settings,
 }
 
@@ -611,6 +613,9 @@ pub async fn show(
     }
 
     let tab = address.tab.unwrap_or(SiteTab::Overview);
+    if matches!(tab, SiteTab::Php) && site.runtime != Runtime::Php {
+        return Err(laravel::abort(404));
+    }
     head::merge(Head::new().title(match tab {
         SiteTab::Overview => site.name.clone(),
         SiteTab::Deployments => format!("Deployments of {}", site.name),
@@ -619,6 +624,7 @@ pub async fn show(
         SiteTab::Database => format!("Database of {}", site.name),
         SiteTab::Backups => format!("Backups of {}", site.name),
         SiteTab::Queue => format!("Queue of {}", site.name),
+        SiteTab::Php => format!("PHP of {}", site.name),
         SiteTab::Settings => format!("Settings of {}", site.name),
     }));
 
@@ -688,6 +694,12 @@ pub async fn show(
             setup_stage => inertia::lazy(page.callback(async |page| SetUpSite::stage(&page.site).await)),
             setup_php => inertia::lazy(page.callback(async |page| php_versions::install_output(&page.site).await)),
             php => inertia::lazy(page.callback(async |page| SitePhp::load(page.with_server().await?).await)),
+            php_values => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Php) {
+                    return Ok(None);
+                }
+                PhpValues::load(page.with_server().await?).await
+            })),
             ssh_access => inertia::lazy(page.callback(async |page| {
                 let (site, can_manage) = laravel::task::try_join!(page.with_server(), page.can_manage())?;
                 SshAccess::load(site, &page.user, can_manage).await

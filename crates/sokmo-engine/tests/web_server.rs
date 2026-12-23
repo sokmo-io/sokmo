@@ -35,6 +35,7 @@ fn site(id: u64, runtime: Runtime, domain: &str) -> SiteTarget {
         port: 8000 + id as u16,
         domain: domain.into(),
         php: (runtime == Runtime::Php).then_some(PhpVersion::V8_5),
+        php_settings: Default::default(),
         runtime,
         binary_name: "shop".into(),
         health_path: "/up".into(),

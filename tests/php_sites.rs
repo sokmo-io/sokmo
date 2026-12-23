@@ -15,9 +15,11 @@ use app::services::ssh_keys;
 use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::Value;
 use sokmo_engine::job::{JobProblem, JobRequest, JobWork};
 use sokmo_engine::php::PhpVersion;
+use sokmo_engine::php::settings::{PhpSettings, PhpStart};
 use sokmo_engine::{FakeResponse, FakeRunner};
 use sokmo_github::FakeHttpClient;
 
@@ -430,6 +432,280 @@ async fn only_an_admin_changes_the_version_and_the_agent_must_know_how(app: Appl
             .await
             .contains("Only a Laravel PHP site")
     );
+    Ok(())
+}
+
+async fn choose(app: &Application, user: &User, site: &Site, settings: Value) -> laravel::testing::TestResponse {
+    app.put(format!("/sites/{}/php-settings", site.public_id))
+        .acting_as(user)
+        .from(&format!("/sites/{}/php", site.public_id))
+        .json(settings)
+        .await
+}
+
+async fn no(app: &Application, user: &User, site: &Site, settings: Value) -> String {
+    let response = choose(app, user, site, settings).await;
+    response.assert_status(422);
+    let errors = response.json();
+    let first = errors["errors"].as_object().and_then(|errors| errors.values().next());
+    first.and_then(|error| error[0].as_str()).unwrap_or_default().to_owned()
+}
+
+#[laravel::test]
+async fn only_an_admin_chooses_values_and_only_ones_that_make_sense(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.14.0").await?;
+    let more = json!({ "memory": 256 });
+    assert!(
+        no(&app, &owner, &site, more.clone())
+            .await
+            .starts_with("Changing PHP settings needs sokmo-agent 0.15.0 or later, and")
+    );
+    on_agent(site.server_id, "0.15.0").await?;
+    assert!(
+        no(&app, &owner, &site, json!({}))
+            .await
+            .contains("has these values already")
+    );
+    for role in [TeamRole::Deployer, TeamRole::Viewer] {
+        let user = User::factory().create().current_team_id(team.id).await?;
+        user.teams().attach((team.id, joined!(Membership { role }))).await?;
+        choose(&app, &user, &site, more.clone()).await.assert_forbidden();
+    }
+    let (stranger, _) = support::owner().await?;
+    choose(&app, &stranger, &site, more.clone()).await.assert_not_found();
+    app.travel(1.minute());
+    for wrong in [
+        json!({ "memory": 31 }),
+        json!({ "memory": 2049 }),
+        json!({ "processes": 0 }),
+        json!({ "upload": 0 }),
+        json!({ "seconds": 3601 }),
+        json!({ "fields": 99 }),
+        json!({ "start": "sometimes" }),
+        json!({ "memory": "128\nuser = root" }),
+    ] {
+        choose(&app, &owner, &site, wrong).await.assert_status(422);
+    }
+    app.travel(1.minute());
+    let mut new = site.clone();
+    update!(new {
+        current_release_id: None::<u64>
+    })
+    .await?;
+    assert!(
+        no(&app, &owner, &new, more.clone())
+            .await
+            .starts_with("Deploy the site first.")
+    );
+    update!(new { runtime: Runtime::Rust }).await?;
+    assert!(
+        no(&app, &owner, &new, more)
+            .await
+            .contains("Only a Laravel PHP site has PHP settings")
+    );
+    app.get(format!("/sites/{}/php", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_not_found();
+    assert_eq!(SitePhpChange::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let page = format!("/sites/{}/php", site.public_id);
+    create!(ServerMetric {
+        server_id: site.server_id,
+        captured_at: Timestamp::now(),
+        mem_total_bytes: Some(4_080_218_931_i64),
+    })
+    .await?;
+    app.get(&page)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("php_values.chosen", json!({}))
+        .equals("php_values.usual.processes", 16)
+        .equals("php_values.usual.start", "ready")
+        .equals("php_values.limits.memory", json!([32, 2048]))
+        .equals("php_values.memory.total", 3891)
+        .equals("php_values.neighbours", 0)
+        .missing("php_values.problem")
+        .missing("php_values.before");
+    // The other parts of the page do not ask for it.
+    app.get(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("php_values", Value::Null);
+
+    choose(
+        &app,
+        &owner,
+        &site,
+        json!({ "memory": 256, "processes": 8, "start": "needed" }),
+    )
+    .await
+    .assert_redirect_to(&page);
+    queue.assert_pushed::<app::jobs::ChangeSitePhp>();
+    let change = SitePhpChange::query().first_or_fail().await?;
+    assert_eq!(change.from_version, change.to_version);
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+    let (change, again) = step(&change, &runner).await?;
+    assert!(again);
+    let wanted = PhpSettings {
+        memory: Some(256),
+        processes: Some(8),
+        start: Some(PhpStart::Needed),
+        ..PhpSettings::default()
+    };
+    assert!(matches!(
+        sent(&runner).work,
+        JobWork::ChangePhp { version: PhpVersion::V8_4, settings: Some(sent), .. } if sent == wanted
+    ));
+    app.get(&page)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("php.change.settings", true)
+        .equals("php_values.chosen", json!({}));
+
+    let runner = FakeRunner::new();
+    runner.on_key("job.status", job("change_php", "succeeded", "changing", json!({})));
+    let (change, _) = step(&change, &runner).await?;
+    assert_eq!(change.state, PhpChangeState::Done);
+    assert_eq!(change.log.last().unwrap().text, "The site has the new values");
+    let now = Site::find_or_fail(site.id).await?;
+    assert_eq!(now.chosen_php(), wanted);
+    assert_eq!(now.target()?.php_settings, wanted);
+    let changed = json!([
+        "memory for one request from 128 MB to 256 MB",
+        "processes from automatic to 8",
+        "processes ready from automatic to when needed"
+    ]);
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.action", "site.php_settings")
+        .equals("entries.0.meta", json!({ "changed": changed }));
+    app.get(&page)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .missing("php.change")
+        .equals("php_values.before.settings", json!({}))
+        .equals("php_values.before.actor", &owner.name);
+
+    // Another version keeps them.
+    ask(&app, &owner, &site, "8.5").await.assert_redirect();
+    let version = SitePhpChange::query().latest(SitePhpChange::id).first_or_fail().await?;
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+    let (version, _) = step(&version, &runner).await?;
+    assert!(matches!(sent(&runner).work, JobWork::ChangePhp { settings: None, .. }));
+    let runner = FakeRunner::new();
+    runner.on_key("job.status", job("change_php", "succeeded", "changing", json!({})));
+    step(&version, &runner).await?;
+    let now = Site::find_or_fail(site.id).await?;
+    assert_eq!((now.php(), now.chosen_php()), (Some(PhpVersion::V8_5), wanted));
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.meta", json!({ "from": "8.4", "to": "8.5" }));
+
+    // Back to the defaults: nothing is chosen any more.
+    choose(&app, &owner, &site, json!({})).await.assert_redirect();
+    let back = SitePhpChange::query().latest(SitePhpChange::id).first_or_fail().await?;
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+    let (back, _) = step(&back, &runner).await?;
+    let runner = FakeRunner::new();
+    runner.on_key("job.status", job("change_php", "succeeded", "changing", json!({})));
+    step(&back, &runner).await?;
+    assert!(Site::find_or_fail(site.id).await?.php_settings.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn values_that_do_not_work_leave_the_site_as_it_was(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    for (problem, words) in [
+        ("trial_failed", "In a trial with the new values,"),
+        (
+            "php_undone",
+            "The site did not work with the new values, so it has the old ones again.",
+        ),
+        ("site_unhealthy", "The site does not answer on its health page now."),
+    ] {
+        app.travel(1.minute());
+        choose(&app, &owner, &site, json!({ "memory": 32 }))
+            .await
+            .assert_redirect();
+        let change = SitePhpChange::query().latest(SitePhpChange::id).first_or_fail().await?;
+        let runner = support::backups::server("0.15.0");
+        runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+        let (change, _) = step(&change, &runner).await?;
+        let runner = FakeRunner::new();
+        runner.on_key("php.status", versions(&["8.4"], Some((site.id, "8.4"))));
+        runner.on_key(
+            "job.status",
+            job("change_php", "failed", "trying", json!({ "problem": problem })),
+        );
+        let (change, again) = step(&change, &runner).await?;
+        assert!(!again && change.state == PhpChangeState::Failed && change.leftover.is_none());
+        let error = change.error.unwrap();
+        assert!(error.starts_with(words), "{error}");
+        assert!(Site::find_or_fail(site.id).await?.php_settings.is_none());
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_server_says_which_values_it_has_when_the_job_was_cut_off(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    for (has, state) in [
+        (json!([]), PhpChangeState::Failed),
+        (
+            json!([{ "site": site.id, "settings": { "memory": 256 } }]),
+            PhpChangeState::Done,
+        ),
+    ] {
+        choose(&app, &owner, &site, json!({ "memory": 256 }))
+            .await
+            .assert_redirect();
+        let change = SitePhpChange::query().latest(SitePhpChange::id).first_or_fail().await?;
+        let runner = support::backups::server("0.15.0");
+        runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+        let (change, _) = step(&change, &runner).await?;
+        let status = json!({
+            "versions": [{ "version": "8.4", "release": "8.4.14", "ready": true, "sites": [site.id], "in_use": false }],
+            "terminal": null, "suggested": null, "settings": has
+        });
+        let runner = FakeRunner::new();
+        runner.on_key("php.status", FakeResponse::ok().stdout(status.to_string()));
+        runner.on_key(
+            "job.status",
+            job("change_php", "failed", "changing", json!({ "problem": "interrupted" })),
+        );
+        let (change, _) = step(&change, &runner).await?;
+        assert_eq!(change.state, state, "{:?}", change.error);
+        if state == PhpChangeState::Failed {
+            assert!(change.error.unwrap().contains("The site keeps its values. Try again."));
+        }
+    }
+    assert_eq!(Site::find_or_fail(site.id).await?.chosen_php().memory, Some(256));
     Ok(())
 }
 

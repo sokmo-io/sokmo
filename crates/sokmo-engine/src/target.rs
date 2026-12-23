@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ValidationError;
 use crate::php::PhpVersion;
+use crate::php::settings::PhpSettings;
 use crate::web_server::WebServer;
 
 /// The server Sokmo connects to over SSH.
@@ -115,6 +116,8 @@ pub struct SiteTarget {
     pub runtime: Runtime,
     /// The PHP version, for [`Runtime::Php`] only.
     pub php: Option<PhpVersion>,
+    /// What somebody chose for the PHP of its web pages.
+    pub php_settings: PhpSettings,
     /// The binary's file name inside a release, such as `example-app`.
     pub binary_name: String,
     /// The managed Unix account, optionally shared with another site.
@@ -224,6 +227,10 @@ impl SiteTarget {
         validate_binary_name(&self.binary_name)?;
         if self.php.is_some() != (self.runtime == Runtime::Php) {
             return Err(ValidationError::PhpVersion);
+        }
+        self.php_settings.validate()?;
+        if self.php.is_none() && !self.php_settings.is_default() {
+            return Err(ValidationError::PhpSettings);
         }
         if self.id == 0
             || !crate::database::is_identifier(&self.database)
@@ -689,6 +696,7 @@ mod tests {
             domain: "example.com".into(),
             runtime: Runtime::Rust,
             php: None,
+            php_settings: Default::default(),
             binary_name: "example-app".into(),
             id: 1,
             database: "site_1".into(),

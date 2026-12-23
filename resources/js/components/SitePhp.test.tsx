@@ -84,6 +84,7 @@ function news(leftover?: Leftover, { canManage = true, hours = 0 } = {}) {
         change: {
             from: '8.4',
             to: '8.5',
+            settings: false,
             state: 'failed',
             log: [
                 { at: ended, tone: 'step', text: 'Installing PHP 8.5' },

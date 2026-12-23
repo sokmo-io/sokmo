@@ -6,7 +6,6 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use tempfile::NamedTempFile;
 
 use crate::fastcgi::{self, Page};
 use crate::follow;
@@ -245,10 +244,40 @@ pub fn read(path: &str) -> Result<Option<String>> {
     Ok(Some(fs::read_to_string(path)?))
 }
 
+/// How the name of a file begins while it is written.
+fn unfinished(path: &Path) -> Result<String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("missing name")?;
+    Ok(format!(".tmp-{name}~"))
+}
+
+/// Removes what a killed agent left while it wrote this file.
+fn clear(path: &Path, age: Duration) -> Result<()> {
+    let Some(dir) = path.parent().filter(|dir| dir.is_dir()) else {
+        return Ok(());
+    };
+    let prefix = unfinished(path)?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix)) {
+            continue;
+        }
+        // Another agent may just have finished it.
+        let Ok(about) = entry.metadata() else { continue };
+        if about.is_file() && about.modified()?.elapsed().unwrap_or_default() >= age {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
+
 pub fn replace(path: impl AsRef<Path>, bytes: &[u8], mode: u32) -> Result<()> {
     let path = path.as_ref();
     let dir = path.parent().context("missing parent")?;
-    let mut temp = NamedTempFile::new_in(dir)?;
+    clear(path, registry::UNFINISHED)?;
+    let mut temp = tempfile::Builder::new().prefix(&unfinished(path)?).tempfile_in(dir)?;
     temp.write_all(bytes)?;
     temp.as_file().set_permissions(Permissions::from_mode(mode))?;
     temp.as_file().sync_all()?;
@@ -311,7 +340,7 @@ pub fn remove(path: &str) -> Result<()> {
     if metadata(path)?.is_some() {
         fs::remove_file(path)?;
     }
-    Ok(())
+    clear(Path::new(path), Duration::ZERO)
 }
 
 pub fn private_dir(path: &str) -> Result<()> {
@@ -441,7 +470,43 @@ pub fn grant_access(host: &impl Host, user: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use tempfile::NamedTempFile;
+
     use super::*;
+
+    #[test]
+    fn a_file_that_was_cut_off_goes_with_the_next_write_or_the_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shop.service");
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let left = dir.path().join(".tmp-shop.service~a1b2c3");
+        let other = dir.path().join(".tmp-shop.service.d~a1b2c3");
+        for file in [&left, &other] {
+            fs::write(file, "half").unwrap();
+        }
+        // It can belong to an agent that writes at this moment.
+        replace(&path, b"one", 0o644).unwrap();
+        assert!(left.exists());
+        let old = std::time::SystemTime::now() - registry::UNFINISHED * 2;
+        File::options()
+            .write(true)
+            .open(&left)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        replace(&path, b"two", 0o644).unwrap();
+        assert_eq!(names(), [".tmp-shop.service.d~a1b2c3", "shop.service"]);
+        fs::write(&left, "half").unwrap();
+        remove(path.to_str().unwrap()).unwrap();
+        assert_eq!(names(), [".tmp-shop.service.d~a1b2c3"]);
+    }
 
     #[test]
     fn a_lock_ends_although_a_program_still_holds_a_copy_of_its_file() {

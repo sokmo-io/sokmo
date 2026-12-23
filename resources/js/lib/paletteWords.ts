@@ -18,6 +18,8 @@ export interface Part {
     /** Of a server: only those that have this page. */
     tab?: ServerTab;
     manage?: boolean;
+    /** Of a site: only those of this kind. */
+    runtime?: string;
 }
 
 export const siteParts: Part[] = [
@@ -51,6 +53,14 @@ export const siteParts: Part[] = [
         icon: 'scheduler',
         keywords: 'cron schedule scheduler task daemon',
         at: '#daemons-title',
+    },
+    {
+        key: 'php',
+        label: 'PHP of',
+        icon: 'php',
+        keywords: 'version memory_limit upload timeout processes fpm',
+        at: '/php',
+        runtime: 'php',
     },
     {
         key: 'settings',

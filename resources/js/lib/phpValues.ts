@@ -1,0 +1,82 @@
+import type { PhpSettings, PhpValues } from '@/types/models';
+
+import { formatMemory, formatNumber } from './format';
+
+/** The values that are a number. */
+export type PhpNumber = 'memory' | 'processes' | 'upload' | 'seconds' | 'fields';
+
+interface About {
+    name: string;
+    /** As PHP calls it, for whoever knows the name from there. */
+    ini: string;
+    unit: string;
+    step: number;
+}
+
+export const phpNumbers: Record<PhpNumber, About> = {
+    memory: { name: 'Memory for one request', ini: 'memory_limit', unit: 'MB', step: 32 },
+    processes: { name: 'Processes', ini: 'pm.max_children', unit: '', step: 1 },
+    upload: { name: 'Largest upload', ini: 'upload_max_filesize', unit: 'MB', step: 16 },
+    seconds: { name: 'Time for one request', ini: 'max_execution_time', unit: 's', step: 10 },
+    fields: { name: 'Fields in one form', ini: 'max_input_vars', unit: '', step: 500 },
+};
+export const START = { name: 'Keep processes ready', ini: 'pm' };
+export const startWords = { ready: 'Always', needed: 'When needed' };
+
+const keys = [...(Object.keys(phpNumbers) as PhpNumber[]), 'start'] as const;
+
+export const sayPhp = (key: PhpNumber, value: number) =>
+    `${formatNumber(value)}${phpNumbers[key].unit && `\u00A0${phpNumbers[key].unit}`}`;
+
+export const megabytes = (mb: number) => formatMemory(mb * 1024 ** 2);
+
+/** The values that differ between two choices. */
+export const phpChanged = (from: PhpSettings, to: PhpSettings) => keys.filter((key) => from[key] !== to[key]);
+
+/** With another value. One that is the default anyway is no choice, so the site follows the default. */
+export function withPhp<K extends keyof PhpSettings>(
+    settings: PhpSettings,
+    key: K,
+    value: PhpSettings[K],
+    usual: PhpValues['usual'],
+): PhpSettings {
+    const { [key]: _, ...rest } = settings;
+    return value === undefined || value === usual[key] ? (rest as PhpSettings) : { ...rest, [key]: value };
+}
+
+/** The next value for − and +, on the steps between the ends. */
+export function nextPhp(key: PhpNumber, value: number, up: boolean, [least, most]: [number, number]): number {
+    const { step } = phpNumbers[key];
+    const next = up ? (Math.floor(value / step) + 1) * step : (Math.ceil(value / step) - 1) * step;
+    return Math.max(least, Math.min(most, next));
+}
+
+export interface PhpUse {
+    memory: number;
+    processes: number;
+    /** What the site takes when every process needs all it may have, in MiB. */
+    most: number;
+    /** What all sites of the server have together. */
+    room: number;
+    /** Below zero when it does not fit. */
+    free: number;
+    /** It does not fit, and that is what somebody chose: Sokmo's defaults alone are no reason to warn. */
+    tooMuch: boolean;
+}
+
+/** What a choice can take of the server, or null before the server was read. */
+export function phpUse({ usual, memory: server }: PhpValues, chosen: PhpSettings): PhpUse | null {
+    if (!server || usual.processes === null) return null;
+    const memory = chosen.memory ?? usual.memory;
+    const processes = chosen.processes ?? usual.processes;
+    const most = memory * processes;
+    const room = server.total - server.kept;
+    return {
+        memory,
+        processes,
+        most,
+        room,
+        free: room - most,
+        tooMuch: most > room && most > usual.memory * usual.processes,
+    };
+}

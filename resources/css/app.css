@@ -1239,6 +1239,88 @@
         background-image: repeating-linear-gradient(-45deg, var(--color-cell-bad) 0 2px, transparent 2px 5px);
     }
 
+    /* The memory of a server on the PHP page. Stripes stand for what no site can have. */
+    .php-no-room {
+        background: repeating-linear-gradient(-45deg, var(--color-line-strong) 0 1px, transparent 1px 5px);
+    }
+    .php-kept {
+        background: repeating-linear-gradient(-45deg, var(--color-line-strong) 0 1px, var(--color-raised) 1px 6px);
+    }
+    /* The handle is the native range input, so the keyboard, touch and screen readers work by themselves. */
+    .php-handle {
+        position: absolute;
+        inset: 0 -7px;
+        width: calc(100% + 14px);
+        height: 100%;
+        margin: 0;
+        appearance: none;
+        background: none;
+        cursor: pointer;
+        touch-action: pan-y;
+    }
+    .php-handle:focus-visible {
+        outline: none;
+    }
+    .php-handle::-webkit-slider-runnable-track {
+        height: 100%;
+        background: none;
+    }
+    .php-handle::-webkit-slider-thumb {
+        appearance: none;
+        width: 14px;
+        height: 100%;
+        border: 0;
+        background: linear-gradient(var(--color-fg), var(--color-fg)) center / 4px 20px no-repeat;
+        cursor: grab;
+    }
+    .php-handle:active::-webkit-slider-thumb {
+        cursor: grabbing;
+    }
+    .php-handle:focus-visible::-webkit-slider-thumb {
+        border-radius: 6px;
+        box-shadow: 0 0 0 2px var(--color-ring);
+    }
+    .php-handle::-moz-range-thumb {
+        width: 14px;
+        height: 100%;
+        border: 0;
+        border-radius: 0;
+        background: linear-gradient(var(--color-fg), var(--color-fg)) center / 4px 20px no-repeat;
+    }
+    .php-handle:disabled {
+        cursor: default;
+        opacity: 0.5;
+    }
+    .php-tank > * {
+        transition: flex-grow var(--dur-small) var(--ease-out);
+    }
+    .php-follow {
+        transition:
+            width var(--dur-small) var(--ease-out),
+            left var(--dur-small) var(--ease-out);
+    }
+    /* While the hand moves the value, the picture follows it without delay. */
+    .php-dragging .php-tank > *,
+    .php-dragging .php-follow {
+        transition: none;
+    }
+    .php-save {
+        transition:
+            transform var(--dur-surface) var(--ease-out),
+            opacity var(--dur-fade) ease;
+        @starting-style {
+            transform: translateY(12px);
+            opacity: 0;
+        }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .php-tank > *,
+        .php-follow,
+        .php-save {
+            transition: none;
+        }
+    }
+
     /* The step that is running now: a still info wash (its bar already moves). */
     .ui-shimmer {
         background-image: linear-gradient(90deg, var(--color-info-muted), transparent 75%);

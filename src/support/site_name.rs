@@ -108,6 +108,7 @@ mod tests {
                 queues: vec![],
                 runtime: None,
                 php: None,
+                php_settings: Default::default(),
                 redirects: vec![],
                 web_server: Default::default(),
             };

@@ -428,9 +428,10 @@ const siteVerbs: Array<Verb<PaletteSite>> = [
         hint: ({ domain, release_sha }) => `${domain} · ${shortSha(release_sha)}`,
         run: ({ release_sha }) => copyText(release_sha ?? '', shortSha(release_sha)),
     },
-    ...siteParts.map<Verb<PaletteSite>>((part) => ({
+    ...siteParts.map<Verb<PaletteSite>>(({ runtime, ...part }) => ({
         ...part,
         group: 'Go to',
+        has: runtime ? (site) => site.runtime === runtime : undefined,
         run: ({ id }) => router.visit(`/sites/${id}${part.at}`),
     })),
 ];

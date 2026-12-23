@@ -13,7 +13,7 @@ use crate::host::{Host, read};
 use crate::system::{Tuning, web_server};
 
 pub const DIR: &str = "/var/lib/sokmo/sites";
-const UNFINISHED: Duration = Duration::from_secs(60);
+pub const UNFINISHED: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

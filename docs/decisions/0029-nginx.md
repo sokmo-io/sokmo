@@ -83,7 +83,7 @@ It reads the package list itself and does not use apt, because apt knows this so
 - **A path that leaves the site's folder**, such as `/../.env`, gets a 400. Caddy answers 404.
 - **A PHP site that is stopped** answers 502 at once. Caddy tries for 10 seconds.
 - **No HTTP/3.**
-- **A reload** can close an HTTP/2 connection that is a moment old, with the message that nothing was handled. Browsers send the request again. An old client may not: curl 8.5 gave up on 27 of 2,232 requests during 40 reloads in a row, curl 8.18 on none of 1,958.
+- **A reload** can close an HTTP/2 connection that is a moment old, with the message that nothing was handled. Browsers send the request again. An old client may not: curl 8.5 gave up on 27 of 2,232 requests during 40 reloads in a row, curl 8.18 on none of 1,958. Caddy says nothing: in the same test it refused 2 of 1,506 new connections, and 36 of 754 requests over HTTP/1.1 got an empty answer ([#387](https://github.com/sokmo-io/sokmo/issues/387)).
 - **Links.** In a PHP site, Nginx follows a link only when its target has the same owner. That is a second lock behind the rule that PHP cannot make links.
 - **The user** is `nginx`, from the packages of nginx.org.
 
