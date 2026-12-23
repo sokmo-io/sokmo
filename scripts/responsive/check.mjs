@@ -305,6 +305,10 @@ async function checkPage(tab, page, view, found) {
             ],
         }),
     });
+    const errors = [];
+    tab.on('Runtime.exceptionThrown', ({ exceptionDetails: { exception, text } }) =>
+        errors.push((exception?.description ?? text).split('\n')[0]),
+    );
     await tab.send('Network.clearBrowserCookies');
     if (!page.guest)
         for (const [name, value] of cookies) await tab.send('Network.setCookie', { name, value, url: base });
@@ -317,10 +321,7 @@ async function checkPage(tab, page, view, found) {
         await new Promise((r) => setTimeout(r, 350));
         return Boolean(document.querySelector('main h1, main h2'));
     })()`);
-    if (!ready) {
-        add('', [{ kind: 'broken', el: page.path, detail: 'the page did not draw' }]);
-        return;
-    }
+    if (!ready) return add('', [{ kind: 'broken', el: page.path, detail: errors[0] ?? 'the page did not draw' }]);
     for (const text of page.press ?? [])
         await tab.evaluate(`(async () => {
             const all = ['main button', 'main summary', 'dialog[open] :is(button, summary, label)', 'main label', '[role=option]']
@@ -329,6 +330,8 @@ async function checkPage(tab, page, view, found) {
             (all.find((button) => has(button.textContent)) ?? all.find((button) => has(button.ariaLabel)))?.click();
             await new Promise((r) => setTimeout(r, 800));
         })()`);
+    // An error takes the whole page away, and an empty page has nothing out of place.
+    if (errors.length) return add('', [{ kind: 'broken', el: page.path, detail: errors[0] }]);
     if (page.seen && view.height >= 800)
         add('', await tab.evaluate(`(${String(belowFold)})(${JSON.stringify(page.seen)})`));
     await picture('');
@@ -350,6 +353,7 @@ async function checkPage(tab, page, view, found) {
             await new Promise((r) => setTimeout(r, 350));
             return Boolean(document.querySelector('dialog[open], [role=menu], [role=listbox]'));
         })()`);
+        if (errors.length) return add(label, [{ kind: 'broken', el: page.path, detail: errors[0] }]);
         if (!opened) continue;
         await picture(label);
         add(label, await measured());
