@@ -123,9 +123,11 @@ function Mark() {
     );
 }
 
+const notFinished = <span className="text-attention-fg">Not finished</span>;
+
 function May({ login }: { login: DatabaseLogin }) {
     if (!login.ready) {
-        return <span className="shrink-0 text-[12px] font-medium text-attention-fg">Not finished</span>;
+        return <span className="shrink-0 text-[12px] font-medium">{notFinished}</span>;
     }
     const { word, icon: Picture } = may[login.access];
     return (
@@ -174,8 +176,7 @@ function SheetRow({ login, onRemove }: { login: DatabaseLogin; onRemove?: () => 
         <SettingRow
             mark={<Mark />}
             name={login.label}
-            note={login.ready ? `${may[login.access].word} · ${login.username}` : 'Not finished'}
-            bad={!login.ready}
+            note={login.ready ? `${may[login.access].word} · ${login.username}` : notFinished}
             about={login.ready ? may[login.access].about : 'The server did not confirm it. Remove it and add it again.'}
         >
             {(close) => (
