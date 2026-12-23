@@ -20,14 +20,14 @@ type RowProps = ReturnType<typeof useListNav>['rowProps'];
 
 function EndWord({ server, className }: { server: MapServer; className?: string }) {
     const inProject = useInProject();
-    const { text, href, settled } = serverWord(server);
+    const { text, href, settled } = serverWord(server, inProject);
     const look = cn(
         'shrink-0 text-right text-[12px] whitespace-nowrap',
         settled ? 'text-fg-muted' : 'text-fg',
         className,
     );
     return href ? (
-        <Link href={inProject(href)} className={cn('tap-compact relative z-10 hover:underline', look)}>
+        <Link href={href} className={cn('tap-compact relative z-10 hover:underline', look)}>
             {text}
         </Link>
     ) : (

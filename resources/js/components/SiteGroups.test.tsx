@@ -225,3 +225,21 @@ it('shows exactly the sites that a line of the Overview counts', () => {
         expect([status, rows()]).toEqual([status, count]);
     }
 });
+
+it('says that a short list is filtered, and shows all of it with one press', () => {
+    const sites = [site(0, { status: 'down' }), site(1, { worker_failed: true }), site(2)];
+    show(sites);
+    expect(document.querySelector('input[type=search]')).toBeNull();
+    for (const [status, label] of [
+        ['down', 'Down'],
+        ['worker-stopped', 'Queue workers stopped'],
+    ]) {
+        act(() => root.unmount());
+        window.history.replaceState(null, '', `/sites?status=${status}`);
+        mount();
+        show(sites);
+        expect([rows(), button(label).getAttribute('aria-pressed')]).toEqual([1, 'true']);
+        act(() => button('All3').click());
+        expect([rows(), document.querySelector('input[type=search]')]).toEqual([3, null]);
+    }
+});

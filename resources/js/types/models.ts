@@ -312,6 +312,8 @@ export interface SiteRow {
     setup_failed?: boolean;
     /** The last deploy failed or went back. */
     deploy_failed?: boolean;
+    /** Its queue workers stopped by themselves. */
+    worker_failed?: boolean;
     release_sha?: string | null;
     /** The serving release’s commit message. */
     release_message?: string | null;

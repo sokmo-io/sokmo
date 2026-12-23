@@ -154,6 +154,8 @@ export function SitesView({
     }
 
     const many = sites.length >= SEARCH_FROM;
+    // A link can open a short list with a filter: it says so, and how to get out of it.
+    const filtered = deferredQuery.trim() !== '' || inPlace.length < sites.length || chosenState !== 'all';
     const manyServers = servers.length > 1;
     const shownColumns = manyServers ? columns : columns.filter(({ key }) => key !== 'server');
     return (
@@ -205,7 +207,7 @@ export function SitesView({
             />
             {!ofServer && <ServerNights sites={sites} nights={nights} />}
             <Card as="section" aria-label="Sites">
-                {many && (
+                {(many || filtered) && (
                     <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
                         <label className="bar-field relative flex min-w-0 flex-[1_1_140px]">
                             <span className="sr-only">Search sites</span>

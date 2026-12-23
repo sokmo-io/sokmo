@@ -19,6 +19,7 @@ import { cn } from '@/lib/cn';
 import { placeOf } from '@/lib/places';
 import { formatBytes, formatDuration, formatNumber, formatServerSize, plural } from '@/lib/format';
 import { hasTab, tabHref } from '@/lib/serverParts';
+import { siteTabHref } from '@/lib/siteParts';
 import type { IconName } from '@/lib/status';
 import type { ServerContents, ServerShowPageProps } from '@/types/pages';
 
@@ -105,7 +106,14 @@ export function AboutServer({ page, tall }: { page: ServerShowPageProps; tall: b
 function Contents({ page, contents }: { page: ServerShowPageProps; contents: ServerContents }) {
     const { server, sites } = page;
     const keeps = server.role === 'database';
-    const { databases, others, backed_up: backedUp, workers, workers_failed: stopped } = contents;
+    const {
+        databases,
+        others,
+        backed_up: backedUp,
+        workers,
+        workers_failed: stopped,
+        worker_failed_site: onlySite,
+    } = contents;
     const counts = runtimes
         .map((runtime) => ({ runtime, count: sites.filter((site) => site.runtime === runtime).length }))
         .filter(({ count }) => count > 0);
@@ -209,7 +217,16 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
                         name="Queue workers"
                         more={
                             stopped > 0 ? (
-                                <span className="text-danger-fg">stopped on {plural(stopped, 'site')}</span>
+                                <Link
+                                    href={
+                                        onlySite
+                                            ? siteTabHref(onlySite, 'queue')
+                                            : `${tabHref(server.id, 'sites')}?status=worker-stopped`
+                                    }
+                                    className="tap-compact text-danger-fg hover:underline"
+                                >
+                                    stopped on {plural(stopped, 'site')}
+                                </Link>
                             ) : (
                                 'all running'
                             )

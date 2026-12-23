@@ -44,7 +44,7 @@ import type { Project } from '@/types/shared';
 import { Picker } from '@/components/Picker';
 
 /** Links from other lists lead to these; they are no choices of their own. */
-type LinkedFilter = 'problem' | 'after-deploy' | `answer-${number}`;
+type LinkedFilter = 'problem' | 'after-deploy' | 'worker-stopped' | `answer-${number}`;
 type SiteState = SiteStatus | 'slow' | 'failed-deploy';
 type StateFilter = 'all' | SiteState;
 type StatusFilter = StateFilter | LinkedFilter;
@@ -68,6 +68,9 @@ function linkedFilter(status: string): { label: string; matches: (site: SiteRow)
     if (status === 'problem') return { label: 'With a problem', matches: failing };
     if (status === 'after-deploy') {
         return { label: 'Down after a deploy', matches: (site) => Boolean(site.after_deploy) };
+    }
+    if (status === 'worker-stopped') {
+        return { label: 'Queue workers stopped', matches: (site) => Boolean(site.worker_failed) };
     }
     const code = /^answer-(\d{1,3})$/.exec(status)?.[1];
     if (code === undefined) return null;
@@ -314,7 +317,8 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
             as="section"
             aria-label={home ? `Sites on ${home.name}` : project ? `Sites in ${project.name}` : 'All sites'}
         >
-            {sites.length >= SEARCH_FROM && (
+            {/* A link can open a short list with a filter: it says so, and how to get out of it. */}
+            {(sites.length >= SEARCH_FROM || filter !== null) && (
                 <ListToolbar
                     noun="sites"
                     placeholder="Search by name or domain"

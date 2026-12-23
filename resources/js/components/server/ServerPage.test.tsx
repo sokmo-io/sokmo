@@ -423,6 +423,12 @@ it('says what a server carries and what it is made of', () => {
     const card = box.querySelector('[aria-labelledby="contents-title"]')!;
     for (const words of ['3 sites', 'PHP1', 'Rust2', 'Databases3', 'Backed up2 of 3', 'stopped on 1 site'])
         expect(card.textContent).toContain(words);
+    const stopped = (more: object) =>
+        [...page('overview', 0, { contents: { ...contents, ...more }, sites }).querySelectorAll('a')]
+            .find((a) => a.textContent.startsWith('stopped on'))
+            ?.getAttribute('href');
+    expect(stopped({ worker_failed_site: 's2' })).toBe('/sites/s2/queue');
+    expect(stopped({ workers_failed: 2 })).toMatch(/^\/servers\/[^/]+\/sites\?status=worker-stopped$/);
     const machine = box.querySelector('[aria-label="The machine"]')!;
     for (const words of ['Ubuntu26.04', 'Web serverCaddy', 'Price$24 a month', 'Falkenstein, Germany'])
         expect(machine.textContent).toContain(words);

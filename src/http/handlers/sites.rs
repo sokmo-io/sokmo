@@ -103,6 +103,9 @@ pub(crate) struct SiteRow {
     /// It works on an older release: its last deploy failed or went back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     deploy_failed: bool,
+    /// Its queue workers stopped by themselves.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    worker_failed: bool,
     removing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     removal_error: Option<String>,
@@ -238,6 +241,7 @@ struct RowDetails {
     down_since: Option<Timestamp>,
     deploying: bool,
     deploy_failed: bool,
+    worker_failed: bool,
 }
 
 async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>> {
@@ -255,7 +259,10 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
             COALESCE((
                 SELECT status IN ('failed', 'rolled_back') FROM deployments
                 WHERE site_id = sites.id ORDER BY created_at DESC, id DESC LIMIT 1
-            ), false) AS deploy_failed
+            ), false) AS deploy_failed,
+            EXISTS (
+                SELECT 1 FROM daemons WHERE site_id = sites.id AND kind = 'worker' AND status = 'failed'
+            ) AS worker_failed
          FROM sites
          JOIN projects ON projects.id = sites.project_id
          LEFT JOIN site_favicons ON site_favicons.site_id = sites.id
@@ -293,6 +300,7 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
                 removal_error: site.removal_error,
                 setup_failed: site.setup_status == SetupStatus::Failed,
                 deploy_failed: details.deploy_failed,
+                worker_failed: details.worker_failed,
                 after_deploy: went_down_after_deploy(details.last_deploy_at, details.down_since),
                 down_since: details.down_since,
                 response_ms: pulse.as_ref().and_then(PulseStrip::last_response_ms),
