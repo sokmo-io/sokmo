@@ -2,7 +2,10 @@ import { Link } from '@inertiajs/react';
 
 import { Card, CardHeader } from '@/components/Card';
 import { MeterBar } from '@/components/Meters';
-import { SetupBar } from '@/components/ServerRack';
+import { ProviderChip, providerName } from '@/components/icons/Chips';
+import { Flag } from '@/components/icons/Flag';
+import { ServerFoot, SetupBar } from '@/components/ServerRack';
+import { ServerUsage } from '@/components/ServerWide';
 import { StateShape } from '@/components/StateShape';
 import { Time } from '@/components/Time';
 import { useInProject } from '@/hooks/useInProject';
@@ -10,6 +13,7 @@ import type { useListNav } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/cn';
 import { formatDiskUse, formatMemoryUse, formatNumber, formatPercent, plural, UNKNOWN } from '@/lib/format';
 import { restWord, serverWord } from '@/lib/overview';
+import { placeOf } from '@/lib/places';
 import { provisionLabels } from '@/lib/status';
 import type { ServerSummary } from '@/types/models';
 import type { MapServer, OverviewMap } from '@/types/pages';
@@ -145,7 +149,7 @@ function ServerLevels({ server }: { server: ServerSummary }) {
     }
     const cpu = server.cpu_percent;
     return (
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 text-[12px]">
+        <div className="grid flex-1 grid-cols-[auto_minmax(0,1fr)_auto] content-evenly items-center gap-x-4 gap-y-3 text-[12px]">
             <Level
                 label="CPU load"
                 percent={cpu}
@@ -169,12 +173,43 @@ function ServerLevels({ server }: { server: ServerSummary }) {
     );
 }
 
+/** The only server, as high as the list of sites beside it. */
+function RoomyServer({ line, server }: { line: MapServer; server: ServerSummary }) {
+    const place = placeOf(server.provider, server.region);
+    const provider = providerName(server.provider);
+    return (
+        <>
+            <div className="flex flex-col gap-1">
+                <ServerHead server={line} level="h2" />
+                {(place?.country || provider) && (
+                    <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-fg-muted">
+                        {place?.country && (
+                            <span className="inline-flex items-center gap-1.5">
+                                <Flag country={place.country} />
+                                {place.name}
+                            </span>
+                        )}
+                        {provider && <ProviderChip provider={server.provider} />}
+                    </p>
+                )}
+            </div>
+            <ServerUsage
+                server={server}
+                className="flex-1 divide-line-muted border-y border-line-muted"
+                rowClassName="py-2"
+            />
+            <ServerFoot server={server} />
+        </>
+    );
+}
+
 /** With a few servers there is room for how full they are. */
 export function FewServers({
     servers,
     map,
     marks,
     wide,
+    roomy,
     rowProps,
 }: {
     servers: ServerSummary[];
@@ -183,6 +218,8 @@ export function FewServers({
     marks: boolean;
     /** It has the whole width: the servers stand side by side. */
     wide: boolean;
+    /** The only server, with room to fill. */
+    roomy: boolean;
     rowProps: RowProps;
 }) {
     const ordered = map.servers.flatMap((line) => {
@@ -196,18 +233,27 @@ export function FewServers({
                     'grid flex-1 divide-line',
                     wide
                         ? '@max-[48rem]:divide-y @min-[48rem]:auto-cols-fr @min-[48rem]:grid-flow-col @min-[48rem]:divide-x'
-                        : 'content-start divide-y',
+                        : 'auto-rows-fr divide-y',
                 )}
             >
                 {ordered.map(({ line, server }, index) => (
                     <li
                         key={server.id}
                         {...rowProps(index)}
-                        className="kbd-row relative flex min-w-0 flex-col gap-3.5 px-4 pt-3 pb-4 transition-colors duration-100 hover:bg-hover"
+                        className={cn(
+                            'kbd-row relative flex min-w-0 flex-col px-4 pt-3 transition-colors duration-100 hover:bg-hover',
+                            roomy ? 'gap-2.5 pb-3' : 'gap-3.5 pb-4',
+                        )}
                     >
-                        <ServerHead server={line} level="h2" />
-                        {marks && <SiteMarks server={line} />}
-                        <ServerLevels server={server} />
+                        {roomy && server.status === 'ready' && !server.unreachable_since ? (
+                            <RoomyServer line={line} server={server} />
+                        ) : (
+                            <>
+                                <ServerHead server={line} level="h2" />
+                                {marks && <SiteMarks server={line} />}
+                                <ServerLevels server={server} />
+                            </>
+                        )}
                     </li>
                 ))}
             </ul>

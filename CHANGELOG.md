@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+With a single server, its card on the **Overview** is as high as the list of sites beside it: where the server is, how busy and
+how full it is with larger bars, and when that was measured. With two or three servers they share the height.
+
 A line that names a problem opens the list of exactly the sites it counts. "2 sites are down" on a server's card leads to the
 sites of that server, and "stopped on 1 site" beside the queue workers leads to the queue of that site. The list of sites has
 the filter **Queue workers stopped** for this. A short list that was opened with a filter now shows the filter, and one press
