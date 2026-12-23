@@ -4,6 +4,7 @@ mod follow;
 mod host;
 mod jobs;
 mod listen;
+mod logins;
 mod logs;
 mod php;
 mod registry;
@@ -17,7 +18,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sokmo_engine::{
     SiteFile, SiteFiles, SiteTarget, WebServer,
-    agent::{PROTOCOL, SiteKeys, SiteSpec},
+    agent::{DatabaseIdentity, PROTOCOL, SiteKeys, SiteSpec},
     database::{account_sql, database_sql, ownership_sql, unused_role_sql},
     laravel_php,
 };
@@ -163,7 +164,8 @@ fn main() -> Result<()> {
         | ["site", "keys", id]
         | ["site", "release", id, _, _]
         | ["site", "pg-ca", id]
-        | ["db", "create", id] => id.parse()?,
+        | ["db", "create", id]
+        | ["db", "login", id, "add" | "remove"] => id.parse()?,
         _ => bail!("Unknown operation"),
     };
     if args.starts_with(&["site", "remove"]) {
@@ -226,7 +228,10 @@ fn main() -> Result<()> {
     }
     if args[0] == "db" {
         ensure!(role.needs("postgresql"), "No local PostgreSQL");
-        return create_database(&System, record, &data);
+        return match args.as_slice() {
+            ["db", "login", _, verb] => logins::execute(&System, &record.site.database_identity(), verb, &data),
+            _ => create_database(&System, record, &data),
+        };
     }
     if args.as_slice() == ["site", "keys", args[2]] {
         return site_keys(&System, &records, &site, record.uid, serde_json::from_slice(&data)?);
@@ -1134,22 +1139,30 @@ fn remove_services(
 
 fn revoke_database(host: &impl Host, name: &str, owner: &str, drop_database: bool) -> Result<()> {
     let guard = ownership_sql(name, owner, false).map_err(anyhow::Error::msg)?;
-    let mut sql = format!(
+    let sql = format!(
         r#"{guard}
 SELECT format('ALTER ROLE %I NOLOGIN','{name}') WHERE EXISTS (SELECT FROM pg_roles WHERE rolname='{name}')\gexec
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{name}';
 "#
     );
+    postgres(host, &sql)?;
+    // The logins of people go too: without them nothing holds the role, and nobody else can get in.
+    let site = DatabaseIdentity {
+        name: name.into(),
+        owner: owner.into(),
+    };
+    logins::remove(host, &site, None)?;
     if drop_database {
         // The role cannot go while it owns a copy from a restore.
-        sql.push_str(&format!(
+        let sql = format!(
             "SELECT format('DROP DATABASE %I WITH (FORCE)', d.datname) FROM pg_database d \
              JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = '{name}' \
              AND starts_with(shobj_description(d.oid, 'pg_database'), 'sokmo:{owner}:') \\gexec\n\
              DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE);\nDROP ROLE IF EXISTS \"{name}\";\n"
-        ));
+        );
+        postgres(host, &sql)?;
     }
-    postgres(host, &sql)
+    Ok(())
 }
 
 fn close_account(host: &impl Host, record: &Record) -> Result<()> {

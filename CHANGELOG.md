@@ -61,6 +61,11 @@ Sokmo agent, and of each site on it, live and with search and only the errors, l
 problem that Sokmo knows of: a site that is down, a queue worker that failed, a scheduler that stopped. The logs of the server
 itself need sokmo-agent 0.15.0; those of its sites are there with older agents too.
 
+On the page **Database** of a site, owners and admins can give a person or a tool a login of its own: **Read only** or **Read
+and write**. The password is shown once and Sokmo does not keep it. A login also reads the tables that later deploys make,
+and cannot make, change or drop one. It never gets into the database of another site. You can remove it at any time, and the
+app does not notice. A site can have five. This needs sokmo-agent 0.15.0.
+
 On a server with Nginx, each new site gets its certificate within seconds. Before, it could wait a minute for it when the site
 was added shortly after another one, and its first deploy failed.
 
@@ -839,6 +844,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - PostgreSQL also writes its log to the journal, where the panel reads it. Its files in `/var/log/postgresql` stay.
 - `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
   in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
+- `db login <site> add` and `remove`, and the same through `db remote`, make and remove a login for a person or a tool in the
+  database of a site: at most five, with three connections each. They have rights of their own and are no member of the
+  site's role. They go with the site's access to its database, and stay when a restored copy takes its place.
 - `db remote` on a database server reads the queue of a Laravel PHP site too, whose tables have other columns.
 - A server restart during a change of the PHP version is reported as a change that was cut off. It said that going back
   did not work, although the site was back on its old version after the restart.

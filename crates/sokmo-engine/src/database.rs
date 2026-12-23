@@ -1,5 +1,7 @@
 //! The PostgreSQL versions a server can have, and the ownership checks shared by root setup and the helper.
 
+use serde::{Deserialize, Serialize};
+
 use crate::php::Day;
 
 /// The PostgreSQL major versions a server may run, newest first: each one that postgresql.org still
@@ -130,6 +132,206 @@ $sokmo$;
 "#
     );
     Ok(sql)
+}
+
+/// What the login of a person or a tool may do in a site's database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginAccess {
+    /// Looks at the data and changes nothing.
+    Read,
+    /// Can also add, change and delete rows.
+    Write,
+}
+
+/// How many such logins one site can have.
+pub const MAX_LOGINS: usize = 5;
+/// The connections of one login. With all five of a site that is 15, beside the 31 of its app: two such
+/// sites still fit in the 100 connections of the smallest server.
+pub const LOGIN_CONNECTIONS: usize = 3;
+
+/// `shop_monthly_report` for the site role `shop`. The part of its own starts with a letter, so it can
+/// never be the `shop_2` that Sokmo gives to a second site.
+pub fn is_login(site: &str, login: &str) -> bool {
+    is_identifier(site)
+        && login.len() <= 63
+        && login
+            .strip_prefix(site)
+            .and_then(|rest| rest.strip_prefix('_'))
+            .is_some_and(|own| {
+                own.starts_with(|c: char| c.is_ascii_lowercase())
+                    && own
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            })
+}
+
+/// The comment of each login of a site starts with this. Nothing without it is ever changed.
+fn login_mark(owner: &str) -> String {
+    format!("sokmo:{owner}:login:")
+}
+
+/// The marked logins of a site, or one of them, as a condition on `pg_roles r`.
+fn marked(site: &str, owner: &str, login: Option<&str>) -> String {
+    let one = login
+        .map(|name| format!(" AND r.rolname = '{name}'"))
+        .unwrap_or_default();
+    let mark = login_mark(owner);
+    format!("starts_with(r.rolname, '{site}_') AND starts_with(shobj_description(r.oid, 'pg_authid'), '{mark}'){one}")
+}
+
+fn valid_login(site: &str, owner: &str, login: Option<&str>) -> Result<(), &'static str> {
+    if !is_identifier(site) {
+        return Err("Invalid database name.");
+    }
+    if !valid_owner(owner) {
+        return Err("Invalid database owner mark.");
+    }
+    if login.is_some_and(|name| !is_login(site, name)) {
+        return Err("Invalid login name.");
+    }
+    Ok(())
+}
+
+/// Makes a login with rights of its own on the site's data. It runs in the site's database, all or
+/// nothing. The login is no member of the site's role, so it cannot make or drop a table, and cannot
+/// change the app's password.
+pub fn add_login_sql(
+    site: &str,
+    owner: &str,
+    login: &str,
+    access: LoginAccess,
+    password: &str,
+) -> Result<String, &'static str> {
+    valid_login(site, owner, Some(login))?;
+    if password.len() < 20 || !password.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("The database password must be at least 20 letters and digits.");
+    }
+    let guard = ownership_sql(site, owner, false)?;
+    let mark = login_mark(owner);
+    let kind = match access {
+        LoginAccess::Read => "read",
+        LoginAccess::Write => "write",
+    };
+    let rights = login_rights_sql(site, owner)?;
+    let all = marked(site, owner, None);
+    Ok(format!(
+        r#"BEGIN;
+SET LOCAL lock_timeout = '10s';
+SET LOCAL password_encryption = 'scram-sha-256';
+{guard}DO $sokmo$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{site}') THEN
+    RAISE EXCEPTION 'The site has no PostgreSQL role';
+  END IF;
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{login}') THEN
+    RAISE EXCEPTION 'A PostgreSQL role named {login} already exists on this server';
+  END IF;
+  IF (SELECT count(*) FROM pg_roles r WHERE {all}) >= {MAX_LOGINS} THEN
+    RAISE EXCEPTION 'This site has {MAX_LOGINS} database logins already';
+  END IF;
+END
+$sokmo$;
+CREATE ROLE "{login}" LOGIN NOINHERIT CONNECTION LIMIT {LOGIN_CONNECTIONS} PASSWORD '{password}';
+COMMENT ON ROLE "{login}" IS '{mark}{kind}';
+ALTER ROLE "{login}" SET statement_timeout = '5min';
+ALTER ROLE "{login}" SET idle_in_transaction_session_timeout = '1min';
+ALTER ROLE "{login}" SET idle_session_timeout = '1h';
+{rights}COMMIT;
+"#
+    ))
+}
+
+/// Gives every login of the site its rights in the current database: on what is there, and on what
+/// the site's role makes later, in every schema. A restored copy comes without them.
+pub fn login_rights_sql(site: &str, owner: &str) -> Result<String, &'static str> {
+    valid_login(site, owner, None)?;
+    let logins = marked(site, owner, None);
+    Ok(format!(
+        r#"DO $sokmo$
+DECLARE
+  site oid := (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '{site}');
+  readers text;
+  writers text;
+  everyone text;
+  item record;
+BEGIN
+  PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);
+  SELECT string_agg(quote_ident(r.rolname), ', '),
+    string_agg(quote_ident(r.rolname), ', ') FILTER (WHERE shobj_description(r.oid, 'pg_authid') NOT LIKE '%:write'),
+    string_agg(quote_ident(r.rolname), ', ') FILTER (WHERE shobj_description(r.oid, 'pg_authid') LIKE '%:write')
+    INTO everyone, readers, writers FROM pg_roles r WHERE {logins};
+  IF everyone IS NULL THEN
+    RETURN;
+  END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO %s', current_database(), everyone);
+  EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT USAGE ON SCHEMAS TO %s', '{site}', everyone);
+  FOR item IN SELECT nspname AS name FROM pg_namespace
+    WHERE nspowner IN (site, 'pg_database_owner'::regrole) AND nspname NOT LIKE 'pg\_%'
+  LOOP
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO %s', item.name, everyone);
+  END LOOP;
+  FOR item IN SELECT * FROM (VALUES
+    ('SELECT', 'SELECT', readers),
+    ('SELECT, INSERT, UPDATE, DELETE', 'SELECT, USAGE', writers)) AS given (tables, sequences, logins)
+    WHERE logins IS NOT NULL
+  LOOP
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT %s ON TABLES TO %s', '{site}', item.tables, item.logins);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I GRANT %s ON SEQUENCES TO %s',
+      '{site}', item.sequences, item.logins);
+  END LOOP;
+  FOR item IN SELECT n.nspname AS schema, c.relname AS name, c.relkind = 'S' AS sequence
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relowner = site AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND c.relpersistence <> 't'
+  LOOP
+    IF readers IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT ON %s %I.%I TO %s',
+        CASE WHEN item.sequence THEN 'SEQUENCE' ELSE 'TABLE' END, item.schema, item.name, readers);
+    END IF;
+    IF writers IS NOT NULL THEN
+      EXECUTE format('GRANT %s %I.%I TO %s', CASE WHEN item.sequence THEN 'SELECT, USAGE ON SEQUENCE'
+        ELSE 'SELECT, INSERT, UPDATE, DELETE ON TABLE' END, item.schema, item.name, writers);
+    END IF;
+  END LOOP;
+END
+$sokmo$;
+"#
+    ))
+}
+
+/// Closes the site's logins, or one of them, and prints each database that still knows them. Without
+/// [`release_logins_sql`] in all of those PostgreSQL refuses to drop the roles.
+pub fn close_logins_sql(site: &str, owner: &str, login: Option<&str>) -> Result<String, &'static str> {
+    valid_login(site, owner, login)?;
+    let logins = marked(site, owner, login);
+    Ok(format!(
+        r"SELECT format('ALTER ROLE %I NOLOGIN', r.rolname) FROM pg_roles r WHERE {logins} \gexec
+SELECT count(pg_terminate_backend(a.pid, 5000)) AS closed FROM pg_stat_activity a JOIN pg_roles r ON r.oid = a.usesysid WHERE {logins} \gset
+SELECT DISTINCT d.datname FROM pg_shdepend s JOIN pg_database d ON d.oid = s.dbid JOIN pg_roles r ON r.oid = s.refobjid
+WHERE s.refclassid = 'pg_authid'::regclass AND {logins};
+"
+    ))
+}
+
+/// Takes their rights away in the current database. Should one own something there, the site keeps it.
+pub fn release_logins_sql(site: &str, owner: &str, login: Option<&str>) -> Result<String, &'static str> {
+    valid_login(site, owner, login)?;
+    let logins = marked(site, owner, login);
+    Ok(format!(
+        r"SET lock_timeout = '10s';
+SELECT format('REASSIGN OWNED BY %I TO %I', r.rolname, '{site}') FROM pg_roles r WHERE {logins} \gexec
+SELECT format('DROP OWNED BY %I', r.rolname) FROM pg_roles r WHERE {logins} \gexec
+"
+    ))
+}
+
+/// Removes the closed logins, with their right to connect.
+pub fn drop_logins_sql(site: &str, owner: &str, login: Option<&str>) -> Result<String, &'static str> {
+    let release = release_logins_sql(site, owner, login)?;
+    let logins = marked(site, owner, login);
+    Ok(format!(
+        "{release}SELECT format('DROP ROLE %I', r.rolname) FROM pg_roles r WHERE {logins} \\gexec\n"
+    ))
 }
 
 /// Fixed read-only site report.

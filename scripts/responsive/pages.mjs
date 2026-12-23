@@ -2,7 +2,8 @@
  * What check.mjs opens. `path` is a real address of the demo panel. `component` and `props` change
  * the page data on its way to the browser, for pages that need a setup the demo data does not have
  * (another person's sign-in, GitHub, a bucket). `answers` are what the page gets when it asks an address
- * with that text in it, and `press` are buttons to press before the page is measured. `seen` are fields that have to be on the
+ * with that text in it, and `press` are buttons to press before the page is measured. `send` is typed into the open
+ * dialog, whose form is then sent (only with an answer in `answers`). `seen` are fields that have to be on the
  * screen without scrolling where it is at least 800 px tall. `open` names buttons that open a dialog without
  * saying so in aria-haspopup; the ones that do are found and opened by themselves.
  */
@@ -758,12 +759,38 @@ const remoteHost = {
     network: 'private',
     restart_required: false,
 };
+const longLogins = [
+    ['Quarterly warehouse and customer invoice reports for finance', 'read', true],
+    ['Alex, laptop', 'write', true],
+    ['Internationalisierungsdatenbankauswertungsprogrammverwaltung', 'write', true],
+    ['Jo, support', 'read', false],
+    ['Monthly report', 'read', true],
+].map(([label, access, ready], id) => ({
+    id: `login-${id}`,
+    label,
+    access,
+    ready,
+    username: `${longDatabase}_${label
+        .toLowerCase()
+        .replace(/[^a-z]+/g, '_')
+        .slice(0, 23)}`,
+}));
+const madeLogin = {
+    host: '127.0.0.1',
+    port: 5433,
+    database: longDatabase,
+    user: longLogins[0].username,
+    password: 'only-an-example-of-thirty-two-ab',
+    url: 'postgres://example',
+    tunnel: true,
+};
 const databaseProps = {
     database: database(),
     database_disk: [97 * gigabyte, 160 * gigabyte],
     database_host: null,
     ssh_access: tunnel,
     can_manage: true,
+    database_logins: { most: 5, logins: [] },
 };
 /** The page of a site's database. The example server cannot be asked, so its answers stand here. */
 const databasePages = [
@@ -786,6 +813,25 @@ const databasePages = [
         },
     },
     { name: 'site-database-gone', props: { ...databaseProps, database: null, database_disk: null } },
+    {
+        name: 'site-database-people',
+        props: { ...databaseProps, database_logins: { most: 5, logins: longLogins } },
+    },
+    {
+        name: 'site-database-person',
+        props: { ...databaseProps, database_logins: { most: 5, logins: longLogins.slice(4) } },
+    },
+    {
+        name: 'site-database-people-seen',
+        props: { ...databaseProps, can_manage: false, database_logins: { most: 5, logins: longLogins.slice(0, 3) } },
+    },
+    {
+        name: 'site-database-person-made',
+        props: databaseProps,
+        press: ['Add login'],
+        send: longLogins[0].label,
+        answers: { '/database/logins': madeLogin },
+    },
     {
         name: 'site-database-login',
         props: databaseProps,

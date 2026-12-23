@@ -5,6 +5,7 @@ mod support;
 
 mod app_readings;
 mod database_logins;
+mod database_people;
 mod environment;
 mod environment_imports;
 mod php_sites;

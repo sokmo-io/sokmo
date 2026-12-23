@@ -304,6 +304,7 @@ impl Fixture {
             "postgres",
             &format!(
                 "SELECT format('DROP DATABASE %I WITH (FORCE)', datname) FROM pg_database WHERE starts_with(datname, '{name}') \\gexec\n\
+                 DROP ROLE IF EXISTS \"{name}_report\";\n\
                  DROP ROLE IF EXISTS \"{name}\";"
             ),
         );
@@ -414,6 +415,23 @@ fn status(id: &str) -> JobStatus {
 fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     let fixture = Fixture::new("trip");
     let live = fixture.database.name.clone();
+    // Its rights are in the dump, which is restored without any.
+    let login = format!("{live}_report");
+    let new = sokmo_engine::agent::NewDatabaseLogin {
+        name: login.clone(),
+        access: sokmo_engine::database::LoginAccess::Read,
+        password: "OnlyAnExample0123456789abcdefgh".into(),
+    };
+    logins::add(&fixture.host, &fixture.database, &new).unwrap();
+    let report = |database: &str| {
+        let output = Command::new(format!("{}/psql", fixture.host.bin))
+            .args(["-XAtq", "-h", "127.0.0.1", "-U", &login, "-d", database])
+            .args(["-c", "SELECT count(*) FROM users"])
+            .env("PGPASSWORD", &new.password)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
     let (object, key) = seal(&fixture.dump());
     fixture.sql(&live, "INSERT INTO users (email) VALUES ('later@example.com');");
     let copy = copy_name(&live, Copy::Restored, NAMES[0]);
@@ -442,6 +460,8 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     let acl = format!("SELECT has_database_privilege('public', '{copy}', 'CONNECT');");
     assert_eq!(fixture.sql("postgres", &acl), "f");
 
+    assert_eq!((report(&live), report(&copy)), ("20001".into(), String::new()));
+
     // An app that connects again the moment it is cut off.
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let app = {
@@ -463,6 +483,7 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
         (fixture.count(&live), fixture.count(&before)),
         ("20000".into(), "20001".into())
     );
+    assert_eq!(report(&live), "20000");
     // Settings of the database move with the name.
     let settings = format!("SET SESSION AUTHORIZATION \"{live}\"; SHOW timezone; SHOW search_path;");
     assert_eq!(
@@ -486,6 +507,10 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
         (fixture.count(&live), fixture.count(&copy)),
         ("20001".into(), "20000".into())
     );
+    assert_eq!(report(&live), "20001");
+    logins::remove(&fixture.host, &fixture.database, None).unwrap();
+    let roles = format!("SELECT count(*) FROM pg_roles WHERE rolname = '{login}';");
+    assert_eq!(fixture.sql("postgres", &roles), "0");
 
     // The name of the site's database is never a copy, and a copy goes only once.
     assert_eq!(restore.switch(&before, &copy).unwrap(), Some(JobProblem::CopyMissing));

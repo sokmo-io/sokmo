@@ -19,6 +19,7 @@ use sokmo_engine::restore::{Download, Restored, Space};
 use super::PROGRESS;
 use super::download::{Got, Object, Plain, open};
 use crate::host::Host;
+use crate::logins;
 use crate::remote_db::query;
 
 /// Far more than the list of a very large database.
@@ -496,6 +497,8 @@ GRANT ALL ON DATABASE "{name}" TO "{site}";
             return Ok(Some(JobProblem::CopyMissing));
         }
         let live = &self.database.name;
+        // Before the switch, so that being cut off cannot leave people outside.
+        logins::admit(self.host, self.database, copy)?;
         let sql = format!(
             "BEGIN;\n{}\nSET LOCAL lock_timeout = '10s';\n\
              ALTER DATABASE \"{live}\" RENAME TO \"{keep_as}\";\n\

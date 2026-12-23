@@ -3,15 +3,24 @@ use std::net::IpAddr;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::{
-    agent::{DatabaseIdentity, RemoteDatabase, private_pair},
-    database::{DATABASE, QUEUE, database_sql, is_identifier, ownership_sql, unused_role_sql, valid_owner},
+    agent::{DatabaseIdentity, NewDatabaseLogin, RemoteDatabase, private_pair},
+    database::{DATABASE, QUEUE, database_sql, is_identifier, is_login, ownership_sql, unused_role_sql, valid_owner},
 };
 
 use crate::{
     host::Host,
-    postgres,
+    logins, postgres,
     system::postgres_config::{file, version},
 };
+
+/// Keeps even slow or failed statements with a password out of the server's log.
+pub(crate) const UNLOGGED: &str = "SET log_statement = 'none';
+SET log_min_duration_statement = -1;
+SET log_min_duration_sample = -1;
+SET log_min_error_statement = 'panic';
+SET pg_stat_statements.track = 'none';
+SET password_encryption = 'scram-sha-256';
+";
 
 const STATE: &str = "/var/lib/sokmo/databases.json";
 const LISTENER: &str = "/var/lib/sokmo/public-listener";
@@ -34,6 +43,9 @@ struct Grant {
     address: IpAddr,
     public: bool,
     access: Access,
+    /// The logins of people, which come over the same way as the app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    logins: Vec<String>,
 }
 
 fn valid_endpoint(ip: IpAddr) -> bool {
@@ -66,8 +78,9 @@ impl Grant {
     fn rule(&self) -> String {
         let kind = if self.public { "hostssl" } else { "host" };
         let bits = if self.source.is_ipv4() { 32 } else { 128 };
+        let logins: String = self.logins.iter().map(|login| format!(",\"{login}\"")).collect();
         format!(
-            "{kind} \"{0}\" \"{0}\" {1}/{bits} scram-sha-256\n",
+            "{kind} \"{0}\" \"{0}\"{logins} {1}/{bits} scram-sha-256\n",
             self.site.name, self.source
         )
     }
@@ -100,10 +113,13 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
                 address,
                 public,
                 access: Access::Pending,
+                logins: Vec::new(),
             };
             grant(host, grants, request, &password)
         }
         RemoteDatabase::Revoke { site, drop_database } => revoke(host, grants, &site, drop_database),
+        RemoteDatabase::AddLogin { site, login } => add_login(host, grants, &site, &login),
+        RemoteDatabase::RemoveLogin { site, login } => remove_login(host, grants, &site, &login.name),
         RemoteDatabase::Status { site, queue } => {
             ensure!(
                 lookup(&grants, &site)?.is_some_and(|i| grants[i].access == Access::Active),
@@ -121,7 +137,9 @@ fn registry(host: &impl Host) -> Result<Vec<Grant>> {
     let grants: Vec<Grant> = serde_json::from_str(host.config(STATE)?.as_deref().unwrap_or("[]"))?;
     for grant in &grants {
         ensure!(
-            is_identifier(&grant.site.name) && valid_owner(&grant.site.owner),
+            is_identifier(&grant.site.name)
+                && valid_owner(&grant.site.owner)
+                && grant.logins.iter().all(|login| is_login(&grant.site.name, login)),
             "Invalid database registry"
         );
         grant.validate()?;
@@ -191,7 +209,9 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
             "Finish revoking database access first"
         );
         if grants[i].access != Access::Active {
-            grants[i] = grant;
+            // A grant that failed halfway closed the way in, and the logins of people are still there.
+            let logins = std::mem::take(&mut grants[i].logins);
+            grants[i] = Grant { logins, ..grant };
         }
         i
     } else {
@@ -204,18 +224,7 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
     };
     host.save(STATE, &serde_json::to_vec(&grants)?)?;
     let ca = public.then(|| public_listener(host, address)).transpose()?;
-    // Keep even slow or failed password statements out of the server log.
-    postgres(
-        host,
-        &format!(
-            "SET log_statement = 'none';
-SET log_min_duration_statement = -1;
-SET log_min_duration_sample = -1;
-SET log_min_error_statement = 'panic';
-SET pg_stat_statements.track = 'none';
-SET password_encryption = 'scram-sha-256';\n{sql}"
-        ),
-    )?;
+    postgres(host, &format!("{UNLOGGED}{sql}"))?;
     // Persist before opening access so a retry can always finish cleanup.
     grants[index].access = Access::Active;
     host.save(STATE, &serde_json::to_vec(&grants)?)?;
@@ -258,9 +267,42 @@ fn revoke(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, dro
     crate::revoke_database(host, name, owner, drop_database)?;
     if !drop_database {
         grant.access = Access::Revoked;
+        grant.logins.clear();
         grants.push(grant);
     }
     host.save(STATE, &serde_json::to_vec(&grants)?)
+}
+
+fn add_login(
+    host: &impl Host,
+    mut grants: Vec<Grant>,
+    site: &DatabaseIdentity,
+    login: &NewDatabaseLogin,
+) -> Result<()> {
+    let index = lookup(&grants, site)?
+        .filter(|i| grants[*i].access == Access::Active)
+        .context("Unknown database")?;
+    logins::add(host, site, login)?;
+    grants[index].logins.push(login.name.clone());
+    let opened = host
+        .save(STATE, &serde_json::to_vec(&grants)?)
+        .and_then(|()| hba(host, &grants));
+    if opened.is_err() {
+        // A login that cannot connect is of no use to anyone.
+        remove_login(host, grants, site, &login.name)?;
+    }
+    opened
+}
+
+fn remove_login(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, login: &str) -> Result<()> {
+    let index = lookup(&grants, site)?.context("Unknown database")?;
+    logins::remove(host, site, Some(login))?;
+    if !grants[index].logins.iter().any(|known| known == login) {
+        return Ok(());
+    }
+    grants[index].logins.retain(|known| known != login);
+    host.save(STATE, &serde_json::to_vec(&grants)?)?;
+    hba(host, &grants)
 }
 
 pub(crate) fn query(host: &impl Host, db: &str, sql: &str) -> Result<String> {

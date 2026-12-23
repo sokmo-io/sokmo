@@ -27,7 +27,8 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         label: 'Database',
         icon: 'database',
         about: 'Size, tables and how to connect',
-        finds: 'postgresql tunnel sql',
+        finds: 'postgresql tunnel sql login user password',
+        asks: ['database_logins'],
     },
     backups: {
         label: 'Backups',

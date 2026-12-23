@@ -594,6 +594,8 @@ export interface SiteShowPageProps {
     /** Used and total bytes of the disk the database is on; null when the server has not told lately. */
     database_disk?: [number, number] | null;
     database_choice?: 'local' | 'server' | 'none';
+    /** Null when Sokmo looks after no database of this site. */
+    database_logins?: DatabaseLogins | null;
     database_host?: {
         id: string;
         name: string;
@@ -689,6 +691,23 @@ export interface AppLogin {
     url: string;
     /** The address is the near end of the SSH tunnel. */
     tunnel: boolean;
+}
+
+/** A login of a person or a tool. Its password is nowhere but in the answer that made it. */
+export interface DatabaseLogin {
+    id: string;
+    label: string;
+    username: string;
+    access: 'read' | 'write';
+    /** False when the server never said that it made it. */
+    ready: boolean;
+}
+
+export interface DatabaseLogins {
+    /** How many a site can have. */
+    most: number;
+    /** Null until the Database tab asked for them. */
+    logins: DatabaseLogin[] | null;
 }
 
 export interface QueueStatus {

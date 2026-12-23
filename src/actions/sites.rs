@@ -10,7 +10,7 @@ use laravel::validation::{Rule, Rules, invalid};
 use sokmo_engine::php::{PhpState, PhpVersion};
 use sokmo_engine::www_counterpart;
 
-use crate::actions::{php_versions, server_removal};
+use crate::actions::{database_people, php_versions, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
     AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, Project, Runtime, Server, ServerStatus, SetupStatus, Site,
@@ -400,7 +400,8 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
         }
 
         // Keep the two namespaces disjoint across sites because PostgreSQL supports peer login.
-        let taken = reserved_on_server(&existing);
+        let mut taken = reserved_on_server(&existing);
+        taken.extend(database_people::names_of(&existing).await?);
         let user_name = if let Some(id) = input.share_with {
             let Some(source) = existing.iter().find(|site| site.public_id == id && can_share(&server, site)) else {
                 invalid!(share_with => "Choose a site already set up on this server.");
@@ -419,16 +420,10 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             }
             name
         };
-        let mut taken = taken;
         if let Some(id) = database_server_id {
-            taken.extend(
-                Site::query()
-                    .filter(Site::database_server_id.eq(id))
-                    .pluck(Site::database_role)
-                    .await?
-                    .into_iter()
-                    .flatten(),
-            );
+            let guests = Site::query().filter(Site::database_server_id.eq(id)).get().await?;
+            taken.extend(guests.iter().filter_map(|site| site.database_role.clone()));
+            taken.extend(database_people::names_of(&guests).await?);
         }
         let database_role = sokmo_engine::target::suggest_name(&input.domain, &taken, "_");
         let site = create!(Site {

@@ -781,6 +781,9 @@ export interface McpTool {
 export interface AuditMeta {
     /** Whether somebody looked at a database login or copied it. */
     how?: 'shown' | 'copied';
+    /** Who or what a database login is for, and what it may do. */
+    login?: string;
+    access?: 'read' | 'write';
     /** Whom an invitation is for: only for owners and admins. */
     email?: string;
     role?: string;

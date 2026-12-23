@@ -137,6 +137,14 @@ pub struct SiteSpec {
 }
 
 impl SiteSpec {
+    /// What marks the site's role in PostgreSQL.
+    pub fn database_identity(&self) -> DatabaseIdentity {
+        DatabaseIdentity {
+            name: self.database_name(),
+            owner: self.owner.clone(),
+        }
+    }
+
     /// Resolve the role of an old or current site.
     pub fn database_name(&self) -> String {
         self.database
@@ -709,6 +717,52 @@ pub struct DatabaseIdentity {
     pub owner: String,
 }
 
+/// Agents from 0.15.0 on make and remove logins for people and tools.
+pub const DATABASE_LOGINS_AGENT: (u64, u64, u64) = (0, 15, 0);
+
+const ADD_LOGIN: &str = "database.login.add";
+const REMOVE_LOGIN: &str = "database.login.remove";
+
+/// A login for a person or a tool. Its password travels on standard input only.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewDatabaseLogin {
+    /// Its PostgreSQL role, which begins with the name of the site's role.
+    pub name: String,
+    /// What it may do.
+    pub access: crate::database::LoginAccess,
+    /// Letters and digits.
+    pub password: String,
+}
+
+/// A login by its PostgreSQL role.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseLoginName {
+    /// The role.
+    pub name: String,
+}
+
+/// Makes a login for a site whose database is on its own server.
+pub fn add_database_login(id: u64, login: &NewDatabaseLogin) -> Result<RemoteCommand, serde_json::Error> {
+    Ok(database_login(ADD_LOGIN, "add", id, serde_json::to_vec(login)?))
+}
+
+/// Removes a login of a site whose database is on its own server.
+pub fn remove_database_login(id: u64, login: &DatabaseLoginName) -> Result<RemoteCommand, serde_json::Error> {
+    Ok(database_login(REMOVE_LOGIN, "remove", id, serde_json::to_vec(login)?))
+}
+
+fn database_login(key: &str, verb: &str, id: u64, stdin: Vec<u8>) -> RemoteCommand {
+    RemoteCommand {
+        key: key.into(),
+        display: key.into(),
+        script: format!("{HELPER} db login {id} {verb}"),
+        stdin: Some(stdin),
+        timeout: std::time::Duration::from_secs(60),
+    }
+}
+
 /// A request to a database-only host. All fields travel on stdin.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -747,6 +801,20 @@ pub enum RemoteDatabase {
         /// Read the queue instead of table statistics.
         queue: bool,
     },
+    /// Makes a login for a person or a tool. Needs [`DATABASE_LOGINS_AGENT`].
+    AddLogin {
+        /// The site whose database it opens.
+        site: DatabaseIdentity,
+        /// The login.
+        login: NewDatabaseLogin,
+    },
+    /// Removes such a login. Needs [`DATABASE_LOGINS_AGENT`].
+    RemoveLogin {
+        /// The site whose database it opened.
+        site: DatabaseIdentity,
+        /// The login.
+        login: DatabaseLoginName,
+    },
 }
 
 impl RemoteDatabase {
@@ -759,6 +827,8 @@ impl RemoteDatabase {
             Self::Revoke { .. } => "database.revoke",
             Self::Status { queue: false, .. } => "site.database.status",
             Self::Status { queue: true, .. } => "site.queue.status",
+            Self::AddLogin { .. } => ADD_LOGIN,
+            Self::RemoveLogin { .. } => REMOVE_LOGIN,
         };
         Ok(RemoteCommand {
             key: key.into(),

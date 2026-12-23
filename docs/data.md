@@ -41,7 +41,8 @@ and its place on status pages. Gone from the server: its files, its workers, and
 
 What stays:
 
-- **The database**, unless you choose to delete it too. It stays on its server with its login switched off.
+- **The database**, unless you choose to delete it too. It stays on its server with its login switched off. The logins that
+  you made for people and tools are deleted in any case.
 - **Backups and restores.** Backups stay in your storage until you delete them under **Backups**.
 - **The diary**, for a year: lines with the domain and who did it.
 - **Alerts that were sent**, until newer ones push them out. Copies in Slack, email and other services are theirs.
@@ -57,6 +58,9 @@ A server that no longer answers can be removed together with its sites. Then the
 
 Removing a person from a team, or leaving it, takes away their place in the team, their access tokens and connected apps
 for it, the invitations they sent, and their SSH keys on its sites.
+
+A database login that you made for them stays until you remove it on the page **Database** of the site. Without an SSH key
+they cannot reach the database with it.
 
 What stays:
 
