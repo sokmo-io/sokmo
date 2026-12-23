@@ -441,6 +441,30 @@ async fn a_version_that_does_not_work_leaves_the_site_as_it_was(app: Application
 }
 
 #[laravel::test]
+async fn a_server_restart_during_a_change_is_told_as_one(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.14.0").await?;
+    ask(&app, &owner, &site, "8.5").await.assert_redirect();
+    let change = SitePhpChange::query().first_or_fail().await?;
+    let runner = support::backups::server("0.14.0");
+    runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+    let (change, _) = step(&change, &runner).await?;
+
+    let runner = FakeRunner::new();
+    runner.on_key("php.status", versions(&["8.4", "8.5"], Some((site.id, "8.4"))));
+    let cut = json!({ "problem": "interrupted" });
+    runner.on_key("job.status", job("change_php", "failed", "changing", cut));
+    let (change, again) = step(&change, &runner).await?;
+    assert!(!again);
+    assert_eq!(change.state, PhpChangeState::Failed);
+    let error = change.error.unwrap();
+    assert!(error.contains("server restart. The site keeps PHP 8.4."), "{error}");
+    assert_eq!(Site::find_or_fail(site.id).await?.php(), Some(PhpVersion::V8_4));
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_job_that_was_cut_off_after_the_move_counts_as_done(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;

@@ -268,7 +268,7 @@ impl Host for Server {
         // Reading needs no crash of its own: a crash there is one at the next change.
         let changes = match (program, args[0]) {
             (SYSTEMD_RUN, _) => true,
-            (SYSTEMCTL, verb) => verb != "is-active",
+            (SYSTEMCTL, verb) => !["is-active", "is-system-running"].contains(&verb),
             _ => false,
         };
         if changes {

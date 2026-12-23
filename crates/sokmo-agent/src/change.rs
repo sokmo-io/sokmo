@@ -251,6 +251,13 @@ fn undo(host: &impl Host, record: &Record, site: &SiteTarget) -> Result<()> {
     restarted
 }
 
+/// Whether the server is shutting down. Then nothing starts any more, which says nothing about a site.
+pub fn server_stops(host: &impl Host) -> bool {
+    // Its exit code says only whether every unit runs.
+    host.run(SYSTEMCTL, &["is-system-running"], &[], &[0, 1])
+        .is_ok_and(|state| state.trim() == "stopping")
+}
+
 /// Takes away what a change and a deploy keep, when the site itself goes away.
 pub fn forget(host: &impl Host, site: &SiteTarget) -> Result<()> {
     host.install(&trial_pool_path(site), None)?;

@@ -289,7 +289,11 @@ impl<H: Host> Jobs<'_, H> {
             return Ok(());
         }
         // Visitors come first: apt can wait.
-        if status.kind == JobKind::ChangePhp && change::repair_all(self.host).is_err() {
+        // While the server stops, the files go back and the next start does the rest.
+        if status.kind == JobKind::ChangePhp
+            && change::repair_all(self.host).is_err()
+            && !change::server_stops(self.host)
+        {
             return self.end(&mut status, JobState::Failed, Some(JobProblem::PhpNotRestored));
         }
         self.repair(&status);
@@ -310,6 +314,9 @@ impl<H: Host> Jobs<'_, H> {
         if problem.is_some() && own && self.out_of_memory(&status.id)? {
             self.repair(status);
             return Ok(Some(JobProblem::MemoryLimit));
+        }
+        if problem.is_some() && status.kind == JobKind::ChangePhp && change::server_stops(self.host) {
+            return Ok(Some(JobProblem::Interrupted));
         }
         Ok(problem)
     }
