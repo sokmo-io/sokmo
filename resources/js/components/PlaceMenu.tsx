@@ -1,14 +1,15 @@
 import { Link, type InertiaLinkProps } from '@inertiajs/react';
+import type { ReactNode } from 'react';
 
-import { ArrowLeft, ChevronsUpDown } from '@/components/icons';
+import { ArrowLeft } from '@/components/icons';
 import { cn } from '@/lib/cn';
 import type { PartCount as Count } from '@/lib/placeParts';
-import { toneText, type IconName, type StatusLook } from '@/lib/status';
+import type { IconName, StatusLook } from '@/lib/status';
 
-import { CrumbSwitcher, type Switcher } from './CrumbSwitcher';
+import type { Switcher } from './CrumbSwitcher';
 import { Icon } from './Icon';
 import { PartCount } from './PartCount';
-import { StatusMark } from './StatusLed';
+import { PlaceCard } from './PlaceCard';
 
 export interface PlaceItem {
     label: string;
@@ -29,6 +30,10 @@ interface PlaceMenuProps {
     name: string;
     /** Its state in a few words. */
     look: StatusLook;
+    /** What it looks like: a favicon, or the logo of a provider. */
+    mark: ReactNode;
+    /** The part of the card below its name. */
+    foot?: ReactNode;
     back: { href: string; label: string; scroll?: number };
     /** Goes to another one of the same kind. Without it, the name is only a name. */
     switcher?: Switcher;
@@ -39,30 +44,8 @@ interface PlaceMenuProps {
  * The menu of one place, such as a server, beside the main menu on wide screens. It lives in the
  * layout, so it stays while its pages change. Smaller screens have a strip of tabs in the page.
  */
-export function PlaceMenu({ kind, name, look, back, switcher, items }: PlaceMenuProps) {
+export function PlaceMenu({ kind, name, look, mark, foot, back, switcher, items }: PlaceMenuProps) {
     const { href, label, scroll } = back;
-    const box =
-        'grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-panel px-2.5 py-2 text-left';
-    const about = (
-        <>
-            <b
-                title={name}
-                className={cn(
-                    'line-clamp-3 text-[13px] leading-[1.4] font-semibold text-fg [overflow-wrap:anywhere]',
-                    !switcher && 'col-span-2',
-                )}
-            >
-                {name}
-            </b>
-            {switcher && <ChevronsUpDown size={14} aria-hidden="true" className="text-fg-subtle" />}
-            <span className={cn('col-span-2 flex gap-1.5 text-[11.5px] leading-4', toneText[look.tone])}>
-                <span className="grid h-4 shrink-0 place-items-center">
-                    <StatusMark tone={look.tone} size={10} />
-                </span>
-                {look.label}
-            </span>
-        </>
-    );
     return (
         <aside
             aria-label={kind}
@@ -83,19 +66,7 @@ export function PlaceMenu({ kind, name, look, back, switcher, items }: PlaceMenu
                 <span className="trim-text truncate py-1">{label}</span>
             </Link>
             <div className="shrink-0 px-2.5 pt-2.5">
-                {switcher ? (
-                    <CrumbSwitcher
-                        {...switcher}
-                        className={cn(
-                            box,
-                            'transition-colors duration-[120ms] hover:border-line-strong aria-expanded:border-line-strong',
-                        )}
-                    >
-                        {about}
-                    </CrumbSwitcher>
-                ) : (
-                    <div className={box}>{about}</div>
-                )}
+                <PlaceCard name={name} look={look} mark={mark} switcher={switcher} foot={foot} />
             </div>
             <nav aria-label={`Pages of ${name}`} className="px-2.5 pt-3 pb-3.5">
                 <ul className="flex flex-col gap-px">

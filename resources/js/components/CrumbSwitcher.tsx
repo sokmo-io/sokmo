@@ -2,7 +2,6 @@ import { router } from '@inertiajs/react';
 import { useRef, useState, type ReactNode } from 'react';
 
 import { ChevronDown } from '@/components/icons';
-import type { Tone } from '@/lib/status';
 
 import { PickList } from './PickList';
 import { openPicker, PickSurface, type PickOpen } from './PickSurface';
@@ -10,7 +9,8 @@ import { openPicker, PickSurface, type PickOpen } from './PickSurface';
 export interface SwitchItem {
     label: string;
     href: string;
-    tone?: Tone;
+    /** What it looks like, with its state on the corner. A project has none. */
+    icon?: ReactNode;
     hint?: string;
     current?: boolean;
     /** Items of one group stand together under its name. */
@@ -79,12 +79,13 @@ export function CrumbSwitcher({
                     <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
                 )}
             </button>
-            <PickSurface open={open} title={label} tall trigger={button} onClose={close}>
+            <PickSurface open={open} title={label} tall places trigger={button} onClose={close}>
                 <PickList
                     label={label}
                     placeholder={placeholder}
                     searchable
                     sheet={open === 'sheet'}
+                    places
                     find={(query) => find(query).map(({ href, ...item }) => ({ ...item, value: href }))}
                     status={status}
                     onPick={({ value }) => {

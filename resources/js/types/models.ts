@@ -97,6 +97,9 @@ export interface ServerMarks {
 /** Of the last reading, what every tab of a server says. */
 export interface ServerReading {
     at: Timestamp;
+    cpu_percent?: number | null;
+    mem_used_percent?: number | null;
+    disk_used_percent?: number | null;
     reboot_required?: boolean | null;
     services_need_restart?: number | null;
     uptime_seconds?: number | null;
@@ -496,6 +499,7 @@ export interface SiteDetail {
     health_path?: string;
     server_id?: PublicId;
     server_name?: string;
+    server_provider?: ServerProvider;
     server_ip?: string;
     server_unreachable?: boolean;
     server_status?: ServerStatus;

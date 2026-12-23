@@ -352,6 +352,9 @@ pub struct MetricsSnapshot {
 #[derive(Serialize)]
 pub struct ServerReading {
     pub at: Timestamp,
+    pub cpu_percent: Option<f32>,
+    pub mem_used_percent: Option<i16>,
+    pub disk_used_percent: Option<i16>,
     pub reboot_required: Option<bool>,
     pub services_need_restart: Option<i32>,
     pub uptime_seconds: Option<i64>,
@@ -361,6 +364,9 @@ impl From<&MetricsSnapshot> for ServerReading {
     fn from(latest: &MetricsSnapshot) -> Self {
         Self {
             at: latest.captured_at,
+            cpu_percent: latest.cpu_percent,
+            mem_used_percent: latest.mem_used_percent,
+            disk_used_percent: latest.disk_used_percent,
             reboot_required: latest.reboot_required,
             services_need_restart: latest.services_need_restart,
             uptime_seconds: latest.uptime_seconds,
@@ -620,6 +626,7 @@ pub struct SiteDetail {
     pub status: SiteStatus,
     pub server_id: Uuid,
     pub server_name: String,
+    pub server_provider: Provider,
     pub server_ip: IpAddr,
     pub server_unreachable: bool,
     pub server_status: ServerStatus,
@@ -741,6 +748,7 @@ impl From<&Site> for SiteDetail {
             status: site.status,
             server_id: site.server.public_id,
             server_name: site.server.name.clone(),
+            server_provider: site.server.provider,
             server_ip: site.server.ip_address,
             server_unreachable: site.server.unreachable_since().is_some(),
             server_status: site.server.status,

@@ -486,6 +486,12 @@ export function shortSha(sha: Maybe<string>): string {
     return sha ? sha.slice(0, 7) : '';
 }
 
+/** Servers are often told apart by the last letters, so a long name is cut in the middle. */
+export function shortened(name: string, most: number): string {
+    const end = Math.floor(most / 2);
+    return name.length > most ? `${name.slice(0, most - end - 2)}…${name.slice(-end)}` : name;
+}
+
 /** Initials for an avatar: "Asyraf Hussin" → "AH". */
 export function initials(name: string): string {
     const parts = name.trim().split(/\s+/).filter(Boolean);

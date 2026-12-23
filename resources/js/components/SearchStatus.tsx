@@ -1,10 +1,11 @@
+import { cn } from '@/lib/cn';
 import { loadSearchIndex, useSearchIndex } from '@/lib/searchIndex';
 
 import { Button } from './Button';
 import { Skeleton } from './Skeleton';
 
 /** What a list from the search index shows while the sites are on their way, or when they did not come. */
-export function SearchStatus({ rows }: { rows: number }) {
+export function SearchStatus({ rows, places }: { rows: number; /** As high as rows with a mark. */ places?: boolean }) {
     const { index, problem } = useSearchIndex();
     if (index) {
         return null;
@@ -24,7 +25,13 @@ export function SearchStatus({ rows }: { rows: number }) {
         <div role="status">
             <span className="sr-only">Loading sites…</span>
             {Array.from({ length: rows }, (_, row) => (
-                <div key={row} className="flex min-h-8 items-center px-2.5 text-[12px] pointer-coarse:min-h-11">
+                <div
+                    key={row}
+                    className={cn(
+                        'flex items-center px-2.5 text-[12px]',
+                        places ? 'min-h-11' : 'min-h-8 pointer-coarse:min-h-11',
+                    )}
+                >
                     <Skeleton className={['w-32', 'w-40', 'w-24'][row % 3]} />
                 </div>
             ))}

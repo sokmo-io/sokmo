@@ -1,4 +1,6 @@
 import type { Switcher } from '@/components/CrumbSwitcher';
+import { ProviderMark } from '@/components/icons/Chips';
+import { PlaceMark } from '@/components/PlaceMark';
 import { SearchStatus } from '@/components/SearchStatus';
 import { loadSearchIndex, useSearchIndex } from '@/lib/searchIndex';
 import { hasTab, tabHref } from '@/lib/serverParts';
@@ -34,7 +36,11 @@ export function useServerSwitcher(
             label: other.name,
             hint: other.ip_address,
             href: tabHref(other.id, tab && hasTab(tab, other.lists) ? tab : 'overview'),
-            tone: listedLook(other).tone,
+            icon: (
+                <PlaceMark tone={listedLook(other).tone} small>
+                    <ProviderMark provider={other.provider} size={16} />
+                </PlaceMark>
+            ),
             current: other.id === server.id,
             group: headed ? (at < near.length ? 'In this project' : 'Other projects') : undefined,
         }));
@@ -44,7 +50,7 @@ export function useServerSwitcher(
         label: 'Switch to another server',
         placeholder: 'Find a server',
         find,
-        status: index ? undefined : <SearchStatus rows={Math.min(total, 8)} />,
+        status: index ? undefined : <SearchStatus rows={Math.min(total, 7)} places />,
         onNear: () => void loadSearchIndex(),
     };
 }

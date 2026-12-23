@@ -52,8 +52,8 @@ const answer: PaletteIndex = {
         site('shop', { status: 'down', server_id: 'web-2' }),
     ],
     servers: [
-        { id: 'web-1', name: 'web-1', status: 'ready' },
-        { id: 'web-2', name: 'web-2', status: 'ready', unreachable: true },
+        { id: 'web-1', name: 'web-1', provider: 'custom', status: 'ready' },
+        { id: 'web-2', name: 'web-2', provider: 'custom', status: 'ready', unreachable: true },
     ],
 };
 
@@ -380,6 +380,22 @@ it('lists the sites of the same server first and always the current one', async 
     act(() => root.render(<Crumb id="a65" server="web-1" />));
     expect(rows()).toHaveLength(50);
     expect(document.querySelector('[aria-selected="true"]')?.textContent).toContain('a65');
+});
+
+it('shows what each site looks like, and cuts a long name in the middle', async () => {
+    const name = 'acme-logistics-customer-portal-live';
+    search.mockResolvedValue({ ...answer, sites: [site('a1'), site('a2', { name, status: 'down' })] });
+    (page.props.fleet as { counts: { sites_up: number } }).counts.sites_up = 2;
+    startSearchIndex('acme');
+    act(() => root.render(<Crumb id="a1" server="web-1" />));
+    act(() => document.querySelector('button')!.click());
+    await settle();
+    const long = [...document.querySelectorAll('[role=option]')].find((row) => row.textContent?.includes('…'))!;
+    expect(long.textContent).toContain('acme-logisti…r-portal-live');
+    expect(long.querySelector('[title]')?.getAttribute('title')).toBe(name);
+    expect(long.querySelector('.bg-danger-muted')).not.toBeNull();
+    type('customer');
+    expect(document.querySelectorAll('[role=option]')).toHaveLength(1);
 });
 
 it('picks a site for a filter by typing, and all sites again', async () => {
