@@ -5,6 +5,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { NewReleaseCard, PanelUpdateCard, usePanelUpdate } from '@/components/PanelUpdate';
 import { InlineCode } from '@/components/server/bits';
+import { ExternalLink } from '@/components/icons';
 import { StatusChip } from '@/components/SettingsNav';
 import { Switch } from '@/components/SiteSettingsFields';
 import { Time } from '@/components/Time';
@@ -14,6 +15,7 @@ import { notify } from '@/lib/toasts';
 import type { AboutPageProps, PanelUpdates } from '@/types/pages';
 
 const CHECKS = '/settings/about/checks';
+const DOCS = 'https://github.com/sokmo-io/sokmo/blob/main/docs';
 
 export default function About({ updates, panel_ip_missing: noAddress }: AboutPageProps) {
     const { panel_version } = usePage().props;
@@ -22,20 +24,33 @@ export default function About({ updates, panel_ip_missing: noAddress }: AboutPag
             <FormLayout
                 asideAt="2xl"
                 aside={
-                    <Context icon="book" title="Brand credits">
-                        <p>
-                            Rust logo by the Rust project and PHP logo by the PHP Group, via{' '}
-                            <a className="underline" href="https://simpleicons.org/">
-                                Simple Icons
-                            </a>
-                            . Both are shown in monochrome under{' '}
-                            <a className="underline" href="https://creativecommons.org/licenses/by-sa/4.0/">
-                                CC BY-SA 4.0
-                            </a>
-                            .
-                        </p>
-                        <p>Rust and the Rust logo are trademarks of the Rust Foundation.</p>
-                    </Context>
+                    <>
+                        <Context icon="https" title="Your data">
+                            <p>Sokmo collects no statistics and sends no error reports.</p>
+                            <ul className="flex flex-col gap-2">
+                                <DocsLink href={`${DOCS}/connections.md`} about="To whom, why, and how to turn it off">
+                                    What your panel sends out
+                                </DocsLink>
+                                <DocsLink href={`${DOCS}/data.md`} about="Each kind of data, and for how long">
+                                    What your panel keeps
+                                </DocsLink>
+                            </ul>
+                        </Context>
+                        <Context icon="book" title="Brand credits">
+                            <p>
+                                Rust logo by the Rust project and PHP logo by the PHP Group, via{' '}
+                                <a className="underline" href="https://simpleicons.org/">
+                                    Simple Icons
+                                </a>
+                                . Each is shown in one colour, under{' '}
+                                <a className="underline" href="https://creativecommons.org/licenses/by-sa/4.0/">
+                                    CC BY-SA 4.0
+                                </a>
+                                .
+                            </p>
+                            <p>Rust and the Rust logo are trademarks of the Rust Foundation.</p>
+                        </Context>
+                    </>
                 }
             >
                 {noAddress && <PanelAddress />}
@@ -49,6 +64,26 @@ export default function About({ updates, panel_ip_missing: noAddress }: AboutPag
                 )}
             </FormLayout>
         </SettingsLayout>
+    );
+}
+
+function DocsLink({ href, about, children }: { href: string; about: string; children: string }) {
+    return (
+        <li>
+            <a
+                className="group flex items-center justify-between gap-3 rounded-md border border-line px-3 py-2 transition-colors duration-[120ms] hover:bg-hover"
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+            >
+                <span className="min-w-0">
+                    <span className="block font-medium text-fg">{children}</span>
+                    <span className="block text-fg-muted">{about}</span>
+                </span>
+                <ExternalLink size={14} aria-hidden="true" className="shrink-0 text-fg-subtle group-hover:text-fg" />
+                <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+        </li>
     );
 }
 

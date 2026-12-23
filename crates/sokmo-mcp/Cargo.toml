@@ -2,6 +2,7 @@
 name = "sokmo-mcp"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 rust-version = "1.88"
 publish = false
 description = "Sokmo's MCP server: panel tools for coding agents over Streamable HTTP."

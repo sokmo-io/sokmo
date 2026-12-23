@@ -1,11 +1,12 @@
-# What Sokmo keeps, and for how long
+# What your panel keeps
 
 Everything is in the panel's own PostgreSQL. A panel with 20 servers and 400 sites must open its pages as fast after
-years as on the first day, so every kind of data has a limit, or a reason not to have one.
+years as on the first day, so every kind of data has a limit, or a reason not to have one. What leaves the panel is on
+[What your panel sends out](connections.md).
 
 | Data | Kept |
 |---|---|
-| Diary | 1 year |
+| Diary: who did what, and when | 1 year |
 | Deploys, with the output of their steps | 1 year, and always the last 50 of each site and those of releases that are still on the server |
 | Releases (which commit, when) | 1 year after their last deploy is gone. The live one and those on the server always stay |
 | Backups | For the days you choose (7, 14, 30 or 90), and always the last 3 good ones. Copies you made yourself stay until you delete them |
@@ -16,14 +17,52 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Checks of a site | The last 60, then one row for each hour for 30 days and one for each day for 90 days |
 | Outages | 30 days after they ended |
 | Incidents on status pages | 90 days after they ended |
+| Icons of sites | The newest one |
 | Sent notifications | The last 100 of each channel, and those that wait for the end of quiet hours |
-| Messages from GitHub | 30 days. They are kept to ignore the same message twice |
+| Messages from GitHub | 30 days, only their number and kind. They are kept to ignore the same message twice |
 | Background jobs that failed | 30 days |
-| Sign-ins and remembered browsers | Until they expire |
+| Sign-ins, with IP address and browser | 2 hours after the last use |
+| Remembered browsers, with IP address | 30 days after the sign-in |
+| Invitations, with the email address | The link works for 7 days. The invitation stays until it is accepted or taken back |
+| Access tokens | They work for as long as you chose. A token stays in the list until you remove it |
+| Connected apps | Their keys until they expire. That an app was connected, and by whom, stays |
 | Servers, sites, projects, people, keys | Until somebody removes them |
 
 The clean-up runs once a day, in small steps, so it never blocks the panel for long. Backups are cleaned up every hour.
 The files on your servers are not touched by it.
+
+Log lines of your apps are not in the panel. It reads them from the server when you look. A server keeps at most 500 MB
+of them and deletes the oldest first.
+
+## After a site is removed
+
+Gone from the panel at once: the site, its settings and `.env`, its deploys, releases, checks, outages, incidents, icon,
+and its place on status pages. Gone from the server: its files, its workers, and its Linux user when no other site uses it.
+
+What stays:
+
+- **The database**, unless you choose to delete it too. It stays on its server with its login switched off.
+- **Backups and restores.** Backups stay in your storage until you delete them under **Backups**.
+- **The diary**, for a year: lines with the domain and who did it.
+- **Alerts that were sent**, until newer ones push them out. Copies in Slack, email and other services are theirs.
+- **Log lines on the server**, until newer ones push them out.
+
+## After a server is removed
+
+The panel forgets the server, its readings and its setup. Nothing on the server itself changes: it goes on running with
+your sites, the agent and the panel's SSH key, until you delete it at its provider. Backups and diary lines stay as above.
+A server that no longer answers can be removed together with its sites. Then the panel forgets those too.
+
+## After a person leaves
+
+Removing a person from a team, or leaving it, takes away their place in the team, their access tokens and connected apps
+for it, the invitations they sent, and their SSH keys on its sites.
+
+What stays:
+
+- **The account**: name, email address, password (only as a hash), passkeys and SSH keys. Sokmo has no button yet to
+  delete an account.
+- **Their name** in the diary for a year, and beside the deploys, backups and restores they started for as long as those stay.
 
 ## How we keep it fast
 

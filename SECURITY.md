@@ -11,13 +11,14 @@ Please report it privately, not in a public issue or pull request:
   [sokmo-io/sokmo](https://github.com/sokmo-io/sokmo/security/advisories/new).
 
 Include what you found, how to reproduce it, and the version (panel commit and `sokmo-agent version`).
+Never send a copy of a database or raw logs: the few lines that matter are enough, without personal data or keys.
 We reply within a few days, keep you updated while we fix it, and credit you in the advisory unless you
 ask us not to.
 
 ## Supported versions
 
 Sokmo is in early development. Fixes go into the latest panel release and the latest `sokmo-agent`
-package on apt.sokmo.io; please update to them.
+package on apt.sokmo.io; please update to them. [Which versions get fixes](docs/supported-versions.md).
 
 ## Signing in to the panel
 
@@ -38,17 +39,17 @@ Use the installer from a reviewed tag or commit. The signature authenticates the
 so the installer itself must come from a trusted source. The installer requires `gpgv` and checks
 `SHA256SUMS.sig` against the embedded key before reading the signed release tag or archive digest.
 It refuses unsigned releases. To check a download yourself, take the key from your trusted checkout
-and run these commands in the directory containing all three downloads.
+and run these commands in the directory containing the checksums, the signature and what you downloaded.
 
 ```sh
 gpg --dearmor < /path/to/sokmo/ops/provision/sokmo-archive-keyring.asc > release.gpg
 gpgv --keyring "$PWD/release.gpg" SHA256SUMS.sig SHA256SUMS &&
     grep -Fx '# Sokmo v0.1.0' SHA256SUMS &&
-    sha256sum --check --strict SHA256SUMS
+    sha256sum --check --strict --ignore-missing SHA256SUMS
 ```
 
-Replace `v0.1.0` with the expected tag. For key rotation, update the embedded key, workflow
-fingerprint and this document together. Obtain the updated installer from the reviewed release.
+Replace `v0.1.0` with the expected tag. For the agent's list of parts, look for `# sokmo-agent agent-v0.15.0` instead.
+For key rotation, update the embedded key, the fingerprint in both release workflows and this document together. Obtain the updated installer from the reviewed release.
 
 Maintainers must configure the Actions secret `RELEASE_SIGNING_KEY` in `sokmo-io/sokmo` with the
 ASCII-armored private signing key matching the fingerprint above, usable in batch mode without a

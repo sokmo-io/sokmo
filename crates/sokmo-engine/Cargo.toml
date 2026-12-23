@@ -2,6 +2,7 @@
 name = "sokmo-engine"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 description = "Sokmo's server engine: provision plans, deploy and rollback plans, and the SSH runner that carries them out."
 

@@ -1,0 +1,46 @@
+# Versions that get fixes
+
+| | Gets fixes | Until |
+|---|---|---|
+| Panel, before version 1 | The newest release | The next release |
+| Agent (`sokmo-agent`), before version 1 | The newest version on apt.sokmo.io | The next version |
+
+A fix is never brought back to an older version, so update to get it. **Settings → About** shows the version that runs
+and says when a newer one is out. The agent's version is on the page of each server. The [changelog](../CHANGELOG.md)
+says what changed.
+
+From version 1 on, this page will name an end date for each version.
+
+Found a weakness? Report it in private: the [security policy](../SECURITY.md#reporting-a-vulnerability) says how, and what
+to send.
+
+## What is inside a release
+
+Each release has a list of its parts: every library in it, with version and licence. With it you, or a scanner, can see
+whether a weakness in a library touches your version.
+
+| Release | List |
+|---|---|
+| Panel, `v*` | `sokmo-linux-x86_64.cdx.json` |
+| Agent, `agent-v*` | `sokmo-agent.cdx.json` |
+
+The checksum of the list is in the release's signed `SHA256SUMS`.
+[How to check a download](../SECURITY.md#panel-release-signatures).
+
+To read it as a table:
+
+```sh
+jq -r '.components[] | [.name, .version, (.licenses[0] | .expression // .license.id)] | @tsv' sokmo-linux-x86_64.cdx.json
+```
+
+- The list has the Rust crates that Cargo builds into the program or uses to build it, and for the panel also the npm
+  packages of its pages, with the fonts, icons and flags. Tools that only check or bundle the pages are not in it.
+- It does not have the Rust standard library, nor what a server installs beside Sokmo, such as PostgreSQL, Caddy or PHP.
+  Those come from their own package servers, with the updates of the system.
+- The licences are those that each package names itself.
+
+The format is CycloneDX 1.5. The other common format is SPDX. Both are open standards and hold names, versions and
+licences. SPDX comes from the world of licences and can describe single files. CycloneDX comes from OWASP, was made to look for
+weaknesses in parts, and is the smaller of the two. We chose CycloneDX because the maintained tool for Cargo writes it and npm
+writes it too, so both halves of the panel fit in one file without a conversion. To make a list yourself, run
+[`scripts/parts-list.sh`](../scripts/parts-list.sh).

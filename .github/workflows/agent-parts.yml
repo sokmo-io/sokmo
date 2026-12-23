@@ -1,0 +1,95 @@
+# Adds the list of parts to a release of the server agent (agent-v*), once it is published by hand:
+#
+#   sokmo-agent.cdx.json   the parts in it, with versions and licences (CycloneDX)
+#   SHA256SUMS             release tag comment and sha256sum line for the list
+#   SHA256SUMS.sig         detached OpenPGP signature
+#
+# The package itself is built, signed and published by sokmo-io/apt from the same tag.
+name: Agent parts
+
+on:
+    release:
+        types: [published]
+
+permissions:
+    contents: read
+
+jobs:
+    parts:
+        name: List the parts
+        if: startsWith(github.event.release.tag_name, 'agent-v')
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        env:
+            TAG: ${{ github.event.release.tag_name }}
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - name: Check the tag matches Cargo.toml
+              run: |
+                  version=$(cargo metadata --no-deps --format-version 1 --locked |
+                      jq -r '.packages[] | select(.name == "sokmo-agent") | .version')
+                  if [ "agent-v$version" != "$TAG" ]; then
+                      echo "::error::Tag $TAG does not match the version in Cargo.toml (agent-v$version)."
+                      exit 1
+                  fi
+
+            - name: Install cargo-cyclonedx
+              run: cargo install --locked --version =0.5.10 cargo-cyclonedx
+
+            - name: List the parts
+              run: bash scripts/parts-list.sh agent dist/sokmo-agent.cdx.json
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: parts
+                  path: dist/sokmo-agent.cdx.json
+                  if-no-files-found: error
+                  retention-days: 7
+
+    publish:
+        name: Add it to the release
+        needs: parts
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: write
+        env:
+            TAG: ${{ github.event.release.tag_name }}
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  name: parts
+                  path: dist
+
+            - name: Sign the checksum
+              working-directory: dist
+              env:
+                  RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+              run: |
+                  set -euo pipefail
+                  if [[ -z "$RELEASE_SIGNING_KEY" ]]; then
+                      echo "::error::RELEASE_SIGNING_KEY is required to sign SHA256SUMS."
+                      exit 1
+                  fi
+                  { printf '# sokmo-agent %s\n' "$TAG"; sha256sum sokmo-agent.cdx.json; } > SHA256SUMS
+                  export GNUPGHOME
+                  GNUPGHOME=$(mktemp -d)
+                  trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
+                  fingerprint=8597670E85292A56A2DAFC9F4B466E8DF9B596A7
+                  printf '%s\n' "$RELEASE_SIGNING_KEY" | gpg --batch --import
+                  unset RELEASE_SIGNING_KEY
+                  gpg --batch --local-user "$fingerprint!" --detach-sign --output SHA256SUMS.sig SHA256SUMS
+                  gpg --batch --export "$fingerprint" > "$GNUPGHOME/release.gpg"
+                  gpgv --keyring "$GNUPGHOME/release.gpg" SHA256SUMS.sig SHA256SUMS
+
+            - name: Add the files
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh release upload "$TAG" dist/sokmo-agent.cdx.json dist/SHA256SUMS dist/SHA256SUMS.sig \
+                      --repo "$GITHUB_REPOSITORY" --clobber

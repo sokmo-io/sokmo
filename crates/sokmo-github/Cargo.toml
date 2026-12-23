@@ -2,6 +2,7 @@
 name = "sokmo-github"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 description = "Sokmo's GitHub App: webhook verification, the manifest flow, app JWTs, installation tokens and Actions artifacts."
 

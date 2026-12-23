@@ -2,6 +2,7 @@
 name = "sokmo-agent"
 version = "0.15.0"
 edition = "2024"
+license = "MIT"
 publish = false
 
 [dependencies]
