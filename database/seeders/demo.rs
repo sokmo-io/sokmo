@@ -221,7 +221,7 @@ async fn site(
         name: binary_name,
         slug: binary_name,
         domain,
-        repository: format!("asyraf/{binary_name}"),
+        repository: format!("acme/{binary_name}"),
         runtime,
         binary_name,
         port,

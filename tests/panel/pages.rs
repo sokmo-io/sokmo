@@ -373,7 +373,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("environment_restart", false)
                 .equals("base_dir", shop.base_dir())
                 .equals("domain", "shop.example.com")
-                .equals("repository", "asyraf/shop")
+                .equals("repository", "acme/shop")
                 .equals("branch", "main")
                 .equals("runtime", "rust")
                 .equals("binary_name", "shop")
