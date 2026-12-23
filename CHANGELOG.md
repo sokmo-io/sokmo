@@ -819,7 +819,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   backup from a newer PostgreSQL is never called damaged.
 - Two more jobs change the names of the site's database and a copy in one transaction, and remove a copy. They touch only
   databases that a restore made for the same site.
-- A restore that is stopped, killed or cut off by a server restart removes what it made.
+- A restore that is stopped, killed or cut off by a server restart removes what it made, also when PostgreSQL is still making
+  the new database at that moment.
+- A switch to a restored database that is cut off closes no more connections to the site's database afterwards.
 - Deleting a site with its database also deletes its copies.
 - PostgreSQL 15 and 16 are supported.
 - When `db create` sets the password of a site's database, the statement never gets into the log of PostgreSQL, also when it is

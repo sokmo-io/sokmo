@@ -14,8 +14,9 @@
 #
 # It breaks package sources for a moment and installs older copies of some packages, so run it only on
 # a server you can throw away. Needs root, Ubuntu 24.04 or 26.04 set up by Sokmo as an app server (with
-# Caddy, the group sokmo-sites and "app" in /var/lib/sokmo/role.json) and no sites. It uses its own
-# build of the agent, and puts the server's agent, its files and its PHP versions back at the end:
+# Caddy or Nginx, the group sokmo-sites and "app" in /var/lib/sokmo/role.json) and no sites. With Nginx,
+# test-authority.sh beside this script makes the certificates. It uses its own build of the agent, and
+# puts the server's agent, its files and its PHP versions back at the end:
 #
 #   cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.39 -p sokmo-agent
 #
@@ -35,6 +36,13 @@ php_key=/usr/share/keyrings/sokmo-php.asc
 files=("$state" /etc/apt/apt.conf.d/54sokmo-php /etc/apt/apt.conf.d/55sokmo-updates
     "$units/sokmo-updates.service" "$units/sokmo-updates.timer")
 php=8.5
+here=$(cd "$(dirname "$0")" && pwd)
+web_user=caddy
+web_field=''
+if grep -qs nginx /var/lib/sokmo/web_server.json; then
+    web_user=nginx
+    web_field=',"web_server":"nginx"'
+fi
 failures=0
 skipped=0
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l LC_ALL=C.UTF-8
@@ -70,7 +78,8 @@ wait_for() { # <seconds> <command…>
     done
     return 1
 }
-installed() { dpkg-query -W -f '${Version}' "$1" 2>/dev/null; }
+# A package that was removed keeps its version there, as long as its settings stay.
+installed() { dpkg-query -W -f '${db:Status-Status} ${Version}' "$1" 2>/dev/null | sed -n 's/^installed //p'; }
 
 # The agent's answer
 
@@ -199,8 +208,8 @@ put_back() {
 spec() { # <site>
     local name=acme kind=",\"runtime\":\"php\",\"php\":\"$php\""
     if [[ $1 == 2 ]]; then name=blog kind=''; fi
-    printf '{"id":%s,"user":"%s","database":"%s_db","owner":"owner-%s","slug":"%s","domain":"%s.internal","aliases":[],"www_redirect":true,"port":810%s,"binary_name":"app","workers":1,"queues":[]%s}' \
-        "$1" "$name" "$name" "$1" "$name" "$name" "$1" "$kind"
+    printf '{"id":%s,"user":"%s","database":"%s_db","owner":"owner-%s","slug":"%s","domain":"%s.internal","aliases":[],"www_redirect":true,"port":810%s,"binary_name":"app","workers":1,"queues":[]%s%s}' \
+        "$1" "$name" "$name" "$1" "$name" "$name" "$1" "$kind" "$web_field"
 }
 as() { # <user> <command…>
     local user=$1
@@ -209,6 +218,7 @@ as() { # <user> <command…>
 }
 make_sites() {
     local release
+    if [[ $web_user == nginx ]]; then "$here/test-authority.sh" start {acme,www.acme,blog,www.blog}.internal; fi
     spec 1 | "$agent" site apply
     spec 2 | "$agent" site apply
     release=/home/acme/acme/releases/one
@@ -216,8 +226,8 @@ make_sites() {
     # Long enough that every update finds open requests.
     # shellcheck disable=SC2016
     as acme sh -c 'echo "<?php usleep(400000); echo \"fine\";" >"$1/public/index.php"' sh "$release"
-    as acme setfacl -m u:caddy:x -- "$release"
-    as acme setfacl -R -m u:caddy:rX,d:u:caddy:rx -- "$release/public"
+    as acme setfacl -m "u:$web_user:x" -- "$release"
+    as acme setfacl -R -m "u:$web_user:rX,d:u:$web_user:rx" -- "$release/public"
     as acme ln -sfn "$release" /home/acme/acme/current
     release=/home/blog/blog/releases/one
     as blog mkdir -p "$release"
@@ -236,6 +246,7 @@ drop_sites() {
             "$agent" site remove "$id" </dev/null >/dev/null 2>&1 || echo "Could not remove site $id." >&2
         fi
     done
+    if [[ -e /var/lib/sokmo-test-authority ]]; then "$here/test-authority.sh" stop; fi
 }
 get() { curl -sk -m 30 --resolve acme.internal:443:127.0.0.1 https://acme.internal/; }
 serves() { [[ $(get) == fine ]]; }

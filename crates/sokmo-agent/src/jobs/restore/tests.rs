@@ -201,9 +201,16 @@ fn a_file_that_is_cut_off_or_changed_or_for_another_key_is_never_whole() {
     for cut in [whole - 1, whole / 2, 300, 40] {
         assert_eq!(damaged(&object[..cut], cut), Err(JobProblem::BackupDamaged), "{cut}");
     }
-    let mut changed = object.clone();
-    changed[whole / 2] ^= 1;
-    assert_eq!(damaged(&changed, whole), Err(JobProblem::BackupDamaged));
+    // One byte in every part of the file, down to the last one.
+    for from_the_end in (1..200_000).step_by(9_973) {
+        let mut changed = object.clone();
+        changed[whole - from_the_end] ^= 1;
+        assert_eq!(
+            damaged(&changed, whole),
+            Err(JobProblem::BackupDamaged),
+            "{from_the_end}"
+        );
+    }
     let other = "0a".repeat(16);
     assert_eq!(read(&object, &other, whole, vec![]).0, Err(JobProblem::BackupKey));
 }
@@ -523,6 +530,94 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     assert_eq!(restore.remove(&copy).unwrap(), None);
     assert_eq!(restore.remove(&copy).unwrap(), None);
     assert_eq!(fixture.left(), [live]);
+}
+
+/// What closes the connections works in one statement, which goes on without the program.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_switch_that_is_cut_off_closes_no_more_connections() {
+    let fixture = Fixture::new("cut");
+    let live = &fixture.database.name;
+    let mut closer = fixture.restore().close_connections(live, "sokmo_5r_none").unwrap();
+    let works = || {
+        let sql = format!(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = '{}' AND state = 'active'",
+            temporary(&fixture.id)
+        );
+        fixture.sql("postgres", &sql)
+    };
+    let started = std::time::Instant::now();
+    while works() != "1" {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    closer.kill().unwrap();
+    closer.wait().unwrap();
+    assert_eq!(works(), "1");
+
+    end_work(&fixture.host, &fixture.id).unwrap();
+    assert_eq!(works(), "0");
+    assert_eq!(fixture.sql(live, "SELECT pg_sleep(0.3), 'whole'"), "|whole");
+}
+
+/// PostgreSQL goes on with a statement when the program that asked for it is gone, and nobody sees a new
+/// database before it is complete.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_restore_that_stops_while_its_database_is_made_leaves_none() {
+    let fixture = Fixture::new("stopped");
+    let name = temporary(&fixture.id);
+    let psql = |sql: &str| {
+        Command::new(format!("{}/psql", fixture.host.bin))
+            .args(["-XAtqd", "postgres", "-c", sql])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let wait = |sql: &str, expected: &str| {
+        let started = std::time::Instant::now();
+        while fixture.sql("postgres", sql) != expected {
+            assert!(started.elapsed() < Duration::from_secs(20), "{sql}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // It keeps the new database from being complete until it is ended.
+    let hold = format!("BEGIN; LOCK TABLE pg_database IN SHARE MODE; SELECT pg_sleep(60), '{name} is held'");
+    let mut held = psql(&hold);
+    let holds = format!(
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE query LIKE 'BEGIN; LOCK%{name} is held%' AND wait_event = 'PgSleep' AND pid <> pg_backend_pid();"
+    );
+    wait(&holds, "1");
+    let mut made = Command::new(format!("{}/psql", fixture.host.bin))
+        .args(["-XAtqd", "postgres", "-c", &named(&fixture.id), "-c"])
+        .arg(format!("CREATE DATABASE \"{name}\" TEMPLATE template0"))
+        .spawn()
+        .unwrap();
+    let making = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'CREATE DATABASE \"{name}\"%' AND pid <> pg_backend_pid();"
+    );
+    wait(
+        &format!("{} AND wait_event_type = 'Lock';", making.trim_end_matches(';')),
+        "1",
+    );
+    made.kill().unwrap();
+    made.wait().unwrap();
+    assert_eq!(fixture.sql("postgres", &making), "1");
+
+    clean(&fixture.host, &fixture.id).unwrap();
+    assert_eq!(fixture.sql("postgres", &making), "0");
+    fixture.sql(
+        "postgres",
+        &format!(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+             WHERE query LIKE 'BEGIN; LOCK%{name} is held%' AND pid <> pg_backend_pid();"
+        ),
+    );
+    held.wait().unwrap();
+    wait(&making, "0");
+    assert_eq!(fixture.left(), [fixture.database.name.as_str()]);
 }
 
 /// `SOKMO_TEST_DUMPS` names a folder that is kept while the test runs with one version after the other.

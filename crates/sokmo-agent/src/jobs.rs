@@ -511,7 +511,11 @@ impl<H: Host> Jobs<'_, H> {
 
     fn cut_off(&self, status: &mut JobStatus, problem: JobProblem) -> Result<()> {
         // The databases can have changed names just before the end.
-        if status.kind == JobKind::SwitchDatabase && restore::switched(self.host, &status.id)? {
+        let switched = status.kind == JobKind::SwitchDatabase && {
+            restore::end_work(self.host, &status.id)?;
+            restore::switched(self.host, &status.id)?
+        };
+        if switched {
             self.end(status, JobState::Succeeded, None)
         } else if self.stopping(&status.id).exists() {
             self.end(status, JobState::Stopped, None)

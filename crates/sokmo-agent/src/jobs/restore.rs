@@ -282,12 +282,13 @@ impl<H: Host> Restore<'_, H> {
         let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let (name, site) = (temporary(self.id), &self.database.name);
         let sql = format!(
-            r#"CREATE ROLE "{name}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 5 IN ROLE "{site}";
+            r#"{}CREATE ROLE "{name}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 5 IN ROLE "{site}";
 ALTER ROLE "{name}" SET lc_messages = 'C';
 CREATE DATABASE "{name}" OWNER "{site}" TEMPLATE template0;
 REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
 GRANT ALL ON DATABASE "{name}" TO "{site}";
-"#
+"#,
+            named(self.id),
         );
         query(self.host, "postgres", &sql)?;
         if !special.is_empty() {
@@ -506,11 +507,12 @@ GRANT ALL ON DATABASE "{name}" TO "{site}";
         // Before the switch, so that being cut off cannot leave people outside.
         logins::admit(self.host, self.database, copy)?;
         let sql = format!(
-            "BEGIN;\n{}\nSET LOCAL lock_timeout = '10s';\n\
+            "{}BEGIN;\n{}\nSET LOCAL lock_timeout = '10s';\n\
              ALTER DATABASE \"{live}\" RENAME TO \"{keep_as}\";\n\
              ALTER DATABASE \"{copy}\" RENAME TO \"{live}\";\n\
              COMMENT ON DATABASE \"{keep_as}\" IS '{}';\n\
              COMMENT ON DATABASE \"{live}\" IS NULL;\nCOMMIT;\n",
+            named(self.id),
             settings_sql(live, copy),
             self.mark(),
         );
@@ -529,7 +531,7 @@ GRANT ALL ON DATABASE "{name}" TO "{site}";
 
     fn close_connections(&self, live: &str, copy: &str) -> Result<Child> {
         let sql = format!(
-            "DO $sokmo$
+            "{}DO $sokmo$
 DECLARE
   live oid := (SELECT oid FROM pg_database WHERE datname = '{live}');
   copy oid := (SELECT oid FROM pg_database WHERE datname = '{copy}');
@@ -542,7 +544,8 @@ BEGIN
   END LOOP;
 END
 $sokmo$;
-"
+",
+            named(self.id),
         );
         let mut command = self.programs.command("psql");
         command.args([
@@ -607,13 +610,35 @@ fn temporary(id: &str) -> String {
     format!("sokmo_restore_{}", id.replace('-', ""))
 }
 
+/// Says whose work it is, for [`end_work`].
+fn named(id: &str) -> String {
+    format!("SET application_name = '{}';\n", temporary(id))
+}
+
+fn end_work_sql(id: &str) -> String {
+    format!(
+        "SELECT pg_terminate_backend(pid, 30000) FROM pg_stat_activity WHERE application_name = '{}';\n",
+        temporary(id)
+    )
+}
+
+/// PostgreSQL goes on with a statement after the program that asked for it is gone. This ends what it
+/// still does for a job, and waits for it.
+pub fn end_work(host: &impl Host, id: &str) -> Result<()> {
+    query(host, "postgres", &end_work_sql(id))?;
+    Ok(())
+}
+
 /// Removes everything this restore made, also when it was complete.
 pub fn clean(host: &impl Host, id: &str) -> Result<()> {
     let name = temporary(id);
+    // Nobody sees a new database before it is complete.
     let sql = format!(
-        "SELECT format('DROP DATABASE %I WITH (FORCE)', datname) FROM pg_database \
+        "{}\
+         SELECT format('DROP DATABASE %I WITH (FORCE)', datname) FROM pg_database \
          WHERE datname = '{name}' OR shobj_description(oid, 'pg_database') LIKE 'sokmo:%:{id}' \\gexec\n\
-         DROP ROLE IF EXISTS \"{name}\";\n"
+         DROP ROLE IF EXISTS \"{name}\";\n",
+        end_work_sql(id),
     );
     query(host, "postgres", &sql).context("PostgreSQL could not remove an unfinished restore")?;
     Ok(())

@@ -992,8 +992,8 @@ usage() {
     local id='' answer='' before='' settings='' requests log=/run/acme-web/requests.log MiB=1048576
     exec 3>&1
     trap clean EXIT
-    # Forgets what an earlier run counted for the same two sites.
-    systemctl start sokmo-php-usage.service
+    # Forgets what an earlier run counted for the same two sites. The service does not start without sites.
+    rm -f /var/lib/sokmo/php-usage.json
     set_up
     pack ccccccc costs
     check "a release with pages of a known cost is deployed" deploy 1 ccccccc
