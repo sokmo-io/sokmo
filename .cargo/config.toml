@@ -1,1 +1,6 @@
 include = [{ path = "config.local.toml", optional = true }]
+
+[env]
+# Each thread has a database of its own. After a change to the app all of them are emptied and built again
+# at once, and with more than about ten PostgreSQL runs out of locks (max_locks_per_transaction).
+RUST_TEST_THREADS = "6"

@@ -1,0 +1,20 @@
+//! Pages, forms and what the whole panel promises.
+
+#[path = "../support/mod.rs"]
+mod support;
+
+mod chart_props;
+mod favicons;
+mod first_run;
+mod forms;
+mod indexes;
+mod lost_answers;
+mod outside_hosts;
+mod overview;
+mod pages;
+mod panel_updates;
+mod projects;
+mod search_index;
+mod sign_of_life;
+mod test_files;
+mod ui_props;

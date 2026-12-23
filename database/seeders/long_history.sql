@@ -46,4 +46,8 @@ END $$;
 INSERT INTO github_deliveries(delivery_id, event, created_at, updated_at)
 SELECT gen_random_uuid()::text, 'push', now() - g * interval '1 minute', now() FROM generate_series(1, 40000) g;
 
-ANALYZE;
+-- See fleet.sql.
+DO $$ BEGIN
+    EXECUTE (SELECT 'ANALYZE ' || string_agg(format('%I.%I', schemaname, tablename), ', ')
+             FROM pg_tables WHERE schemaname = current_schema());
+END $$;

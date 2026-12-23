@@ -1,0 +1,735 @@
+//! Backups: from the click, over a server that has only signed URLs, to a file the owner can open.
+
+use crate::support;
+
+use std::time::Duration;
+
+use crate::support::FakeRemote;
+use crate::support::backups::*;
+use crate::support::s3::{ACCESS_KEY, Mode, SECRET_KEY, local_storage, send};
+use app::actions::backups;
+use app::jobs::{FollowBackup, StartBackup};
+use app::models::{
+    AuditLog, Backup, BackupKey, BackupStatus, Deployment, DeploymentStatus, Release, Server, Site, Team, TeamRole,
+    Trigger, User,
+};
+use app::services::public_http::Resolver;
+use app::services::remote::Remote;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use sokmo_engine::job::JobWork;
+use sokmo_engine::{FakeResponse, FakeRunner};
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_reaches_the_bucket_encrypted_and_opens_with_the_owners_key(app: Application) -> laravel::Result<()> {
+    let world = World::new(app).await?;
+    let key = world.save_key().await?;
+    let backup = world.request().await?;
+    assert_eq!(backup.status, BackupStatus::Queued);
+    world.queue.assert_pushed_times::<StartBackup>(1);
+
+    let (runner, started) = world.start(&backup).await?;
+    assert!(started);
+    let request = sent_request(&runner);
+    assert!(matches!(&request.work, JobWork::BackUp { database, .. } if *database == world.site.database_identity()));
+    let text = serde_json::to_string(&request)?;
+    assert!(!text.contains(SECRET_KEY) && !text.contains("AGE-SECRET-KEY"));
+    assert!(
+        !runner
+            .history()
+            .iter()
+            .any(|c| c.script.contains("X-Amz") || c.display.contains("X-Amz"))
+    );
+
+    let upload = upload(&runner);
+    let dump = dump();
+    let file = work(&upload, &dump);
+    // The signatures allow nothing but parts of this upload.
+    let part = upload.part_url(1).unwrap();
+    assert_eq!(send("GET", &part, b"").0, 403);
+    assert_eq!(send("DELETE", &part, b"").0, 403);
+    assert_eq!(send("PUT", &part.replace("shop/sokmo", "shop/other"), b"x").0, 403);
+    assert_eq!(send("PUT", &part.replace("partNumber=1", "partNumber=2"), b"x").0, 403);
+
+    let (running, more) = world.follow(&backup, job(&backup, "running", 16 * MIB, "null")).await?;
+    assert!(more && running.status == BackupStatus::Running);
+    assert_eq!(running.bytes, Some(16 * MIB as i64));
+    assert!(
+        world.s3.contents().objects.is_empty(),
+        "nothing looks like a backup yet"
+    );
+
+    let (done, more) = world
+        .follow(&running, job(&running, "succeeded", file.len(), "null"))
+        .await?;
+    assert!(!more);
+    assert_eq!((done.status, done.error.as_deref()), (BackupStatus::Succeeded, None));
+    assert_eq!((done.bytes, done.postgres_version), (Some(file.len() as i64), Some(18)));
+    assert!(!done.upload_open && done.finished_at.is_some());
+
+    let object_key = done.object_key.clone().unwrap();
+    let folder = format!("shop/sokmo/backups/{}/", world.site.domain);
+    assert!(
+        object_key.starts_with(&folder) && object_key.ends_with(".dump.age"),
+        "{object_key}"
+    );
+    {
+        let contents = world.s3.contents();
+        assert!(contents.uploads.is_empty());
+        let stored = &contents.objects[&format!("/acme-files/{object_key}")];
+        assert!(stored == &file && !stored.windows(64).any(|bytes| bytes == &dump[..64]));
+        assert!(open(&key, stored) == dump);
+    }
+    assert_eq!(
+        diary().await?,
+        [
+            "backup_key.download succeeded",
+            "backup.start succeeded",
+            "backup.finish succeeded"
+        ]
+    );
+
+    // Looking again changes nothing.
+    world.follow(&done, job(&done, "failed", 1, "\"dump_failed\"")).await?;
+    assert_eq!(world.latest().await?.status, BackupStatus::Succeeded);
+
+    let link = world
+        .app
+        .post(format!("/backups/{}/download", done.public_id))
+        .acting_as(&world.owner)
+        .json(json!({}))
+        .await;
+    link.assert_ok().assert_header("cache-control", "no-store");
+    let url = link.json()["url"].as_str().unwrap().to_owned();
+    assert!(url.contains("X-Amz-Expires=300") && !url.contains(SECRET_KEY));
+    let (status, downloaded) = send("GET", &url, b"");
+    assert!(status == 200 && downloaded == file);
+    assert_eq!(send("PUT", &url, b"x").0, 403);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn there_is_no_backup_without_a_saved_key(app: Application) -> laravel::Result<()> {
+    let world = World::new(app).await?;
+    let path = format!("/sites/{}/backups", world.site.public_id);
+    let ask = async || {
+        world.app.travel(1.minute());
+        world
+            .app
+            .post(&path)
+            .acting_as(&world.owner)
+            .json(json!({ "storage": world.connection.public_id }))
+            .await
+    };
+    ask().await.assert_status(422).assert_invalid(&["backup"]);
+    world.app.assert_database_empty("backups").await;
+
+    let admin = User::factory()
+        .recycle(&world.team)
+        .with_role(TeamRole::Admin)
+        .create()
+        .await?;
+    world
+        .app
+        .post("/backups/key")
+        .acting_as(&admin)
+        .with_session(confirmed())
+        .json(json!({}))
+        .await
+        .assert_forbidden();
+    // The owner too must confirm who they are.
+    world
+        .app
+        .post("/backups/key")
+        .acting_as(&world.owner)
+        .json(json!({}))
+        .await
+        .assert_status(423);
+    world.app.assert_database_empty("backup_keys").await;
+
+    let first = world.save_key().await?;
+    assert!(first == world.save_key().await?, "it is the same key every time");
+    let stored: String = laravel::db::table("backup_keys")
+        .value("private_key")
+        .await?
+        .unwrap_or_default();
+    assert!(!stored.is_empty() && !stored.contains("AGE-SECRET-KEY"));
+    let public_key = BackupKey::query().first_or_fail().await?.public_key;
+    assert!(first.contains(&public_key));
+
+    ask().await.assert_redirect();
+    ask().await.assert_status(422).assert_invalid(&["backup"]);
+    assert_eq!(Backup::query().count().await?, 1);
+
+    let site_page = format!("/sites/{}", world.site.public_id);
+    for page in ["/backups", "/backups?view=history", site_page.as_str()] {
+        support::assert_page_hides(
+            &world.app,
+            &world.owner,
+            page,
+            &["AGE-SECRET-KEY", SECRET_KEY, ACCESS_KEY, "upload_id"],
+        )
+        .await;
+    }
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_waits_for_deploys_and_for_the_server(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    let mut server_row = Server::find_or_fail(world.site.server_id).await?;
+    let refused = async || -> laravel::Result<()> {
+        let (runner, started) = world.start(&backup).await?;
+        assert!(!started && runner.history().is_empty());
+        assert_eq!(Backup::find_or_fail(backup.id).await?.status, BackupStatus::Queued);
+        Ok(())
+    };
+
+    let release = Release::factory().for_(Release::site, &world.site).create().await?;
+    let mut deploy = create!(Deployment {
+        team_id: world.team.id,
+        site: &world.site,
+        release: &release,
+        trigger: Trigger::Manual,
+        actor: "Ada",
+        status: DeploymentStatus::Queued,
+    })
+    .await?;
+    refused().await?;
+    update!(deploy {
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+
+    update!(server_row { switching_agent: true }).await?;
+    refused().await?;
+    update!(server_row { switching_agent: false }).await?;
+
+    // Another site of the same server is being backed up.
+    let mut other = backup.clone();
+    let neighbour = Site::factory()
+        .recycle(&world.team)
+        .recycle(&server_row)
+        .create()
+        .await?;
+    other = create!(Backup {
+        team_id: other.team_id,
+        site_id: Some(neighbour.id),
+        server_id: Some(server_row.id),
+        storage_connection_id: other.storage_connection_id,
+        kind: other.kind,
+        site_name: "Other",
+        domain: "other.example.com",
+        database_name: "other",
+        actor: "Ada",
+        status: BackupStatus::Running,
+        public_key: other.public_key,
+    })
+    .await?;
+    refused().await?;
+    update!(other {
+        status: BackupStatus::Succeeded
+    })
+    .await?;
+
+    // The first message is still in the queue, so there is no second one until it counts as lost.
+    backups::move_along(&Resolver::default()).await?;
+    world.queue.assert_pushed_times::<StartBackup>(1);
+    world.app.travel((StartBackup::TIMEOUT_MINUTES + 2).minutes());
+    backups::move_along(&Resolver::default()).await?;
+    world.queue.assert_pushed_times::<StartBackup>(2);
+    assert!(world.start(&backup).await?.1);
+    // The same message twice starts one job.
+    let (again, started) = world.start(&backup).await?;
+    assert!(!started && again.history().is_empty());
+
+    backups::move_along(&Resolver::default()).await?;
+    world.queue.assert_pushed_times::<FollowBackup>(1);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_that_cannot_start_says_why_and_leaves_nothing(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let fail = async |runner: FakeRunner, expected: &str| -> laravel::Result<()> {
+        let backup = world.request().await?;
+        assert!(!world.start_on(&runner, &backup).await?);
+        let failed = world.latest().await?;
+        let error = failed.error.unwrap_or_default();
+        assert_eq!(failed.status, BackupStatus::Failed);
+        assert!(error.contains(expected), "{error}");
+        assert!(!failed.upload_open);
+        assert!(world.s3.is_empty());
+        Ok(())
+    };
+
+    fail(server("0.11.0"), "need sokmo-agent 0.12.0").await?;
+
+    let refuses = server("0.12.0");
+    refuses.on_key("job.start", FakeResponse::exit(1).stderr("Error: planted detail"));
+    refuses.on_key("job.status", unknown());
+    fail(refuses, "did not accept the backup").await?;
+
+    let busy = server("0.12.0");
+    busy.on_key(
+        "job.start",
+        FakeResponse::ok().stdout(r#"{"answer":"busy","running":"other"}"#),
+    );
+    fail(busy, "still busy").await?;
+
+    world.s3.set(Mode::Refuses("POST", 403, "AccessDenied"));
+    let runner = server("0.12.0");
+    fail(runner.clone(), "may not write to acme-files").await?;
+    assert!(!runner.keys().contains(&"job.start".to_owned()));
+    world.s3.set(Mode::Works);
+
+    let backup = world.request().await?;
+    let away = FakeRemote::new().refusing("connect timed out");
+    assert!(!backups::start(&away, &Resolver::default(), backup.id).await?);
+    let error = world.latest().await?.error.unwrap_or_default();
+    assert!(error.contains("Could not connect to"), "{error}");
+    assert!(!json!(AuditLog::query().get().await?).to_string().contains("planted"));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_lost_answer_does_not_lose_the_job(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    let runner = server("0.12.0");
+    runner.on_key("job.start", FakeResponse::exit(255));
+    runner.on_key("job.status", FakeResponse::exit(255));
+    assert!(world.start_on(&runner, &backup).await?);
+    let running = world.latest().await?;
+    assert_eq!(running.status, BackupStatus::Running);
+    assert_eq!(running.job_id.unwrap().to_string(), sent_request(&runner).id);
+
+    // It may still be on its way.
+    let (still, more) = world.follow(&running, unknown()).await?;
+    assert!(more && still.status == BackupStatus::Running);
+    // An unreachable server is a note, not the end.
+    let (noted, more) = world.follow(&running, FakeResponse::exit(255)).await?;
+    assert!(more && noted.error.unwrap().contains("keeps asking"));
+    let (well, _) = world.follow(&running, job(&running, "running", 5, "null")).await?;
+    assert_eq!(well.error, None);
+
+    world.app.travel(4.minutes());
+    let (gone, more) = world.follow(&running, unknown()).await?;
+    assert!(!more && gone.status == BackupStatus::Failed);
+    assert!(gone.error.unwrap().contains("never started"));
+    assert!(world.s3.is_empty());
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn only_a_whole_file_becomes_a_backup(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+
+    // One part is missing.
+    let (backup, file) = world.sent().await?;
+    world.s3.contents().uploads.values_mut().next().unwrap().1.remove(&2);
+    let (failed, _) = world
+        .follow(&backup, job(&backup, "succeeded", file.len(), "null"))
+        .await?;
+    assert_eq!(failed.status, BackupStatus::Failed);
+    assert!(failed.error.unwrap().contains("every part"));
+    assert!(world.s3.is_empty());
+
+    // The server says it sent more than storage has.
+    let (backup, file) = world.sent().await?;
+    let (failed, _) = world
+        .follow(&backup, job(&backup, "succeeded", file.len() + 1, "null"))
+        .await?;
+    assert_eq!(failed.status, BackupStatus::Failed);
+    assert!(world.s3.is_empty());
+
+    // pg_dump failed after some parts.
+    let (backup, _) = world.sent().await?;
+    let (failed, _) = world
+        .follow(&backup, job(&backup, "failed", 5, "\"table_locked\""))
+        .await?;
+    assert!(failed.error.unwrap().contains("stayed locked"));
+    assert!(world.s3.is_empty());
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn trouble_in_storage_is_tried_again(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, file) = world.sent().await?;
+    let done = || job(&backup, "succeeded", file.len(), "null");
+    for mode in [Mode::Refuses("GET", 503, "SlowDown"), Mode::FailsLate] {
+        world.s3.behave(mode);
+        let (waiting, more) = world.follow(&backup, done()).await?;
+        assert!(more && waiting.status == BackupStatus::Running);
+        assert!(waiting.error.unwrap().contains("Try again in a few minutes"));
+    }
+    // Storage completes it, but the panel does not hear that. The next look finds the file.
+    world.s3.behave(Mode::CompletesInSilence);
+    assert!(world.follow(&backup, done()).await?.1);
+    world.s3.behave(Mode::Works);
+    let (saved, _) = world.follow(&backup, done()).await?;
+    assert_eq!((saved.status, saved.error), (BackupStatus::Succeeded, None));
+
+    // A day later there is no hope left.
+    let (backup, file) = world.sent().await?;
+    world.s3.behave(Mode::Refuses("GET", 503, "SlowDown"));
+    world.app.travel(25.hours());
+    let (failed, more) = world
+        .follow(&backup, job(&backup, "succeeded", file.len(), "null"))
+        .await?;
+    assert!(!more && failed.status == BackupStatus::Failed);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn what_a_failed_backup_leaves_is_removed_later(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, _) = world.sent().await?;
+    world.s3.behave(Mode::Refuses("DELETE", 503, "SlowDown"));
+    let (failed, _) = world
+        .follow(&backup, job(&backup, "failed", 5, "\"dump_failed\""))
+        .await?;
+    assert!(failed.upload_open && failed.clean_up_at.is_some());
+
+    world.queue.assert_pushed_times::<FollowBackup>(0);
+    backups::move_along(&Resolver::default()).await?;
+    world.queue.assert_pushed_times::<FollowBackup>(0);
+    world.app.travel(2.minutes());
+    backups::move_along(&Resolver::default()).await?;
+    world.queue.assert_pushed_times::<FollowBackup>(1);
+    world.s3.behave(Mode::Works);
+    backups::clean_up(&Resolver::default(), backup.id).await?;
+    assert!(world.s3.is_empty() && !world.latest().await?.upload_open);
+
+    // The panel stopped before it saved the upload's ID: the exact name finds it.
+    let (mut lost, _) = world.sent().await?;
+    let near = format!("/acme-files/{}2", lost.object_key.clone().unwrap());
+    world
+        .s3
+        .contents()
+        .uploads
+        .insert("someone else's".into(), (near, Default::default()));
+    update!(lost {
+        upload_id: None::<String>,
+        status: BackupStatus::Failed,
+    })
+    .await?;
+    backups::clean_up(&Resolver::default(), lost.id).await?;
+    let left: Vec<_> = world.s3.contents().uploads.keys().cloned().collect();
+    assert_eq!(left, ["someone else's"]);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_deploy_stops_a_running_backup(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, file) = world.sent().await?;
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", job(&backup, "stopped", 5, "null"));
+    backups::give_way(&remote(&runner), &Resolver::default(), &world.site).await?;
+    assert_eq!(runner.keys(), ["job.stop"]);
+    let stopped = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(stopped.status, BackupStatus::Stopped);
+    assert!(stopped.error.unwrap().contains("deploy"));
+    assert!(world.s3.is_empty());
+    let (late, _) = world
+        .follow(&backup, job(&backup, "succeeded", file.len(), "null"))
+        .await?;
+    assert_eq!(late.status, BackupStatus::Stopped);
+
+    // It waits for its next chance, for the same person. That person can still call it off.
+    let again = world.latest().await?;
+    assert_eq!((again.status, again.deploy_stops), (BackupStatus::Queued, 1));
+    assert_eq!((&again.actor, again.start_after), (&backup.actor, None));
+    world
+        .app
+        .delete(format!("/backups/{}/run", again.public_id))
+        .acting_as(&world.owner)
+        .await
+        .assert_redirect();
+    assert_eq!(world.latest().await?.status, BackupStatus::Stopped);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_deploy_leaves_a_backup_that_has_ended_or_not_begun(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    // One that has ended well on its server is still finished.
+    let (backup, file) = world.sent().await?;
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", job(&backup, "succeeded", file.len(), "null"));
+    backups::give_way(&remote(&runner), &Resolver::default(), &world.site).await?;
+    assert_eq!(world.latest().await?.status, BackupStatus::Running);
+    let (saved, _) = world
+        .follow(&backup, job(&backup, "succeeded", file.len(), "null"))
+        .await?;
+    assert_eq!(saved.status, BackupStatus::Succeeded);
+
+    // One that has not started waits, and a deploy leaves it alone.
+    let waiting = world.request().await?;
+    let runner = FakeRunner::new();
+    backups::give_way(&remote(&runner), &Resolver::default(), &world.site).await?;
+    assert!(runner.history().is_empty());
+    assert_eq!(world.latest().await?.status, BackupStatus::Queued);
+
+    // A removal stops that one too.
+    backups::stop_for_removal(&remote(&runner), &Resolver::default(), &world.site).await?;
+    assert_eq!(Backup::find_or_fail(waiting.id).await?.status, BackupStatus::Stopped);
+    Ok(())
+}
+
+/// Stops the backup while the panel is sending it, as a deploy in another worker does.
+struct StopsMeanwhile {
+    inner: FakeRemote,
+    backup: u64,
+}
+
+#[async_trait::async_trait]
+impl Remote for StopsMeanwhile {
+    async fn scan_host_key(&self, server: &Server) -> Option<String> {
+        self.inner.scan_host_key(server).await
+    }
+
+    async fn connect_with_timeout(
+        &self,
+        server: &Server,
+        timeout: Option<Duration>,
+    ) -> laravel::Result<app::services::remote::Connection> {
+        update!(Backup::query().filter(Backup::id.eq(self.backup)) {
+            status: BackupStatus::Stopped
+        })
+        .await?;
+        self.inner.connect_with_timeout(server, timeout).await
+    }
+
+    fn health(&self) -> std::sync::Arc<dyn sokmo_engine::HealthChecker> {
+        self.inner.health()
+    }
+
+    async fn panel_online(&self) -> bool {
+        true
+    }
+
+    async fn answers_outside(&self, _: std::net::IpAddr) -> Option<bool> {
+        None
+    }
+
+    async fn reaches(&self, _: std::net::SocketAddr) -> bool {
+        true
+    }
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_stopped_while_it_starts_never_reaches_the_server(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    let runner = server("0.12.0");
+    let remote = StopsMeanwhile {
+        inner: remote(&runner),
+        backup: backup.id,
+    };
+    backups::start(&remote, &Resolver::default(), backup.id).await?;
+    assert!(!runner.keys().contains(&"job.start".to_owned()));
+    assert_eq!(world.latest().await?.status, BackupStatus::Stopped);
+    assert!(world.s3.is_empty() && !world.latest().await?.upload_open);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn deleting_removes_exactly_one_file(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (first, _) = world.finished().await?;
+    world.app.travel(1.minute());
+    let (second, _) = world.finished().await?;
+    let delete = async |backup: &Backup, body: serde_json::Value| {
+        world
+            .app
+            .delete(format!("/backups/{}", backup.public_id))
+            .acting_as(&world.owner)
+            .with_session(confirmed())
+            .json(body)
+            .await
+    };
+
+    world
+        .app
+        .delete(format!("/backups/{}", first.public_id))
+        .acting_as(&world.owner)
+        .await
+        .assert_status(423);
+
+    world.s3.behave(Mode::Refuses("DELETE", 403, "AccessDenied"));
+    let refused = delete(&first, json!({})).await;
+    refused.assert_status(422).assert_invalid(&["backup"]);
+    assert_eq!(Backup::query().count().await?, 2);
+
+    world.s3.behave(Mode::Works);
+    delete(&first, json!({})).await.assert_redirect();
+    let left: Vec<_> = world.s3.contents().objects.keys().cloned().collect();
+    assert_eq!(left, [format!("/acme-files/{}", second.object_key.clone().unwrap())]);
+
+    // The bucket is gone for good: the panel forgets the backup and touches nothing.
+    delete(&second, json!({ "keep_file": true })).await.assert_redirect();
+    assert_eq!(world.s3.contents().objects.len(), 1);
+    world.app.assert_database_empty("backups").await;
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_connection_that_holds_backups_stays_where_it_is(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, _) = world.finished().await?;
+    let path = format!("/storage/{}", world.connection.public_id);
+    let change = async |endpoint: &str, bucket: &str, prefix: &str| {
+        world.app.travel(1.minute());
+        world
+            .app
+            .put(&path)
+            .acting_as(&world.owner)
+            .json(json!({
+                "name": "Renamed", "endpoint": endpoint, "region": "eu-west-1", "bucket": bucket, "prefix": prefix,
+            }))
+            .await
+    };
+    let remove = async || world.app.delete(&path).acting_as(&world.owner).json(json!({})).await;
+
+    change(&world.s3.endpoint, "other-files", "shop")
+        .await
+        .assert_status(422)
+        .assert_invalid(&["bucket"]);
+    change("http://127.0.0.1:9", "acme-files", "shop")
+        .await
+        .assert_status(422)
+        .assert_invalid(&["bucket"]);
+    change(&world.s3.endpoint, "acme-files", "elsewhere")
+        .await
+        .assert_redirect();
+    remove().await.assert_status(422).assert_invalid(&["storage"]);
+    world
+        .app
+        .get("/storage")
+        .acting_as(&world.owner)
+        .await
+        .assert_inertia()
+        .equals("connections.0.backups", 1);
+
+    // The folder changed, and the backup is still found: its whole name is saved.
+    let link = world
+        .app
+        .post(format!("/backups/{}/download", backup.public_id))
+        .acting_as(&world.owner)
+        .json(json!({}))
+        .await;
+    assert_eq!(send("GET", link.json()["url"].as_str().unwrap(), b"").0, 200);
+
+    let mut failed = backup.clone();
+    update!(failed {
+        status: BackupStatus::Failed
+    })
+    .await?;
+    remove().await.assert_redirect();
+    assert_eq!(world.latest().await?.storage_connection_id, None);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn backups_outlive_their_site(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, _) = world.finished().await?;
+    Site::find_or_fail(world.site.id).await?.delete().await?;
+    let kept = world.latest().await?;
+    assert_eq!((kept.site_id, kept.status), (None, BackupStatus::Succeeded));
+    world
+        .app
+        .get("/backups?view=history")
+        .acting_as(&world.owner)
+        .await
+        .assert_inertia()
+        .component("Backups/Index")
+        .first("backups", |row| {
+            row.equals("domain", world.site.domain.clone())
+                .equals("site_id", serde_json::Value::Null)
+                .equals("bucket", "acme-files")
+                .equals("object_key", backup.object_key.clone().unwrap())
+                .etc()
+        });
+
+    // One that was waiting ends by itself.
+    let mut orphan = kept;
+    update!(orphan {
+        status: BackupStatus::Queued
+    })
+    .await?;
+    backups::move_along(&Resolver::default()).await?;
+    assert_eq!(world.latest().await?.status, BackupStatus::Stopped);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn each_role_can_do_its_part_and_other_teams_see_nothing(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, _) = world.finished().await?;
+    let (stranger, _) = support::owner().await?;
+    let attempts = async |user: &User| -> Vec<u16> {
+        world.app.travel(1.minute());
+        let path = format!("/backups/{}", backup.public_id);
+        let confirmed = |request: laravel::testing::TestRequest| request.acting_as(user).with_session(confirmed());
+        vec![
+            confirmed(world.app.post(format!("/sites/{}/backups", world.site.public_id)))
+                .json(json!({ "storage": world.connection.public_id }))
+                .await
+                .status()
+                .as_u16(),
+            confirmed(world.app.delete(format!("{path}/run")))
+                .await
+                .status()
+                .as_u16(),
+            confirmed(world.app.post(format!("{path}/download")))
+                .await
+                .status()
+                .as_u16(),
+            confirmed(world.app.delete(&path))
+                .json(json!({}))
+                .await
+                .status()
+                .as_u16(),
+        ]
+    };
+    assert_eq!(attempts(&stranger).await, [404; 4]);
+    world
+        .app
+        .get("/backups?view=history")
+        .acting_as(&stranger)
+        .await
+        .assert_inertia()
+        .has_count("backups", 0);
+
+    let member = async |role| User::factory().recycle(&world.team).with_role(role).create().await;
+    let viewer = member(TeamRole::Viewer).await?;
+    assert_eq!(attempts(&viewer).await, [403; 4]);
+    world
+        .app
+        .get("/backups?view=history")
+        .acting_as(&viewer)
+        .await
+        .assert_inertia()
+        .has_count("backups", 1)
+        .equals("can_stop", false)
+        .equals("can_manage", false)
+        .equals("can_download_key", false);
+    assert_eq!(attempts(&member(TeamRole::Deployer).await?).await, [302, 302, 403, 403]);
+
+    let foreign =
+        support::s3::connection(&Team::find_or_fail(stranger.current_team_id).await?, &world.s3.endpoint).await?;
+    world
+        .app
+        .post(format!("/sites/{}/backups", world.site.public_id))
+        .acting_as(&world.owner)
+        .json(json!({ "storage": foreign.public_id }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["storage"]);
+    Ok(())
+}

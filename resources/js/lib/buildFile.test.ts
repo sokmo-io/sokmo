@@ -3,7 +3,7 @@ import { expect, it } from 'vite-plus/test';
 import { buildFileFor, newFileOnGitHub, yamlTokens, type BuildFile } from './buildFile';
 import type { Runtime } from '@/types/models';
 
-/** What the panel writes for every kind of app: `tests/build_files.rs` keeps these. */
+/** What the panel writes for every kind of app: `tests/deploys/build_files.rs` keeps these. */
 const golden = Object.entries(
     import.meta.glob<string>('../../../tests/fixtures/build-files/*.yml', {
         query: '?raw',

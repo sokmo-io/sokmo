@@ -24,7 +24,7 @@
 5. **Nothing slow in a transaction:** no SSH, no HTTP, no job. Take rows in one order: servers, sites, then what belongs to a site, outages, messages.
 6. **What a server already did is saved first, by itself.** The end of a deploy or a setup is an update of one row to fixed values, which may be sent twice. In one transaction with the Diary, a break would lose the result of work that is done.
 
-`tests/lost_answers.rs` ends the connection right after the commit, on a real PostgreSQL. A new kind of claim gets a test there.
+`tests/panel/lost_answers.rs` ends the connection right after the commit, on a real PostgreSQL. A new kind of claim gets a test there.
 
 ## Messages
 

@@ -292,4 +292,8 @@ WHERE p.team_id = team;
 DELETE FROM status_page_sites USING status_pages p, t0 WHERE p.id = status_page_id AND p.team_id = team AND position > 50; -- the panel's limit for one page
 
 DROP VIEW my_releases, my_sites, my_servers, my_projects;
-ANALYZE;
+-- A plain ANALYZE also locks tables that all databases share, until the transaction ends.
+DO $$ BEGIN
+    EXECUTE (SELECT 'ANALYZE ' || string_agg(format('%I.%I', schemaname, tablename), ', ')
+             FROM pg_tables WHERE schemaname = current_schema());
+END $$;

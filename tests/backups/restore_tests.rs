@@ -1,0 +1,784 @@
+//! The weekly restore test: when it runs, what goes before it, what its end says about the backup, and
+//! who hears of a bad one.
+
+use crate::support;
+
+use std::collections::HashSet;
+
+use crate::support::backups::*;
+use crate::support::s3::{Mode, local_storage};
+use app::actions::{php_versions, restore_tests, restores, retention};
+use app::console::move_restores_along;
+use app::jobs::MoveRestore;
+use app::models::{
+    Backup, BackupPlan, BackupRestore, Deployment, DeploymentStatus, PhpChangeState, Release, RestorePurpose,
+    RestoreStatus, Runtime, Server, SetupStatus, Site, SitePhpChange, TeamRole, Trigger, User,
+};
+use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
+use app::services::public_http::Resolver;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use laravel::time::tz::TimeZone;
+use sokmo_engine::job::{JobRequest, JobWork};
+use sokmo_engine::{FakeResponse, FakeRunner};
+
+const AGENT: &str = "0.15.0";
+const RUNNING: &str = r#","problem":null"#;
+const RESTORED: &str = r#","problem":null,"restored":{"tables":12,"rows":3400,"bytes":9000000}"#;
+
+fn at(moment: &str) -> Timestamp {
+    moment.parse().expect("a timestamp")
+}
+
+/// What the server says about the job. It worked for 48 seconds.
+fn answer(state: &str, step: &str, more: &str) -> FakeResponse {
+    let id = laravel::str::uuid7();
+    let finished = if state == "running" { "null" } else { "148" };
+    FakeResponse::ok().stdout(format!(
+        r#"{{"answer":"job","id":"{id}","kind":"restore_database","state":"{state}","step":"{step}","started_at":100,"updated_at":148,"finished_at":{finished},"bytes":4096,"postgres":18{more}}}"#
+    ))
+}
+
+fn failed(step: &str, problem: &str) -> FakeResponse {
+    answer("failed", step, &format!(r#","problem":"{problem}""#))
+}
+
+/// A site with a daily schedule and one good backup.
+struct Tests {
+    world: World,
+    backup: Backup,
+}
+
+impl Tests {
+    async fn new(app: Application) -> laravel::Result<Self> {
+        app.travel_to(at("2026-12-22T12:00:00Z"));
+        let world = Box::pin(World::ready(app)).await?;
+        let (backup, _) = Box::pin(world.finished()).await?;
+        let it = Self { world, backup };
+        it.schedule("daily").await.assert_redirect();
+        Ok(it)
+    }
+
+    async fn schedule(&self, every: &str) -> laravel::testing::TestResponse {
+        let request = self
+            .world
+            .app
+            .put("/backup-plans")
+            .acting_as(&self.world.owner)
+            .header("cookie", "sokmo_timezone=Asia%2FKuala_Lumpur")
+            .json(json!({
+                "sites": [self.world.site.public_id], "every": every, "keep_days": 14,
+                "storage": self.world.connection.public_id,
+            }));
+        Box::pin(request.into_future()).await
+    }
+
+    async fn plan(&self) -> laravel::Result<BackupPlan> {
+        BackupPlan::query()
+            .filter(BackupPlan::site_id.eq(self.world.site.id))
+            .first_or_fail()
+            .await
+    }
+
+    /// Travels to just after the next planned test and lets the scheduler look.
+    async fn due(&self) -> laravel::Result<BackupRestore> {
+        let next = self.plan().await?.next_test_at.expect("a next test");
+        self.world.app.travel_to(next.plus(30.seconds()));
+        Box::pin(move_restores_along()).await?;
+        self.latest().await
+    }
+
+    async fn latest(&self) -> laravel::Result<BackupRestore> {
+        BackupRestore::query()
+            .order_by(BackupRestore::id.desc())
+            .first_or_fail()
+            .await
+    }
+
+    async fn count(&self) -> laravel::Result<u64> {
+        BackupRestore::query().count().await
+    }
+
+    async fn advance(&self, runner: &FakeRunner) -> laravel::Result<BackupRestore> {
+        let id = self.latest().await?.id;
+        remote(runner).install(&self.world.app);
+        Box::pin(restores::advance(&remote(runner), &Resolver::default(), id)).await?;
+        BackupRestore::find_or_fail(id).await
+    }
+
+    async fn sent(&self) -> laravel::Result<JobRequest> {
+        self.world.app.travel(1.minute());
+        let runner = server(AGENT);
+        runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
+        let test = Box::pin(self.advance(&runner)).await?;
+        assert_eq!(test.status, RestoreStatus::Restoring, "{:?}", test.error);
+        Ok(sent_request(&runner))
+    }
+
+    async fn told(&self, answer: FakeResponse) -> laravel::Result<BackupRestore> {
+        let runner = FakeRunner::new();
+        runner.on_key("job.status", answer);
+        Box::pin(self.advance(&runner)).await
+    }
+
+    /// The next planned test, to its end.
+    async fn ends(&self, end: FakeResponse) -> laravel::Result<BackupRestore> {
+        let test = Box::pin(self.due()).await?;
+        assert_eq!(test.status, RestoreStatus::Queued);
+        Box::pin(self.sent()).await?;
+        Box::pin(self.told(end)).await
+    }
+
+    async fn now(&self, user: &User) -> laravel::testing::TestResponse {
+        let request = self
+            .world
+            .app
+            .post(format!("/sites/{}/restore-tests", self.world.site.public_id))
+            .acting_as(user)
+            .json(json!({}));
+        Box::pin(request.into_future()).await
+    }
+
+    async fn channel(&self) -> laravel::Result<Channel> {
+        let secrets = ChannelSecrets::Slack {
+            url: "https://hooks.slack.com/services/T0/B0/pager".into(),
+        };
+        create!(Channel {
+            team_id: self.world.team.id,
+            kind: ChannelKind::Slack,
+            name: "ops",
+            target: "hooks.slack.com/…",
+            secrets,
+            events: vec![EventType::RestoreTestFailed],
+        })
+        .await
+    }
+
+    async fn page(&self) -> serde_json::Value {
+        let request = self
+            .world
+            .app
+            .get(format!("/sites/{}/backups", self.world.site.public_id))
+            .acting_as(&self.world.owner);
+        let page = Box::pin(request.into_future()).await;
+        page.assert_ok();
+        page.assert_inertia()
+            .prop("backups")
+            .cloned()
+            .expect("the tab has its backups")
+    }
+}
+
+async fn messages() -> laravel::Result<Vec<String>> {
+    Delivery::query().order_by(Delivery::id).pluck(Delivery::title).await
+}
+
+#[test]
+fn tests_are_spread_over_the_week_and_the_night() {
+    let start = at("2026-12-21T00:00:00Z");
+    let zone = TimeZone::UTC;
+    let mut days = HashSet::new();
+    let mut minutes = HashSet::new();
+    for _ in 0..400 {
+        let site = laravel::str::uuid7();
+        let test = BackupPlan::next_test("UTC", site, start).unwrap();
+        let local = test.to_zoned_datetime(zone.clone());
+        assert!((1..5).contains(&local.hour()), "{test}");
+        // Two hours from the minute of its backup, so they do not meet.
+        let backup = BackupPlan::next_run(app::models::BackupEvery::Daily, "UTC", site, start)
+            .unwrap()
+            .unwrap()
+            .to_zoned_datetime(zone.clone());
+        let minute = |hour: i8, minute: i8| i32::from(hour) * 60 + i32::from(minute);
+        let apart = minute(local.hour(), local.minute()) - minute(backup.hour(), backup.minute());
+        assert_eq!(apart.abs(), 120);
+        assert_eq!(
+            BackupPlan::next_test("UTC", site, test).unwrap(),
+            test.plus((7 * 24).hours()),
+            "one week later"
+        );
+        assert_eq!(
+            BackupPlan::next_test_night("UTC", site, test).unwrap(),
+            test.plus(24.hours()),
+            "the next night"
+        );
+        days.insert(local.date());
+        minutes.insert(local.time());
+    }
+    assert_eq!(days.len(), 7);
+    assert!(minutes.len() > 150, "{} different minutes for 400 sites", minutes.len());
+}
+
+#[laravel::test(app = local_storage)]
+async fn once_a_week_the_newest_backup_is_restored_and_removed_again(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let first = it.plan().await?.next_test_at.unwrap();
+    assert!(first <= at("2026-12-30T00:00:00Z"));
+    Box::pin(move_restores_along()).await?;
+    assert_eq!(it.count().await?, 0, "it is not due yet");
+
+    let (one, two) = tokio::join!(Box::pin(it.due()), Box::pin(it.due()));
+    let test = one.and(two)?;
+    assert_eq!(it.count().await?, 1, "two schedulers start one test");
+    assert_eq!(
+        (test.purpose, test.status, test.backup_id),
+        (RestorePurpose::WeeklyTest, RestoreStatus::Queued, Some(it.backup.id))
+    );
+    it.world.queue.assert_pushed::<MoveRestore>();
+    let again = it.plan().await?.next_test_at.unwrap();
+    assert!(again > first.plus((6 * 24).hours()) && again < first.plus((8 * 24).hours()));
+
+    let request = Box::pin(it.sent()).await?;
+    assert!(matches!(&request.work, JobWork::RestoreDatabase { keep_as: None, .. }));
+    assert_eq!(request.limits.seconds, 3 * 60 * 60);
+    // The site has no restore: a person can start one, and the page shows none.
+    assert!(restores::current(&it.world.site).await?.is_none());
+    let page = it.page().await;
+    assert!(page["restore"].is_null());
+    assert_eq!(page["tests"]["running"]["waiting"], false);
+
+    let test = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
+    assert_eq!(
+        (test.status, test.tables, test.rows, test.seconds),
+        (RestoreStatus::Passed, Some(12), Some(3400), Some(48))
+    );
+    assert!(test.log.0.is_empty() && test.finished_at.is_some());
+    assert!(Backup::find_or_fail(it.backup.id).await?.restore_tested_at.is_some());
+    let page = it.page().await;
+    let tests = &page["tests"];
+    assert_eq!(tests["passed"]["seconds"], 48);
+    assert_eq!(tests["passed"]["tables"], 12);
+    assert!(tests["last"].is_null() && tests["running"].is_null());
+    assert_eq!(tests["weeks"].as_array().unwrap().len(), 1);
+    assert_eq!(tests["weeks"][0]["state"], "passed");
+    assert_eq!(page["rows"][0]["tested_tables"], 12);
+    // Good news of every week would hide what people did.
+    assert!(!diary().await?.iter().any(|entry| entry.starts_with("restore.")));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn only_an_answer_about_the_backup_is_a_failure(app: Application) -> laravel::Result<()> {
+    use RestoreStatus::{Failed, NotRun, Skipped};
+    let it = Box::pin(Tests::new(app)).await?;
+    it.channel().await?;
+    for (step, problem, status) in [
+        ("reading_backup", "disk_space", Skipped),
+        ("restoring_data", "download_failed", NotRun),
+        ("restoring_data", "interrupted", NotRun),
+        ("restoring_data", "time_limit", NotRun),
+        ("restoring_data", "memory_limit", NotRun),
+        // PostgreSQL did not answer: the backup was not even given to it.
+        ("reading_backup", "restore_failed", NotRun),
+        ("restoring_data", "something_new", NotRun),
+    ] {
+        let test = Box::pin(it.ends(failed(step, problem))).await?;
+        assert_eq!(test.status, status, "{problem}");
+        let plan = it.plan().await?;
+        assert_eq!(plan.test_failing_since, None);
+        let wait = plan.next_test_at.unwrap().duration_since(laravel::now().timestamp());
+        let next_night = wait.as_hours() < 25;
+        assert_eq!(next_night, status == NotRun, "{problem}");
+        // The backup itself stays a good one, and nobody is woken.
+        assert!(Backup::find_or_fail(it.backup.id).await?.restore_tested_at.is_none());
+        restore_tests::tell().await?;
+        assert!(messages().await?.is_empty(), "{problem}");
+    }
+    for problem in [
+        "backup_damaged",
+        "backup_key",
+        "missing_database_extensions",
+        "extensions_not_allowed",
+        "older_postgres",
+        "restore_incomplete",
+    ] {
+        let mut plan = it.plan().await?;
+        update!(plan {
+            test_failing_since: None::<Timestamp>
+        })
+        .await?;
+        let test = Box::pin(it.ends(failed("restoring_data", problem))).await?;
+        assert_eq!(test.status, Failed, "{problem}");
+        assert!(it.plan().await?.test_failing_since.is_some());
+    }
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_that_postgres_refuses_is_tried_twice(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let refused = || failed("restoring_data", "restore_failed");
+    let test = Box::pin(it.ends(refused())).await?;
+    assert_eq!((test.status, test.attempt), (RestoreStatus::Queued, 2));
+    assert!(test.job_id.is_none() && test.finished_at.is_none());
+    Box::pin(it.sent()).await?;
+    let test = Box::pin(it.told(refused())).await?;
+    assert_eq!(test.status, RestoreStatus::Failed);
+
+    // A restart of PostgreSQL in the middle looks the same, and the second try passes.
+    let test = Box::pin(it.ends(refused())).await?;
+    assert_eq!(test.status, RestoreStatus::Queued);
+    Box::pin(it.sent()).await?;
+    let test = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
+    assert_eq!(test.status, RestoreStatus::Passed);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn what_the_panel_sees_before_it_sends_counts_too(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let ends = async |runner: &FakeRunner| -> laravel::Result<BackupRestore> {
+        Box::pin(it.due()).await?;
+        let test = Box::pin(it.advance(runner)).await?;
+        assert!(!runner.history().iter().any(|command| command.key == "job.start"));
+        Ok(test)
+    };
+
+    // The server does not answer, has no PostgreSQL that does, or an agent that cannot be updated.
+    let away = FakeRunner::new();
+    away.on_key("agent.version", FakeResponse::exit(255));
+    let test = ends(&away).await?;
+    assert_eq!(test.status, RestoreStatus::NotRun, "{:?}", test.error);
+    let silent = FakeRunner::new();
+    silent.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout(format!("sokmo-agent {AGENT} protocol 1 configured")),
+    );
+    silent.on_key("site.database.status", FakeResponse::exit(1));
+    let test = ends(&silent).await?;
+    assert_eq!(test.status, RestoreStatus::NotRun, "{:?}", test.error);
+
+    // Storage that refuses says nothing about the file.
+    it.world.s3.behave(Mode::Refuses("HEAD", 403, "AccessDenied"));
+    let test = ends(&server(AGENT)).await?;
+    assert_eq!(test.status, RestoreStatus::NotRun, "{:?}", test.error);
+    it.world.s3.behave(Mode::Works);
+
+    // A file that is gone does.
+    it.world.s3.contents().objects.clear();
+    let test = ends(&server(AGENT)).await?;
+    assert_eq!(test.status, RestoreStatus::Failed);
+    assert!(test.error.unwrap().contains("no longer in"));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_bad_backup_is_told_once_and_so_is_the_end_of_it(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    it.channel().await?;
+    let bad = || failed("restoring_data", "backup_damaged");
+    Box::pin(it.ends(bad())).await?;
+    let (one, two) = tokio::join!(Box::pin(restore_tests::tell()), Box::pin(restore_tests::tell()));
+    one.and(two)?;
+    let title = format!("Restore test of {} failed", it.world.site.name);
+    assert_eq!(messages().await?, std::slice::from_ref(&title));
+    let message = serde_json::to_value(&Delivery::query().first_or_fail().await?.message)?;
+    let text = message["text"].as_str().unwrap();
+    assert!(text.starts_with("The backup from 2026-12-22 "), "{text}");
+    assert!(text.contains("damaged or cut off"), "{text}");
+    assert!(message["url"].as_str().unwrap().ends_with("/backups"));
+    assert!(diary().await?.contains(&"restore.tested failed".to_owned()));
+
+    // It looks again the next night, and then weekly. That it still fails is not news.
+    let test = Box::pin(it.ends(bad())).await?;
+    let wait = it
+        .plan()
+        .await?
+        .next_test_at
+        .unwrap()
+        .duration_since(laravel::now().timestamp());
+    assert!(wait.as_hours() > 5 * 24, "{wait}");
+    restore_tests::tell().await?;
+    assert_eq!(messages().await?.len(), 1);
+    let page = it.page().await;
+    assert_eq!(page["tests"]["last"]["status"], "failed");
+    assert_eq!(page["tests"]["passed"], json!(null));
+    let team = it.world.app.get("/backups").acting_as(&it.world.owner).await;
+    team.assert_inertia().equals("sites.0.test_failed", test.error);
+
+    Box::pin(it.ends(answer("succeeded", "counting_rows", RESTORED))).await?;
+    restore_tests::tell().await?;
+    restore_tests::tell().await?;
+    let works = format!("Backups of {} restore again", it.world.site.name);
+    assert_eq!(messages().await?, [title.clone(), works.clone()]);
+
+    // A new failure is news again. A schedule that is turned off and on starts afresh.
+    Box::pin(it.ends(bad())).await?;
+    restore_tests::tell().await?;
+    assert_eq!(messages().await?, [title.clone(), works, title]);
+    it.schedule("off").await.assert_redirect();
+    assert_eq!(it.plan().await?.next_test_at, None);
+    it.schedule("daily").await.assert_redirect();
+    let plan = it.plan().await?;
+    assert!(plan.next_test_at.is_some() && plan.test_failing_since.is_none());
+    restore_tests::tell().await?;
+    assert_eq!(messages().await?.len(), 3);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn everything_else_on_the_server_goes_first(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let test = Box::pin(it.due()).await?;
+    let waits = async |why: &str| -> laravel::Result<()> {
+        let runner = server(AGENT);
+        let test = Box::pin(it.advance(&runner)).await?;
+        assert_eq!(test.status, RestoreStatus::Queued, "{why}");
+        assert!(test.claimed_at.is_none() && runner.history().is_empty(), "{why}");
+        Ok(())
+    };
+
+    // Another site on the same server, with its files or only its database there.
+    let server_id = it.world.site.server_id;
+    let mut other = Site::factory().recycle(&it.world.team).create().await?;
+    update!(other {
+        server_id,
+        setup_status: SetupStatus::Running
+    })
+    .await?;
+    waits("a site is set up").await?;
+    update!(other {
+        setup_status: SetupStatus::Ok
+    })
+    .await?;
+    let release = Release::factory().for_(Release::site, &other).create().await?;
+    let mut deployment = create!(Deployment {
+        team: &it.world.team,
+        site: &other,
+        release: &release,
+        trigger: Trigger::Manual,
+        actor: "Mei Tan",
+        status: DeploymentStatus::Running,
+    })
+    .await?;
+    waits("another site is deployed").await?;
+    update!(deployment {
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+
+    let own = it.world.request().await?;
+    // Asked for a minute ago, and the queue has not taken it yet.
+    waits("a backup is in line").await?;
+    let (_, started) = it.world.start(&own).await?;
+    assert!(started);
+    waits("a backup runs").await?;
+    let own = Backup::find_or_fail(own.id).await?;
+    it.world.follow(&own, unknown()).await?;
+    it.world.app.travel(10.minutes());
+    it.world.follow(&own, unknown()).await?;
+    assert!(!Backup::find_or_fail(own.id).await?.status.active());
+
+    Box::pin(it.sent()).await?;
+    // One at a time: nothing else starts while it runs.
+    let next = it.world.request().await?;
+    let (_, started) = it.world.start(&next).await?;
+    assert!(!started, "a backup waits for the test");
+    assert_eq!(
+        BackupRestore::find_or_fail(test.id).await?.status,
+        RestoreStatus::Restoring
+    );
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_restore_or_a_deploy_stops_a_test_and_it_runs_later(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let test = Box::pin(it.due()).await?;
+    let request = Box::pin(it.sent()).await?;
+
+    // A deploy on the same server.
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", answer("stopped", "restoring_data", RUNNING));
+    restore_tests::make_way_for(&remote(&runner), &it.world.site).await;
+    assert_eq!(runner.history().len(), 1, "one stop for one server");
+    let stopped = BackupRestore::find_or_fail(test.id).await?;
+    assert_eq!((stopped.status, stopped.attempt), (RestoreStatus::Queued, 1));
+    let later = Box::pin(it.sent()).await?;
+    assert_ne!(later.id, request.id);
+
+    // A person's restore. The page of the site shows both.
+    it.world
+        .app
+        .post(format!("/backups/{}/restore", it.backup.public_id))
+        .acting_as(&it.world.owner)
+        .json(json!({}))
+        .await
+        .assert_redirect();
+    let restore = it.latest().await?;
+    assert_eq!(restore.purpose, RestorePurpose::Keep);
+    it.world.app.travel(1.minute());
+    let runner = server(AGENT);
+    runner.on_key("job.stop", answer("stopped", "restoring_data", RUNNING));
+    runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
+    let restore = Box::pin(it.advance(&runner)).await?;
+    assert_eq!(restore.status, RestoreStatus::Restoring, "{:?}", restore.error);
+    let keys: Vec<_> = runner.history().iter().map(|command| command.key.clone()).collect();
+    assert_eq!(keys.first().map(String::as_str), Some("job.stop"), "{keys:?}");
+    assert_eq!(
+        BackupRestore::find_or_fail(test.id).await?.status,
+        RestoreStatus::Queued
+    );
+    let waiting = server(AGENT);
+    Box::pin(restores::advance(&remote(&waiting), &Resolver::default(), test.id)).await?;
+    assert!(waiting.history().is_empty(), "it waits for the restore");
+
+    // The person's restore of the newest backup is this week's test, but the one in line still ends.
+    let ready = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
+    assert_eq!((ready.status, ready.seconds), (RestoreStatus::Ready, Some(48)));
+    assert_eq!(it.page().await["tests"]["passed"]["seconds"], 48);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_change_of_the_php_version_stops_a_test(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.due()).await?;
+    let (mut other, _) = support::site_with_releases(&it.world.team, 1).await?;
+    update!(other {
+        server_id: it.world.site.server_id,
+        setup_status: SetupStatus::Ok,
+        runtime: Runtime::Php,
+        php_version: "8.4",
+    })
+    .await?;
+    let mut machine = Server::find_or_fail(other.server_id).await?;
+    update!(machine { agent_version: AGENT }).await?;
+    Box::pin(it.sent()).await?;
+
+    it.world
+        .app
+        .put(format!("/sites/{}/php-version", other.public_id))
+        .acting_as(&it.world.owner)
+        .json(json!({ "version": "8.5" }))
+        .await
+        .assert_redirect();
+    let change = SitePhpChange::query().first_or_fail().await?;
+    let runner = server(AGENT);
+    runner.on_key("job.stop", answer("stopped", "restoring_data", RUNNING));
+    runner.on_key("job.start", answer("running", "starting", RUNNING));
+    Box::pin(php_versions::advance(&remote(&runner), change.id)).await?;
+    let keys: Vec<_> = runner.history().iter().map(|command| command.key.clone()).collect();
+    let place = |key: &str| keys.iter().position(|sent| sent == key);
+    assert!(
+        place("job.stop").is_some() && place("job.stop") < place("job.start"),
+        "{keys:?}"
+    );
+    // It waits until the change is over.
+    let waiting = server(AGENT);
+    let test = Box::pin(it.advance(&waiting)).await?;
+    assert_eq!(test.status, RestoreStatus::Queued);
+    assert!(waiting.history().is_empty());
+    let mut change = SitePhpChange::find_or_fail(change.id).await?;
+    update!(change {
+        state: PhpChangeState::Done
+    })
+    .await?;
+    Box::pin(it.sent()).await?;
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_restore_by_a_person_counts_only_for_the_newest_backup(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let restore = async |backup: &Backup| -> laravel::Result<()> {
+        it.world.app.travel(1.minute());
+        it.world
+            .app
+            .post(format!("/backups/{}/restore", backup.public_id))
+            .acting_as(&it.world.owner)
+            .json(json!({}))
+            .await
+            .assert_redirect();
+        Box::pin(it.sent()).await?;
+        let mut ready = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
+        assert_eq!(ready.status, RestoreStatus::Ready);
+        update!(ready {
+            status: RestoreStatus::Removed,
+            finished_at: Some(laravel::now().timestamp())
+        })
+        .await?;
+        Ok(())
+    };
+    it.world.app.travel(1.hour());
+    let (newer, _) = Box::pin(it.world.finished()).await?;
+    let near = laravel::now().plus(1.day()).timestamp();
+    let mut plan = it.plan().await?;
+    update!(plan {
+        next_test_at: Some(near),
+        test_failing_since: Some(near)
+    })
+    .await?;
+
+    restore(&it.backup).await?;
+    let plan = it.plan().await?;
+    assert_eq!((plan.next_test_at, plan.test_failing_since), (Some(near), Some(near)));
+    assert!(Backup::find_or_fail(it.backup.id).await?.restore_tested_at.is_some());
+
+    restore(&newer).await?;
+    let plan = it.plan().await?;
+    assert!(plan.next_test_at.unwrap() > near.plus(1.day()));
+    assert_eq!(plan.test_failing_since, None);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_test_does_not_begin_after_its_night(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    // The queue is stopped. The scheduler says so without it.
+    let test = Box::pin(it.due()).await?;
+    it.world.app.travel(3.hours());
+    Box::pin(move_restores_along()).await?;
+    assert_eq!(it.latest().await?.status, RestoreStatus::Queued);
+    it.world.app.travel(61.minutes());
+    Box::pin(move_restores_along()).await?;
+    let late = BackupRestore::find_or_fail(test.id).await?;
+    assert_eq!(late.status, RestoreStatus::NotRun);
+    assert!(late.error.unwrap().contains("4 hours"));
+
+    // The whole panel was down when a test was due: it waits for the next night.
+    let due = it.plan().await?.next_test_at.unwrap();
+    it.world.app.travel_to(due.plus(6.hours()));
+    Box::pin(move_restores_along()).await?;
+    assert_eq!(it.count().await?, 1);
+    let next = it.plan().await?.next_test_at.unwrap();
+    assert_eq!(next, due.plus(24.hours()));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn no_test_without_a_schedule_or_a_backup(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    // A plan from before there were tests gets a time first.
+    let mut plan = it.plan().await?;
+    update!(plan {
+        next_test_at: None::<Timestamp>
+    })
+    .await?;
+    Box::pin(move_restores_along()).await?;
+    assert!(it.plan().await?.next_test_at.unwrap() > laravel::now().timestamp());
+    assert_eq!(it.count().await?, 0);
+
+    let test = Box::pin(it.due()).await?;
+    it.schedule("off").await.assert_redirect();
+    assert_eq!(
+        BackupRestore::find_or_fail(test.id).await?.status,
+        RestoreStatus::Stopped
+    );
+    it.world.app.travel(30.days());
+    Box::pin(move_restores_along()).await?;
+    assert_eq!(it.count().await?, 1);
+
+    it.schedule("daily").await.assert_redirect();
+    Backup::query().delete().await?;
+    let due = it.plan().await?.next_test_at.unwrap();
+    it.world.app.travel_to(due.plus(1.minute()));
+    Box::pin(move_restores_along()).await?;
+    assert_eq!(it.count().await?, 1);
+    assert_eq!(it.plan().await?.next_test_at.unwrap(), due.plus(24.hours()));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_deployer_can_test_now_and_stop_it(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let member = async |role| User::factory().recycle(&it.world.team).with_role(role).create().await;
+    let viewer = member(TeamRole::Viewer).await?;
+    let deployer = member(TeamRole::Deployer).await?;
+    let (stranger, _) = support::owner().await?;
+    it.now(&viewer).await.assert_forbidden();
+    it.now(&stranger).await.assert_not_found();
+    it.now(&deployer).await.assert_redirect();
+    it.world.queue.assert_pushed::<MoveRestore>();
+    it.now(&deployer).await.assert_status(422).assert_invalid(&["test"]);
+    let test = it.latest().await?;
+    assert_eq!(
+        (test.purpose, test.actor),
+        (RestorePurpose::TestNow, deployer.name.clone())
+    );
+
+    Box::pin(it.sent()).await?;
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", answer("stopped", "restoring_data", RUNNING));
+    remote(&runner).install(&it.world.app);
+    let stop = async |user: &User| {
+        let request = it
+            .world
+            .app
+            .delete(format!("/restores/{}/run", test.public_id))
+            .acting_as(user)
+            .json(json!({}));
+        Box::pin(request.into_future()).await
+    };
+    stop(&viewer).await.assert_forbidden();
+    stop(&deployer).await.assert_redirect();
+    assert_eq!(it.latest().await?.status, RestoreStatus::Stopped);
+
+    // A week's test counts from here, and the Diary has what a person asked for.
+    it.now(&deployer).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    let before = it.plan().await?.next_test_at.unwrap();
+    let test = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
+    assert_eq!(test.status, RestoreStatus::Passed);
+    assert!(it.plan().await?.next_test_at.unwrap() >= before);
+    let diary = diary().await?;
+    assert_eq!(
+        diary[diary.len() - 2..],
+        ["restore.test succeeded", "restore.tested succeeded"]
+    );
+
+    // Without a backup there is nothing to test. A server without the agent has its own answer.
+    let mut server = Server::find_or_fail(it.world.site.server_id).await?;
+    update!(server { ssh_user: "root" }).await?;
+    it.now(&deployer).await.assert_status(422).assert_invalid(&["test"]);
+    Backup::query().delete().await?;
+    it.now(&deployer).await.assert_status(422).assert_invalid(&["test"]);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn three_weeks_without_a_test_are_said_and_old_tests_go(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.ends(answer("succeeded", "counting_rows", RESTORED))).await?;
+    let passed = it.latest().await?.id;
+    for _ in 0..3 {
+        assert_eq!(it.page().await["tests"]["overdue"], false);
+        let test = Box::pin(it.ends(failed("reading_backup", "disk_space"))).await?;
+        assert_eq!(test.status, RestoreStatus::Skipped);
+    }
+    let tests = it.page().await["tests"].clone();
+    assert_eq!(tests["overdue"], true);
+    assert_eq!(tests["last"]["status"], "skipped");
+    let states: Vec<_> = tests["weeks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|week| week["state"].clone())
+        .collect();
+    assert_eq!(states, ["passed", "skipped", "skipped", "skipped"]);
+
+    // After 90 days only the last one that passed is left, and the page still knows it.
+    it.world.app.travel(91.days());
+    retention::delete_old_history().await?;
+    let left = BackupRestore::query().pluck(BackupRestore::id).await?;
+    assert_eq!(left, [passed]);
+    assert_eq!(it.page().await["tests"]["passed"]["seconds"], 48);
+    assert_eq!(it.page().await["tests"]["weeks"], json!([]));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_site_that_is_removed_takes_its_test_along(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", answer("stopped", "restoring_data", RUNNING));
+    Box::pin(restores::stop_for_removal(&remote(&runner), &it.world.site)).await?;
+    assert_eq!(it.latest().await?.status, RestoreStatus::Stopped);
+    // Its server is free again.
+    let backup = it.world.request().await?;
+    assert!(it.world.start(&backup).await?.1);
+    Ok(())
+}

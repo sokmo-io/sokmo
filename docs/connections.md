@@ -4,7 +4,7 @@ Sokmo has no statistics, no error reports and no account with us: **nothing is s
 of our addresses is used, `apt.sokmo.io`, where your servers get the agent from. Whoever gets a request also sees the
 IP address it comes from. That is true for every line on this page.
 
-This page names every other connection. `tests/outside_hosts.rs` fails when the code names a host that is not here.
+This page names every other connection. `tests/panel/outside_hosts.rs` fails when the code names a host that is not here.
 
 ## The panel, by itself
 
