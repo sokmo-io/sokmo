@@ -775,6 +775,14 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   behind its socket, which loses no request, and the old values come back when the site does not answer.
 - The same job keeps web pages from starting programs, sets the most memory that a request may ask for (PHP 8.5 or later), and
   changes eight more values from a fixed list. Each has a range, and nothing else gets into a file.
+- The same job adds PHP extensions to one site, from a fixed list, for its web pages, workers, scheduler and terminal. Other
+  sites do not get them. In the trial PHP must also say that it loaded each one, because it starts without a broken one.
+- Another PHP version brings the extensions of a site along. When the server cannot install one for that version, the change is
+  refused before anything starts, with its name.
+- Xdebug and PCOV need a time, from 5 minutes to 24 hours. The agent turns them off when it is over, also after a restart of
+  the server and without the panel.
+- A package that the agent installed for an extension goes when no site uses it any more. One that a person installed stays.
+- `php status` also has the extensions of each version, installed and available, and those of each site.
 - PHP keeps up to 256 MB of an app's code ready, and does not look for changed files at each visit. The size counts from
   the next restart of the site.
 - Caddy no longer sends a request again when the app broke off its answer in the middle. It still waits up to 10 seconds

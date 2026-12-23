@@ -109,6 +109,8 @@ mod tests {
                 runtime: None,
                 php: None,
                 php_settings: Default::default(),
+                php_extensions: Default::default(),
+                php_extensions_until: None,
                 redirects: vec![],
                 web_server: Default::default(),
             };

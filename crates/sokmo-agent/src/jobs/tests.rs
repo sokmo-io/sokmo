@@ -455,6 +455,7 @@ fn change_request(id: &str) -> JobRequest {
     JobRequest {
         work: JobWork::ChangePhp {
             settings: None,
+            extensions: None,
             site: 7,
             owner: "owner-7".into(),
             version: PhpVersion::V8_5,

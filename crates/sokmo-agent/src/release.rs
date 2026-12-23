@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use sokmo_engine::laravel_php::{ReleaseTask, VIEWS};
+use sokmo_engine::php::extensions::VARIABLE;
 use sokmo_engine::target::parse_release_folder;
 use sokmo_engine::{SiteFiles, SiteTarget, agent::CURRENT};
 
@@ -112,9 +113,18 @@ pub fn prepare(
             .filter(|line| task != ReleaseTask::Link || !line.starts_with("SystemCallFilter=~symlink "))
             .map(|line| format!("--property={line}")),
     );
+    args.extend(extensions(&files.scheduler.contents));
     args.extend(["--".into(), format!("/usr/bin/php{version}")]);
     args.extend(task.args().into_iter().map(String::from));
     Ok(Some(args))
+}
+
+/// What makes PHP read the site's own extensions, as one of its units says it.
+pub fn extensions(unit: &str) -> Option<String> {
+    unit.lines()
+        .filter_map(|line| line.strip_prefix("Environment="))
+        .find(|value| value.split('=').next() == Some(VARIABLE))
+        .map(|value| format!("--setenv={value}"))
 }
 
 /// The protections in one of the site's own units, so a temporary unit cannot drift apart from it.

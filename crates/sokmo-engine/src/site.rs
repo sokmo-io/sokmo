@@ -26,6 +26,7 @@ use std::time::Duration;
 use crate::deploy::as_user_prefix;
 use crate::error::{PlanError, ValidationError};
 use crate::laravel_php;
+use crate::php::extensions;
 use crate::php::room::PhpPool;
 use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
@@ -218,6 +219,10 @@ impl SiteTemplates {
         }
         let when_php = |text| if site.php.is_some() { text } else { "" };
         let version = site.php.map_or("", |version| version.as_str());
+        let extensions = site
+            .php_ini_folder()
+            .map(|folder| format!("Environment={}\n", extensions::variable(&folder)))
+            .unwrap_or_default();
         let processes = php_pool.map(|usual| site.php_settings.pool(usual).directives());
         let chosen = site
             .php
@@ -238,6 +243,7 @@ impl SiteTemplates {
             ("php", version),
             ("public", laravel_php::PUBLIC),
             ("entry", laravel_php::ENTRY),
+            ("php_extensions", extensions.as_str()),
             ("php_background", when_php(PHP_BACKGROUND)),
             ("php_limits", when_php(&php_limits)),
             ("web_server", self.web_server.name()),
@@ -730,6 +736,7 @@ mod tests {
             runtime: Runtime::Go,
             php: None,
             php_settings: Default::default(),
+            php_extensions: Default::default(),
             binary_name: "app".into(),
             id: 1,
             database: "site_1".into(),
@@ -1085,6 +1092,23 @@ mod tests {
         assert!(!files.worker.contents.contains("KillMode"));
         let php = files.php.unwrap();
         assert!(php.socket.contents.contains("SocketUser=caddy\nSocketMode=0600\n"));
+
+        // Its own extensions are one line more in the web unit, the workers and the scheduler.
+        let site = SiteTarget {
+            php_extensions: extensions::PhpExtensions::of(["imagick"]).unwrap(),
+            ..site
+        };
+        let with = templates.render(&site, 150, Some(pool)).unwrap();
+        let line = format!("Environment=PHP_INI_SCAN_DIR=:{}\n", site.php_ini_folder().unwrap());
+        for (with, without) in [
+            (&with.web, &files.web),
+            (&with.worker, &files.worker),
+            (&with.scheduler, &files.scheduler),
+        ] {
+            assert_eq!(with.contents.matches(&line).count(), 1, "{}", with.path);
+            assert_eq!(with.contents.replace(&line, ""), without.contents);
+        }
+        assert_eq!((&with.php.unwrap(), &with.site), (&php, &files.site));
         assert!(php.pool.contents.contains("pm.max_children = 8\n"));
         assert!(files.site.contents.contains("unix//run/app-example-com-web.sock"));
         assert!(SitePlan::new(&server("root"), &site, &other, None).is_err());

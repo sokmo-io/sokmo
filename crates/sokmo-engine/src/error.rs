@@ -46,6 +46,15 @@ pub enum ValidationError {
     /// A PHP value outside its range, or for another kind of site.
     #[error("a PHP value is outside its range")]
     PhpSettings,
+    /// A name that is not in the list, or one that nobody can add.
+    #[error("this PHP extension cannot be added to a site")]
+    PhpExtension,
+    /// The first one needs the second.
+    #[error("the PHP extension {0} needs {1}")]
+    PhpExtensionNeeds(&'static str, &'static str),
+    /// A time that is too short or too long, or for extensions that do not end by themselves.
+    #[error("Xdebug and PCOV can be on for 5 minutes to 24 hours, and other PHP extensions have no such time")]
+    PhpExtensionTime,
     /// The binary name has characters a file name should not have.
     #[error("{0:?} is not a valid binary name: use letters, digits, dots, hyphens and underscores")]
     BinaryName(String),

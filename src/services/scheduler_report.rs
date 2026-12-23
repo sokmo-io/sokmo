@@ -193,6 +193,7 @@ mod tests {
             runtime: sokmo_engine::Runtime::Rust,
             php: None,
             php_settings: Default::default(),
+            php_extensions: Default::default(),
             port: 8101,
             health_path: "/up".into(),
             binary_name: "app".into(),

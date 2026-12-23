@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -38,6 +39,17 @@ pub trait Host {
             Some(text) => replace(path, text.as_bytes(), 0o644),
             None => remove(path),
         }
+    }
+
+    /// What a folder has, by name. Nothing when it is not there.
+    fn names(&self, folder: &str) -> Result<Vec<String>> {
+        names(folder)
+    }
+
+    /// Makes a folder of links, each with its name and where it leads, and nothing else in it. Without
+    /// links it goes.
+    fn link(&self, folder: &str, links: &BTreeMap<String, String>) -> Result<()> {
+        link(self, folder, links)
     }
 
     /// A program that everyone may run.
@@ -297,6 +309,64 @@ pub fn replace(path: impl AsRef<Path>, bytes: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
+fn names(folder: &str) -> Result<Vec<String>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| folder.to_owned()),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        // Whoever made any other name was not Sokmo.
+        names.extend(entry?.file_name().into_string().ok());
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn link(host: &(impl Host + ?Sized), folder: &str, links: &BTreeMap<String, String>) -> Result<()> {
+    let path = Path::new(folder);
+    let parents = path.ancestors().skip(1).take(2);
+    if links.is_empty() {
+        for name in names(folder)? {
+            fs::remove_file(path.join(name))?;
+        }
+        if metadata(folder)?.is_some() {
+            fs::remove_dir(path)?;
+        }
+        for parent in parents {
+            // It stays while it has something else.
+            let _ = fs::remove_dir(parent);
+        }
+        return Ok(());
+    }
+    let mut folders: Vec<_> = parents.chain([path]).collect();
+    folders.sort();
+    for folder in folders {
+        let name = folder.to_str().context("Invalid folder")?;
+        if metadata(name)?.is_none() {
+            fs::create_dir(folder)?;
+            // Every site reads its own, whatever the umask is.
+            fs::set_permissions(folder, Permissions::from_mode(0o755))?;
+        }
+        host.check_directory(name)?;
+    }
+    for name in names(folder)? {
+        let path = path.join(&name);
+        let leads = fs::read_link(&path).ok();
+        if leads.as_deref() != links.get(&name).map(Path::new) {
+            fs::remove_file(path)?;
+        }
+    }
+    for (name, target) in links {
+        let path = path.join(name);
+        if fs::symlink_metadata(&path).is_err() {
+            std::os::unix::fs::symlink(target, path)?;
+        }
+    }
+    Ok(())
+}
+
 /// A lock on a file. It ends when this is dropped, also when the process is killed.
 #[must_use]
 pub struct Lock(File);
@@ -517,6 +587,60 @@ mod tests {
         fs::write(&left, "half").unwrap();
         remove(path.to_str().unwrap()).unwrap();
         assert_eq!(names(), [".tmp-shop.service.d~a1b2c3"]);
+    }
+
+    /// Checks no owner, because a test does not run as root.
+    struct Anyone;
+
+    impl Host for Anyone {
+        fn run(&self, _: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            Ok(String::new())
+        }
+        fn check_directory(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_folder_of_links_has_exactly_these_and_goes_without_any() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("php.d/shop/8.5-1");
+        let other = dir.path().join("php.d/shop/8.5-2");
+        let [folder, other] = [&folder, &other].map(|path| path.to_str().unwrap().to_owned());
+        let links = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(name, target)| (name.to_string(), target.to_string()))
+                .collect()
+        };
+        assert!(Anyone.names(&folder).unwrap().is_empty());
+        Anyone
+            .link(
+                &folder,
+                &links(&[("20-gmp.ini", "/a/gmp.ini"), ("20-soap.ini", "/a/soap.ini")]),
+            )
+            .unwrap();
+        assert_eq!(Anyone.names(&folder).unwrap(), ["20-gmp.ini", "20-soap.ini"]);
+        // One leads elsewhere, one is a file, and one is too many.
+        fs::write(format!("{folder}/20-yaml.ini"), "extension=evil.so").unwrap();
+        let next = links(&[("20-gmp.ini", "/b/gmp.ini"), ("20-yaml.ini", "/a/yaml.ini")]);
+        for _ in 0..2 {
+            Anyone.link(&folder, &next).unwrap();
+            assert_eq!(Anyone.names(&folder).unwrap(), ["20-gmp.ini", "20-yaml.ini"]);
+            for (name, target) in &next {
+                assert_eq!(fs::read_link(format!("{folder}/{name}")).unwrap(), Path::new(target));
+            }
+        }
+        assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o755);
+        Anyone.link(&other, &next).unwrap();
+        Anyone.link(&folder, &links(&[])).unwrap();
+        assert_eq!(
+            Anyone.names(&format!("{}/php.d/shop", dir.path().display())).unwrap(),
+            ["8.5-2"]
+        );
+        Anyone.link(&other, &links(&[])).unwrap();
+        Anyone.link(&other, &links(&[])).unwrap();
+        assert!(Anyone.names(dir.path().to_str().unwrap()).unwrap().is_empty());
     }
 
     #[test]

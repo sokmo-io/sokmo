@@ -716,6 +716,44 @@ fn php_is_the_version_of_the_site_whose_folder_this_is() {
     }
     unit("shop", "php-fpm8.6 --nodaemonize");
     assert_eq!(run("home/acme/shop").1, "8.6 a b * vn\n");
+
+    // The site's own extensions, and never those of another site or from before a change.
+    let folders = format!("{}.d", at("choice").display());
+    let own = format!(":{folders}/shop/8.6-1");
+    let start = format!("Environment=PHP_INI_SCAN_DIR={own}\nExecStart=/usr/sbin/php-fpm8.6 --nodaemonize");
+    let unit = at("units/shop-web.service");
+    let text = fs::read_to_string(&unit).unwrap();
+    fs::write(
+        &unit,
+        text.replace("ExecStart=/usr/sbin/php-fpm8.6 --nodaemonize", &start),
+    )
+    .unwrap();
+    for version in ["8.5", "8.6"] {
+        let path = at(&format!("bin/php{version}"));
+        host::replace(&path, b"#!/bin/sh\necho \"${PHP_INI_SCAN_DIR-none}\"\n", 0o755).unwrap();
+    }
+    let reads = |folder: &str, before: Option<&str>| {
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", &program, "php"])
+            .env_clear()
+            .current_dir(at(folder));
+        command.envs(before.map(|value| ("PHP_INI_SCAN_DIR", value)));
+        let output = command.output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim_end().to_owned()
+    };
+    let old = format!(":{folders}/shop/8.6-2");
+    for (folder, before, expected) in [
+        ("home/acme/shop/current", None, own.as_str()),
+        ("home/acme/shop", Some(old.as_str()), &own),
+        ("home/acme/shop", Some("/opt/acme"), "/opt/acme"),
+        ("home/acme/shop", Some(""), ""),
+        ("home/acme/blog", None, "none"),
+        ("units", Some(old.as_str()), "none"),
+    ] {
+        assert_eq!(reads(folder, before), expected, "{folder} {before:?}");
+    }
+
     // Never another version than the site's.
     fs::remove_file(at("bin/php8.6")).unwrap();
     assert_eq!(run("home/acme/shop"), (127, String::new()));

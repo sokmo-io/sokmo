@@ -304,6 +304,8 @@ impl Site {
             },
             php: self.php().filter(|_| self.runtime == Runtime::Php),
             php_settings: self.chosen_php(),
+            // The agent keeps what a job gave the site.
+            php_extensions: Default::default(),
             binary_name: self.binary_name.clone(),
             user: self.unix_user(),
             base_dir: self.base_dir(),

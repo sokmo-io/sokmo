@@ -12,7 +12,7 @@ TimeoutStartSec=10min
 User={{user}}
 Group={{user}}
 Environment=DB_MAX_CONNECTIONS=2
-WorkingDirectory={{base_dir}}/current
+{{php_extensions}}WorkingDirectory={{base_dir}}/current
 ExecStart={{app}} schedule:run
 TimeoutStopSec={{worker_stop_timeout}}
 {{php_background}}SyslogIdentifier={{site}}-scheduler

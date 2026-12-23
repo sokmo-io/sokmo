@@ -9,6 +9,8 @@ use sokmo_engine::php::more::PhpMore;
 use super::*;
 use crate::registry::Access;
 
+mod extensions;
+
 const OLD: PhpVersion = PhpVersion::V8_4;
 const NEW: PhpVersion = PhpVersion::V8_5;
 const JOB: &str = "sokmo-job-x.service";
@@ -42,6 +44,14 @@ struct Server {
     /// The process is killed at this call. From then on nothing it does has an effect.
     kill_at: Cell<usize>,
     count: Cell<usize>,
+    /// The folders of links, and the one that the web pages and the workers read at their last start.
+    links: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
+    web_reads: RefCell<Option<String>>,
+    workers_read: RefCell<Option<String>>,
+    /// Extensions with links that the program with this name does not load.
+    broken: Cell<(&'static str, &'static str)>,
+    /// On for every site.
+    everywhere: Cell<&'static [&'static str]>,
     dir: tempfile::TempDir,
 }
 
@@ -67,6 +77,11 @@ impl Server {
             calls: RefCell::default(),
             kill_at: Cell::new(usize::MAX),
             count: Cell::new(0),
+            links: RefCell::default(),
+            web_reads: RefCell::default(),
+            workers_read: RefCell::default(),
+            broken: Cell::new(("", "")),
+            everywhere: Cell::new(&[]),
             dir: tempfile::tempdir().unwrap(),
         };
         fs::create_dir(server.dir.path().join("proc")).unwrap();
@@ -168,6 +183,12 @@ impl Server {
             );
         }
         assert_eq!((self.web.get(), self.workers.get()), (Some(version), Some(version)));
+        let folder = record.site.target().unwrap().php_ini_folder();
+        assert_eq!(
+            (&*self.web_reads.borrow(), &*self.workers_read.borrow()),
+            (&folder, &folder)
+        );
+        assert!(folder.is_none_or(|folder| self.links.borrow().contains_key(&folder)));
         assert_eq!(*self.pool.borrow(), self.file(POOL));
         assert_eq!(*self.front.borrow(), self.file(FRONT));
         assert_eq!(self.trial.get(), None);
@@ -196,6 +217,7 @@ fn wanted() -> Wanted<'static> {
         owner: "owner-1",
         version: NEW,
         settings: None,
+        extensions: None,
         health_path: "/up",
     }
 }
@@ -245,7 +267,61 @@ fn runs(unit: &str) -> Option<PhpVersion> {
         .find(|version| command.split(' ').next().unwrap().ends_with(version.as_str()))
 }
 
+/// The folder of extensions that a unit names.
+fn reads(unit: &str) -> Option<String> {
+    let line = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("Environment=PHP_INI_SCAN_DIR=:"))?;
+    Some(line.to_owned())
+}
+
+impl Server {
+    /// What `php -m` says when it reads this folder too.
+    fn modules(&self, program: &str, folder: Option<&str>) -> String {
+        let links = self.links.borrow();
+        let own = folder
+            .map(|folder| &links[folder])
+            .into_iter()
+            .flat_map(|links| links.values());
+        let own = own.map(|ini| ini.rsplit('/').next().unwrap().trim_end_matches(".ini"));
+        let (bad_program, bad) = self.broken.get();
+        own.chain(self.everywhere.get().iter().copied())
+            .filter(|module| *module != bad || !program.contains(bad_program))
+            .fold("[PHP Modules]\nCore\n".into(), |all, module| {
+                all + &module.to_uppercase() + "\n"
+            })
+    }
+}
+
 impl Host for Server {
+    fn names(&self, folder: &str) -> Result<Vec<String>> {
+        if folder.ends_with("/conf.d") {
+            return Ok(self
+                .everywhere
+                .get()
+                .iter()
+                .map(|name| format!("20-{name}.ini"))
+                .collect());
+        }
+        let start = format!("{folder}/");
+        let links = self.links.borrow();
+        let below = links.keys().filter_map(|path| path.strip_prefix(&start));
+        let mut names: Vec<_> = below.map(|rest| rest.split('/').next().unwrap().to_owned()).collect();
+        names.dedup();
+        Ok(names)
+    }
+    fn link(&self, folder: &str, links: &BTreeMap<String, String>) -> Result<()> {
+        if self.links.borrow().get(folder) == Some(links) {
+            return Ok(());
+        }
+        self.step(format!("link {folder}"))?;
+        let mut all = self.links.borrow_mut();
+        match links.is_empty() {
+            true => all.remove(folder),
+            false => all.insert(folder.into(), links.clone()),
+        };
+        Ok(())
+    }
     fn lock_dir(&self) -> std::path::PathBuf {
         self.dir.path().into()
     }
@@ -272,6 +348,10 @@ impl Host for Server {
     fn config(&self, path: &str) -> Result<Option<String>> {
         if path == "/usr/lib/os-release" {
             return Ok(Some(format!("VERSION_CODENAME={}\n", self.codename.get())));
+        }
+        if let Some(ini) = path.strip_prefix("/etc/php/8.") {
+            // PHP 8.5 has no package for soap here.
+            return Ok((ini != "5/mods-available/soap.ini").then(|| "; priority=25\nextension=x.so\n".into()));
         }
         Ok(self.files.borrow().get(path).cloned())
     }
@@ -354,16 +434,20 @@ impl Host for Server {
                 self.loaded.replace(self.files.borrow().clone());
                 String::new()
             }
-            (SYSTEMCTL, "restart") | (SYSTEMCTL, "--no-block") => {
+            // Without a release nothing runs.
+            (SYSTEMCTL, _) if args.contains(&"try-restart") && self.current.get().is_empty() => String::new(),
+            (SYSTEMCTL, "restart" | "try-restart" | "--no-block") => {
                 let unit = |name: &str| {
                     let loaded = self.loaded.borrow();
                     runs(&loaded[&format!("/etc/systemd/system/{name}")]).unwrap()
                 };
+                let folder = |name: &str| reads(&self.loaded.borrow()[&format!("/etc/systemd/system/{name}")]);
                 if args.contains(&"app-1-web.service") {
                     let version = unit("app-1-web.service");
                     let starts = self.live.get()[usize::from(version == NEW)] != 0;
                     self.web.set(starts.then_some(version));
                     self.pool.replace(self.file(POOL));
+                    self.web_reads.replace(folder("app-1-web.service"));
                     ensure!(starts, "PHP-FPM did not start");
                 } else {
                     assert_eq!(
@@ -373,6 +457,7 @@ impl Host for Server {
                     let version = unit("app-1-worker@.service");
                     ensure!(self.workers_start.get() || version == OLD, "a worker did not start");
                     self.workers.set(Some(version));
+                    self.workers_read.replace(folder("app-1-worker@.service"));
                 }
                 String::new()
             }
@@ -395,6 +480,13 @@ impl Host for Server {
                 String::new()
             }
             (SYSTEMD_RUN, _) => {
+                let folder = args
+                    .iter()
+                    .find_map(|arg| arg.strip_prefix("--setenv=PHP_INI_SCAN_DIR=:"));
+                if args.ends_with(&["-m"]) {
+                    assert!(args.iter().any(|arg| arg.starts_with("--unit=app-1-trial-")));
+                    return Ok(self.modules(args[args.len() - 2], folder));
+                }
                 assert!(args.contains(&"--unit=app-1-trial.service"));
                 assert!(self.files.borrow().contains_key(*args.last().unwrap()));
                 ensure!(self.tried.get() != 0, "PHP-FPM did not start");
@@ -404,6 +496,9 @@ impl Host for Server {
                         .find(|version| args.contains(&&*format!("/usr/sbin/php-fpm{version}"))),
                 );
                 String::new()
+            }
+            ("/usr/bin/apt-cache", "pkgnames") => {
+                "php8.4-imagick\nphp8.4-soap\nphp8.4-xdebug\nphp8.5-imagick\nphp8.5-xdebug\n".into()
             }
             _ => bail!("unexpected {program} {args:?}"),
         })
@@ -687,7 +782,7 @@ fn a_change_keeps_every_other_command_of_the_site_away() {
     let running = try_hold(&server, 1).unwrap().unwrap();
     server.set(&registry::changing(1), r#"{"php":"8.5"}"#);
     // Halfway through writing.
-    let (_, files) = on(&server, &record, wanted().marker()).unwrap();
+    let (_, files) = on(&server, &record, wanted().marker(&record)).unwrap();
     server.set(&files.web.path, &files.web.contents);
 
     let says = |result: Result<()>| {
@@ -923,7 +1018,8 @@ fn a_repair_that_is_killed_too_can_run_again() {
 #[test]
 fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
     let server = Server::new();
-    let (next, files) = on(&server, &server.record(), wanted().marker()).unwrap();
+    let record = server.record();
+    let (next, files) = on(&server, &record, wanted().marker(&record)).unwrap();
     let site = next.site.target().unwrap();
     let args = trial_args(&site, NEW, &files.web.contents, JOB).unwrap();
     for expected in [

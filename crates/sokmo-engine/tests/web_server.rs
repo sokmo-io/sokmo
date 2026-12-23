@@ -36,6 +36,7 @@ fn site(id: u64, runtime: Runtime, domain: &str) -> SiteTarget {
         domain: domain.into(),
         php: (runtime == Runtime::Php).then_some(PhpVersion::V8_5),
         php_settings: Default::default(),
+        php_extensions: Default::default(),
         runtime,
         binary_name: "shop".into(),
         health_path: "/up".into(),

@@ -3,6 +3,7 @@
 use sokmo_engine::RemoteCommand;
 use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobRequest, JobWork, Upload};
 use sokmo_engine::php::PhpVersion;
+use sokmo_engine::php::extensions::ExtensionChoice;
 use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::restore::Download;
 
@@ -100,9 +101,15 @@ pub fn remove_php(id: &str, version: PhpVersion) -> JobRequest {
     }
 }
 
-/// The job that changes the PHP version or the PHP settings of a live site. It installs the version
-/// first when the server lacks it.
-pub fn change_php(id: &str, site: &Site, version: PhpVersion, settings: Option<PhpSettings>) -> JobRequest {
+/// The job that changes the PHP version, settings or extensions of a site. It installs first what the
+/// server lacks. `None` keeps what the site has.
+pub fn change_php(
+    id: &str,
+    site: &Site,
+    version: PhpVersion,
+    settings: Option<PhpSettings>,
+    extensions: Option<ExtensionChoice>,
+) -> JobRequest {
     JobRequest {
         id: id.to_owned(),
         work: JobWork::ChangePhp {
@@ -110,6 +117,7 @@ pub fn change_php(id: &str, site: &Site, version: PhpVersion, settings: Option<P
             owner: site.public_id.to_string(),
             version,
             settings,
+            extensions,
             health_path: site.health_path.clone(),
         },
         limits: JobLimits::PACKAGES,

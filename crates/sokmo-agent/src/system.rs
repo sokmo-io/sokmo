@@ -504,6 +504,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     if role.has_sites() {
         report.step("PHP changes", crate::change::configure(host));
         report.step("PHP usage", crate::usage::configure(host));
+        report.step("PHP extensions", crate::php::extensions::configure(host));
         match web_server(host) {
             Ok(web_server) => report.step(web_server.name(), tune_web_server(host, web_server)),
             Err(error) => report.step("web server", Err(error)),
@@ -583,6 +584,9 @@ fn reconcile(
             &ownership_sql(&site.database, &record.site.owner, false).map_err(anyhow::Error::msg)?,
         )?;
     }
+
+    // Without the folder, the next start of PHP would come without the extensions.
+    crate::php::extensions::link(host, &site)?;
 
     let mut updated = record.clone();
     updated.remember(&files);

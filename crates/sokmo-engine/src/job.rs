@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{DatabaseIdentity, HELPER};
 use crate::php::PhpVersion;
+use crate::php::extensions::ExtensionChoice;
 use crate::php::settings::PhpSettings;
 use crate::restore::{Download, Restored, Space, is_copy_name, plain_url};
 use crate::target::validate_health_path;
@@ -86,8 +87,8 @@ pub enum JobWork {
         /// The version to remove.
         version: PhpVersion,
     },
-    /// Move a live PHP site to another version or give it other settings, after a trial beside it.
-    /// Installs the version when it is missing. If anything fails or the job is cut off, the site is put
+    /// Move a live PHP site to another version or give it other settings or extensions, after a trial
+    /// beside it. Installs what is missing. If anything fails or the job is cut off, the site is put
     /// back as it was.
     ChangePhp {
         /// The registered site.
@@ -99,6 +100,11 @@ pub enum JobWork {
         /// The settings to have afterwards. Absent, they stay. Agents before 0.15 refuse this field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settings: Option<PhpSettings>,
+        /// The extensions to have afterwards. Absent, they stay, also with another version. Without another
+        /// version or settings, the site needs no live release. Agents that cannot add extensions refuse
+        /// this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extensions: Option<ExtensionChoice>,
         /// The page that must answer `200`, as in [`crate::SiteTarget::health_path`].
         health_path: String,
     },
@@ -280,8 +286,10 @@ impl JobRequest {
                 owner,
                 health_path,
                 settings,
+                extensions,
                 version: _,
             } => {
+                extensions.map_or(Ok(()), ExtensionChoice::validate)?;
                 *site > 0
                     && crate::database::valid_owner(owner)
                     && validate_health_path(health_path).is_ok()
@@ -426,6 +434,11 @@ pub enum JobProblem {
     NeedsNewerPhp,
     /// See [`JobStatus::missing`]. Nothing was changed.
     MissingExtensions,
+    /// See [`JobStatus::missing`]: the PHP version has no package for these extensions. Nothing was changed.
+    ExtensionsUnavailable,
+    /// See [`JobStatus::missing`]: in the trial, PHP started without these extensions. The live site was not
+    /// touched.
+    ExtensionsNotLoaded,
     /// The check of the live release did not give an answer. Nothing was changed.
     CheckFailed,
     /// The new version did not start or answer `200` in the trial. The live site was not touched.
@@ -508,6 +521,12 @@ impl JobProblem {
             Self::MissingExtensions => {
                 "The live release needs PHP extensions that this PHP version does not have on the server. Nothing \
                  was changed."
+            }
+            Self::ExtensionsUnavailable => {
+                "The server cannot install a PHP extension of this site for this PHP version. Nothing was changed."
+            }
+            Self::ExtensionsNotLoaded => {
+                "In a trial, PHP started without an extension of this site. The live site was not touched."
             }
             Self::CheckFailed => {
                 "The server could not check the live release with this PHP version. Nothing was changed."
@@ -908,6 +927,7 @@ mod tests {
                     owner,
                     version: PhpVersion::V8_5,
                     settings: None,
+                    extensions: None,
                     health_path,
                 },
                 limits: JobLimits::PACKAGES,
@@ -952,6 +972,32 @@ mod tests {
             "{sent}"
         );
         assert!(with(9000).is_err());
+
+        let with = |choice: &str| {
+            let mut request = good.clone();
+            if let JobWork::ChangePhp { extensions, .. } = &mut request.work {
+                *extensions = Some(serde_json::from_str(choice).unwrap());
+            }
+            start(&request).map(|command| String::from_utf8(command.stdin.unwrap()).unwrap())
+        };
+        let choice = r#"{"on":["soap","xdebug"],"minutes":60}"#;
+        assert!(
+            with(choice)
+                .unwrap()
+                .contains(&format!(r#""extensions":{choice},"health_path""#))
+        );
+        // The words of the list, because a person can do something about it.
+        assert_eq!(
+            with(r#"{"on":["memcached"]}"#).unwrap_err().to_string(),
+            "the PHP extension memcached needs msgpack"
+        );
+        for bad in ["redis", "acme", "imagick; reboot"] {
+            let sent = sent.replace(
+                "\"settings\":{\"memory\":256}",
+                &format!(r#""extensions":{{"on":["{bad}"]}}"#),
+            );
+            assert!(sent.contains(bad) && serde_json::from_str::<JobRequest>(&sent).is_err());
+        }
     }
 
     /// A panel or a status file from before a field was added.

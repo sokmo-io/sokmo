@@ -25,9 +25,9 @@ use sokmo_engine::job::{
 use upload::{Parts, Sent};
 
 use crate::SYSTEMCTL;
-use crate::change::{self, Change, Told, Wanted};
+use crate::change::{self, Change, Chosen, Told, Wanted};
 use crate::host::{self, Host, System, private_dir};
-use crate::php::{self, Php};
+use crate::php::{self, Php, extensions};
 use crate::remote_db::query;
 use crate::system::postgres_config::version;
 
@@ -170,16 +170,26 @@ impl<H: Host> Jobs<'_, H> {
             JobWork::RemoveCopy { .. } => JobStep::RemovingDatabase,
         };
         self.write(&mut status)?;
+        let _extensions = match status.kind.changes_packages() {
+            true => Some(extensions::lock(self.host)?),
+            false => None,
+        };
         let problem = match &request.work {
             JobWork::MeasureDump { database } => self.dump(&mut status, database, None)?,
             JobWork::BackUp { database, upload } => self.dump(&mut status, database, Some(upload))?,
             JobWork::InstallPhp { version } => self.packages(&mut status, |php| php.install(*version))?,
             JobWork::RemovePhp { version } => self.packages(&mut status, |php| php.remove(*version))?,
             work @ JobWork::ChangePhp { version, .. } => {
-                match self.packages(&mut status, |php| php.install(*version))? {
+                let wanted = wanted(work).context("Not a change")?;
+                let mut missing = Vec::new();
+                let added = self.packages(&mut status, |php| {
+                    php.install(*version)?;
+                    php.add_extensions(*version, change::wanted_extensions(self.host, &wanted)?, &mut missing)
+                })?;
+                status.missing = missing;
+                match added {
                     None => {
                         php::go_on()?;
-                        let wanted = wanted(work).context("Not a change")?;
                         let change = Change::new(self.host, unit(id));
                         problem(change.run(&wanted, &mut |told| self.tell(&mut status, told)))?
                     }
@@ -535,12 +545,17 @@ fn wanted(work: &JobWork) -> Option<Wanted<'_>> {
             owner,
             version,
             settings,
+            extensions,
             health_path,
         } => Some(Wanted {
             site: *site,
             owner,
             version: *version,
             settings: *settings,
+            extensions: extensions.map(|choice| Chosen {
+                on: choice.on,
+                until: choice.minutes.map(|minutes| now().as_secs() + u64::from(minutes) * 60),
+            }),
             health_path,
         }),
         _ => None,
