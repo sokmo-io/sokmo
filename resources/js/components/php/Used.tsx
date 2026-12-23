@@ -1,0 +1,169 @@
+import { Button } from '@/components/Button';
+import { Banner } from '@/components/FormAlert';
+import { Time } from '@/components/Time';
+import { cn } from '@/lib/cn';
+import { formatNumber, plural } from '@/lib/format';
+import { phpHelp, phpHit, phpMost, sayPhp, type PhpNumber } from '@/lib/phpValues';
+import type { PhpSettings, PhpUsed, PhpValues, SiteDetail } from '@/types/models';
+
+/** What the colours of the lines mean. */
+export function UsedLegend({ used }: { used: PhpUsed }) {
+    return (
+        <span className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] leading-4 text-fg-muted">
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <i aria-hidden="true" className="h-2 w-3 rounded-[2px] bg-cell-ok" />
+                <span>
+                    most since <Time at={used.since} mode="day" />
+                </span>
+            </span>
+            <span className="flex items-center gap-1.5 whitespace-nowrap">
+                <i aria-hidden="true" className="h-3 w-1 bg-fg" />
+                limit
+            </span>
+        </span>
+    );
+}
+
+const amount = (value: number) => (value > 0 && value < 0.1 ? 'under 0.1' : formatNumber(value, value < 10 ? 1 : 0));
+
+/** What happened, in the words of one value: "62 of 128 MB, largest page yesterday". Null when nothing is known. */
+export function UsedWords({ of, value, values }: { of: PhpNumber; value: number; values: PhpValues }) {
+    const { used } = values;
+    if (!used) return null;
+    const hit = phpHit(values, of);
+    const most = phpMost(used, of);
+    const stopped = hit && of !== 'processes';
+    const shown = most && (
+        <>
+            <b className="num font-medium text-fg-2">{of === 'processes' ? most.value : amount(most.value)}</b> of{' '}
+            <span className="num">{sayPhp(of, value)}</span>
+        </>
+    );
+    if (hit) {
+        return (
+            <span className={stopped ? 'text-danger-fg' : 'text-attention-fg'}>
+                {
+                    {
+                        memory: `${plural(hit.count, 'request')} needed more`,
+                        seconds: `${plural(hit.count, 'request')} took too long`,
+                        upload: '',
+                        fields: `${plural(hit.count, 'form')} lost fields`,
+                        processes: 'All were busy at once',
+                    }[of]
+                }
+                , last <Time at={hit.last} />
+            </span>
+        );
+    }
+    if (!shown) return null;
+    return (
+        <span>
+            {shown}{' '}
+            {of === 'processes' ? (
+                <>
+                    busy at once, <Time at={most.at} />
+                </>
+            ) : of === 'seconds' && used.slowest ? (
+                <>of work. The slowest took {seconds(used.slowest.most)} with waiting</>
+            ) : (
+                <>
+                    {of === 'memory' ? 'for the largest page' : 'for the largest one'}, <Time at={most.at} />
+                </>
+            )}
+        </span>
+    );
+}
+
+const seconds = (ms: number) => `${amount(ms / 1000)}\u00A0s`;
+
+const words = ({ memory, processes, ...others }: PhpSettings) =>
+    [
+        memory && sayPhp('memory', memory),
+        processes && plural(processes, 'process', 'processes'),
+        others.seconds && sayPhp('seconds', others.seconds),
+        others.fields && sayPhp('fields', others.fields),
+    ]
+        .filter(Boolean)
+        .join(' and ');
+
+/** Only the worst limit that visitors ran into since the values changed. The others have their colour in their rows. */
+export function LimitNews({
+    site,
+    values,
+    draft,
+    set,
+}: {
+    site: SiteDetail;
+    values: PhpValues;
+    draft: PhpSettings;
+    /** Null for somebody who cannot change them. */
+    set: ((values: PhpSettings) => void) | null;
+}) {
+    const of = (['memory', 'seconds', 'fields', 'processes'] as const).find((key) => phpHit(values, key));
+    const hit = of && phpHit(values, of);
+    if (!of || !hit) return null;
+    const now = values.chosen[of] ?? values.usual[of] ?? 0;
+    const help = phpHelp(values, draft, of);
+    const waits = (draft[of] ?? 0) > now;
+    const many = hit.count > 1;
+    return (
+        <Banner
+            tone={of === 'memory' || of === 'seconds' ? 'danger' : 'warning'}
+            title={
+                {
+                    memory: `${plural(hit.count, 'request')} ran out of memory`,
+                    seconds: `${plural(hit.count, 'request')} took too long, and PHP stopped ${many ? 'them' : 'it'}`,
+                    fields: `${plural(hit.count, 'form')} had more fields than PHP reads`,
+                    processes: `All ${now} processes were busy at once`,
+                }[of]
+            }
+            actions={
+                <span className="flex flex-wrap justify-end gap-2">
+                    {of !== 'processes' && (
+                        <Button variant="default" href={`/sites/${site.id}/logs`}>
+                            See the log
+                        </Button>
+                    )}
+                    {set && help && !waits && (
+                        <Button variant="primary" onClick={() => set(help)}>
+                            Set to {words(help)}
+                        </Button>
+                    )}
+                </span>
+            }
+        >
+            {
+                {
+                    memory: `${many ? 'Each' : 'It'} needed more than ${sayPhp(of, now)}, and the visitor got an error page.`,
+                    seconds: `${many ? 'Each' : 'It'} worked for more than ${sayPhp(of, now)}, and the visitor got an error page.`,
+                    fields: 'The app never saw the rest, and the visitor got no error.',
+                    processes:
+                        'Who comes in such a moment has to wait. With more processes, more visitors get their page at once.',
+                }[of]
+            }{' '}
+            Last <Time at={hit.last} />.
+            {waits
+                ? ' Save the new value to try it.'
+                : help?.memory && help.processes
+                  ? ` ${words(help)} fit this server, and no more than ${values.used?.processes?.most} were ever busy at once.`
+                  : help === null
+                    ? {
+                          memory: ' More does not fit this server. The log says which page needs it.',
+                          processes: ' More do not fit this server, unless each may use less memory.',
+                          seconds: ' A higher limit will not help. The log says which page it is.',
+                          fields: ' A higher limit will not help.',
+                      }[of]
+                    : ''}
+        </Banner>
+    );
+}
+
+/** The part of a line that was really used. */
+export function UsedPart({ width, stopped }: { width: string; stopped: boolean }) {
+    return (
+        <i
+            className={cn('php-follow absolute inset-y-0 left-0', stopped ? 'bg-cell-bad' : 'bg-cell-ok')}
+            style={{ width }}
+        />
+    );
+}

@@ -19,6 +19,11 @@ write /etc/apt/apt.conf.d/55sokmo-updates
 write /etc/systemd/system/sokmo-php-repair.service
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable sokmo-php-repair.service
+write /etc/systemd/system/sokmo-php-usage.service
+write /etc/systemd/system/sokmo-php-usage.timer
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reenable sokmo-php-usage.timer
+/usr/bin/systemctl restart sokmo-php-usage.timer
 write /etc/caddy/Caddyfile
 /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 /usr/bin/systemctl reload caddy

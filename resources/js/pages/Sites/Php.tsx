@@ -8,6 +8,7 @@ import { Dialog } from '@/components/Dialog';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PhpNumberRow, PhpRow, quietLink } from '@/components/php/Rows';
 import { MemoryBar, MemoryPicture, ServerMemory } from '@/components/php/ServerMemory';
+import { LimitNews, UsedLegend, UsedWords } from '@/components/php/Used';
 import { Segmented } from '@/components/Segmented';
 import { StatusChip } from '@/components/SettingsNav';
 import { ChangePhp, phpMoves, PhpNews, phpWorks } from '@/components/SitePhp';
@@ -20,6 +21,8 @@ import { formatMonth, plural } from '@/lib/format';
 import {
     megabytes,
     phpChanged,
+    phpHit,
+    phpMost,
     phpNumbers,
     phpUse,
     sayPhp,
@@ -156,7 +159,14 @@ function Values({
     const picture = use && <MemoryPicture values={values} use={use} />;
     const row = (of: PhpNumber) => {
         const standard = usual[of] ?? 0;
+        const known = values.used && (phpMost(values.used, of) || phpHit(values, of));
         return {
+            used:
+                of === 'processes' && phpHit(values, of)
+                    ? (chosen[of] ?? standard)
+                    : values.used && phpMost(values.used, of)?.value,
+            stopped: of !== 'processes' && phpHit(values, of) !== null,
+            happened: known ? <UsedWords of={of} value={draft[of] ?? standard} values={values} /> : undefined,
             of,
             value: draft[of] ?? standard,
             saved: chosen[of] ?? standard,
@@ -176,6 +186,22 @@ function Values({
                 onPointerUp={() => setDrags(false)}
                 onPointerCancel={() => setDrags(false)}
             >
+                <LimitNews
+                    site={site}
+                    values={values}
+                    draft={draft}
+                    set={
+                        locked
+                            ? null
+                            : (help) =>
+                                  setDraft((now) =>
+                                      (Object.keys(help) as (keyof PhpSettings)[]).reduce(
+                                          (all, key) => withPhp(all, key, help[key], usual),
+                                          now,
+                                      ),
+                                  )
+                    }
+                />
                 <div className={cn('grid grid-cols-1 gap-3.5', use && 'xl:grid-cols-[minmax(0,1fr)_336px]')}>
                     <fieldset disabled={locked} className="contents xl:flex xl:min-w-0 xl:flex-col xl:gap-3.5">
                         <legend className="sr-only">PHP values of {site.name}</legend>
@@ -184,7 +210,13 @@ function Values({
                                 id="php-use-title"
                                 title="Memory and processes"
                                 icon="memory"
-                                description="For its web pages. Workers and commands have no limit."
+                                description={
+                                    values.used?.requests ? (
+                                        <UsedLegend used={values.used} />
+                                    ) : (
+                                        'For its web pages. Workers and commands have no limit.'
+                                    )
+                                }
                             />
                             <div className="divide-y divide-line-muted border-t border-line-muted">
                                 <PhpNumberRow

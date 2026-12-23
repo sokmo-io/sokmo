@@ -2,7 +2,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { StatusMark } from '@/components/StatusLed';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
-import { megabytes, type PhpUse } from '@/lib/phpValues';
+import { megabytes, phpHit, type PhpUse } from '@/lib/phpValues';
 import type { PhpValues, SiteDetail } from '@/types/models';
 
 interface Layer {
@@ -111,6 +111,8 @@ export function ServerMemory({
 }) {
     const { memory, processes, tooMuch } = use;
     const layers = layersOf(site.name, values, use);
+    const full = phpHit(values, 'processes');
+    const busy = full ? (values.chosen.processes ?? values.usual.processes ?? 0) : (values.used?.processes?.most ?? 0);
     return (
         <Card as="section" aria-labelledby="php-server-title" className={cn('flex flex-col', className)}>
             <CardHeader
@@ -136,15 +138,23 @@ export function ServerMemory({
                             key={index}
                             className={cn(
                                 'max-w-9 min-w-0 flex-1 rounded-[3px]',
-                                (index + 1) * memory <= use.room
-                                    ? 'bg-cell-quiet'
-                                    : tooMuch
-                                      ? 'bg-cell-warn'
-                                      : 'bg-cell-neutral',
+                                index < busy
+                                    ? 'bg-cell-ok'
+                                    : (index + 1) * memory <= use.room
+                                      ? 'bg-cell-quiet'
+                                      : tooMuch
+                                        ? 'bg-cell-warn'
+                                        : 'bg-cell-neutral',
                             )}
                         />
                     ))}
                 </div>
+                {busy > 0 && (
+                    <p className="-mt-2 text-[12px] leading-4 text-fg-muted max-xl:hidden">
+                        At most <span className="num text-fg-2">{busy}</span> of them were busy at once
+                        {values.used?.running !== undefined && `, ${values.used.running} running now`}.
+                    </p>
+                )}
                 <Tank layers={layers} total={values.memory!.total} tooMuch={tooMuch} />
                 <div className="flex flex-col gap-3 xl:hidden">
                     <MemoryBar values={values} use={use} className="h-5" />

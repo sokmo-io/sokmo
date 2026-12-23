@@ -949,9 +949,10 @@ fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
     let trial = trial_pool(&site, pool).unwrap();
     assert!(trial.contains("\nlisten = /run/app-1-trial/web.sock\n"));
     assert!(trial.contains("\npm.status_listen = /run/app-1-trial/status.sock\n"));
+    assert!(trial.contains("\naccess.log = /run/app-1-trial/requests.log\n"));
     assert!(trial.contains("\npm.max_children = 1\n") && !trial.contains("/run/app-1-web"));
     let differ = pool.lines().zip(trial.lines()).filter(|(live, own)| live != own);
-    assert_eq!((differ.count(), pool.lines().count()), (3, trial.lines().count()));
+    assert_eq!((differ.count(), pool.lines().count()), (4, trial.lines().count()));
 }
 
 #[test]

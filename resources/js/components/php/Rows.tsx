@@ -9,6 +9,8 @@ import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
 import { nextPhp, phpNumbers, sayPhp, type PhpNumber } from '@/lib/phpValues';
 
+import { UsedPart } from './Used';
+
 export const quietLink =
     'tap-compact rounded-sm text-accent-fg underline-offset-4 hover:underline disabled:text-fg-muted disabled:no-underline pointer-coarse:-my-2.5 pointer-coarse:py-2.5';
 
@@ -72,6 +74,12 @@ interface NumberRow {
     /** The most that fits the server beside the other value. */
     fits?: number;
     tooMuch?: boolean;
+    /** The most that was really used, in the unit of the value. */
+    used?: number;
+    /** A request ran into the limit. */
+    stopped?: boolean;
+    /** What really happened, in words. It stands in place of what the value does. */
+    happened?: ReactNode;
     onChange: (value: number) => void;
     /** What the value does to the server, shown in the sheet of a phone. */
     picture?: ReactNode;
@@ -91,7 +99,8 @@ const fitting = ({ of, fits, limits }: NumberRow) => {
 
 /** On a phone the values are a short list, and each opens a sheet with room for the thumb. */
 function PhoneRow(row: NumberRow) {
-    const { of, value, saved, usual, limits, fits, tooMuch = false, onChange, picture, children } = row;
+    const { of, value, saved, usual, limits, fits, tooMuch = false, used, stopped, happened, onChange, picture } = row;
+    const { children } = row;
     const { name, ini } = phpNumbers[of];
     const [open, setOpen] = useState(false);
     const room = fitting(row);
@@ -106,7 +115,9 @@ function PhoneRow(row: NumberRow) {
             >
                 <span className="min-w-0 flex-1">
                     <span className="block text-[14px] leading-5 font-medium text-fg">{name}</span>
-                    <span className="block text-[12px] leading-4 text-pretty text-fg-muted">{children}</span>
+                    <span className="block text-[12px] leading-4 text-pretty text-fg-muted">
+                        {happened ?? children}
+                    </span>
                 </span>
                 <span className="shrink-0 text-right">
                     <span className={cn('num block text-[15px] leading-5 text-fg', tooMuch && 'text-attention-fg')}>
@@ -124,7 +135,8 @@ function PhoneRow(row: NumberRow) {
                 <div className="flex flex-col gap-4">
                     <Amount of={of} value={value} limits={limits} onChange={onChange} large />
                     <div>
-                        <Track {...{ of, value, saved, limits, fits, tooMuch, onChange }} />
+                        <Track {...{ of, value, saved, limits, fits, tooMuch, used, stopped, onChange }} />
+                        {happened && <p className="mb-1 text-[12.5px] leading-[18px] text-fg-2">{happened}</p>}
                         <p className="flex flex-wrap justify-between gap-x-3 text-[12px] leading-4 text-fg-muted">
                             <code className="[overflow-wrap:anywhere]">{ini}</code>
                             {room && (
@@ -158,7 +170,7 @@ function PhoneRow(row: NumberRow) {
 }
 
 function WideRow(row: NumberRow) {
-    const { of, value, saved, usual, limits, fits, tooMuch = false, onChange, children } = row;
+    const { of, value, saved, usual, limits, fits, tooMuch = false, used, stopped, happened, onChange, children } = row;
     const { name, ini } = phpNumbers[of];
     const room = fitting(row);
     return (
@@ -191,12 +203,14 @@ function WideRow(row: NumberRow) {
                     limits={limits}
                     fits={fits}
                     tooMuch={tooMuch}
+                    used={used}
+                    stopped={stopped}
                     onChange={onChange}
                 />
             }
         >
             <span className="flex flex-wrap justify-between gap-x-3">
-                <span>{children}</span>
+                <span>{happened ?? children}</span>
                 {room && (
                     <span className={cn('whitespace-nowrap', tooMuch && 'text-attention-fg')}>
                         fits up to <span className="num">{room}</span>
@@ -218,6 +232,8 @@ function Track({
     limits: [least, most],
     fits,
     tooMuch,
+    used,
+    stopped = false,
     onChange,
 }: {
     of: PhpNumber;
@@ -226,6 +242,8 @@ function Track({
     limits: [number, number];
     fits?: number;
     tooMuch: boolean;
+    used?: number;
+    stopped?: boolean;
     onChange: (value: number) => void;
 }) {
     const { name, step } = phpNumbers[of];
@@ -242,6 +260,9 @@ function Track({
                     className="php-follow absolute inset-y-0 left-0 bg-cell-quiet"
                     style={{ width: at(over ? fits : value) }}
                 />
+                {(used || stopped) && (
+                    <UsedPart width={at(stopped ? saved : Math.min(used ?? 0, top))} stopped={stopped} />
+                )}
                 {over && (
                     <i
                         className={cn('php-follow absolute inset-y-0', tooMuch ? 'bg-cell-warn' : 'bg-cell-neutral')}

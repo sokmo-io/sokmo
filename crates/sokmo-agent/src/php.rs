@@ -74,6 +74,11 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             println!("{}", serde_json::to_string(&php.status(&records)?)?);
             Ok(())
         }
+        ["count"] => crate::usage::read(&System).map(drop),
+        ["usage"] => {
+            println!("{}", serde_json::to_string(&crate::usage::read(&System)?)?);
+            Ok(())
+        }
         ["terminal", version] => php.choose(version.parse()?),
         ["repair"] => crate::change::repair_all(&System),
         _ => bail!("Unknown operation"),

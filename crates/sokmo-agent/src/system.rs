@@ -503,6 +503,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     report.step("updates", crate::updates::configure(host));
     if role.has_sites() {
         report.step("PHP changes", crate::change::configure(host));
+        report.step("PHP usage", crate::usage::configure(host));
         match web_server(host) {
             Ok(web_server) => report.step(web_server.name(), tune_web_server(host, web_server)),
             Err(error) => report.step("web server", Err(error)),

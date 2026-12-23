@@ -20,6 +20,7 @@
 #        sokmo-agent configure
 #        ./test-agent-change-php.sh all      every check but the restart of the server, about 25 minutes
 #        ./test-agent-change-php.sh values   memory, processes, uploads and the other values, about 8 minutes
+#        ./test-agent-change-php.sh usage    the numbers of what PHP used, about 5 minutes
 #        ./test-agent-change-php.sh crash    leaves a site in the middle of a change and restarts the server
 #        ./test-agent-change-php.sh after    once it is back: the site must be whole again. Then it cleans up.
 #        ./test-agent-change-php.sh clean    removes what the checks made, also after a run that was cut off
@@ -551,6 +552,121 @@ result() {
     echo "Every check passed."
 }
 
+# Pages with a known cost.
+costs() {
+    local page
+    # shellcheck disable=SC2016
+    page='if (str_starts_with($_SERVER["REQUEST_URI"], "/cost/")) {
+        [, , $what, $much] = explode("/", $_SERVER["REQUEST_URI"]);
+        if ($what === "memory") { $x = str_repeat("x", $much << 20); }
+        if ($what === "work") { $end = hrtime(true) + $much * 1e6; while (hrtime(true) < $end) {} }
+        if ($what === "wait") { usleep($much * 1000); }
+        echo "done"; exit; }'
+    { head -n 1 public/index.php; echo "$page"; tail -n +2 public/index.php; } >"$work/index" && cat "$work/index" >public/index.php
+}
+# The journal is read up to the last whole second.
+counted() { sleep 1.1; "$agent" php usage </dev/null >"$work/usage"; }
+used() { # <site> <name> [name]: one number of the last count
+    python3 -c 'import json,sys
+site = next(s for s in json.load(open(sys.argv[1])) if s["site"] == int(sys.argv[2]))
+for key in sys.argv[3:]: site = (site or {}).get(key)
+print("none" if site is None else site)' "$work/usage" "$@"
+}
+between() {
+    if [[ $1 != none ]] && (($1 >= $2 && $1 <= $3)); then return 0; fi
+    echo "       $1 is not between $2 and $3" >&3
+    return 1
+}
+
+usage() {
+    local id='' answer='' before='' settings='' requests log=/run/acme-web/requests.log MiB=1048576
+    exec 3>&1
+    trap clean EXIT
+    # Forgets what an earlier run counted for the same two sites.
+    systemctl start sokmo-php-usage.service
+    set_up
+    pack ccccccc costs
+    check "a release with pages of a known cost is deployed" deploy 1 ccccccc
+    same "a page works" "$(get 1 /cost/memory/1)" "done"
+    check "the timer waits" systemctl is-active --quiet sokmo-php-usage.timer
+
+    echo "== What each request used"
+    counted
+    requests=$(used 1 requests)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do get 1 /cost/memory/1 >/dev/null; done
+    get 1 /cost/memory/60 >/dev/null
+    get 1 /cost/work/700 >/dev/null
+    get 1 /cost/wait/1500 >/dev/null
+    truncate -s 5M "$work/upload"
+    get 1 /cost/memory/1 -F "file=@$work/upload" >/dev/null
+    check "a line has no address and no name" fails grep -qE 'cost|127\.0|acme|/' "$log"
+    check "each has four numbers" fails grep -vqE '^[0-9.]+ [0-9.]+ [0-9]+ [0-9]+$' "$log"
+    check "nobody else reads them" test "$(stat -c %a "$log" | cut -c3)" = 0
+    systemctl start sokmo-php-usage.service
+    same "the timer empties the file" "$(stat -c %s "$log")" 0
+    counted
+    same "every request counts once" "$(($(used 1 requests) - requests))" 14
+    check "60 MB of memory" between "$(used 1 memory most)" $((60 * MiB)) $((66 * MiB))
+    check "5 MB of upload" between "$(used 1 upload most)" $((5 * MiB)) $((5 * MiB + 1000))
+    check "0.7 s of work" between "$(used 1 work most)" 500 1100
+    check "1.5 s for the slowest" between "$(used 1 slowest most)" 1500 2200
+    same "blog has its own numbers" "$(used 2 upload)" none
+    counted
+    same "counting again adds nothing" "$(($(used 1 requests) - requests))" 14
+
+    echo "== Limits"
+    same "nothing ran into one" "$(used 1 out_of_memory)$(used 1 out_of_time)$(used 1 full)$(used 1 too_many_fields)" nonenonenonenone
+    check "too much memory fails" test "$(code 1 /cost/memory/200)" != 200
+    code 1 /cost/memory/300 >/dev/null
+    get 1 /cost/memory/1 -d "$(seq -f 'f%g=1' -s '&' 1200)" >/dev/null
+    counted
+    same "two needed more memory" "$(used 1 out_of_memory count)" 2
+    same "one form lost fields" "$(used 1 too_many_fields count)" 1
+    same "blog had none" "$(used 2 out_of_memory)" none
+
+    echo "== All busy, with 2 processes and 5 s"
+    # A change waits for the last commands of a deploy.
+    sleep 41
+    check "acme gets the values" gives_well '{"processes":2,"seconds":5}'
+    counted
+    same "the numbers are still there" "$(used 1 out_of_memory count)" 2
+    for _ in 1 2 3 4 5 6; do get 1 /cost/wait/1500 >/dev/null & done
+    wait
+    code 1 /cost/work/8000 >/dev/null
+    counted
+    check "it says that both were busy" between "$(used 1 full count)" 1 2
+    same "and how many that is" "$(used 1 busy most)" 2
+    same "one took too long" "$(used 1 out_of_time count)" 1
+    same "2 run now" "$(used 1 running)" 2
+    counted
+    same "no limit counts twice" "$(used 1 out_of_memory count) $(used 1 out_of_time count)" "2 1"
+
+    echo "== The same with processes that start when needed"
+    sleep 41
+    before=$(used 1 full count)
+    check "acme gets the values" gives_well '{"processes":2,"seconds":5,"start":"needed"}'
+    for _ in 1 2 3 4 5 6; do get 1 /cost/wait/2500 >/dev/null & done
+    wait
+    counted
+    check "it says it again" test "$(used 1 full count)" -gt "$before"
+
+    echo "== A site that writes something else there"
+    as 1 rm -f "$log"
+    as 1 ln -s /etc/passwd "$log"
+    before=$(sha256sum /etc/passwd)
+    counted || true
+    same "a link is not followed" "$(sha256sum /etc/passwd)" "$before"
+    same "the other site still counts" "$(used 2 site)" 2
+    as 1 rm -f "$log"
+
+    echo "== Away with the site"
+    remove 1
+    counted
+    same "only blog is left" "$(python3 -c 'import json,sys; print([s["site"] for s in json.load(open(sys.argv[1]))])' "$work/usage")" "[2]"
+    check "also in the file" fails grep -q '"1":{"run"' /var/lib/sokmo/php-usage.json
+    result
+}
+
 crash() {
     local id='' answer='' before=''
     exec 3>&1
@@ -591,6 +707,7 @@ after() {
 case "${1:-}" in
 all) all ;;
 values) values ;;
+usage) usage ;;
 crash) crash ;;
 after) after ;;
 clean) clean ;;

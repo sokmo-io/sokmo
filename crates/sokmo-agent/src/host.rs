@@ -11,6 +11,7 @@ use crate::fastcgi::{self, Page};
 use crate::follow;
 use crate::listen::{self, Hear};
 use crate::registry::{self, Record};
+use crate::usage;
 
 pub trait Host {
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String>;
@@ -69,6 +70,16 @@ pub trait Host {
     /// The HTTP status that a site's PHP-FPM gives. See [`fastcgi::status`].
     fn page(&self, socket: &str, owner: Option<u32>, page: &Page, limit: Duration) -> Result<u16> {
         fastcgi::status(socket, owner, page, limit)
+    }
+
+    /// What a site's PHP-FPM says about itself, as JSON.
+    fn fpm_status(&self, socket: &str, owner: u32, limit: Duration) -> Result<String> {
+        fastcgi::fpm_status(socket, owner, limit)
+    }
+
+    /// See [`usage::take_requests`].
+    fn requests(&self, path: &str, owner: u32) -> Result<usage::Requests> {
+        usage::take_requests(path, owner)
     }
 
     /// Held while a PHP site is applied and while a version is removed. Otherwise the removal could

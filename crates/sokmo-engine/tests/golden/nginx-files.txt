@@ -1233,6 +1233,9 @@ pm.max_requests = 1000
 ; Answers also when every process is busy. Only the site's user can open it.
 pm.status_path = /status
 pm.status_listen = /run/plain-example-org-web/status.sock
+; Seconds, processor, memory and size of each request, in memory. The agent counts and empties it.
+access.log = /run/plain-example-org-web/requests.log
+access.format = "%d %C %M %l"
 
 catch_workers_output = yes
 decorate_workers_output = no

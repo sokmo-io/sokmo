@@ -8,6 +8,7 @@ use serde::Serialize;
 use sokmo_engine::php::room::{PhpRoom, sites_memory};
 use sokmo_engine::php::settings::{self as values, PhpSettings, PhpStart};
 
+use super::php_usage::PhpUsed;
 use super::php_versions;
 use crate::models::{PhpChangeState, Runtime, Server, ServerMetric, Site, SitePhpChange};
 
@@ -69,6 +70,12 @@ pub struct PhpValues {
     /// Why nothing can change now.
     #[serde(skip_serializing_if = "Option::is_none")]
     problem: Option<String>,
+    /// What the site really used. `None` until the server said it once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    used: Option<PhpUsed>,
+    /// When the values changed last. What happened before says nothing about them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed_at: Option<Timestamp>,
     /// What the last change replaced.
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<Before>,
@@ -119,11 +126,12 @@ impl PhpValues {
             return Ok(None);
         }
         let others = Site::query().filter(Site::server_id.eq(site.server_id) & Site::id.ne(site.id));
-        let (memory, neighbours, php_neighbours, last) = laravel::task::try_join!(
+        let (memory, neighbours, php_neighbours, last, used) = laravel::task::try_join!(
             total_memory(&site.server),
             others.clone().count(),
             others.filter(Site::runtime.eq(Runtime::Php)).count(),
             last_change(site.id),
+            PhpUsed::load(site.id),
         )?;
         let pool = memory.map(|total| PhpRoom::new(total).pool(php_neighbours + 1));
         let chosen = site.chosen_php();
@@ -150,6 +158,8 @@ impl PhpValues {
             }),
             neighbours,
             problem: php_versions::cannot_choose(&site.server, site),
+            used,
+            changed_at: last.as_ref().and_then(|change| change.finished_at),
             before: last.and_then(|change| {
                 let settings = change.from_settings?.0;
                 (settings != chosen).then_some(Before {
