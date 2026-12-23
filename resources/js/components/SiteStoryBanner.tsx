@@ -4,6 +4,7 @@ import { Banner } from '@/components/Banner';
 import { Button, type ButtonVariant } from '@/components/Button';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/lib/cn';
+import { siteTabHref } from '@/lib/siteParts';
 import type { IconName } from '@/lib/status';
 import type { SiteStory, StoryStep } from '@/lib/siteStory';
 
@@ -56,6 +57,12 @@ function look(step: StoryStep, siteId: string, actions: StoryActions): StepLook 
                 label: 'Add to environment',
                 icon: 'env',
                 href: `/sites/${siteId}/environment?key=${encodeURIComponent(step.key)}`,
+            };
+        case 'extensions':
+            return {
+                label: step.label,
+                icon: 'php',
+                href: `${siteTabHref(siteId, 'php')}?add=${step.ids.join(',')}`,
             };
         case 'redeploy':
             return { label: 'Deploy again', icon: 'rocket', onClick: actions.onRedeploy };

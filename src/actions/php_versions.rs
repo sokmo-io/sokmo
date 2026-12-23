@@ -37,6 +37,10 @@ const ARRIVAL_MINUTES: i64 = 3;
 /// Longer than the job itself may take. After that the panel no longer waits for its result.
 const GIVE_UP_MINUTES: i64 = 120;
 
+/// How long a change waits for the last deploy of the site. The agent keeps others away for up to two
+/// minutes after a command of a deploy, also when the panel knows that it is over.
+const DEPLOY_MINUTES: i64 = 4;
+
 type AgentVersion = (u64, u64, u64);
 
 pub fn today() -> Day {
@@ -752,11 +756,45 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
         Err(error) => {
             tracing::warn!(change_id = id, %error, "the server did not confirm the change of the PHP version");
             match jobs::status(&connection, &job.to_string()).await {
+                Ok(JobAnswer::Unknown) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
+                    wait_for_deploy(change, &server).await
+                }
                 Ok(JobAnswer::Unknown) => Err(error.to_string()),
                 _ => Ok(()),
             }
         }
     }
+}
+
+/// Puts the change back in the queue, so that the next look sends it again.
+async fn wait_for_deploy(change: &SitePhpChange, server: &Server) -> Result<(), String> {
+    let words = format!("Waiting for {} to finish the last deploy of this site", server.name);
+    let mut log = change.log.0.clone();
+    let since = log.iter().find(|line| line.text == words).map(|line| line.at);
+    let long_ago = laravel::now().minus(DEPLOY_MINUTES.minutes()).timestamp();
+    if since.is_some_and(|since| since < long_ago) {
+        return Err(format!(
+            "A deploy or another command of this site still runs on {}. Nothing was changed. Try again when it is done.",
+            server.name
+        ));
+    }
+    if since.is_none() {
+        log.push(step(words));
+    }
+    let sent = SitePhpChange::query()
+        .filter(SitePhpChange::id.eq(change.id) & SitePhpChange::state.eq(PhpChangeState::Running));
+    update!(sent {
+        state: PhpChangeState::Queued,
+        job_id: None::<Uuid>,
+        sent_at: None::<Timestamp>,
+        log: Json(log),
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(change_id = change.id, %error, "could not put a change of the PHP version back");
+        "The panel could not start the change. Try again.".to_owned()
+    })?;
+    Ok(())
 }
 
 async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server: &Server) -> laravel::Result<bool> {

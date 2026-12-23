@@ -7,6 +7,8 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
+use sokmo_engine::laravel_php;
+use sokmo_engine::php::extensions::Extension;
 
 use crate::actions::{deployments::rollback_target, failed_builds};
 use crate::http::resources::{ProjectRef, SiteDetail};
@@ -137,6 +139,18 @@ struct Cause {
     summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
+    /// The PHP extensions that the release needed and the site did not have.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    extensions: Vec<LackedExtension>,
+}
+
+#[derive(Serialize)]
+struct LackedExtension {
+    /// `None` when Sokmo does not offer it.
+    id: Option<&'static str>,
+    name: String,
+    /// The site has it by now.
+    on: bool,
 }
 
 /// How many of a step's past successful runs give its typical time, and how few are too few.
@@ -582,15 +596,25 @@ fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
 
     let step = steps.iter().find(|step| step.status == StepStatus::Failed)?;
 
+    let detail = step.output.lines().rev().map(str::trim).find(|line| !line.is_empty());
+    let has = deployment.site.chosen_extensions().on;
+    let lacked = |name: String| {
+        let known = Extension::of_composer(&name).filter(|known| known.offered());
+        LackedExtension {
+            id: known.map(|known| known.id),
+            on: known.is_some_and(|known| has.contains(known.id)),
+            name: known.map_or(name, |known| known.called().to_owned()),
+        }
+    };
+    let extensions = laravel_php::missing(detail.unwrap_or_default())
+        .into_iter()
+        .map(lacked)
+        .collect();
+
     Some(Cause {
         summary: format!("{} failed", step.label),
-        detail: step
-            .output
-            .lines()
-            .rev()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .map(str::to_owned),
+        detail: detail.map(str::to_owned),
+        extensions,
     })
 }
 
