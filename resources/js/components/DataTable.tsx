@@ -40,9 +40,23 @@ export interface Column<T> {
     quiet?: boolean;
     /** Where the browser remembers the width a person gave it. Only for columns right of the one that takes the rest. */
     resize?: string;
-    /** For a column that some widths leave out. Its cells need the same class. */
+    /** The column is left out in a narrower card. Its cells need `cellFrom` with the same width. One width for a table. */
+    from?: From;
     className?: string;
 }
+
+type From = '58rem' | '62rem';
+
+export const cellFrom: Record<From, string> = {
+    '58rem': '@max-[58rem]:hidden',
+    '62rem': '@max-[62rem]:hidden',
+};
+
+/** The track goes with the column, or every column after it would take the width of the one before. */
+const tracksFrom: Record<From, string> = {
+    '58rem': '[--columns:var(--columns-all)] @max-[58rem]:[--columns:var(--columns-fewer)]',
+    '62rem': '[--columns:var(--columns-all)] @max-[62rem]:[--columns:var(--columns-fewer)]',
+};
 
 /** From which width of the card the rows are columns. Below it they stack, as each row lays itself out. */
 type Stack = '36rem' | '44rem' | '50rem';
@@ -117,9 +131,14 @@ export function DataTable<T>({
 }: DataTableProps<T>) {
     const { mark, head, stuck } = useStuck<HTMLTableSectionElement>();
     const sortable = Boolean(onSort) && headLook !== 'read' && columns.some((column) => column.value);
-    const tracks = columns.map(({ key, width, resize }) =>
-        resize ? `minmax(${MIN}px, var(--width-${key}, ${width}))` : width,
-    );
+    const tracks = (shown: Array<Column<T>>) =>
+        shown
+            .map(({ key, width, resize }) => (resize ? `minmax(${MIN}px, var(--width-${key}, ${width}))` : width))
+            .join(' ');
+    const from = columns.find((column) => column.from)?.from;
+    const widths = from
+        ? { '--columns-all': tracks(columns), '--columns-fewer': tracks(columns.filter((column) => !column.from)) }
+        : { '--columns': tracks(columns) };
 
     function sort(column: Column<T>) {
         const next = nextSorting(sorting, column.key);
@@ -135,8 +154,8 @@ export function DataTable<T>({
                 role="table"
                 aria-label={label}
                 aria-labelledby={labelledBy}
-                className="block"
-                style={{ '--columns': tracks.join(' ') } as CSSProperties}
+                className={cn('block', from && tracksFrom[from])}
+                style={widths as CSSProperties}
             >
                 <thead
                     ref={head}
@@ -180,6 +199,7 @@ export function DataTable<T>({
                                         column.align === 'right' && (stack ? stacked[stack].right : 'justify-end'),
                                         column.align === 'center' && 'justify-center',
                                         stack && !sorts && stacked[stack].cell,
+                                        column.from && cellFrom[column.from],
                                         column.className,
                                     )}
                                 >

@@ -7,7 +7,7 @@ import { memo, useDeferredValue, useMemo, type ComponentProps } from 'react';
 import { Card } from '@/components/Card';
 import { Checkbox } from '@/components/Checkbox';
 import { SelectionBar } from '@/components/MoveToProject';
-import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
+import { Cell, cellFrom, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import type { CellState } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { GroupSection } from '@/components/GroupSection';
@@ -107,8 +107,6 @@ function byServer(a: SiteRow, b: SiteRow): number {
     return compareText(a.server_name, b.server_name) || byName(a, b);
 }
 
-const healthFrom = '@max-[62rem]:hidden';
-
 const columns: Array<Column<SiteRow>> = [
     { key: 'name', label: 'Site', width: 'minmax(10rem, 1fr)', value: (site) => site.name },
     { key: 'status', label: 'Status', width: '5.5rem' },
@@ -137,7 +135,7 @@ const columns: Array<Column<SiteRow>> = [
     },
     { key: 'actions', label: 'Actions', width: '3.75rem', quiet: true },
 ];
-const health: Column<SiteRow> = { key: 'health', label: 'Health', width: '6rem', className: healthFrom };
+const health: Column<SiteRow> = { key: 'health', label: 'Health', width: '6rem', from: '62rem' };
 const projectColumn = { key: 'project', label: 'Project', width: '7.5rem', resize: 'sokmo:sites-width-project' };
 const sortable = [...columns, { ...projectColumn, value: true }];
 
@@ -595,7 +593,7 @@ const SiteLine = memo(function SiteLine({
                 {word}
             </Cell>
             {hasPulse && (
-                <Cell className={healthFrom}>
+                <Cell className={cellFrom['62rem']}>
                     {site.pulse ? (
                         // Above the row's own link, so that the pointer reaches the bars.
                         <Link href={`/sites/${site.id}`} tabIndex={-1} className="tap-compact relative block w-24">

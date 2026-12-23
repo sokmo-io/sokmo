@@ -10,7 +10,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Checkbox } from '@/components/Checkbox';
 import { LineChart } from '@/components/charts';
-import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
+import { Cell, cellFrom, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
@@ -608,11 +608,9 @@ function TokenSites({ sites }: { sites: string[] }) {
     );
 }
 
-const callsFrom = '@max-[58rem]:hidden';
-
 const tokenColumns: Array<Column<AccessToken>> = [
     { key: 'name', label: 'Token', width: 'minmax(0, 1fr)', value: (token) => token.name },
-    { key: 'calls', label: 'Calls, 14 days', width: '7rem', className: callsFrom },
+    { key: 'calls', label: 'Calls, 14 days', width: '7rem', from: '58rem' },
     { key: 'used', label: 'Last used', width: '8rem', value: (token) => timeValue(token.last_used_at) },
     { key: 'made', label: 'Created', width: '8rem', value: (token) => timeValue(token.created_at) },
     { key: 'expires', label: 'Expires', width: '8rem', value: (token) => timeValue(token.expires_at) },
@@ -701,7 +699,7 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                     {token.sites && <TokenSites sites={token.sites} />}
                 </span>
             </Cell>
-            <Cell className={callsFrom}>
+            <Cell className={cellFrom['58rem']}>
                 {calls && (
                     <LineChart
                         points={calls.map((day) => ({

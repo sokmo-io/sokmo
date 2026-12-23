@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+On a window of about 1200 pixels, the columns of the list of sites and of the tokens on **Agents** stand under their own heads
+again. Before, the time of the last deploy ran into the name of the server.
+
 On wide screens, the card at the top of the menu of a site or a server says more at a glance. A site has its favicon or the
 mark of its language, and a line down to its server, which opens it. A server has the logo of its provider, and three bars
 for how full its processor, memory and disk are. The state sits on the corner of the mark. The list that

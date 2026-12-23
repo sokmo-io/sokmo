@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { useTableSort } from '@/hooks/useTableSort';
 import { sortRows } from '@/lib/sort';
 
-import { Cell, columnsFrom, DataTable, Row, type Column } from './DataTable';
+import { Cell, cellFrom, columnsFrom, DataTable, Row, type Column } from './DataTable';
 
 interface Item {
     name: string;
@@ -144,4 +144,21 @@ it('resizes a column with the keyboard inside its limits and remembers the width
     expect(width()).toBe('64px');
     expect(localStorage.getItem('test:width-size')).toBe('64');
     expect(heads()).toEqual([null, null, null]);
+});
+
+it('takes the track of a column away with the column', () => {
+    const some: Array<Column<Item>> = [columns[0]!, { key: 'health', label: 'Health', width: '6rem', from: '62rem' }];
+    act(() =>
+        root.render(
+            <DataTable label="Items" columns={some} stack="50rem">
+                {null}
+            </DataTable>,
+        ),
+    );
+
+    const { style, className } = document.querySelector('table')!;
+    expect(style.getPropertyValue('--columns-all')).toBe('minmax(0, 1fr) 6rem');
+    expect(style.getPropertyValue('--columns-fewer')).toBe('minmax(0, 1fr)');
+    expect(className).toContain('@max-[62rem]:[--columns:var(--columns-fewer)]');
+    expect(Array.from(document.querySelectorAll('th')).at(-1)!.className).toContain(cellFrom['62rem']);
 });
