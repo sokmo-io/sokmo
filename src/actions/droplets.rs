@@ -24,7 +24,7 @@ use super::connect;
 use crate::jobs::CreateDroplet;
 use crate::models::{
     ActorType, AuditLog, ConnectToken, DigitaloceanAccount, Droplet, DropletProblem, DropletState, Project, Provider,
-    Server, ServerPolicy, ServerRole, ServerStatus, SshKey, User,
+    Server, ServerPolicy, ServerRole, ServerStatus, SshKey, User, WebServer,
 };
 use crate::services::digitalocean::{
     ApiError, Catalog, DigitalOcean, RegionOption, RemoteDroplet, Request, SizeOption,
@@ -66,6 +66,7 @@ pub struct NewDroplet {
     /// The price the person saw and agreed to.
     pub price_monthly: String,
     pub role: ServerRole,
+    pub web_server: WebServer,
     pub postgres_version: i16,
     pub project_id: Option<Uuid>,
     /// A failed droplet's server that this one takes the place of.
@@ -123,6 +124,7 @@ async fn save(user: &User, input: &NewDroplet, region: &RegionOption, size: &Siz
         team_id: user.current_team_id,
         project_id: project.id,
         role: input.role,
+        web_server: input.web_server.on(input.role),
         name: &input.name,
         provider: Provider::Digitalocean,
         ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),

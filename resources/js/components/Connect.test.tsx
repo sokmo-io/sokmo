@@ -91,14 +91,50 @@ it('opens with the detected provider and submits the selected correction', () =>
         vi.unstubAllGlobals();
     }
 });
+it('lets the web server change only while the server waits', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const open = (changes: Partial<ServerDetail>) => {
+        act(() =>
+            root.render(
+                <Show server={{ ...server, web_server: 'nginx', ...changes }} sites={[]} steps={[]} can_manage />,
+            ),
+        );
+        const edit = [...document.querySelectorAll('button')].find((one) => one.textContent?.startsWith('Edit'));
+        if (edit) act(() => edit.click());
+        return document.querySelector<HTMLInputElement>('input[name="web_server"]:checked')?.value;
+    };
+    try {
+        const connection = { expires_at, reported: true, active: false, failures: ['The agent is too old.'] };
+        expect(open({ connection })).toBe('nginx');
+        const caddy = document.querySelector<HTMLInputElement>('input[name="web_server"][value="caddy"]')!;
+        act(() => caddy.click());
+        act(() => caddy.form!.requestSubmit());
+        expect(put).toHaveBeenCalledWith(
+            '/servers/one',
+            expect.objectContaining({ web_server: 'caddy' }),
+            expect.anything(),
+        );
+        act(() => root.render(null));
+        expect(open({ status: 'failed' })).toBeUndefined();
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        put.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});
 it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advanced', () => {
     const html = renderToStaticMarkup(
         <Create missing_address={null} postgres_default={18} postgres_versions={[19, 18, 17]} />,
     );
     expect(html.match(/name="provider"/g)).toHaveLength(12);
     expect(html.match(/name="role"/g)).toHaveLength(3);
-    expect(html.match(/checked=""/g)).toHaveLength(1);
+    expect(html.match(/checked=""/g)).toHaveLength(2);
     expect(html).toMatch(/checked="" value="app_database"/);
+    expect(html).toMatch(/name="web_server"[^>]*checked="" value="caddy"/);
+    expect(html).toMatch(/Database only.*?Web server.*?Caddy.*?Suggested.*?Nginx.*?after setup starts.*?Where/s);
     expect(html).toMatch(/App \+ database.*?App only.*?Database only.*?Where is it hosted/s);
     expect(html).toContain('Sokmo detects it if you skip');
     expect(html).toMatch(/DigitalOcean.*?Hetzner.*?Own server/s);
@@ -122,12 +158,18 @@ it('changes the installation summary and PostgreSQL control with the selected ro
             expect(input.checked).toBe(true);
             return container.querySelector('aside')!.textContent;
         };
-        expect(choose('app')).toContain('Caddy');
+        expect(choose('app')).toContain('Caddy with automatic HTTPS');
+        act(() => container.querySelector<HTMLInputElement>('input[value="nginx"]')!.click());
+        expect(container.querySelector('aside')!.textContent).toContain('Nginx with automatic HTTPS');
+        expect(container.querySelector('aside')!.textContent).not.toContain('Caddy');
         expect(container.textContent).not.toContain('PostgreSQL version');
         expect(choose('database')).toContain('SSH port open');
+        expect(container.querySelector('input[name="web_server"]')).toBeNull();
+        expect(container.querySelector('aside')!.textContent).not.toContain('Nginx');
         expect(container.querySelector('aside')!.textContent).not.toContain('Caddy');
         expect(container.textContent).toContain('PostgreSQL version');
-        expect(choose('app_database')).toContain('PostgreSQL 18');
+        // The pick is still there when the server gets sites again.
+        expect(choose('app_database')).toMatch(/PostgreSQL 18.*Nginx/);
     } finally {
         act(() => root.unmount());
         container.remove();

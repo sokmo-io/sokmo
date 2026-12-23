@@ -17,6 +17,7 @@
 # Nginx has no certificates of its own. Without public ones, test-authority.sh beside this script makes them.
 set -Eeuo pipefail
 
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 server=${1:-}
 domain=${3:-shop.internal}
 alias=${4:-store.internal}
@@ -307,7 +308,7 @@ clean() {
             "$agent" site remove "$id" </dev/null 2>/dev/null || true
         fi
     done
-    if [[ -e $work/authority ]]; then "${0%/*}/test-authority.sh" stop; fi
+    if [[ -e $work/authority ]]; then "$here/test-authority.sh" stop; fi
     rm -rf "$work"
 }
 
@@ -322,7 +323,7 @@ all() {
     mkdir -p "$work"
     if [[ $server == nginx && $domain == *.internal ]]; then
         : >"$work/authority"
-        "${0%/*}/test-authority.sh" start "$domain" "www.$domain" "$alias" "$second" "www.$second"
+        "$here/test-authority.sh" start "$domain" "www.$domain" "$alias" "$second" "www.$second"
     fi
     before=$(files)
     make_site

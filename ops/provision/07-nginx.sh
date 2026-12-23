@@ -7,7 +7,9 @@
 #
 # Input:  SOKMO_ACME_EMAIL      optional; the address Let's Encrypt writes to about certificates
 #         SOKMO_ACME_DIRECTORY  optional; another certificate authority, such as one for tests.
-#                               Both are kept when they are not given
+#         SOKMO_TLS_ASK         optional; on the panel's server, the URL that lists the other names
+#                               that may have a certificate: the domains of status pages.
+#                               All three are kept when they are not given
 # Run as root: ssh root@<ip> "SOKMO_ACME_EMAIL=you@example.com bash -s" < 07-nginx.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
 #             3 check failed (an nginx.conf that was replaced is restored)
@@ -52,7 +54,8 @@ key_fingerprint=8540A6F18833A80E9C1653A42FD21310B49F6B46
 keyring=/usr/share/keyrings/nginx-archive-keyring.gpg
 source_list=/etc/apt/sources.list.d/nginx.list
 certbot_config=/etc/letsencrypt/sokmo.ini
-webroot=/var/lib/sokmo-certificates/www
+state=/var/lib/sokmo-certificates
+webroot=$state/www
 
 [[ $EUID -eq 0 ]] || fail 2 "This step must run as root."
 check_ubuntu || exit 2
@@ -69,6 +72,12 @@ if [[ -n $email && ! $email =~ $email_re ]]; then
     fail 2 "SOKMO_ACME_EMAIL is not an email address: $email"
 fi
 [[ $directory =~ ^https://[A-Za-z0-9.:/_-]+$ ]] || fail 2 "SOKMO_ACME_DIRECTORY is not an HTTPS address: $directory"
+# Only this machine may decide about certificates.
+ask=${SOKMO_TLS_ASK:-}
+ask_re='^http://127\.0\.0\.1:[0-9]{1,5}/[A-Za-z0-9/_-]*$'
+if [[ -n $ask && ! $ask =~ $ask_re ]]; then
+    fail 2 "SOKMO_TLS_ASK is not a URL on this machine: $ask"
+fi
 
 if other=$(ss -Htlnp '( sport = :80 or sport = :443 )' | grep -v '"nginx"') && [[ -n $other ]]; then
     fail 3 "Another program already listens on port 80 or 443: $(grep -oE '"[^"]+"' <<<"$other" | sort -u | xargs)"
@@ -190,7 +199,7 @@ fi
 systemctl unmask --runtime --quiet nginx.service
 info "$(nginx -v 2>&1), $(certbot --version 2>&1)"
 
-install -d -m 755 "$sites_dir" /var/lib/sokmo-certificates "$webroot"
+install -d -m 755 "$sites_dir" "$state" "$webroot"
 # Only root writes here, and only Nginx reads: these files have the private keys.
 install -d -m 750 -g nginx "$certificates"
 
@@ -403,10 +412,13 @@ webroot-path = $webroot
 deploy-hook = /usr/local/sbin/sokmo-certificates install
 EOF
 
+if [[ -n $ask ]]; then write "$state/ask" 644 <<<"$ask" || true; fi
+
 write /usr/local/sbin/sokmo-certificates 755 <<'EOF' || true
 #!/usr/bin/env bash
 # Managed by Sokmo. Gets a certificate for every name in /etc/nginx/sites that has none, and
-# removes those of names that no site has any more. Each name has its own, so one that fails
+# removes those of names that no site has any more. On the panel's server it also asks the
+# panel for the domains of status pages. Each name has its own, so one that fails
 # or comes later changes nothing for the others. certbot.timer renews them.
 #   sokmo-certificates           what sokmo-certificates.service runs
 #   sokmo-certificates install   what certbot runs after each new certificate
@@ -466,6 +478,10 @@ order() { # <name>
 }
 
 mkdir -p "$state/tried" "$state/gone"
+# While the panel does not answer, the names of the last time stay.
+if [[ -s $state/ask ]] && curl -fsS --max-time 10 -o "$state/asked.new" "$(<"$state/ask")?all=1" 2>/dev/null; then
+    mv -f "$state/asked.new" "$state/asked"
+fi
 declare -A wanted=()
 missing=()
 while read -r name; do
@@ -473,7 +489,10 @@ while read -r name; do
     wanted[$name]=1
     rm -f "$state/gone/$name"
     [[ -s $certificates/$name.pem ]] || missing+=("$name")
-done < <(find "$sites" -maxdepth 1 -name '*.conf' -exec awk '$1 == "server_name" { gsub(/;/, ""); for (i = 2; i <= NF; i++) print $i }' {} +)
+done < <(
+    find "$sites" -maxdepth 1 -name '*.conf' -exec awk '$1 == "server_name" { gsub(/;/, ""); for (i = 2; i <= NF; i++) print $i }' {} +
+    if [[ -s $state/asked ]]; then cat "$state/asked" && echo; fi
+)
 
 if ((${#missing[@]})); then
     token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')

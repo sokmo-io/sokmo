@@ -623,7 +623,7 @@ pub struct SiteDetail {
     pub server_ip: IpAddr,
     pub server_unreachable: bool,
     pub server_status: ServerStatus,
-    /// `pending`, `running`, `ok` or `failed`: whether the units, Caddy, timer and database are on
+    /// `pending`, `running`, `ok` or `failed`: whether the units, web server, timer and database are on
     /// the server yet...
     pub setup_status: SetupStatus,
     #[serde(skip_serializing_if = "Option::is_none")]

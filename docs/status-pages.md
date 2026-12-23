@@ -66,7 +66,7 @@ A subdomain is the better choice: its record names the panel, so it stays right 
 1. **Open ports 80 and 443** in the firewall of the panel's server and of its provider. The certificate authority visits the domain there.
 2. **Look at the last update of the panel** in Settings, About. The update sets up the web server for this in its last steps. If it stopped before the end, [update over SSH](../ops/README.md#update-over-ssh) once.
 3. **Look for a `CAA` record** on your domain. It lists who may give out certificates. Let's Encrypt has to be in it (`letsencrypt.org`), or there must be none.
-4. **Read the web server's log** on the panel's server: `sudo journalctl -u caddy --since "15 minutes ago" | grep status.example.com`. Let's Encrypt gives a limited number of certificates for a domain each week, and the log says so when that is the reason.
+4. **Read the web server's log** on the panel's server: `sudo journalctl -u caddy --since "15 minutes ago" | grep status.example.com`, or with Nginx `sudo journalctl -u sokmo-certificates --since "15 minutes ago"`. Let's Encrypt gives a limited number of certificates for a domain each week, and the log says so when that is the reason.
 
 The panel visits `https://` and your domain itself before it sends visitors there. If its server cannot open its own public address, which some home and office networks do not allow, it stays at "HTTPS does not work yet" and the old address keeps working.
 
@@ -88,12 +88,12 @@ The panel's own domain, an IP address and the domain of a site cannot be used. W
 
 ### With your own web server in front of the panel
 
-The installer sets up Caddy for all of this. If another web server receives the visitors, the panel cannot make certificates for it. Do this there, once for each domain:
+The installer sets up Caddy or Nginx for all of this. If a web server of your own receives the visitors, the panel cannot make certificates for it. Do this there, once for each domain:
 
 - Add the domain and its certificate.
 - Pass requests to `127.0.0.1:8000` with the `Host` header as it came, and with `X-Forwarded-For` and `X-Forwarded-Proto`.
 
-A web server on the same machine that can ask before it gets a certificate may ask the panel: `http://127.0.0.1:8000/internal/certificates?domain=status.example.com` answers `200` for the domain of a published page whose record is right, and `404` for every other name. It answers only programs on that machine.
+A web server on the same machine that can ask before it gets a certificate may ask the panel: `http://127.0.0.1:8000/internal/certificates?domain=status.example.com` answers `200` for the domain of a published page whose record is right, and `404` for every other name. With `?all=1` in place of a domain it lists all those names, one on each line. It answers only programs on that machine.
 
 ## Look
 

@@ -134,6 +134,7 @@ struct ShareOption {
 struct ServerOption {
     project_id: Uuid,
     role: crate::models::ServerRole,
+    web_server: crate::models::WebServer,
     private_ip_address: Option<std::net::IpAddr>,
     taken_names: Vec<String>,
     taken_slugs: Vec<String>,
@@ -454,6 +455,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
                 .collect(),
             project_id: server.project.public_id,
             role: server.role,
+            web_server: server.web_server,
             private_ip_address: server.private_ip_address,
             site_users,
             taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
@@ -479,7 +481,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     ))
 }
 
-/// Records the site and its three units, then queues the setup that puts them, the Caddy block,
+/// Records the site and its three units, then queues the setup that puts them, the web server's file,
 /// the timer and the database on the server...
 pub async fn store(
     Authenticated(user): Authenticated<User>,

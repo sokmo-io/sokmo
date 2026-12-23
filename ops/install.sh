@@ -8,13 +8,15 @@
 # Options:
 #   --domain <host>   the panel's domain; its DNS must point at this server for HTTPS (required)
 #   --email <addr>    the address Let's Encrypt writes to about certificates (optional)
+#   --web-server <n>  the web server in front of the panel, caddy or nginx (default: caddy). It is
+#                     chosen at the first install, and every later run keeps it
 #   --version <tag>   a release tag such as v0.1.0 (default: the newest panel release)
 #   --repo <o/name>   the GitHub repository to download from (default: sokmo-io/sokmo)
 #
 # What it does: checks the release signature and SHA-256 sum, runs the
-# provision steps (packages, PostgreSQL 18, firewall, Caddy) from that release,
+# provision steps (packages, PostgreSQL 18, firewall, web server) from that release,
 # creates the `sokmo-panel` user and the panel's database, writes .env with a new
-# APP_KEY, migrates, and starts the panel under systemd behind Caddy. An upgrade
+# APP_KEY, migrates, and starts the panel under systemd behind the web server. An upgrade
 # saves the database in /var/backups/sokmo first. The last step installs the updater
 # (ops/update.sh), which lets the panel ask for a newer release.
 #
@@ -33,6 +35,7 @@ repo=sokmo-io/sokmo
 version=latest
 domain=
 email=
+web_server=
 # Only for the updater: a folder with a release that it already checked (see parse_args), and whether
 # this run shows its progress to the panel.
 verified=
@@ -54,6 +57,8 @@ state_dir=/var/lib/sokmo-installer
 rollback_dir=$state_dir/previous
 # What the last good install used. The updater reads it as data.
 settings=$state_dir/settings
+# The web server of the first install. An installation from before there was a choice has no such file.
+web_server_file=$state_dir/web-server
 backup_dir=/var/backups/sokmo
 keep_backups=3
 # The updater's scripts, and the progress it shows to the panel.
@@ -91,12 +96,14 @@ check_ubuntu() {
 
 usage() {
     cat <<'USAGE'
-Usage: install.sh --domain <host> [--email <addr>] [--version <tag>] [--repo <owner/name>]
+Usage: install.sh --domain <host> [--email <addr>] [--web-server caddy|nginx] [--version <tag>]
+                  [--repo <owner/name>]
 
-  --domain   the panel's domain; its DNS must point at this server (required)
-  --email    the address Let's Encrypt writes to about certificates
-  --version  a release tag such as v0.1.0 (default: the newest panel release)
-  --repo     the GitHub repository to download from (default: sokmo-io/sokmo)
+  --domain      the panel's domain; its DNS must point at this server (required)
+  --email       the address Let's Encrypt writes to about certificates
+  --web-server  what serves the panel, caddy or nginx (default: caddy); it cannot be changed later
+  --version     a release tag such as v0.1.0 (default: the newest panel release)
+  --repo        the GitHub repository to download from (default: sokmo-io/sokmo)
 USAGE
 }
 
@@ -109,11 +116,12 @@ parse_args() {
                 ;;
             # An older release's updater calls this script with --verified, --version, --domain and
             # --email, and with the lock on descriptor 9. Keep that working.
-            --domain | --email | --version | --repo | --verified)
+            --domain | --email | --web-server | --version | --repo | --verified)
                 (($# >= 2)) || fail 2 "$1 needs a value."
                 case $1 in
                     --domain) domain=$2 ;;
                     --email) email=$2 ;;
+                    --web-server) web_server=${2:-none} ;;
                     --version) version=$2 ;;
                     --repo) repo=$2 ;;
                     --verified) verified=$2 updating=1 ;;
@@ -132,12 +140,14 @@ parse_args() {
     [[ -n $domain ]] || fail 2 "--domain is required (for example --domain panel.example.com)."
     [[ $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] ||
         fail 2 "--domain is not a hostname: $domain"
-    # No spaces, quotes or braces: the address goes into the Caddyfile as one token.
+    # No spaces, quotes or braces: the address goes into the web server's configuration as one token.
     # shellcheck disable=SC2016 # the backtick is a literal character here
     local email_re='^[^[:space:]@{}"`]+@[^[:space:]@{}"`]+\.[^[:space:]@{}"`]+$'
     if [[ -n $email && ! $email =~ $email_re ]]; then
         fail 2 "--email is not an email address: $email"
     fi
+    [[ -z $web_server || $web_server == caddy || $web_server == nginx ]] ||
+        fail 2 "--web-server must be caddy or nginx: $web_server"
     [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 2 "--repo must look like owner/name: $repo"
     [[ $version == latest || $version =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] ||
         fail 2 "--version must be a release tag such as v0.1.0: $version"
@@ -238,14 +248,45 @@ download_release() {
     cp -a "$dir/release/ops" "$dir/ops"
 }
 
+web_server_name() { if [[ $1 == nginx ]]; then echo Nginx; else echo Caddy; fi; }
+
+# Decides which web server this run sets up, before it changes anything. The panel keeps the one of
+# its first install: the certificates and files of the two are not the same.
+choose_web_server() {
+    local asked=$web_server installed='' other=nginx
+    web_server=caddy
+    if [[ -f $web_server_file ]]; then web_server=$(<"$web_server_file"); fi
+    [[ $web_server == caddy || $web_server == nginx ]] || fail 3 "$web_server_file does not name a web server."
+    if [[ -f $settings || -L $app_dir/current ]]; then installed=1; fi
+    if [[ -n $asked && $asked != "$web_server" ]]; then
+        [[ -z $installed ]] ||
+            fail 2 "This panel runs behind $(web_server_name "$web_server"), and that cannot be changed. Run the installer again without --web-server."
+        web_server=$asked
+    fi
+    [[ -z $installed ]] || return 0
+    if [[ $web_server == nginx ]]; then other=caddy; fi
+    ! systemctl is-active --quiet "$other.service" ||
+        fail 2 "$(web_server_name "$other") already runs on this server. Use --web-server $other, or start with a fresh server."
+    if [[ -n $asked ]]; then
+        info "Web server: $(web_server_name "$web_server")"
+    else
+        info "Web server: $(web_server_name "$web_server") (to choose: --web-server caddy or --web-server nginx)"
+    fi
+}
+
 run_provision_steps() {
     local steps=$1/ops/provision step
-    for step in 01-connect 02-packages 05-postgresql 06-firewall 07-caddy; do
+    for step in 01-connect 02-packages 05-postgresql 06-firewall "07-$web_server"; do
         [[ -f $steps/$step.sh ]] || fail 3 "The release is missing ops/provision/$step.sh."
+        if [[ $step == 07-* && $(cat "$web_server_file" 2>/dev/null) != "$web_server" ]]; then
+            printf '%s\n' "$web_server" >"$web_server_file.new"
+            sync "$web_server_file.new"
+            mv -fT "$web_server_file.new" "$web_server_file"
+        fi
         info "Provision step $step"
         # A daemon started by a step must not hold the installer's lock.
         SOKMO_ACME_EMAIL=$email SOKMO_TLS_ASK=http://127.0.0.1:$port/internal/certificates \
-            bash "$steps/$step.sh" 9>&-
+            SOKMO_WEB_SERVER=$web_server SOKMO_WITHOUT_AGENT=1 bash "$steps/$step.sh" 9>&-
     done
     info "SSH login is left as it is. To allow keys only, run ops/provision/04-ssh-keys-only.sh from the release."
 }
@@ -788,10 +829,8 @@ save_settings() {
     sync "${settings%/*}"
 }
 
-configure_caddy() {
-    local file=/etc/caddy/sites/sokmo-panel.caddy previous=
-    if [[ -f $file ]]; then previous=$(<"$file"); fi
-    cat >"$file" <<EOF
+caddy_site() {
+    cat <<EOF
 # Managed by the Sokmo installer: the panel itself.
 $domain {
 	encode zstd gzip
@@ -832,19 +871,125 @@ http:// {
 	header -Server
 }
 EOF
+}
+
+# What is the same for every site is in nginx.conf (ops/provision/07-nginx.sh): TLS, HTTP/2,
+# compression, the forwarded headers, and answers and uploads that flow through without a limit or a
+# buffer, which server-sent events and WebSockets need.
+nginx_site() {
+    # A name with a dot. An address has no certificate, so it is refused at the handshake.
+    # shellcheck disable=SC2016
+    local any='~^[a-z0-9-]+(\.[a-z0-9-]+)+$'
+    cat <<EOF
+# Managed by the Sokmo installer: the panel itself.
+upstream sokmo-panel {
+    server 127.0.0.1:$port max_fails=0;
+    keepalive 64;
+    # Below the panel's own idle timeout, so Nginx never reuses a connection that it is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name $domain;
+
+    # The variables are empty when the panel sets its own value.
+    add_header Strict-Transport-Security \$sokmo_hsts always;
+    add_header Referrer-Policy \$sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-panel;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Names that no other file here has: the own domains of status pages. sokmo-certificates asks the panel
+# which ones may have a certificate. Every other name is refused at the handshake, because it has none.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name $any;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-panel;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $any;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    # The panel looks here to tell a proxy in front of a domain from a wrong DNS record.
+    location = /.well-known/sokmo-status-page {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-panel;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 308 https://\$host\$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+EOF
+}
+
+# Prints what is wrong with the web server's configuration, or nothing.
+web_server_problem() {
+    local check
+    if [[ $web_server == nginx ]]; then
+        check=$(nginx -t 2>&1) || printf '%s' "$(grep -m1 emerg <<<"$check" || printf '%s' "${check##*$'\n'}")"
+    else
+        check=$(caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1) || printf '%s' "${check##*$'\n'}"
+    fi
+}
+
+configure_web_server() {
+    local name file previous='' problem_with
+    name=$(web_server_name "$web_server")
+    if [[ $web_server == nginx ]]; then
+        file=/etc/nginx/sites/sokmo-panel.conf
+    else
+        file=/etc/caddy/sites/sokmo-panel.caddy
+    fi
+    if [[ -f $file ]]; then previous=$(<"$file"); fi
+    "${web_server}_site" >"$file"
     chmod 644 "$file"
-    local check problem_with=
-    if ! check=$(caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1); then
-        problem_with="Caddy rejected the panel's site block: ${check##*$'\n'}"
-    elif ! systemctl reload caddy.service; then
-        # Caddy goes on with what it had. The file must match that for the next start.
-        problem_with="Caddy could not load the panel's site block. See: journalctl -u caddy -n 50"
+    problem_with=$(web_server_problem)
+    if [[ -n $problem_with ]]; then
+        problem_with="$name rejected the panel's site: $problem_with"
+    elif ! systemctl reload "$web_server.service"; then
+        # It goes on with what it had. The file must match that for the next start.
+        problem_with="$name could not load the panel's site. See: journalctl -u $web_server -n 50"
     fi
     if [[ -n $problem_with ]]; then
         if [[ -n $previous ]]; then printf '%s\n' "$previous" >"$file"; else rm -f "$file"; fi
-        fail 3 "The previous Caddy configuration is back. $problem_with"
+        fail 3 "The previous $name configuration is back. $problem_with"
     fi
-    ok "Caddy serves https://$domain"
+    ok "$name serves https://$domain"
 }
 
 # Whether sokmo-web runs release $1, is the program listening on the port, and answers /up with 200.
@@ -916,6 +1061,7 @@ main() {
     trap 'exit 141' PIPE
     trap 'exit 143' TERM
     trap on_exit EXIT
+    choose_web_server
     if [[ $version == latest ]]; then
         version=$(latest_tag)
         [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || fail 3 "Unexpected release tag from GitHub: $version"
@@ -946,7 +1092,7 @@ main() {
     wait_until_up "$release" ||
         fail 3 "The panel was not healthy within 30 seconds: $problem. See: journalctl -u sokmo-web -n 100"
     forget_previous
-    configure_caddy
+    configure_web_server
     install_updater
     save_settings
     prune_releases
@@ -963,7 +1109,11 @@ main() {
         info "Run the installer again if the link expires."
     fi
     ok "Sokmo $version is installed: https://$domain"
-    info "Point the domain's DNS at this server if it does not yet; Caddy gets the certificate on the first visit."
+    if [[ $web_server == nginx ]]; then
+        info "Point the domain's DNS at this server if it does not yet; the certificate comes within a minute after that."
+    else
+        info "Point the domain's DNS at this server if it does not yet; Caddy gets the certificate on the first visit."
+    fi
     info "Logs: journalctl -u sokmo-web -u sokmo-worker -u sokmo-maintenance -u sokmo-background -f"
     [[ -z $updating ]] || write_status succeeded health
 }

@@ -8,6 +8,7 @@ server_url='@PANEL@/servers/@SERVER@'
 endpoint="$panel_url/connect/@TOKEN@"
 source_ip='@SOURCE@'
 key='@KEY@'
+web_server='@WEB_SERVER@'
 keys=/root/.ssh/authorized_keys
 
 check() {
@@ -172,6 +173,16 @@ main() {
         mirrors=false
         passed=false
     fi
+    agent=null
+    if [ "$web_server" != caddy ]; then
+        agent_ok=false
+        agent_offer=
+        if check_agent_offer; then agent_ok=true; fi
+        agent="\"$agent_offer\""
+        if [ "$agent_offer" = unreachable ]; then hint='Allow outbound HTTPS to apt.sokmo.io.'; else
+            hint='The one this web server needs is not released yet. Pick Caddy in the panel, or try again later.'; fi
+        check "$agent_ok" 'Sokmo agent for this web server' "$hint"
+    fi
     for service in nginx apache2 mysql postgresql; do
         if systemctl is-active --quiet "$service" 2>/dev/null; then
             printf '[warn] %s already runs here. A fresh server is recommended.\n' "$service"
@@ -229,7 +240,7 @@ main() {
 {"hostname":"$host","provider":"$provider","ipv4":$ipv4,"private_ipv4":$private_ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
 "root_public_keys":[$public_keys],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
-"container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"root_login":$root_login,"installed":$installed}
+"container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"agent":$agent,"root_login":$root_login,"installed":$installed}
 REPORT
     ); then
         echo '[fail] Could not send the report. Check HTTPS and retry if the command is still valid.'

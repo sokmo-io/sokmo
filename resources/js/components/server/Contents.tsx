@@ -4,7 +4,15 @@ import { Fragment, type ReactNode } from 'react';
 import { Card, CardHeader } from '@/components/Card';
 import { Icon } from '@/components/Icon';
 import { PlaceName } from '@/components/icons/Flag';
-import { BrandMark, ProviderMark, providerName, RuntimeMark, runtimeName, runtimeTint } from '@/components/icons/Chips';
+import {
+    BrandMark,
+    partName,
+    ProviderMark,
+    providerName,
+    RuntimeMark,
+    runtimeName,
+    runtimeTint,
+} from '@/components/icons/Chips';
 import { Time } from '@/components/Time';
 import { networkLabel } from '@/components/Topology';
 import { cn } from '@/lib/cn';
@@ -223,9 +231,9 @@ function Machine({ page, under }: { page: ServerShowPageProps; under: boolean })
     const facts: Array<{ mark: ReactNode; name: string; value: ReactNode; more?: ReactNode }> = [
         { mark: <BrandMark name="ubuntu" />, name: 'Ubuntu', value: server.os_version },
         {
-            mark: <BrandMark name="caddy" />,
+            mark: server.web_server && <BrandMark name={server.web_server} />,
             name: 'Web server',
-            value: server.role !== 'database' && 'Caddy',
+            value: server.web_server && partName(server.web_server),
         },
         {
             mark: <BrandMark name="postgresql" />,

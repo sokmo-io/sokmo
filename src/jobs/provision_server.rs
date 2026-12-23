@@ -67,9 +67,10 @@ impl ProvisionServer {
             .provisioning()
             .progress(server.provision_step.clamp(0, 7) as u8);
 
+        let steps = server.role.provisioning().steps(server.web_server.engine());
         let failed = |reason: String| ProvisionOutcome::Failed {
             position: completed + 1,
-            step: PROVISION_STEPS[usize::from(completed)].0,
+            step: steps[usize::from(completed)].0,
             reason,
         };
         let outcome = if completed == 7 || server.ssh_user == sokmo_engine::agent::USER {
@@ -103,7 +104,7 @@ impl ProvisionServer {
 
         let mut server = Server::find_or_fail(server.id).await?;
         let outcome = if outcome == ProvisionOutcome::Succeeded {
-            let label = PROVISION_STEPS[7].1;
+            let label = steps[7].1;
             sink.started(8, label, "bash ops/provision/08-agent.sh").await?;
             sink.output(8, "Installing the Sokmo agent, then signing in with its own key.\n")
                 .await?;

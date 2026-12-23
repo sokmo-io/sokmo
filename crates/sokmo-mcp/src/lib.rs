@@ -45,9 +45,9 @@ pub use panel::{
     DaemonRestarted, DatabaseChoice, DatabaseQueued, DeployLog, Deployment, DeploymentStarted, DeploymentStatus,
     DeploymentStep, DnsRecord, DnsStatus, EnvKey, EnvList, EnvType, EnvValue, FailedJob, FailureKind, HealthCheck,
     JobRetried, MAX_APP_LOG_LINES, MeasurementStatus, Member, MemberList, MemberRole, MetricPoint, MetricsSnapshot,
-    MetricsWindow, NewSite, PanelApi, PanelError, Provider, QueueCounts, QueueState, QueueStatus, Release, Repository,
-    RepositoryList, Runtime, Server, ServerList, ServerMetrics, ServerStatus, SetEnv, Site, SiteCreated, SiteList,
-    SiteState, SiteStatus, StepStatus, Trigger, WrongDnsRecord,
+    MetricsWindow, NewServer, NewSite, PanelApi, PanelError, Provider, QueueCounts, QueueState, QueueStatus, Release,
+    Repository, RepositoryList, Runtime, Server, ServerList, ServerMetrics, ServerStatus, SetEnv, Site, SiteCreated,
+    SiteList, SiteState, SiteStatus, StepStatus, Trigger, WebServer, WrongDnsRecord,
 };
 pub use scope::{ParseScopeError, Scope, authorize};
 pub use server::{FORBIDDEN, SokmoMcp};

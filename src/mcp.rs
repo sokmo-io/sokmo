@@ -25,7 +25,7 @@ use crate::http::handlers::backups::{Coverage, Of, SiteCoverage};
 use crate::models::{
     AccessToken, ActorType, AuditLog, BackupEvery, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
     DeploymentStep, HealthCheck, OAuthGrant, Project, Release, Runtime, Server, ServerMetric, ServerRole, ServerStatus,
-    Site, SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
+    Site, SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User, WebServer,
 };
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction};
@@ -886,7 +886,11 @@ impl PanelApi for Panel {
             .await
     }
 
-    async fn create_connect_command(&self, caller: &Caller) -> Result<sokmo_mcp::ConnectCommand> {
+    async fn create_connect_command(
+        &self,
+        caller: &Caller,
+        server: sokmo_mcp::NewServer,
+    ) -> Result<sokmo_mcp::ConnectCommand> {
         use crate::models::ServerPolicy;
         use laravel::prelude::*;
         self.context
@@ -896,7 +900,11 @@ impl PanelApi for Panel {
                 if !user.can(ServerPolicy::create, ()).await.map_err(internal)? {
                     return Err(admin_required());
                 }
-                let command = actions::connect::draft(&user, None, None, None, Default::default(), None)
+                let web_server = match server.web_server {
+                    sokmo_mcp::WebServer::Caddy => WebServer::Caddy,
+                    sokmo_mcp::WebServer::Nginx => WebServer::Nginx,
+                };
+                let command = actions::connect::draft(&user, None, None, None, Default::default(), web_server, None)
                     .await
                     .map_err(internal)?;
                 Ok(sokmo_mcp::ConnectCommand {

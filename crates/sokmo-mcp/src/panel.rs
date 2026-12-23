@@ -38,6 +38,26 @@ impl Caller {
 /// The largest number of journal lines [`PanelApi::app_log`] is asked for.
 pub const MAX_APP_LOG_LINES: u32 = 500;
 
+/// The web server in front of a server's sites.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WebServer {
+    /// Gets and renews HTTPS certificates by itself. The default.
+    #[default]
+    Caddy,
+    /// From nginx.org.
+    Nginx,
+}
+
+/// What `create_connect_command` takes.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewServer {
+    /// caddy (default) or nginx. It cannot be changed after the setup.
+    #[serde(default)]
+    pub web_server: WebServer,
+}
+
 /// Treat the command as a one-time credential. Never log it.
 #[derive(Serialize, JsonSchema)]
 pub struct ConnectCommand {
@@ -319,10 +339,11 @@ pub trait PanelApi: Send + Sync + 'static {
         caller: &Caller,
         site: NewSite,
     ) -> impl Future<Output = Result<SiteCreated, PanelError>> + Send;
-    /// Create a draft with default settings, using the hostname on first contact.
+    /// Create a draft that takes its name from the hostname on first contact.
     fn create_connect_command(
         &self,
         caller: &Caller,
+        server: NewServer,
     ) -> impl Future<Output = Result<ConnectCommand, PanelError>> + Send;
 
     /// The team's servers.

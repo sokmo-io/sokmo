@@ -252,7 +252,11 @@ impl PanelApi for InMemoryPanel {
     async fn create_site(&self, _: &Caller, _: crate::NewSite) -> Result<crate::SiteCreated, PanelError> {
         Err(PanelError::Conflict("No server setup in memory".into()))
     }
-    async fn create_connect_command(&self, _caller: &Caller) -> Result<crate::ConnectCommand, PanelError> {
+    async fn create_connect_command(
+        &self,
+        _: &Caller,
+        _: crate::NewServer,
+    ) -> Result<crate::ConnectCommand, PanelError> {
         Ok(crate::ConnectCommand {
             command: "curl -fsSL https://panel.test/connect/example | sudo bash".into(),
             wget_command: "wget -qO- https://panel.test/connect/example | sudo bash".into(),

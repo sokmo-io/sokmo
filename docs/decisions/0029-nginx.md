@@ -1,11 +1,12 @@
 # 0029: Nginx as a second web server
 
-2026-12-23. For steps 2 and 3 of [#52](https://github.com/sokmo-io/sokmo/issues/52), on the interface of [decision 0028](0028-web-servers.md). No page and no installer offers it yet; that is step 4.
+2026-12-23. For [#52](https://github.com/sokmo-io/sokmo/issues/52), on the interface of [decision 0028](0028-web-servers.md).
 
 **Decision.** A server can run Nginx (stable, from nginx.org) in place of Caddy.
 
 - **Certificates** come from Let's Encrypt through certbot, the package of Ubuntu, with one certificate per name. Nginx's own ACME module is turned down for now.
 - **Visitors are held** by systemd, in a socket beside the app that Nginx uses only while the app's port is closed. Apps change nothing.
+- **People choose it** in **Add a server**, through MCP, and for the panel itself with `--web-server nginx`. Caddy is picked already.
 - **Settings** stay only when a measurement on a test server showed that they help.
 
 ## Certificates
@@ -54,6 +55,26 @@ visitor ─▶ Nginx ─▶ 127.0.0.1:<port>                            the app 
 - In normal traffic there is no extra step and no extra process.
 
 **Turned down:** a loop with `error_page` or JavaScript inside Nginx (at most 10 rounds, and no way to test a port without sending a request); delays made for other purposes, such as `auth_delay`; a process for each waiting visitor; a proxy of our own.
+
+## An agent that is too old
+
+A server with Nginx needs sokmo-agent 0.15.0. A set-up that finds an older one at step 8 would leave a half-made server behind. So the server asks apt.sokmo.io which version it would get, before anything changes:
+
+- **The install command** does it with its other checks, before it adds Sokmo's key. The server page shows the check, and what to do: pick Caddy under **Server options**, or run the command again later. The same command works again.
+- **Step 1**, which changes nothing, does it again. A droplet, or a server added by its address, has no install command, so this is where it ends.
+
+It reads the package list itself and does not use apt, because apt knows this source only from step 8. Servers with Caddy do not ask.
+
+**Turned down:** a check in the panel. The panel may reach what the server cannot, and it is the server that installs.
+
+## The panel behind Nginx
+
+`install.sh --web-server nginx` puts the panel itself behind Nginx, with the same main configuration as other servers. The choice is made at the first install, stands in `/var/lib/sokmo-installer/web-server`, and every update keeps it. An installation from before has no such file and is Caddy.
+
+**Own domains of status pages** come and go without a change of any file. Caddy asks the panel at the first visit. Nginx cannot ask, so `sokmo-certificates` does: every minute it reads `http://127.0.0.1:8000/internal/certificates?all=1`, the names of published pages whose DNS record is right, and orders those too. One server block without a fixed name passes them to the panel. A name without a certificate is refused at the handshake, as every unknown name is.
+
+- A new domain has HTTPS within about a minute. While the panel does not answer, the last list counts.
+- **Turned down:** a file that the panel writes. The panel would need a folder that root reads, and somebody would have to remove old names.
 
 ## What is different from Caddy
 
@@ -118,6 +139,7 @@ The same server and method, both with Sokmo's own configuration. Each was measur
 
 - **Ubuntu 26.04**, a real server: everything in `scripts/test-web-server.sh nginx all` and `scripts/test-agent-php-sites.sh nginx all`. In the last PHP run one of 658 requests got a 500, from the app and not from Nginx: the release that was live was deployed again, and `artisan optimize` replaced its route cache while a visitor read it. That is [#323](https://github.com/sokmo-io/sokmo/issues/323) and is fixed; it had nothing to do with the web server.
 - **Ubuntu 24.04**, a real server, with Nginx 1.30.9: a clean install, and both scripts with nothing failed. The PHP script lost no request in its deploys, rollbacks and refused releases.
+- **The panel's own file**, on a Mac with Nginx 1.30.9 and a small app behind it: HTTP/2, headers, an upload of 80 MB, events, WebSockets, the own domain of a status page and names without a certificate. A whole install of the panel with Nginx still has to run on a real server.
 - Certificates came from Pebble, the test authority of Let's Encrypt. No order went to a public one.
 
 ## Not solved

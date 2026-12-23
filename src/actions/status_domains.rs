@@ -4,7 +4,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use laravel::db;
+use laravel::db::{self, Builder};
 use laravel::http::client::{self, reqwest};
 use laravel::model::update;
 use laravel::prelude::*;
@@ -153,11 +153,21 @@ pub async fn check_due() -> laravel::Result<()> {
 /// Whether the web server may ask for a certificate for `domain`. One lookup in a unique index.
 pub async fn may_have_certificate(domain: &str) -> laravel::Result<bool> {
     let domain = domain.to_ascii_lowercase();
-    StatusPage::query()
-        .filter(StatusPage::domain.eq(domain) & StatusPage::published.eq(true))
-        .filter(StatusPage::domain_state.eq(DomainState::Ready))
-        .exists()
-        .await
+    verified().filter(StatusPage::domain.eq(domain)).exists().await
+}
+
+/// Every name that may have one.
+pub async fn with_certificates() -> laravel::Result<Vec<String>> {
+    let names = verified()
+        .filter(StatusPage::domain.is_not_null())
+        .order_by(StatusPage::domain)
+        .pluck(StatusPage::domain)
+        .await?;
+    Ok(names.into_iter().flatten().collect())
+}
+
+fn verified() -> Builder<StatusPage> {
+    StatusPage::query().filter(StatusPage::published.eq(true) & StatusPage::domain_state.eq(DomainState::Ready))
 }
 
 /// What a page's DNS record can name to reach this panel.

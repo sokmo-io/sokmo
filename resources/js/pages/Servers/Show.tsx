@@ -12,7 +12,7 @@ import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
 import { NextStep } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
-import { ProviderChip, providerName } from '@/components/icons/Chips';
+import { partName, ProviderChip, providerName } from '@/components/icons/Chips';
 import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
@@ -39,7 +39,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { useServerSwitcher } from '@/hooks/useServerSwitcher';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
-import { formatDuration, formatServerSize, plural } from '@/lib/format';
+import { formatDuration, formatList, formatServerSize, plural } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
 import { partLabel, serverParts, tabHref } from '@/lib/serverParts';
@@ -1017,13 +1017,13 @@ function ConnectionStatus({
                 <li>Confirm you can get back in through SSH or the provider console.</li>
                 <li>
                     Start setup to configure the firewall and install{' '}
-                    {[
-                        server.role !== 'app' && ['PostgreSQL', server.postgres_version].filter(Boolean).join(' '),
-                        server.role !== 'database' && 'Caddy',
-                        'the Sokmo agent',
-                    ]
-                        .filter(Boolean)
-                        .join(', ')}
+                    {formatList(
+                        [
+                            server.role !== 'app' && ['PostgreSQL', server.postgres_version].filter(Boolean).join(' '),
+                            server.web_server && partName(server.web_server),
+                            'the Sokmo agent',
+                        ].filter((name) => typeof name === 'string'),
+                    )}
                     .
                 </li>
                 {server.role !== 'database' && <li>Once the agent is connected, add your first site.</li>}
@@ -1120,7 +1120,8 @@ function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) 
                     </details>
                 )}
                 {state.host_changed && server.host_key_fingerprint && <HostKeyCard server={server} mismatch />}
-                <details className="group border-t border-line">
+                {/* A failed check may ask for another choice here. */}
+                <details className="group border-t border-line" open={state.failures.length > 0}>
                     <Summary>Server options</Summary>
                     <div className="flex justify-end gap-2 px-4 pb-4">
                         <EditServer server={server} />

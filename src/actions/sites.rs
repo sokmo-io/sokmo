@@ -494,7 +494,7 @@ pub(crate) async fn check_name(
 
 /// Refuses host names a site cannot have: an alias that repeats the domain or the `www` redirect,
 /// a redirect with no valid counterpart, or a name another site already answers on, on the same
-/// server (Caddy would refuse two blocks for it) or in the same team.
+/// server (its web server can answer a name only once) or in the same team.
 pub(crate) async fn check_hostnames(
     site_id: Option<u64>,
     server_id: u64,

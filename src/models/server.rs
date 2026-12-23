@@ -346,11 +346,15 @@ impl ServerRole {
 pub enum WebServer {
     #[default]
     Caddy,
-    /// No page offers it yet.
     Nginx,
 }
 
 impl WebServer {
+    /// What a server with `role` keeps of the choice. One without sites has no web server.
+    pub fn on(self, role: ServerRole) -> Self {
+        if role.can_create_site() { self } else { Self::default() }
+    }
+
     pub fn engine(self) -> sokmo_engine::WebServer {
         match self {
             Self::Caddy => sokmo_engine::WebServer::Caddy,

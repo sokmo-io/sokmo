@@ -388,8 +388,8 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
     assert_eq!(
         servers,
         json!([
-            { "site_users": [], "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready", "role": "app_database", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [], "php_problem": "Laravel PHP sites need the Sokmo agent, and a-ready still works over root. Switch it on its server page first." },
-            { "site_users": [], "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning", "role": "app_database", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [] },
+            { "site_users": [], "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready", "role": "app_database", "web_server": "caddy", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [], "php_problem": "Laravel PHP sites need the Sokmo agent, and a-ready still works over root. Switch it on its server page first." },
+            { "site_users": [], "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning", "role": "app_database", "web_server": "caddy", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [] },
         ])
     );
 

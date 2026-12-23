@@ -2,6 +2,8 @@
 # Sokmo provision step 1/8: connect.
 # Checks that this server can be provisioned and prints what it is. Changes nothing.
 #
+# Input:  SOKMO_WEB_SERVER     optional; caddy (default) or nginx
+#         SOKMO_WITHOUT_AGENT  optional; 1 on the panel's own server, which gets no agent
 # Run as root: ssh root@<ip> 'bash -s' < 01-connect.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported (rerunning will not help)
 #             3 check failed · 75 temporary failure, such as no network (rerun later)
@@ -118,6 +120,26 @@ $uris
 MIRRORS
     [ -z "$failed_mirrors" ]
 }
+
+# Agents before 0.15.0 know only Caddy. Step 8 installs the agent, which is too late to find out.
+# Sets agent_offer to ok, too_old or unreachable. The package itself is checked in step 8.
+check_agent_offer() {
+    index=https://apt.sokmo.io/dists/stable/main/binary-amd64/Packages
+    if command -v curl >/dev/null; then
+        packages=$(curl -q -gfsS --max-time 15 --proto '=https' "$index") || packages=
+    else
+        packages=$(timeout 15 wget -q -t 1 -O - "$index") || packages=
+    fi
+    agent_offer=$(printf '%s\n' "$packages" | awk '
+        $1 == "Package:" { agent = $2 == "sokmo-agent" }
+        agent && $1 == "Version:" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ {
+            seen = 1
+            split($2, n, ".")
+            if (n[1] * 1000000 + n[2] * 1000 + n[3] >= 15000) ok = 1
+        }
+        END { print ok ? "ok" : seen ? "too_old" : "unreachable" }')
+    [ "$agent_offer" = ok ]
+}
 # END CONNECT CHECKS
 
 info "Checking the server"
@@ -170,6 +192,13 @@ if command -v curl >/dev/null; then
     done
 fi
 ok "Network: package repositories reachable"
+
+if [[ ${SOKMO_SERVER_ROLE:-app_database} != database && ${SOKMO_WEB_SERVER:-caddy} != caddy && -z ${SOKMO_WITHOUT_AGENT:-} ]] &&
+    ! check_agent_offer; then
+    [[ $agent_offer == too_old ]] ||
+        fail 75 "Cannot read https://apt.sokmo.io, where the Sokmo agent comes from. Nothing was changed on this server. Check its DNS and network, then retry."
+    fail 2 "${SOKMO_WEB_SERVER^} needs Sokmo agent 0.15.0, which is not released yet. Nothing was changed on this server. Retry later, or add the server again with Caddy."
+fi
 
 # A clock far off breaks apt (signatures "not yet valid") and Let's Encrypt.
 if [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null || true) != yes ]]; then

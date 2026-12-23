@@ -664,7 +664,7 @@ async fn php_sites_need_agent_0_13(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
-/// No page offers Nginx yet. Should a server have it, an older agent must get nothing of its sites.
+/// An older agent must get nothing of the sites of a server with Nginx.
 #[laravel::test]
 async fn servers_with_nginx_need_agent_0_15(app: Application) -> laravel::Result<()> {
     use app::actions::agent_updates::ready_for;

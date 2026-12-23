@@ -29,7 +29,7 @@ use crate::http::server_contents::ServerContents;
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, POSTGRES_VERSIONS,
     PROVISION_STEPS, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
-    User,
+    User, WebServer,
 };
 use crate::services::digitalocean::SCOPES;
 use crate::services::ssh_keys;
@@ -48,6 +48,9 @@ pub struct NewServer {
     pub provider: Provider,
     #[serde(default)]
     pub role: ServerRole,
+    #[fill(skip)]
+    #[serde(default)]
+    pub web_server: WebServer,
     #[fill(skip)]
     #[validate(max_length(64))]
     pub size_label: Option<String>,
@@ -148,6 +151,8 @@ struct ServerDetail {
     ssh_port: i32,
     provider: Provider,
     role: ServerRole,
+    /// `null` on a server without sites.
+    web_server: Option<WebServer>,
     size_label: String,
     status: ServerStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -303,6 +308,7 @@ pub async fn store(
             size_label: input.size_label.as_deref().unwrap_or_default(),
             ssh_private_key: &keys.private_key,
             ssh_public_key: &keys.public_key,
+            web_server: input.web_server.on(input.role),
             postgres_version: input.postgres_version.unwrap_or(POSTGRES_DEFAULT),
             ..&input
         })
@@ -329,6 +335,7 @@ pub async fn store(
 pub struct EditServer {
     provider: Option<Provider>,
     role: Option<ServerRole>,
+    web_server: Option<WebServer>,
     #[validate(required, max_length(64), regex(r"\A[a-z0-9][a-z0-9-]*\z").message("Use lowercase letters, digits and dashes."))]
     name: String,
     ip_address: IpAddr,
@@ -353,6 +360,10 @@ pub async fn update(
         let role = input.role.unwrap_or(current.role);
         if role != current.role && current.status != ServerStatus::Waiting {
             invalid!(role => "You can only change the role before setup starts.");
+        }
+        let web_server = input.web_server.unwrap_or(current.web_server).on(role);
+        if web_server != current.web_server && current.status != ServerStatus::Waiting {
+            invalid!(web_server => "You can only pick the web server before setup starts.");
         }
         let connection_changed =
             input.name != current.name || input.ip_address != current.ip_address || input.ssh_port != current.ssh_port;
@@ -393,6 +404,7 @@ pub async fn update(
         update!(current {
             name: &input.name,
             role,
+            web_server,
             private_ip_address: current
                 .private_ip_address
                 .filter(|_| current.ip_address == input.ip_address),
@@ -752,6 +764,7 @@ impl ServerDetail {
             ssh_port: server.ssh_port,
             provider: server.provider,
             role: server.role,
+            web_server: server.role.can_create_site().then_some(server.web_server),
             size_label: server.size_label,
             status: server.status,
             provision_step: server.provision_step,

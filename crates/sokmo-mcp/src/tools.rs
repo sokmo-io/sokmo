@@ -180,7 +180,7 @@ impl ToolName {
             }
             Self::CreateSite => "Create a site on a ready app or app_database server and queue setup. Admin only",
             Self::CreateConnectCommand => {
-                "Create a new server using its hostname and PostgreSQL 18. Return curl and wget commands sharing one secret token and a one-hour expiry. Admin only. Run either command. Never log or share either one."
+                "Create a new server using its hostname and PostgreSQL 18. Pass web_server=nginx for Nginx instead of Caddy; it cannot be changed after the setup. Return curl and wget commands sharing one secret token and a one-hour expiry. Admin only. Run either command. Never log or share either one."
             }
             Self::ListServers => {
                 "List the team's servers with their id, role, IP address, size and provisioning \
@@ -277,7 +277,7 @@ impl ToolName {
                 .with_input_schema::<crate::NewSite>()
                 .with_output_schema::<crate::SiteCreated>(),
             Self::CreateConnectCommand => tool
-                .with_input_schema::<NoArguments>()
+                .with_input_schema::<crate::NewServer>()
                 .with_output_schema::<crate::ConnectCommand>(),
             Self::ListServers => tool
                 .with_input_schema::<NoArguments>()

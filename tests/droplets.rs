@@ -9,7 +9,7 @@ use app::actions::droplets;
 use app::jobs::{CreateDroplet, ProvisionServer};
 use app::models::{
     ApiToken, AuditLog, ConnectToken, DigitaloceanAccount, Droplet, DropletProblem, DropletState, Membership, Server,
-    ServerStatus, SshKey, TeamRole, User,
+    ServerStatus, SshKey, TeamRole, User, WebServer,
 };
 use app::services::ssh_keys;
 use laravel::http::client::{self, FakeResponse, HttpFake, Request};
@@ -426,8 +426,34 @@ async fn the_form_offers_what_can_be_bought_from_every_page(app: Application) ->
     let mut cheaper = order();
     cheaper["price_monthly"] = json!("4.0");
     press(&app, &user, &cheaper).await.assert_invalid(&["size"]);
+    let mut other = order();
+    other["web_server"] = json!("apache");
+    press(&app, &user, &other).await.assert_invalid(&["web_server"]);
     cloud.http.assert_sent_count(6);
     assert_eq!(Server::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_droplet_gets_the_web_server_that_was_picked_also_when_made_again(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let _cloud = DigitalOcean::start();
+    let user = connected().await?;
+    let (server, _) = start(&app, &user).await?;
+    assert_eq!(server.web_server, WebServer::Caddy, "Caddy unless another is picked");
+
+    let mut order = order();
+    order["name"] = json!("web-2");
+    order["web_server"] = json!("nginx");
+    press(&app, &user, &order).await.assert_redirect();
+    let server = Server::first_where(Server::name.eq("web-2")).await?.or_abort(404)?;
+    assert_eq!(server.web_server, WebServer::Nginx);
+
+    app.get(format!("{FORM}?replaces={}", server.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("again.web_server", "nginx");
     Ok(())
 }
 

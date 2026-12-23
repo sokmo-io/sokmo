@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::actions::droplets::{self, NewDroplet};
 use crate::models::{
     DigitaloceanAccount, DigitaloceanAccountPolicy, Droplet, POSTGRES_DEFAULT, POSTGRES_VERSIONS, Server, ServerPolicy,
-    ServerRole, User,
+    ServerRole, User, WebServer,
 };
 use crate::services::digitalocean::{ApiError, Catalog, SCOPES};
 
@@ -36,6 +36,7 @@ struct Again {
     server_id: Uuid,
     name: String,
     role: ServerRole,
+    web_server: WebServer,
     postgres_version: i16,
     region: String,
     image: String,
@@ -101,6 +102,7 @@ async fn again(user: &User, server: Uuid) -> laravel::Result<Option<Again>> {
         server_id: server.public_id,
         name: server.name,
         role: server.role,
+        web_server: server.web_server,
         postgres_version: server.postgres_version,
         region: droplet.region,
         image: droplet.image,
@@ -123,6 +125,8 @@ pub struct Order {
     pub price_monthly: String,
     #[serde(default)]
     pub role: ServerRole,
+    #[serde(default)]
+    pub web_server: WebServer,
     #[validate(between(17, 19).message("Pick PostgreSQL 17, 18 or 19."))]
     pub postgres_version: Option<i16>,
     pub project_id: Option<Uuid>,
@@ -140,6 +144,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid
             image: input.image,
             price_monthly: input.price_monthly,
             role: input.role,
+            web_server: input.web_server,
             postgres_version: input.postgres_version.unwrap_or(POSTGRES_DEFAULT),
             project_id: input.project_id,
             replaces: input.replaces,
