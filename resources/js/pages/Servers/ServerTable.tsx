@@ -11,8 +11,8 @@ import { ListToolbar } from '@/components/ListToolbar';
 import { MeterBar, meterTone } from '@/components/Meters';
 import { SelectionBar } from '@/components/MoveToProject';
 import { lookLines, NeedsALook } from '@/components/NeedsALook';
-import { StateWord } from '@/components/ServerRack';
-import { Time } from '@/components/Time';
+import { PhoneServer, ServerNote, StateWord } from '@/components/ServerRack';
+import { SortPicker } from '@/components/SortPicker';
 import { Unknown } from '@/components/Unknown';
 import { useGroupedList } from '@/hooks/useGroupedList';
 import { useOpenGroups } from '@/hooks/useOpenGroups';
@@ -20,6 +20,7 @@ import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import type { Selection } from '@/hooks/useSelection';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import {
     compareText,
@@ -35,7 +36,6 @@ import { placeOf } from '@/lib/places';
 import { groupingChoices, groupRows, several, type Grouping } from '@/lib/groups';
 import { searchRows } from '@/lib/siteSearch';
 import { sortRows, UNSORTED, type Sorting } from '@/lib/sort';
-import { provisionLabels } from '@/lib/status';
 import { troubles } from '@/lib/troubles';
 import { listedLook, listedLooks, listedOf, type ListedState } from '@/lib/serverState';
 import type { PublicId, ServerSummary } from '@/types/models';
@@ -50,6 +50,7 @@ const OPEN_TO = 50;
 type SiteCounts = NonNullable<ServersIndexPageProps['site_counts']>;
 
 const none = { total: 0, down: 0 };
+const levels: [string, string] = ['lowest first', 'highest first'];
 
 const byName = (a: ServerSummary, b: ServerSummary) => compareText(a.name, b.name);
 
@@ -77,6 +78,7 @@ export function ServerTable({ servers, counts, project, selection }: ServerTable
     const [urlGrouping, setUrlGrouping] = useUrlState('group', '');
     const [savedGrouping, saveGrouping] = usePersistentChoice('sokmo:servers-grouping', groupingChoices, 'auto');
     const deferredQuery = useDeferredValue(query);
+    const roomy = useRoomy();
 
     const columns = useMemo(
         (): Array<Column<ServerSummary>> => [
@@ -87,10 +89,17 @@ export function ServerTable({ servers, counts, project, selection }: ServerTable
                 label: 'Sites',
                 width: '6.5rem',
                 value: (server) => (server.role === 'database' ? null : (counts[server.id] ?? none).total),
+                ways: ['fewest first', 'most first'],
             },
-            { key: 'cpu', label: 'CPU', width: '4rem', value: (server) => server.cpu_percent },
-            { key: 'memory', label: 'Memory', width: '8.5rem', value: (server) => server.mem_used_percent },
-            { key: 'disk', label: 'Disk', width: '8.5rem', value: (server) => server.disk_used_percent },
+            { key: 'cpu', label: 'CPU', width: '4rem', value: (server) => server.cpu_percent, ways: levels },
+            {
+                key: 'memory',
+                label: 'Memory',
+                width: '8.5rem',
+                value: (server) => server.mem_used_percent,
+                ways: levels,
+            },
+            { key: 'disk', label: 'Disk', width: '8.5rem', value: (server) => server.disk_used_percent, ways: levels },
         ],
         [counts],
     );
@@ -170,6 +179,25 @@ export function ServerTable({ servers, counts, project, selection }: ServerTable
         onSort: sort,
         order: words ? 'best match first' : grouped ? 'name' : 'problems first',
     } as const;
+    const list = (label: string, items: ServerSummary[], at: number, head: 'stays' | 'scrolls' | 'read') =>
+        roomy ? (
+            <DataTable label={label} {...table} head={head}>
+                {items.map((server, index) => line(server, at + index))}
+            </DataTable>
+        ) : (
+            <ul aria-label={label} className="divide-y divide-line-muted">
+                {items.map((server, index) => (
+                    <PhoneServer
+                        key={server.id}
+                        server={server}
+                        sites={counts[server.id] ?? none}
+                        picked={selection.on ? selection.chosen.has(server.id) : undefined}
+                        onPick={selection.toggle}
+                        {...nav.rowProps(at + index)}
+                    />
+                ))}
+            </ul>
+        );
 
     return (
         <Card as="section" aria-label={project ? `Servers in ${project.name}` : 'All servers'}>
@@ -195,7 +223,9 @@ export function ServerTable({ servers, counts, project, selection }: ServerTable
                 groupings={groupings}
                 onGrouping={groupBy}
                 groups={all}
-            />
+            >
+                {!roomy && <SortPicker columns={columns} sorting={sorting} order={table.order} onSort={sort} />}
+            </ListToolbar>
             {look.length > 0 && <NeedsALook lines={look} rowProps={nav.rowProps} className="border-b border-line" />}
             <p role="status" className="sr-only">
                 {shown.length === servers.length
@@ -221,9 +251,7 @@ export function ServerTable({ servers, counts, project, selection }: ServerTable
                     No server matches the current search and filters.
                 </EmptyState>
             ) : !groups ? (
-                <DataTable label="Servers" {...table}>
-                    {shown.map((server, index) => line(server, look.length + index))}
-                </DataTable>
+                list('Servers', shown, look.length, 'stays')
             ) : (
                 <div className="divide-y divide-line">
                     {sections.map(({ group, open, rows, at }) => (
@@ -239,13 +267,7 @@ export function ServerTable({ servers, counts, project, selection }: ServerTable
                             left={group.items.length - rows.length}
                             onShowAll={() => openGroups.showWhole(group.id)}
                         >
-                            <DataTable
-                                label={`Servers of ${group.name}`}
-                                {...table}
-                                head={group === firstOpen ? 'scrolls' : 'read'}
-                            >
-                                {rows.map((server, index) => line(server, at + 1 + index))}
-                            </DataTable>
+                            {list(`Servers of ${group.name}`, rows, at + 1, group === firstOpen ? 'scrolls' : 'read')}
                         </GroupSection>
                     ))}
                 </div>
@@ -349,7 +371,7 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
             </Cell>
             <Cell className="flex flex-col items-start gap-0.5 @max-[50rem]:flex-row @max-[50rem]:flex-wrap @max-[50rem]:items-baseline @max-[50rem]:gap-x-3">
                 <StateWord tone={state.tone} label={state.label} />
-                <Note server={server} />
+                <ServerNote server={server} />
             </Cell>
             <Cell className="flex flex-col items-start gap-0.5 text-[12px] @max-[50rem]:flex-row @max-[50rem]:gap-x-3">
                 {server.role === 'database' ? (
@@ -381,41 +403,6 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
             />
         </Row>
     );
-}
-
-/** More about the state, in a line under it. */
-function Note({ server }: { server: ServerSummary }) {
-    const warn = 'text-[11.5px] text-attention-fg';
-    if (server.unreachable_since) {
-        return (
-            <span className="text-[11.5px] text-fg-muted" title={server.metrics_error}>
-                <Time at={server.unreachable_since} mode="short" prefix="for " />
-            </span>
-        );
-    }
-    if (server.status === 'failed' || server.status === 'provisioning') {
-        const total = provisionLabels.length;
-        const step = Math.min(Math.max(server.provision_step, 0) + 1, total);
-        return (
-            <span className="num text-[11.5px] text-fg-muted">
-                step {step} of {total}
-            </span>
-        );
-    }
-    if (server.status !== 'ready') return null;
-    const state = listedOf(server);
-    if (state === 'alerts') return <span className={warn}>{server.open_alerts?.join(' · ')}</span>;
-    if (state === 'look') {
-        const { slow = 0, failed = 0 } = server.marks ?? {};
-        const words = [slow > 0 && `${formatNumber(slow)} slow`, failed > 0 && `${formatNumber(failed)} failed`];
-        return (
-            <span className={warn} title={failed > 0 ? 'Failed: the last deploy' : undefined}>
-                {words.filter(Boolean).join(' · ')}
-            </span>
-        );
-    }
-    if (server.reboot_required) return <span className={warn}>Needs a restart</span>;
-    return server.agent_needs_attention ? <span className={warn}>Agent needs a look</span> : null;
 }
 
 function SitesLink({ server, sites, down }: { server: ServerSummary; sites: number; down?: boolean }) {

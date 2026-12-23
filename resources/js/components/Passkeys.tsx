@@ -7,7 +7,9 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
+import { Fact, Facts, SheetRow } from '@/components/Phone';
 import { Time } from '@/components/Time';
+import { useRoomy } from '@/hooks/useWide';
 import { addPasskey, passkeyError, usePasskeySupport } from '@/lib/passkeys';
 import type { SavedPasskey } from '@/types/pages';
 
@@ -24,6 +26,7 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
     });
     const ask = (action: Action) => setDialog(({ id }) => ({ id: id + 1, open: true, action }));
     const locked = keepLast && keys.length === 1;
+    const roomy = useRoomy();
 
     return (
         <Card as="section" aria-labelledby="passkeys-title">
@@ -36,37 +39,82 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
                     second step after your password.
                 </p>
                 {keys.length > 0 && (
-                    <ul className="divide-y divide-line border-y border-line">
-                        {keys.map((key) => (
-                            <li key={key.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                                <div className="min-w-0">
-                                    <p className="font-medium [overflow-wrap:anywhere]">{key.name}</p>
-                                    <p className="mt-0.5 text-xs text-fg-muted">
-                                        <Time prefix="Created " at={key.created_at} mode="date" /> ·{' '}
-                                        <Time prefix="Last used " at={key.last_used_at} fallback="Never used" />
-                                    </p>
-                                </div>
-                                <div className="flex gap-2">
-                                    <Button
-                                        variant="default"
-                                        size="sm"
-                                        aria-label={`Rename ${key.name}`}
-                                        onClick={() => ask({ mode: 'rename', key })}
+                    <ul className="divide-y divide-line border-y border-line max-sm:-mx-4">
+                        {keys.map((key) =>
+                            !roomy ? (
+                                <li key={key.id}>
+                                    <SheetRow
+                                        title={key.name}
+                                        line={<Time prefix="Last used " at={key.last_used_at} fallback="Never used" />}
                                     >
-                                        Rename
-                                    </Button>
-                                    <Button
-                                        variant="danger"
-                                        size="sm"
-                                        aria-label={`Remove ${key.name}`}
-                                        disabled={locked}
-                                        onClick={() => ask({ mode: 'remove', key })}
-                                    >
-                                        Remove
-                                    </Button>
-                                </div>
-                            </li>
-                        ))}
+                                        {(close) => (
+                                            <>
+                                                <Facts>
+                                                    <Fact name="Created">
+                                                        <Time at={key.created_at} mode="date" />
+                                                    </Fact>
+                                                    <Fact name="Last used">
+                                                        <Time at={key.last_used_at} fallback="Never used" />
+                                                    </Fact>
+                                                </Facts>
+                                                <div className="flex justify-end gap-2">
+                                                    <Button
+                                                        variant="danger"
+                                                        aria-label={`Remove ${key.name}`}
+                                                        disabled={locked}
+                                                        onClick={() => {
+                                                            close();
+                                                            ask({ mode: 'remove', key });
+                                                        }}
+                                                    >
+                                                        Remove
+                                                    </Button>
+                                                    <Button
+                                                        variant="default"
+                                                        aria-label={`Rename ${key.name}`}
+                                                        onClick={() => {
+                                                            close();
+                                                            ask({ mode: 'rename', key });
+                                                        }}
+                                                    >
+                                                        Rename
+                                                    </Button>
+                                                </div>
+                                            </>
+                                        )}
+                                    </SheetRow>
+                                </li>
+                            ) : (
+                                <li key={key.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                                    <div className="min-w-0">
+                                        <p className="font-medium [overflow-wrap:anywhere]">{key.name}</p>
+                                        <p className="mt-0.5 text-xs text-fg-muted">
+                                            <Time prefix="Created " at={key.created_at} mode="date" /> ·{' '}
+                                            <Time prefix="Last used " at={key.last_used_at} fallback="Never used" />
+                                        </p>
+                                    </div>
+                                    <div className="flex gap-2">
+                                        <Button
+                                            variant="default"
+                                            size="sm"
+                                            aria-label={`Rename ${key.name}`}
+                                            onClick={() => ask({ mode: 'rename', key })}
+                                        >
+                                            Rename
+                                        </Button>
+                                        <Button
+                                            variant="danger"
+                                            size="sm"
+                                            aria-label={`Remove ${key.name}`}
+                                            disabled={locked}
+                                            onClick={() => ask({ mode: 'remove', key })}
+                                        >
+                                            Remove
+                                        </Button>
+                                    </div>
+                                </li>
+                            ),
+                        )}
                     </ul>
                 )}
                 {locked && (

@@ -104,6 +104,8 @@ function DatabaseTable({
                             'min-h-12 items-center py-2.5 transition-colors duration-100 hover:bg-hover',
                             // Stacked: the site and its size, then the rest under the name.
                             '@max-[44rem]:flex @max-[44rem]:flex-wrap @max-[44rem]:gap-y-0.5',
+                            // A phone has two lines: the database and its site's server share the second.
+                            "max-sm:before:order-1 max-sm:before:w-full max-sm:before:content-['']",
                             columnsFrom['44rem'],
                         )}
                     >
@@ -119,21 +121,21 @@ function DatabaseTable({
                         </Cell>
                         <Cell
                             title={db.name}
-                            className="truncate font-mono text-[12px] text-fg-2 @max-[44rem]:order-2 @max-[44rem]:basis-full @max-[44rem]:pl-[19px] @max-[44rem]:text-fg-muted"
+                            className="truncate font-mono text-[12px] text-fg-2 max-sm:order-2 max-sm:flex-1 max-sm:basis-0 @max-[44rem]:pl-[19px] @max-[44rem]:text-fg-muted sm:@max-[44rem]:order-2 sm:@max-[44rem]:basis-full"
                         >
                             {db.name}
                         </Cell>
                         {keeps && (
                             <Cell
                                 title={db.app_server}
-                                className="truncate text-[12px] text-fg-muted @max-[44rem]:order-3 @max-[44rem]:basis-full @max-[44rem]:pl-[19px]"
+                                className="truncate text-[12px] text-fg-muted max-sm:order-3 max-sm:max-w-[45%] sm:@max-[44rem]:order-3 sm:@max-[44rem]:basis-full sm:@max-[44rem]:pl-[19px]"
                             >
                                 <span className="@min-[44rem]:hidden">on </span>
                                 {db.app_server}
                             </Cell>
                         )}
                         {measured && (
-                            <Cell className="flex items-center gap-3 text-[12px] text-fg-muted @max-[44rem]:order-1">
+                            <Cell className="flex items-center gap-3 text-[12px] text-fg-muted sm:@max-[44rem]:order-1">
                                 <span
                                     aria-hidden="true"
                                     className="block h-1 w-20 overflow-hidden rounded-[2px] bg-line-muted @max-[44rem]:hidden"

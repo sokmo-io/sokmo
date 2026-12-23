@@ -38,7 +38,8 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
         <div className={cn('relative w-full max-w-[330px] min-w-0', className)}>
             <div
                 {...controls}
-                className="grid grid-flow-col grid-rows-7 gap-[3px]"
+                // A phone has fewer rows, so the days do not stand in weeks there.
+                className="grid grid-flow-col grid-rows-7 gap-[3px] max-sm:grid-rows-5"
                 style={{ gridAutoColumns: 'minmax(0, 1fr)' }}
             >
                 {slots.map((day, i) =>
@@ -53,7 +54,7 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
                             )}
                         />
                     ) : (
-                        <i key={`pad${i}`} />
+                        <i key={`pad${i}`} className="max-sm:hidden" />
                     ),
                 )}
             </div>

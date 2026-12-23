@@ -1,7 +1,8 @@
 import { Link } from '@inertiajs/react';
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 
 import { Card, CardHeader } from '@/components/Card';
+import { Dialog } from '@/components/Dialog';
 import { Icon } from '@/components/Icon';
 import { PlaceName } from '@/components/icons/Flag';
 import {
@@ -13,8 +14,10 @@ import {
     runtimeName,
     runtimeTint,
 } from '@/components/icons/Chips';
+import { ChevronRight } from '@/components/icons';
 import { Time } from '@/components/Time';
 import { networkLabel } from '@/components/Topology';
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { placeOf } from '@/lib/places';
 import { formatBytes, formatDuration, formatNumber, formatServerSize, plural } from '@/lib/format';
@@ -243,6 +246,8 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
 /** What the machine is made of: it hardly ever changes, so it comes last. */
 function Machine({ page, under }: { page: ServerShowPageProps; under: boolean }) {
     const { server, contents } = page;
+    const roomy = useRoomy();
+    const [open, setOpen] = useState(false);
     const uptime = server.unreachable_since ? null : page.metrics?.latest.uptime_seconds;
     // "16 GB · 8 vCPU · 160 GB": memory, cores and disk.
     const parts = formatServerSize(server.size_label).split(' · ').filter(Boolean);
@@ -288,10 +293,13 @@ function Machine({ page, under }: { page: ServerShowPageProps; under: boolean })
             value: typeof uptime === 'number' && formatDuration(uptime * 1000),
         },
     ];
-    return (
+    const list = (
         <dl
             aria-label="The machine"
-            className={cn('flex flex-col xl:contents', under ? 'sm:max-xl:*:first:border-t-0' : '*:first:border-t-0')}
+            className={cn(
+                'flex flex-col xl:contents',
+                under && roomy ? 'sm:max-xl:*:first:border-t-0' : '*:first:border-t-0',
+            )}
         >
             {facts
                 .filter(({ value }) => value)
@@ -301,5 +309,31 @@ function Machine({ page, under }: { page: ServerShowPageProps; under: boolean })
                     </Fact>
                 ))}
         </dl>
+    );
+    if (roomy) return list;
+    return (
+        <>
+            <button
+                type="button"
+                aria-haspopup="dialog"
+                onClick={() => setOpen(true)}
+                className={cn(
+                    'focus-inset -mx-4 -mb-2 flex min-h-11 items-center gap-2.5 rounded-b-lg px-4 py-2 text-left text-[12.5px] leading-[18px] active:bg-hover',
+                    under && 'border-t border-line-muted',
+                )}
+            >
+                <span className="grid size-4 shrink-0 place-items-center">
+                    <Line name="server" />
+                </span>
+                <span className="shrink-0 text-fg-muted">Machine</span>
+                <span className="nums ml-auto min-w-0 truncate font-medium text-fg">
+                    {specs || (server.os_version && `Ubuntu ${server.os_version}`)}
+                </span>
+                <ChevronRight size={14} aria-hidden="true" className="-mr-1 shrink-0 text-fg-subtle" />
+            </button>
+            <Dialog open={open} onClose={() => setOpen(false)} title="The machine">
+                {list}
+            </Dialog>
+        </>
     );
 }

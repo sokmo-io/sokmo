@@ -1271,8 +1271,7 @@ export function CommandPalette() {
                                                 }
                                                 className={cn(
                                                     'relative flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 pointer-coarse:min-h-11',
-                                                    selected &&
-                                                        'bg-selected shadow-[inset_2px_0_0_var(--color-accent-fg)]',
+                                                    selected && 'bg-selected',
                                                 )}
                                             >
                                                 <span className="grid w-4 shrink-0 place-items-center">

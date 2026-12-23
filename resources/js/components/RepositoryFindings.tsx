@@ -24,7 +24,8 @@ const marks = {
     yours: { icon: Check, word: 'You chose this', tint: 'text-accent-fg' },
 };
 
-const cell = 'grid grid-cols-[1rem_minmax(0,1fr)] content-start gap-x-3 border-t border-line px-4 py-3';
+const cell =
+    'grid grid-cols-[1rem_minmax(0,1fr)] content-start gap-x-3 border-t border-line px-4 py-3 max-sm:py-2 max-sm:[&>svg]:mt-0.5';
 
 /** Two columns where they fit. The keys get a whole row, and so does the last one without a neighbour. */
 export function wide(rows: Finding[], index: number) {
@@ -55,13 +56,23 @@ export function FindingCell({
     return (
         <li className={cn(cell, whole && 'sm:col-span-2')}>
             <Mark size={16} aria-hidden="true" className={cn('shrink-0', tint)} />
-            <div className="grid min-w-0 content-start gap-1">
-                <div className="flex min-h-4 items-center justify-between gap-3">
-                    <span className="text-xs leading-4 text-fg-muted">{finding.label}</span>
-                    {action && <div className="-my-2 -mr-2 shrink-0">{action}</div>}
+            {/* On a phone the name, the value and its button stand on one line. */}
+            <div
+                className={cn(
+                    'grid min-w-0 content-start gap-1',
+                    !field && 'max-sm:grid-cols-[4.75rem_minmax(0,1fr)_auto] max-sm:gap-x-2 max-sm:gap-y-0.5',
+                )}
+            >
+                <div className={cn('flex min-h-4 items-center justify-between gap-3', !field && 'max-sm:contents')}>
+                    <span className="text-xs leading-4 text-fg-muted max-sm:leading-5">{finding.label}</span>
+                    {action && (
+                        <div className={cn('-my-2 -mr-2 shrink-0', !field && 'max-sm:col-start-3 max-sm:row-start-1')}>
+                            {action}
+                        </div>
+                    )}
                 </div>
                 {field || (
-                    <p className="text-[13px] leading-5 [overflow-wrap:anywhere] text-fg">
+                    <p className="text-[13px] leading-5 [overflow-wrap:anywhere] text-fg max-sm:col-start-2 max-sm:row-start-1">
                         {runtime && (
                             <span className="mr-1.5 inline-block align-[-3px]">
                                 <RuntimeMark runtime={runtime} />
@@ -74,7 +85,16 @@ export function FindingCell({
                         {finding.file && !chosen && <code className="text-[11.5px] text-fg-muted">{finding.file}</code>}
                     </p>
                 )}
-                {finding.note && <p className="prose-width text-xs leading-relaxed text-fg-muted">{finding.note}</p>}
+                {finding.note && (
+                    <p
+                        className={cn(
+                            'prose-width text-xs leading-relaxed text-fg-muted',
+                            !field && 'max-sm:col-span-2 max-sm:col-start-2 max-sm:leading-[18px]',
+                        )}
+                    >
+                        {finding.note}
+                    </p>
+                )}
             </div>
         </li>
     );
@@ -253,10 +273,10 @@ export function LookedFor({ project }: { project: Project | null | undefined }) 
                 return (
                     <li
                         key={file}
-                        className="flex min-w-0 items-center gap-2.5 rounded-md border border-line px-2.5 py-2"
+                        className="flex min-w-0 items-center gap-2.5 rounded-md border border-line px-2.5 py-2 max-sm:py-1.5"
                     >
                         <RuntimeMark runtime={runtime} size={20} />
-                        <span className="grid min-w-0 gap-0.5 text-xs leading-4">
+                        <span className="grid min-w-0 gap-0.5 text-xs leading-4 max-sm:flex max-sm:flex-1 max-sm:flex-wrap max-sm:justify-between max-sm:gap-x-3">
                             <code className="text-fg">{file}</code>
                             <span className="flex items-start gap-1 text-fg-muted">
                                 <Mark size={12} aria-hidden="true" className={cn('mt-0.5 shrink-0', tint)} />

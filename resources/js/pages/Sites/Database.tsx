@@ -5,9 +5,12 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Cell, DataTable, Row } from '@/components/DataTable';
+import { Banner } from '@/components/FormAlert';
 import { Skeleton } from '@/components/Skeleton';
 import { Unknown } from '@/components/Unknown';
+import { useRoomy } from '@/hooks/useWide';
 import { bytesColumn, exactBytes, formatBytes, formatNumber } from '@/lib/format';
+import { cn } from '@/lib/cn';
 import type { SiteDatabase, SshAccess, SiteShowPageProps } from '@/types/pages';
 
 export function DatabasePanel({
@@ -36,6 +39,16 @@ export function DatabasePanel({
     const sizes = bytesColumn(facts?.largest.map((table) => table.bytes) ?? []);
     const name = host?.database ?? database?.name;
     const role = host?.database ?? database?.role;
+    // On a phone what is not known is one sentence, not rows of dashes.
+    const short = !useRoomy() && !loading;
+    const unavailable = 'Database statistics are unavailable. Check site setup and the server connection.';
+    const rows: Array<[string, string | null | undefined, string?]> = [
+        ['Database', name],
+        ['Role', role],
+        ['Size', facts && formatBytes(facts.bytes), facts && exactBytes(facts.bytes)],
+        ['Active connections', facts && formatNumber(facts.connections)],
+        ['Tables', facts && formatNumber(facts.tables)],
+    ];
     return (
         <div className="grid min-w-0 gap-3.5 text-ui tabular-nums lg:grid-cols-2">
             <Card as="section">
@@ -67,14 +80,13 @@ export function DatabasePanel({
                         Reading database statistics…
                     </p>
                 )}
-                <dl className="mx-4 mb-3 divide-y divide-line">
-                    {[
-                        ['Database', name],
-                        ['Role', role],
-                        ['Size', facts && formatBytes(facts.bytes), facts && exactBytes(facts.bytes)],
-                        ['Active connections', facts && formatNumber(facts.connections)],
-                        ['Tables', facts && formatNumber(facts.tables)],
-                    ].map(([label, value, exact]) => (
+                {short && !facts && (
+                    <div className="px-4 pt-1 pb-4" role="status">
+                        <Banner tone="warning">{unavailable}</Banner>
+                    </div>
+                )}
+                <dl className="mx-4 mb-3 divide-y divide-line empty:hidden">
+                    {(short ? rows.filter(([, value]) => value) : rows).map(([label, value, exact]) => (
                         <div key={label} className="flex gap-4 py-2">
                             <dt className="shrink-0 text-fg-muted">{label}</dt>
                             <dd title={exact} className="min-w-0 flex-1 text-right font-mono [overflow-wrap:anywhere]">
@@ -84,10 +96,10 @@ export function DatabasePanel({
                     ))}
                 </dl>
             </Card>
-            <Card as="section">
+            <Card as="section" className={cn(short && !facts && 'hidden')}>
                 <CardHeader id="largest-title" title="Largest tables" description="Including indexes" />
                 {/* The height of five rows, the most there are, so the card below never moves. */}
-                <div className="min-h-[13rem]">
+                <div className="min-h-[13rem] max-sm:min-h-0">
                     {loading || facts?.largest.length ? (
                         // Only the five largest, so there is nothing to sort.
                         <DataTable
@@ -128,9 +140,7 @@ export function DatabasePanel({
                         </DataTable>
                     ) : (
                         <p className="px-4 pb-4 text-fg-muted" role="status">
-                            {facts
-                                ? 'No tables yet.'
-                                : 'Database statistics are unavailable. Check site setup and the server connection.'}
+                            {facts ? 'No tables yet.' : unavailable}
                         </p>
                     )}
                 </div>

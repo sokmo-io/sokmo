@@ -7,7 +7,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextArea, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
-import { Plus } from '@/components/icons';
+import { Pencil, Plus, Trash } from '@/components/icons';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
@@ -99,8 +99,8 @@ function Incident({
     const more: MenuItem[] = incident.automatic
         ? []
         : [
-              { label: 'Rename', onSelect: () => onTask({ kind: 'rename', incident }) },
-              { label: 'Delete', danger: true, onSelect: () => onTask({ kind: 'delete', incident }) },
+              { label: 'Rename', icon: Pencil, onSelect: () => onTask({ kind: 'rename', incident }) },
+              { label: 'Delete', icon: Trash, danger: true, onSelect: () => onTask({ kind: 'delete', incident }) },
           ];
     return (
         <li aria-labelledby={`incident-${incident.id}`} className="flex flex-col gap-3 px-4 py-3.5">

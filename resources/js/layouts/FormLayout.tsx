@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 import { Card, CardHeader } from '@/components/Card';
 import type { IconSource } from '@/components/Icon';
+import { FoldedCard } from '@/components/Phone';
+import { useRoomy } from '@/hooks/useWide';
 
 interface FormLayoutProps {
     children: ReactNode;
@@ -40,7 +42,28 @@ export function FormLayout({ children, aside, asideAt = 'xl', asideFirst = false
     );
 }
 
-export function Context({ icon, title, children }: { icon: IconSource; title: string; children: ReactNode }) {
+export function Context({
+    icon,
+    title,
+    fold,
+    children,
+}: {
+    icon: IconSource;
+    title: string;
+    /** A few words about it. With them the card is one row on a phone, and a press shows the rest. */
+    fold?: string;
+    children: ReactNode;
+}) {
+    const roomy = useRoomy();
+    if (fold !== undefined && !roomy) {
+        return (
+            <FoldedCard icon={icon} title={title} line={fold}>
+                <div className="grid min-w-0 grid-cols-1 gap-3 text-[13px] leading-relaxed text-fg-muted">
+                    {children}
+                </div>
+            </FoldedCard>
+        );
+    }
     return (
         <Card>
             <CardHeader icon={icon} title={title} />

@@ -9,6 +9,7 @@ import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
+import { Fact, Facts, FoldedCard, SheetRow } from '@/components/Phone';
 import { MAIL_GUIDE } from '@/components/notifications/NoMailServer';
 import { RolePicker } from '@/components/RolePicker';
 import { StatusChip } from '@/components/SettingsNav';
@@ -17,6 +18,7 @@ import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useNow } from '@/hooks/useNow';
+import { useRoomy } from '@/hooks/useWide';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { formatList, plural } from '@/lib/format';
@@ -60,7 +62,7 @@ export default function Team({
             <FormLayout
                 asideAt="2xl"
                 aside={
-                    <Context icon="user" title="Roles">
+                    <Context icon="user" title="Roles" fold={`You are ${role ? aRole(role) : 'a member'} of ${name}`}>
                         <p className="text-fg">
                             You are {role ? aRole(role) : 'a member'} of {name}.
                         </p>
@@ -74,7 +76,7 @@ export default function Team({
             >
                 {invitation && <NewLink invitation={invitation} covered={inviting} />}
                 {unsynced_sites.length > 0 && (
-                    <Banner tone="warning" title="SSH keys are still being updated">
+                    <Banner folded tone="warning" title="SSH keys are still being updated">
                         The server has not confirmed the latest keys for {formatList(unsynced_sites)} yet. Someone who
                         was removed may still get in there over SSH until it does. Sokmo keeps trying; the site’s SSH
                         access shows why it fails.
@@ -294,6 +296,80 @@ function MemberRow({
     const [removing, setRemoving] = useState(false);
     const canChange = member.can_manage && !(member.is_you && lastOwner);
     const canRemove = member.can_manage && !member.is_you;
+    const roomy = useRoomy();
+    const active = <Time prefix="Active " at={member.last_active_at} fallback="Not active yet" />;
+    const remove = canRemove && (
+        <ConfirmButton
+            variant="danger"
+            srLabel={member.name}
+            question={`Remove ${member.name} from ${team}?`}
+            description={<Removal member={member} />}
+            confirmLabel="Remove"
+            busyLabel="Removing…"
+            busy={removing}
+            onConfirm={() =>
+                router.delete(`/settings/team/members/${member.id}`, {
+                    preserveScroll: true,
+                    onStart: () => setRemoving(true),
+                    onError: failed,
+                    onFinish: () => setRemoving(false),
+                })
+            }
+        >
+            Remove
+        </ConfirmButton>
+    );
+    const roleDialog = canChange && (
+        <RoleDialog member={member} options={options} open={changing} onClose={() => setChanging(false)} />
+    );
+
+    if (!roomy) {
+        return (
+            <li>
+                <SheetRow
+                    title={member.name}
+                    end={
+                        <span className="flex items-center gap-2">
+                            {member.is_you && <StatusChip tone="ok">you</StatusChip>}
+                            <span className="capitalize">{member.role}</span>
+                        </span>
+                    }
+                    line={active}
+                    about={member.email}
+                >
+                    {(close) => (
+                        <>
+                            <Facts>
+                                <Fact name="Role">
+                                    <span className="capitalize">{member.role}</span>
+                                </Fact>
+                                <Fact name="Last active">
+                                    <Time at={member.last_active_at} fallback="Not active yet" />
+                                </Fact>
+                            </Facts>
+                            {(canChange || canRemove) && (
+                                <div className="flex justify-end gap-2">
+                                    {remove}
+                                    {canChange && (
+                                        <Button
+                                            aria-haspopup="dialog"
+                                            onClick={() => {
+                                                close();
+                                                setChanging(true);
+                                            }}
+                                        >
+                                            Change role<span className="sr-only"> of {member.name}</span>
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
+                        </>
+                    )}
+                </SheetRow>
+                {roleDialog}
+            </li>
+        );
+    }
 
     return (
         <li className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 text-ui">
@@ -304,7 +380,7 @@ function MemberRow({
                 </p>
                 <p className="mt-0.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
                     {member.email && <>{member.email} · </>}
-                    <Time prefix="Active " at={member.last_active_at} fallback="Not active yet" />
+                    {active}
                 </p>
             </div>
             <span className="text-xs text-fg-muted capitalize">{member.role}</span>
@@ -315,32 +391,10 @@ function MemberRow({
                             Change role<span className="sr-only"> of {member.name}</span>
                         </Button>
                     )}
-                    {canRemove && (
-                        <ConfirmButton
-                            variant="danger"
-                            srLabel={member.name}
-                            question={`Remove ${member.name} from ${team}?`}
-                            description={<Removal member={member} />}
-                            confirmLabel="Remove"
-                            busyLabel="Removing…"
-                            busy={removing}
-                            onConfirm={() =>
-                                router.delete(`/settings/team/members/${member.id}`, {
-                                    preserveScroll: true,
-                                    onStart: () => setRemoving(true),
-                                    onError: failed,
-                                    onFinish: () => setRemoving(false),
-                                })
-                            }
-                        >
-                            Remove
-                        </ConfirmButton>
-                    )}
+                    {remove}
                 </div>
             )}
-            {canChange && (
-                <RoleDialog member={member} options={options} open={changing} onClose={() => setChanging(false)} />
-            )}
+            {roleDialog}
         </li>
     );
 }
@@ -432,27 +486,79 @@ function InvitationRow({ invitation }: { invitation: TeamInvitation }) {
     const [busy, setBusy] = useState<'link' | 'cancel'>();
     const expired = Date.parse(invitation.expires_at) <= useNow(30000);
     const url = `${INVITATIONS}/${invitation.id}`;
+    const roomy = useRoomy();
     const visit = (what: 'link' | 'cancel') => ({
         preserveScroll: true,
         onStart: () => setBusy(what),
         onError: failed,
         onFinish: () => setBusy(undefined),
     });
+    const ends = <Time prefix={expired ? 'Ended ' : 'Ends '} at={invitation.expires_at} mode="datetime" />;
+    const broken = !expired && !invitation.backed && (
+        <>
+            This link does not work: {invitation.invited_by} may no longer give this role.
+            {invitation.can_manage && ' Make a new link.'}
+        </>
+    );
+
+    if (!roomy) {
+        return (
+            <li>
+                <SheetRow
+                    title={invitation.email}
+                    end={<span className="capitalize">{invitation.role}</span>}
+                    line={broken ? <span className="text-attention-fg">This link does not work</span> : ends}
+                    about={
+                        <>
+                            Invited by {invitation.invited_by} · {ends}
+                        </>
+                    }
+                >
+                    {(close) => (
+                        <>
+                            {broken && <p className="text-[13px] text-attention-fg">{broken}</p>}
+                            {invitation.can_manage && (
+                                <div className="flex flex-wrap justify-end gap-2">
+                                    <Button
+                                        variant="danger"
+                                        aria-label={`Cancel the invitation for ${invitation.email}`}
+                                        loading={busy === 'cancel'}
+                                        disabled={busy === 'link'}
+                                        onClick={() => router.delete(url, visit('cancel'))}
+                                    >
+                                        Cancel the invitation
+                                    </Button>
+                                    <Button
+                                        aria-label={`New link for ${invitation.email}`}
+                                        loading={busy === 'link'}
+                                        disabled={busy === 'cancel'}
+                                        onClick={() =>
+                                            // The new link shows at the top of the page.
+                                            router.post(`${url}/link`, {}, { ...visit('link'), onSuccess: close })
+                                        }
+                                    >
+                                        New link
+                                    </Button>
+                                </div>
+                            )}
+                            {invitation.can_manage && (
+                                <p className="text-[12px] text-fg-muted">A new link ends the old link.</p>
+                            )}
+                        </>
+                    )}
+                </SheetRow>
+            </li>
+        );
+    }
 
     return (
         <li className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 text-ui">
             <div className="min-w-0 flex-[1_1_14rem]">
                 <p className="font-medium [overflow-wrap:anywhere]">{invitation.email}</p>
                 <p className="mt-0.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
-                    Invited by {invitation.invited_by} ·{' '}
-                    <Time prefix={expired ? 'Ended ' : 'Ends '} at={invitation.expires_at} mode="datetime" />
+                    Invited by {invitation.invited_by} · {ends}
                 </p>
-                {!expired && !invitation.backed && (
-                    <p className="mt-0.5 text-xs text-attention-fg [overflow-wrap:anywhere]">
-                        This link does not work: {invitation.invited_by} may no longer give this role.
-                        {invitation.can_manage && ' Make a new link.'}
-                    </p>
-                )}
+                {broken && <p className="mt-0.5 text-xs text-attention-fg [overflow-wrap:anywhere]">{broken}</p>}
             </div>
             <span className="text-xs text-fg-muted capitalize">{invitation.role}</span>
             {invitation.can_manage && (
@@ -484,34 +590,47 @@ function InvitationRow({ invitation }: { invitation: TeamInvitation }) {
 
 function Leave({ team, lastOwner }: { team: string; lastOwner: boolean }) {
     const [busy, setBusy] = useState(false);
+    const roomy = useRoomy();
+    const what = lastOwner
+        ? 'You are the only owner, and a team needs one. Make someone else an owner first, then you can leave.'
+        : 'You lose access at once. Someone has to invite you again to come back.';
+    const button = !lastOwner && (
+        <ConfirmButton
+            variant="danger"
+            question={`Leave ${team}?`}
+            description="Your access tokens, connected apps, SSH keys on this team’s sites and the invitations you sent go too."
+            confirmLabel="Leave team"
+            busyLabel="Leaving…"
+            busy={busy}
+            onConfirm={() =>
+                router.delete('/settings/team/membership', {
+                    onStart: () => setBusy(true),
+                    onError: failed,
+                    onFinish: () => setBusy(false),
+                })
+            }
+        >
+            Leave team
+        </ConfirmButton>
+    );
+    if (!roomy) {
+        return (
+            <FoldedCard
+                icon="arrow-left"
+                title="Leave team"
+                line={lastOwner ? 'You are the only owner' : 'You lose access at once'}
+                about={what}
+            >
+                {button && <div className="flex justify-end">{button}</div>}
+            </FoldedCard>
+        );
+    }
     return (
         <Card as="section" aria-labelledby="leave-title">
             <CardHeader id="leave-title" title="Leave team" />
             <div className="flex flex-wrap items-center justify-between gap-3 px-4 pb-4 text-[12.5px] text-fg-muted">
-                <p className="min-w-0 flex-[1_1_16rem] leading-relaxed">
-                    {lastOwner
-                        ? 'You are the only owner, and a team needs one. Make someone else an owner first, then you can leave.'
-                        : 'You lose access at once. Someone has to invite you again to come back.'}
-                </p>
-                {!lastOwner && (
-                    <ConfirmButton
-                        variant="danger"
-                        question={`Leave ${team}?`}
-                        description="Your access tokens, connected apps, SSH keys on this team’s sites and the invitations you sent go too."
-                        confirmLabel="Leave team"
-                        busyLabel="Leaving…"
-                        busy={busy}
-                        onConfirm={() =>
-                            router.delete('/settings/team/membership', {
-                                onStart: () => setBusy(true),
-                                onError: failed,
-                                onFinish: () => setBusy(false),
-                            })
-                        }
-                    >
-                        Leave team
-                    </ConfirmButton>
-                )}
+                <p className="min-w-0 flex-[1_1_16rem] leading-relaxed">{what}</p>
+                {button}
             </div>
         </Card>
     );

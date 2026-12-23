@@ -9,13 +9,15 @@ import { CheckboxCard } from '@/components/Checkbox';
 import { Dialog } from '@/components/Dialog';
 import { Choice, Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
-import { Plus } from '@/components/icons';
+import { Plus, Trash } from '@/components/icons';
 import { Menu, type MenuItem } from '@/components/Menu';
+import { SheetActions, SettingRow } from '@/components/PhoneRows';
 import { MAX_ALIASES, wwwCounterpart } from '@/components/SiteSettingsFields';
 import { RecordsToAdd } from '@/components/SiteSource';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { useNow } from '@/hooks/useNow';
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { panelJson } from '@/lib/panelHttp';
 import type { Tone } from '@/lib/status';
@@ -147,6 +149,7 @@ export function SiteDomainsCard({
     const justFailed =
         change?.state === 'failed' && change.from === site.domain && now - Date.parse(change.at) < FAILED_FOR;
     const news = Boolean(error) || moving || justFailed || Boolean(change?.can_undo && canManage);
+    const rows = !useRoomy() && canManage;
 
     const send = (method: 'put' | 'delete', url: string, data = {}) =>
         router.visit(`/sites/${site.id}/${url}`, {
@@ -163,6 +166,67 @@ export function SiteDomainsCard({
                 setRemoving(null);
             },
         });
+
+    const roleItem = (name: string, role: DomainRole): MenuItem =>
+        role === 'redirect'
+            ? {
+                  label: 'Show the same site',
+                  icon: 'site',
+                  detail: `Visitors stay on ${name}.`,
+                  disabled: busy || moving,
+                  onSelect: () => send('put', `domains/${name}`, { role: 'serve' }),
+              }
+            : {
+                  label: 'Redirect to the main domain',
+                  icon: 'link',
+                  detail: `Visitors land on ${site.domain}.`,
+                  disabled: busy || moving,
+                  onSelect: () => send('put', `domains/${name}`, { role: 'redirect' }),
+              };
+
+    /** What a phone offers in the sheet of a domain. */
+    const sheetItems = (name: string, role: DomainRole | undefined, close: () => void): MenuItem[] => {
+        const check = checks[name];
+        const ready = settled(check);
+        const after = (item: MenuItem): MenuItem => ({
+            ...item,
+            onSelect: () => {
+                close();
+                item.onSelect();
+            },
+        });
+        return [
+            ...(ready || (!check && !failed)
+                ? []
+                : [
+                      {
+                          label: checking ? 'Checking…' : 'Check again',
+                          icon: 'refresh' as const,
+                          disabled: checking,
+                          onSelect: again,
+                      },
+                  ]),
+            ...(role
+                ? [
+                      after({
+                          label: 'Make main',
+                          icon: 'domain' as const,
+                          detail: ready ? undefined : 'Possible as soon as the domain is live.',
+                          disabled: !ready || moving,
+                          onSelect: () => setNext(name),
+                      }),
+                      after(roleItem(name, role)),
+                      after({
+                          label: 'Remove',
+                          icon: Trash,
+                          danger: true,
+                          disabled: busy || moving,
+                          onSelect: () => setRemoving(name),
+                      }),
+                  ]
+                : []),
+        ];
+    };
 
     return (
         <Card as="section" aria-labelledby="site-domains-title">
@@ -227,12 +291,33 @@ export function SiteDomainsCard({
                 </div>
             )}
             <ul className={cn('divide-y divide-line-muted', news && 'border-t border-line-muted')}>
-                <DomainRow name={site.domain} main check={checks[site.domain]} failed={failed} showState={canManage}>
-                    {canManage && (
-                        <CheckAgain check={checks[site.domain]} failed={failed} busy={checking} again={again} />
-                    )}
-                </DomainRow>
-                {others.map(({ name, role }) => {
+                {rows &&
+                    [{ name: site.domain, role: undefined }, ...others].map(({ name, role }) => (
+                        <li key={name}>
+                            <DomainSheet name={name} role={role} check={checks[name]} failed={failed}>
+                                {(close) => (
+                                    <SheetActions
+                                        visit={{ label: 'Open the domain', href: `https://${name}` }}
+                                        items={sheetItems(name, role, close)}
+                                    />
+                                )}
+                            </DomainSheet>
+                        </li>
+                    ))}
+                {!rows && (
+                    <DomainRow
+                        name={site.domain}
+                        main
+                        check={checks[site.domain]}
+                        failed={failed}
+                        showState={canManage}
+                    >
+                        {canManage && (
+                            <CheckAgain check={checks[site.domain]} failed={failed} busy={checking} again={again} />
+                        )}
+                    </DomainRow>
+                )}
+                {(rows ? [] : others).map(({ name, role }) => {
                     const check = checks[name];
                     const ready = settled(check);
                     const items: MenuItem[] = [
@@ -241,26 +326,16 @@ export function SiteDomainsCard({
                             : [
                                   {
                                       label: 'Make main',
+                                      icon: 'domain' as const,
                                       detail: 'Possible as soon as the domain is live.',
                                       disabled: true,
                                       onSelect: () => {},
                                   },
                               ]),
-                        role === 'redirect'
-                            ? {
-                                  label: 'Show the same site',
-                                  detail: `Visitors stay on ${name}.`,
-                                  disabled: busy || moving,
-                                  onSelect: () => send('put', `domains/${name}`, { role: 'serve' }),
-                              }
-                            : {
-                                  label: 'Redirect to the main domain',
-                                  detail: `Visitors land on ${site.domain}.`,
-                                  disabled: busy || moving,
-                                  onSelect: () => send('put', `domains/${name}`, { role: 'redirect' }),
-                              },
+                        roleItem(name, role),
                         {
                             label: 'Remove',
+                            icon: Trash,
                             danger: true,
                             disabled: busy || moving,
                             onSelect: () => setRemoving(name),
@@ -360,6 +435,53 @@ function CheckAgain({
     );
 }
 
+const needsRecord = (check: DomainCheck | undefined) => check?.state === 'waiting' || check?.state === 'elsewhere';
+
+/** A domain on a phone: its state in the row, the DNS records and what can be done in a sheet. */
+function DomainSheet({
+    name,
+    role,
+    check,
+    failed,
+    children,
+}: {
+    name: string;
+    /** Missing for the main domain. */
+    role?: DomainRole;
+    check?: DomainCheck;
+    failed: boolean;
+    children: (close: () => void) => ReactNode;
+}) {
+    const look = domainLook(check, failed);
+    const does = !role ? 'Main domain' : role === 'redirect' ? 'Redirects to the main domain' : 'Shows the same site';
+    return (
+        <SettingRow
+            mono="name"
+            mark={<StatusMark tone={look.tone} />}
+            name={name}
+            note={`${role ? (role === 'redirect' ? 'Redirects' : 'Same site') : 'Main'} · ${look.label}`}
+            about={
+                <span role="status" className="inline-flex flex-wrap items-center gap-x-1.5">
+                    <StatusMark tone={look.tone} />
+                    {look.label} · {does}
+                </span>
+            }
+        >
+            {(close) => (
+                <>
+                    {look.help && (
+                        <div className="text-[12.5px] leading-relaxed text-fg-muted">
+                            <p className="[overflow-wrap:anywhere]">{look.help}</p>
+                            {needsRecord(check) && check && <RecordsToAdd {...check} />}
+                        </div>
+                    )}
+                    {children(close)}
+                </>
+            )}
+        </SettingRow>
+    );
+}
+
 function DomainRow({
     name,
     main,
@@ -380,7 +502,6 @@ function DomainRow({
     children?: ReactNode;
 }) {
     const look = domainLook(check, failed);
-    const needsRecord = check?.state === 'waiting' || check?.state === 'elsewhere';
     return (
         <li className="flex flex-col gap-2 px-4 py-3">
             <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
@@ -422,7 +543,7 @@ function DomainRow({
             {showState && look.help && (
                 <div className="text-[12px] leading-relaxed text-fg-muted">
                     <p className="prose-width [overflow-wrap:anywhere]">{look.help}</p>
-                    {needsRecord && check && <RecordsToAdd {...check} />}
+                    {needsRecord(check) && check && <RecordsToAdd {...check} />}
                 </div>
             )}
         </li>

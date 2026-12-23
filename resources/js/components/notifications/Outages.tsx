@@ -3,8 +3,12 @@ import { useState } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { Icon } from '@/components/Icon';
+import { PhoneList } from '@/components/Phone';
 import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
+import { useRoomy } from '@/hooks/useWide';
+import { cn } from '@/lib/cn';
 import type { Outage } from '@/types/models';
 
 /** "I am on it", or the way back. While somebody is on it, no second channel is told. */
@@ -60,6 +64,7 @@ export function Who({ outage }: { outage: Outage }) {
 
 /** Everything that is down now, on the Notifications page. */
 export function DownNow({ outages, canReact }: { outages: Outage[]; canReact: boolean }) {
+    const roomy = useRoomy();
     return (
         <Card as="section" aria-labelledby="down-now-title">
             <CardHeader
@@ -68,32 +73,68 @@ export function DownNow({ outages, canReact }: { outages: Outage[]; canReact: bo
                 icon="alert"
                 description="Press “I am on it” so Sokmo tells nobody else."
             />
-            <ul className="flex flex-col px-2 pb-2">
-                {outages.map((outage) => (
-                    <li
-                        key={outage.id}
-                        className="relative flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md px-2 py-2.5 [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line"
-                    >
-                        <span className="flex min-w-0 flex-[1_1_200px] flex-col gap-0.5">
-                            <span className="flex flex-wrap items-center gap-2">
-                                <Link
-                                    href={outage.url}
-                                    className="inline-flex min-w-0 items-center text-[12.5px] font-semibold [overflow-wrap:anywhere] hover:text-accent-fg hover:underline pointer-coarse:min-h-11"
-                                >
-                                    {outage.name}
-                                </Link>
-                                <StatusChip tone={outage.reacted_at ? 'warn' : 'bad'}>
-                                    {outage.kind === 'site' ? 'site down' : 'server down'}
-                                </StatusChip>
+            {!roomy ? (
+                <PhoneList rows={outages} noun="outage">
+                    {(outage) => <PhoneOutage key={outage.id} outage={outage} canReact={canReact} />}
+                </PhoneList>
+            ) : (
+                <ul className="flex flex-col px-2 pb-2">
+                    {outages.map((outage) => (
+                        <li
+                            key={outage.id}
+                            className="relative flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md px-2 py-2.5 [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line"
+                        >
+                            <span className="flex min-w-0 flex-[1_1_200px] flex-col gap-0.5">
+                                <span className="flex flex-wrap items-center gap-2">
+                                    <Link
+                                        href={outage.url}
+                                        className="inline-flex min-w-0 items-center text-[12.5px] font-semibold [overflow-wrap:anywhere] hover:text-accent-fg hover:underline pointer-coarse:min-h-11"
+                                    >
+                                        {outage.name}
+                                    </Link>
+                                    <StatusChip tone={outage.reacted_at ? 'warn' : 'bad'}>
+                                        {outage.kind === 'site' ? 'site down' : 'server down'}
+                                    </StatusChip>
+                                </span>
+                                <span className="text-[12px] text-fg-muted">
+                                    Went down <Time at={outage.since} />. <Who outage={outage} />
+                                </span>
                             </span>
-                            <span className="text-[12px] text-fg-muted">
-                                Went down <Time at={outage.since} />. <Who outage={outage} />
-                            </span>
-                        </span>
-                        {canReact && <Reaction outage={outage} />}
-                    </li>
-                ))}
-            </ul>
+                            {canReact && <Reaction outage={outage} />}
+                        </li>
+                    ))}
+                </ul>
+            )}
         </Card>
+    );
+}
+
+/** Two lines: what is down and since when. A press opens the site or the server, and the button stays in reach. */
+function PhoneOutage({ outage, canReact }: { outage: Outage; canReact: boolean }) {
+    return (
+        <li className="relative flex min-h-14 items-center gap-3 px-4 py-2.5 active:bg-hover">
+            <span
+                className={cn(
+                    'grid size-7 shrink-0 place-items-center rounded-md',
+                    outage.reacted_at ? 'bg-attention-muted text-attention-fg' : 'bg-danger-muted text-danger-fg',
+                )}
+            >
+                <Icon name={outage.kind} size={14} />
+                <span className="sr-only">{outage.kind === 'site' ? 'site down' : 'server down'}</span>
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <Link href={outage.url} className="stretch-link truncate text-[14px] leading-5 font-medium text-fg">
+                    {outage.name}
+                </Link>
+                <span className="truncate text-[12px] leading-[18px] text-fg-muted">
+                    <Time at={outage.since} mode="short" /> · <Who outage={outage} />
+                </span>
+            </span>
+            {canReact && (
+                <span className="relative z-[1] shrink-0">
+                    <Reaction outage={outage} />
+                </span>
+            )}
+        </li>
     );
 }

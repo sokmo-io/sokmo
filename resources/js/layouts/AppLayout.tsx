@@ -25,7 +25,7 @@ import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { useShortcutLabel } from '@/components/CommandPalette';
 import { ServerPlace } from '@/components/server/ServerPlace';
 import { SitePlace } from '@/components/SitePlace';
-import { TopbarSlot, MobileBackSlot } from '@/components/TopbarSlot';
+import { TopbarSlot, MobileBackSlot, MobileNameSlot } from '@/components/TopbarSlot';
 import type { ServerDetail } from '@/types/models';
 import type { DeploymentShowPageProps, ServerShowPageProps, SiteShowPageProps } from '@/types/pages';
 import { loadsSearchIndex } from '@/lib/searchIndex';
@@ -106,6 +106,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     const cameFrom =
         trail?.workspace === workspace && pageOf(trail.to) === pageOf(path) ? (trail.stops.at(-1) ?? null) : null;
     const [backSlot, setBackSlot] = useState<HTMLElement | null>(null);
+    const [nameSlot, setNameSlot] = useState<HTMLElement | null>(null);
     const toggleRail = useCallback(() => {
         if (window.matchMedia(DESKTOP).matches && !place) setCollapsed(!collapsed);
     }, [collapsed, setCollapsed, place]);
@@ -159,7 +160,11 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
                 <div className="flex min-w-0 flex-1 flex-col">
                     <TopBar slotRef={setCrumbSlot} title={title} />
-                    <MobileBar title={component === 'Overview' ? '' : title} slotRef={setBackSlot} />
+                    <MobileBar
+                        title={component === 'Overview' ? '' : title}
+                        slotRef={setBackSlot}
+                        nameRef={setNameSlot}
+                    />
                     <div id="connection-notice" className="px-3 empty:hidden" />
                     {panel_updating && path !== '/settings/about' && (
                         <p
@@ -176,17 +181,19 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                         className="relative mx-auto flex w-full max-w-[1408px] flex-col gap-3.5 px-3.5 pt-4 max-lg:pb-[var(--page-bottom)] outline-none sm:px-6 sm:pt-[22px] lg:pb-12"
                     >
                         <MobileBackSlot.Provider value={backSlot}>
-                            <PageFrame key={`${workspace}-${component}`} component={component}>
-                                <CameFrom.Provider value={cameFrom}>
-                                    <SettingsBackLink.Provider
-                                        value={settingsOrigin?.workspace === workspace ? settingsOrigin : null}
-                                    >
-                                        <ReturnLink.Provider value={task?.to === path ? task : null}>
-                                            {children}
-                                        </ReturnLink.Provider>
-                                    </SettingsBackLink.Provider>
-                                </CameFrom.Provider>
-                            </PageFrame>
+                            <MobileNameSlot.Provider value={nameSlot}>
+                                <PageFrame key={`${workspace}-${component}`} component={component}>
+                                    <CameFrom.Provider value={cameFrom}>
+                                        <SettingsBackLink.Provider
+                                            value={settingsOrigin?.workspace === workspace ? settingsOrigin : null}
+                                        >
+                                            <ReturnLink.Provider value={task?.to === path ? task : null}>
+                                                {children}
+                                            </ReturnLink.Provider>
+                                        </SettingsBackLink.Provider>
+                                    </CameFrom.Provider>
+                                </PageFrame>
+                            </MobileNameSlot.Provider>
                         </MobileBackSlot.Provider>
                     </main>
                 </div>
@@ -293,7 +300,15 @@ function usePageTitle(): string {
     return settingsPage(page.url)?.label ?? pageTitles[page.component] ?? '';
 }
 
-function MobileBar({ title, slotRef }: { title: string; slotRef: (node: HTMLElement | null) => void }) {
+function MobileBar({
+    title,
+    slotRef,
+    nameRef,
+}: {
+    title: string;
+    slotRef: (node: HTMLElement | null) => void;
+    nameRef: (node: HTMLElement | null) => void;
+}) {
     return (
         <header className="mobile-header sticky top-0 z-30 flex items-center gap-1 border-b border-line bg-(--s-topbar) px-2 backdrop-blur-md sm:px-4 lg:hidden">
             <div ref={slotRef} className="flex shrink-0 empty:hidden" />
@@ -314,6 +329,7 @@ function MobileBar({ title, slotRef }: { title: string; slotRef: (node: HTMLElem
                     <Logo />
                 </Link>
             )}
+            <div ref={nameRef} className="flex shrink-0 empty:hidden" />
             <button
                 type="button"
                 {...loadsSearchIndex}

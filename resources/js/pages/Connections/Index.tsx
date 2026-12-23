@@ -78,7 +78,7 @@ function aiState({ apps, tokens, waiting, expired }: ConnectionsIndexPageProps['
             tone: 'info',
             text: (
                 <>
-                    Waiting for <bdi>{waiting}</bdi>
+                    Waiting for <bdi title={waiting}>{waiting}</bdi>
                 </>
             ),
         };
@@ -167,7 +167,7 @@ function ConnectionRow({ connection, canManage }: { connection: Connection; canM
             >
                 {icon}
             </span>
-            <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex min-w-0 flex-col gap-0.5 max-sm:col-start-2 max-sm:row-start-1">
                 <h2 className="text-[13px] font-semibold text-fg">
                     {connect ? (
                         name
@@ -178,18 +178,30 @@ function ConnectionRow({ connection, canManage }: { connection: Connection; canM
                         </Link>
                     )}
                 </h2>
-                <p className="text-[12px] leading-snug text-fg-muted">{use}</p>
+                <p className="text-[12px] leading-snug text-fg-muted max-sm:truncate">
+                    <span className={cn(Boolean(state.problem) && 'max-sm:hidden')}>{use}</span>
+                    {/* On a phone the page of the connection has the whole of it. */}
+                    {state.problem && <span className="text-fg-2 sm:hidden">{state.problem}</span>}
+                </p>
             </div>
             <p
                 className={cn(
                     'flex min-w-0 items-baseline gap-1.5 text-[12px] leading-snug',
-                    '@max-[44rem]:col-span-2 @max-[44rem]:col-start-2 @max-[44rem]:row-start-2 @max-[44rem]:mt-1.5',
+                    'sm:@max-[44rem]:col-span-2 @max-[44rem]:col-start-2 sm:@max-[44rem]:row-start-2 sm:@max-[44rem]:mt-1.5',
+                    // On a phone at the end of the name's line. "Connect" already says that there is none.
+                    'max-sm:row-start-1 max-sm:max-w-[68%] max-sm:self-start max-sm:justify-self-end',
+                    connect && 'max-sm:sr-only',
                     state.tone === 'bad' ? 'text-danger-fg' : state.tone === 'warn' ? 'text-attention-fg' : 'text-fg-2',
                     state === none && 'text-fg-muted',
                 )}
             >
                 <StatusMark tone={state.tone} className="translate-y-px" />
-                <span className="min-w-0 [overflow-wrap:anywhere]">{state.text}</span>
+                <span
+                    title={typeof state.text === 'string' ? state.text : undefined}
+                    className="min-w-0 [overflow-wrap:anywhere] max-sm:truncate"
+                >
+                    {state.text}
+                </span>
             </p>
             <span className="flex justify-end text-fg-subtle @max-[44rem]:col-start-3 @max-[44rem]:row-start-1">
                 {connect ? (
@@ -201,7 +213,7 @@ function ConnectionRow({ connection, canManage }: { connection: Connection; canM
                 )}
             </span>
             {state.problem && (
-                <p className="col-span-2 col-start-2 mt-1.5 max-w-[80ch] text-[12px] leading-normal text-fg-2 [overflow-wrap:anywhere]">
+                <p className="col-span-2 col-start-2 mt-1.5 max-w-[80ch] text-[12px] leading-normal text-fg-2 [overflow-wrap:anywhere] max-sm:hidden">
                     {state.problem}
                 </p>
             )}

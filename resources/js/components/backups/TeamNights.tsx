@@ -22,6 +22,7 @@ import {
     type Cause,
     type SiteGroup,
 } from '@/lib/backups';
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { calendarDay, calendarNight, compareText, formatBytes, formatNumber, plural } from '@/lib/format';
 import { toneText } from '@/lib/status';
@@ -96,7 +97,11 @@ export function TeamSafety({
     return (
         <Card as="section" aria-labelledby="safe-title" className="flex flex-col gap-3.5 pt-4">
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 px-4">
-                <h2 id="safe-title" role="status" className="display text-[19px] leading-7 text-balance text-fg">
+                <h2
+                    id="safe-title"
+                    role="status"
+                    className="display text-[19px] leading-7 text-balance text-fg max-sm:text-[17px] max-sm:leading-6"
+                >
                     {sentence(sites.length, counts.covered)}
                 </h2>
                 {summary && (
@@ -122,7 +127,10 @@ export function TeamSafety({
             {causes.length > 0 ? (
                 <ul className="divide-y divide-line-muted border-t border-line" aria-label="What needs a look">
                     {causes.map((cause) => (
-                        <li key={cause.key} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
+                        <li
+                            key={cause.key}
+                            className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 max-sm:flex-nowrap"
+                        >
                             <NightMark
                                 state={cause.kind === 'test' ? 'failed' : groupMark[cause.kind]}
                                 className="self-start max-sm:mt-1 sm:mt-1.5"
@@ -132,15 +140,14 @@ export function TeamSafety({
                                     <span className="font-medium text-fg">{nameOf(cause.sites)}</span>{' '}
                                     {causeWords(cause)}
                                 </p>
-                                {cause.kind === 'unplanned' ? (
-                                    <p className="text-[12px] text-fg-muted">{planWhy}</p>
-                                ) : (
-                                    cause.reason && (
-                                        <p className="text-[12px] [overflow-wrap:anywhere] text-fg-muted">
-                                            {cause.reason}
-                                        </p>
-                                    )
-                                )}
+                                {cause.kind === 'unplanned'
+                                    ? planWhy && <p className="text-[12px] text-fg-muted">{planWhy}</p>
+                                    : cause.reason && (
+                                          // The sheet of the sites, or the site itself, has the whole.
+                                          <p className="text-[12px] [overflow-wrap:anywhere] text-fg-muted max-sm:truncate">
+                                              {cause.reason}
+                                          </p>
+                                      )}
                             </div>
                             <div className="ml-auto flex shrink-0">
                                 {cause.kind === 'unplanned' && planAction ? (
@@ -300,10 +307,14 @@ function Trouble({ states }: { states: NightState[] }) {
 
 /** So many servers are there at first, those with trouble before the others. */
 const FEW_SERVERS = 8;
+/** On a phone each takes two lines. */
+const FEW_ON_PHONE = 3;
 
 /** Every server by the last nights. One mark is the worst of its sites that night, and leads to them. */
 export function ServerNights({ sites, nights }: { sites: BackupSite[]; nights: TeamNights }) {
     const [whole, setWhole] = useState(false);
+    const roomy = useRoomy();
+    const few = roomy ? FEW_SERVERS : FEW_ON_PHONE;
     const [read, setRead] = useState<{ server: ServerLine; night: number } | null>(null);
     const [opened, setOpened] = useState<{ server: ServerLine; night: number } | null>(null);
     const [shown, setShown] = useState(opened);
@@ -335,8 +346,20 @@ export function ServerNights({ sites, nights }: { sites: BackupSite[]; nights: T
     }, [sites, nights]);
     if (servers.length < 2) return null;
     const last = nights.dates.length - 1;
-    const list = whole ? servers : servers.slice(0, FEW_SERVERS);
+    const list = whole ? servers : servers.slice(0, few);
     const states = shown?.server.nights[shown.night] ?? [];
+    if (!roomy && servers.every((server) => server.nights.flat().every((state) => state === 'unknown'))) {
+        return (
+            <Card as="section" aria-labelledby="server-nights-title">
+                <CardHeader
+                    id="server-nights-title"
+                    icon="server"
+                    title={`Servers, last ${nights.dates.length} nights`}
+                    description="Nothing is known yet. The nights show here after the first copy."
+                />
+            </Card>
+        );
+    }
 
     return (
         <Card as="section" aria-labelledby="server-nights-title">
@@ -372,10 +395,10 @@ export function ServerNights({ sites, nights }: { sites: BackupSite[]; nights: T
                     </span>
                 </div>
             </div>
-            {servers.length > FEW_SERVERS && (
+            {servers.length > few && (
                 <div className="border-t border-line px-4 py-2">
                     <Button size="sm" variant="invisible" onClick={() => setWhole(!whole)}>
-                        {whole ? 'Show fewer servers' : `Show ${plural(servers.length - FEW_SERVERS, 'more server')}`}
+                        {whole ? 'Show fewer servers' : `Show ${plural(servers.length - few, 'more server')}`}
                     </Button>
                 </div>
             )}

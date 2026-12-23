@@ -10,6 +10,7 @@ export const MAIL_GUIDE = 'https://github.com/sokmo-io/sokmo/blob/main/docs/mail
 export function NoMailServer({ children }: { children: ReactNode }) {
     return (
         <Banner
+            folded
             tone="warning"
             title="This panel has no mail server"
             actions={

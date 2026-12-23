@@ -31,6 +31,8 @@ interface GroupSectionProps {
     children: ReactNode;
 }
 
+const FEW_ROWS = 8;
+
 export const groupHeading = (id: string) => `group-${id}`;
 
 /** One project or server of the list: its line, which stays in view, and its rows while it is open. */
@@ -56,7 +58,7 @@ export function GroupSection({
     function showAll() {
         flushSync(onShowAll);
         // The button is gone, so the keyboard goes on at the first new row.
-        const row = section.current?.querySelectorAll('tbody tr')[ids.length - left];
+        const row = section.current?.querySelectorAll('tbody tr, [data-row]')[ids.length - left];
         row?.querySelector<HTMLElement>('a, input')?.focus({ preventScroll: true });
     }
 
@@ -74,6 +76,8 @@ export function GroupSection({
                 className={cn(
                     'table-head top-[var(--stuck-top)] z-10 flex items-center bg-panel transition-shadow duration-150 last:rounded-b-lg',
                     open && '[@media(height>=30rem)]:sticky',
+                    // On a phone a few rows never lose sight of their heading, and many headings would fill the screen.
+                    ids.length <= FEW_ROWS && 'max-sm:static!',
                     stuck && open && 'shadow-stuck',
                 )}
             >

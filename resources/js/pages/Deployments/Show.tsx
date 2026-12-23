@@ -15,6 +15,7 @@ import { SiteStoryBanner } from '@/components/SiteStoryBanner';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { useNow } from '@/hooks/useNow';
+import { useRoomy } from '@/hooks/useWide';
 import { formatClock, formatDuration, plural, shortSha } from '@/lib/format';
 import { siteTabHref, siteTabLabel } from '@/lib/siteParts';
 import { deployStory, errorLine } from '@/lib/siteStory';
@@ -203,6 +204,7 @@ export default function DeploymentsShow({
     can_deploy,
 }: DeploymentShowPageProps) {
     const canDeploy = can_deploy === true;
+    const roomy = useRoomy();
     const { manage } = usePermissions();
     const broken = deployment.status === 'failed' || deployment.status === 'rolled_back';
     const live = deployment.status === 'queued' || deployment.status === 'running';
@@ -296,6 +298,8 @@ export default function DeploymentsShow({
 
     const meta = [
         by,
+        // The list leaves the branch out on a phone.
+        !roomy && site.branch ? `branch ${site.branch}` : null,
         startedAt && !live ? `started ${startedAt}` : null,
         deployment.duration_ms && !live ? `took ${formatDuration(deployment.duration_ms)}` : null,
         deployment.built_with ? `built with ${deployment.built_with}` : null,
@@ -333,7 +337,10 @@ export default function DeploymentsShow({
                     <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11.5px]">
                         {meta.map((part, index) => (
                             // The dot rides at the end of its item, so a wrapped line never starts with one.
-                            <span key={part} className="nums inline-flex items-center gap-2 whitespace-nowrap">
+                            <span
+                                key={part}
+                                className="nums inline-flex items-center gap-2 whitespace-nowrap max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere]"
+                            >
                                 {part}
                                 {index < meta.length - 1 && (
                                     <span aria-hidden="true" className="text-line-strong">
@@ -363,6 +370,7 @@ export default function DeploymentsShow({
                                     items={[
                                         {
                                             label: 'Deploy again',
+                                            icon: 'rocket',
                                             detail: `Retry ${deployment.sha}`,
                                             onSelect: redeploy,
                                         },

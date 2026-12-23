@@ -160,6 +160,22 @@ export const Token = glyph(
         <path d="m7.5 8.5 7-7M12 4l2 2M9.5 6.5 11 8" />
     </>,
 );
+export const Trash = glyph(
+    'Trash',
+    <>
+        <path d="M3.5 4.5h9l-.6 8.1a2 2 0 0 1-2 1.9H6.1a2 2 0 0 1-2-1.9z" {...tint} />
+        <path d="M1.5 4.5h13M5.5 4.5V3a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 10.5 3v1.5M6.75 7.5v4M9.25 7.5v4" />
+    </>,
+);
+
+export const Pencil = glyph(
+    'Pencil',
+    <>
+        <path d="M10.75 2.25a1.77 1.77 0 0 1 2.5 0l.5.5a1.77 1.77 0 0 1 0 2.5L5.5 13.5l-4 1 1-4z" {...tint} />
+        <path d="m9 4 3 3" />
+    </>,
+);
+
 export const Key = Token;
 export const KeyRound = Token;
 

@@ -11,12 +11,12 @@ import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/Dat
 import type { CellState } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { GroupSection } from '@/components/GroupSection';
-import { RuntimeMark, runtimeName } from '@/components/icons/Chips';
-import { SiteMark } from '@/components/SiteMark';
+import { SiteTile } from '@/components/SiteMark';
 import { Ident } from '@/components/Ident';
 import { ListToolbar } from '@/components/ListToolbar';
 import { lookLines, NeedsALook } from '@/components/NeedsALook';
 import { Pulse } from '@/components/Pulse';
+import { SortPicker } from '@/components/SortPicker';
 import { cellLabel, siteCellState, siteRank } from '@/lib/siteState';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
@@ -29,6 +29,7 @@ import type { Selection } from '@/hooks/useSelection';
 import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
+import { useRoomy } from '@/hooks/useWide';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import { compareText, formatNumber, plural } from '@/lib/format';
@@ -111,12 +112,20 @@ const healthFrom = '@max-[62rem]:hidden';
 const columns: Array<Column<SiteRow>> = [
     { key: 'name', label: 'Site', width: 'minmax(10rem, 1fr)', value: (site) => site.name },
     { key: 'status', label: 'Status', width: '5.5rem' },
-    { key: 'response', label: 'Response', width: '5.5rem', align: 'right', value: (site) => site.response_ms },
+    {
+        key: 'response',
+        label: 'Response',
+        width: '5.5rem',
+        align: 'right',
+        value: (site) => site.response_ms,
+        ways: ['fastest first', 'slowest first'],
+    },
     {
         key: 'deploy',
         label: 'Last deploy',
         width: '22cqi',
         value: (site) => timeValue(site.last_deploy_at),
+        ways: ['oldest first', 'newest first'],
         resize: 'sokmo:sites-width-deploy',
     },
     {
@@ -156,6 +165,7 @@ interface SitesListProps {
 /** Many sites: search, filters, groups and one row each. The page of all sites and the page of a server share it. */
 export function SitesList({ sites, server: home, unreachable = noServers, project, selection }: SitesListProps) {
     const { deploy: canDeploy } = usePermissions();
+    const roomy = useRoomy();
     const busy = sites.some((site) => site.removing || site.status === 'deploying');
     const [query, setQuery] = useUrlState('q', '');
     const [status, setStatusRaw] = useUrlState('status', 'all');
@@ -290,6 +300,7 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
             site={site}
             hasPulse={hasPulse}
             place={place}
+            fact={sorting.replace('-', '')}
             projectName={place === 'project' ? projectNames.get(site.project_id) : undefined}
             canDeploy={canDeploy}
             changed={changed.has(String(site.id))}
@@ -312,13 +323,16 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                 : 'name',
     } as const;
 
+    /** A link can open a short list with a filter: it says so, and how to get out of it. */
+    const bar = sites.length >= SEARCH_FROM || filter !== null;
+    const headless = bar && !roomy;
+
     return (
         <Card
             as="section"
             aria-label={home ? `Sites on ${home.name}` : project ? `Sites in ${project.name}` : 'All sites'}
         >
-            {/* A link can open a short list with a filter: it says so, and how to get out of it. */}
-            {(sites.length >= SEARCH_FROM || filter !== null) && (
+            {bar && (
                 <ListToolbar
                     noun="sites"
                     placeholder="Search by name or domain"
@@ -348,7 +362,7 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                             : []),
                     ]}
                     onStatus={setStatusRaw}
-                    folds={groupings.length > 0}
+                    folds={groupings.length > 0 || headless}
                     filters={filters}
                     grouping={grouping}
                     groupings={groupings}
@@ -368,6 +382,9 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                             onChange={setServer}
                             className="max-w-56 max-sm:w-full max-sm:max-w-none"
                         />
+                    )}
+                    {headless && (
+                        <SortPicker columns={shownColumns} sorting={sorting} order={table.order} onSort={sort} />
                     )}
                 </ListToolbar>
             )}
@@ -397,7 +414,7 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                     No site matches the current search and filters.
                 </EmptyState>
             ) : !grouped ? (
-                <DataTable label="Sites" {...table}>
+                <DataTable label="Sites" {...table} head={!roomy ? 'read' : 'stays'}>
                     {shown.map(line)}
                 </DataTable>
             ) : (
@@ -421,7 +438,7 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                             <DataTable
                                 label={`Sites of ${group.name}`}
                                 {...table}
-                                head={group === firstOpen ? 'scrolls' : 'read'}
+                                head={group === firstOpen && roomy ? 'scrolls' : 'read'}
                             >
                                 {rows.map((site, index) => line(site, at + 1 + index))}
                             </DataTable>
@@ -469,6 +486,8 @@ interface SiteLineProps {
     hasPulse: boolean;
     /** What the last column says. */
     place: 'server' | 'project' | null;
+    /** What the list is sorted by: on a phone the row has room for that one. */
+    fact: string;
     projectName?: string;
     canDeploy: boolean;
     /** Its status changed in the last poll: the row flashes once. */
@@ -480,15 +499,21 @@ interface SiteLineProps {
     ref?: (node: HTMLElement | null) => void;
 }
 
+/** On a phone a row has two lines: name and state, then domain and one fact. The site's page has the rest. */
+const factOnly = (shown: boolean) =>
+    shown ? 'max-sm:col-start-2 max-sm:row-start-2 max-sm:text-right max-sm:max-w-28' : 'max-sm:hidden';
+
 const action =
     'tap-compact ui-press relative z-[1] inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 hover:bg-raised hover:text-fg @max-[50rem]:size-8 pointer-coarse:size-9! @max-[50rem]:border @max-[50rem]:border-line';
 
-const nameLine = 'stretch-link text-[13px] font-medium text-fg [overflow-wrap:anywhere] @min-[50rem]:truncate';
+const nameLine =
+    'stretch-link text-[13px] font-medium text-fg [overflow-wrap:anywhere] max-sm:truncate @min-[50rem]:truncate';
 
 const SiteLine = memo(function SiteLine({
     site,
     hasPulse,
     place,
+    fact,
     projectName,
     canDeploy,
     changed,
@@ -507,6 +532,7 @@ const SiteLine = memo(function SiteLine({
             : state === 'warn' || state === 'failed'
               ? cellLabel[state]
               : look.label;
+    const shownFact = fact === 'deploy' || (fact === place && place !== null) ? fact : 'response';
     const deployable = canDeploy && !site.removing && site.status !== 'deploying';
     return (
         <Row
@@ -514,8 +540,9 @@ const SiteLine = memo(function SiteLine({
             className={cn(
                 'kbd-row ui-flash min-h-14 items-center py-2.5 transition-colors duration-100 hover:bg-hover',
                 // Stacked, the lines under the name start where the name does: right of the icon.
-                '@max-[50rem]:flex @max-[50rem]:flex-wrap @max-[50rem]:gap-x-2.5 @max-[50rem]:gap-y-1.5 @max-[50rem]:pb-3.5 @max-[50rem]:pl-15',
-                "@max-[50rem]:before:order-2 @max-[50rem]:before:w-full @max-[50rem]:before:content-['']",
+                'sm:@max-[50rem]:flex sm:@max-[50rem]:flex-wrap sm:@max-[50rem]:gap-x-2.5 sm:@max-[50rem]:gap-y-1.5 sm:@max-[50rem]:pb-3.5 sm:@max-[50rem]:pl-15',
+                "sm:@max-[50rem]:before:order-2 sm:@max-[50rem]:before:w-full sm:@max-[50rem]:before:content-['']",
+                'max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:gap-y-0.5',
                 columnsFrom['50rem'],
                 changed && 'ui-changed',
                 // Ticking takes the whole row, so its links rest.
@@ -525,7 +552,7 @@ const SiteLine = memo(function SiteLine({
         >
             <Cell
                 head
-                className="flex items-center gap-3 @max-[50rem]:-ml-11 @max-[50rem]:flex-[1_1_calc(100%-3.5rem)] @max-[50rem]:pr-1"
+                className="flex items-center gap-3 max-sm:row-span-2 sm:@max-[50rem]:-ml-11 sm:@max-[50rem]:flex-[1_1_calc(100%-3.5rem)] sm:@max-[50rem]:pr-1"
             >
                 {picked === undefined ? (
                     <SiteTile site={site} />
@@ -545,17 +572,22 @@ const SiteLine = memo(function SiteLine({
                         </label>
                     )}
                     <span
-                        className="text-[12px] text-fg-muted [overflow-wrap:anywhere] @min-[50rem]:truncate"
+                        className={cn(
+                            'text-[12px] text-fg-muted [overflow-wrap:anywhere] max-sm:truncate @min-[50rem]:truncate',
+                            site.removal_error && 'max-sm:hidden',
+                        )}
                         title={site.domain}
                     >
                         {site.domain}
                     </span>
-                    {site.removal_error && <span className="text-xs text-danger-fg">{site.removal_error}</span>}
+                    {site.removal_error && (
+                        <span className="text-xs text-danger-fg max-sm:truncate">{site.removal_error}</span>
+                    )}
                 </span>
             </Cell>
             <Cell
                 className={cn(
-                    'flex items-center gap-1.5 text-[12px] font-medium @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]',
+                    'flex items-center gap-1.5 text-[12px] font-medium max-sm:justify-end max-sm:whitespace-nowrap @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]',
                     stateText[state],
                 )}
             >
@@ -577,6 +609,7 @@ const SiteLine = memo(function SiteLine({
             <Cell
                 className={cn(
                     'num text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[11.5px] @min-[50rem]:text-right',
+                    factOnly(shownFact === 'response' && typeof site.response_ms === 'number'),
                     state === 'warn' ? 'text-attention-fg' : 'text-fg-2',
                 )}
             >
@@ -589,7 +622,12 @@ const SiteLine = memo(function SiteLine({
                     <Unknown label="No response time yet" />
                 )}
             </Cell>
-            <Cell className="flex flex-col gap-0.5 text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]">
+            <Cell
+                className={cn(
+                    'flex flex-col gap-0.5 text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[11.5px]',
+                    factOnly(shownFact === 'deploy'),
+                )}
+            >
                 {site.release_sha ? (
                     <>
                         {site.release_message && (
@@ -622,18 +660,19 @@ const SiteLine = memo(function SiteLine({
                     className={cn(
                         'text-[11.5px] text-fg-muted @max-[50rem]:order-3',
                         place === 'server' && 'font-mono',
+                        factOnly(shownFact === place),
                     )}
                 >
                     <Link
                         href={place === 'server' ? `/servers/${site.server_id}` : `/projects/${site.project_id}`}
                         title={place === 'server' ? site.server_name : projectName}
-                        className="tap-compact relative z-[1] block rounded-sm [overflow-wrap:anywhere] hover:text-fg hover:underline @min-[50rem]:truncate"
+                        className="tap-compact relative z-[1] block rounded-sm [overflow-wrap:anywhere] hover:text-fg hover:underline max-sm:truncate @min-[50rem]:truncate"
                     >
                         {place === 'server' ? site.server_name : projectName}
                     </Link>
                 </Cell>
             )}
-            <Cell className="flex justify-end gap-1 pointer-coarse:gap-2 @max-[50rem]:order-1">
+            <Cell className="flex justify-end gap-1 max-sm:hidden pointer-coarse:gap-2 @max-[50rem]:order-1">
                 <Tip text="Latest log">
                     <Link
                         href={`/sites/${site.id}?open=latest`}
@@ -659,25 +698,6 @@ const SiteLine = memo(function SiteLine({
         </Row>
     );
 });
-
-/** The site's icon in a tile. Its runtime sits on the corner, unless the runtime's mark is the icon. */
-function SiteTile({ site }: { site: SiteRow }) {
-    const name = runtimeName(site.runtime);
-    return (
-        <span
-            title={name}
-            className="relative flex size-8 shrink-0 items-center justify-center rounded-lg border border-line bg-sunken"
-        >
-            <SiteMark site={site} size={18} />
-            {site.favicon_url && (
-                <span className="absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full border border-line bg-panel">
-                    <RuntimeMark runtime={site.runtime} size={10} />
-                </span>
-            )}
-            <span className="sr-only">{name}</span>
-        </span>
-    );
-}
 
 const stateText: Record<CellState, string> = {
     ok: 'text-success-fg',

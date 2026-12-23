@@ -3,27 +3,30 @@ import { memo, useDeferredValue, useMemo, useState } from 'react';
 
 import { PlanDialog, planWords, suggestedWhy } from '@/components/BackupPlan';
 import { AgentNotice } from '@/components/Backups';
-import { NightMark, NightRow } from '@/components/backups/NightMark';
+import { NightLegend, NightMark, NightRow } from '@/components/backups/NightMark';
 import { ServerNights, TeamSafety } from '@/components/backups/TeamNights';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Checkbox } from '@/components/Checkbox';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
+import { Dialog } from '@/components/Dialog';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { control } from '@/components/Field';
 import { Filter, Search } from '@/components/icons';
 import { ChosenBar, SelectButton, stopChoosing } from '@/components/MoveToProject';
+import { Fact, Facts, FilterSheet, PhoneRow } from '@/components/Phone';
 import { Time } from '@/components/Time';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useSelection } from '@/hooks/useSelection';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
+import { useRoomy } from '@/hooks/useWide';
 import { countGroups, covered, groupMark, groupOf, nightsOf, siteGroups, type SiteGroup } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { compareText, formatBytes, formatNumber, plural } from '@/lib/format';
 import { searchSites } from '@/lib/siteSearch';
-import { sortRows, timeValue } from '@/lib/sort';
+import { sortRows, timeValue, UNSORTED } from '@/lib/sort';
 import type {
     BackupSite,
     BackupSummary,
@@ -54,6 +57,17 @@ const columns: Array<Column<BackupSite>> = [
     { key: 'good', label: 'Last copy', width: '8.5rem', value: (site) => timeValue(site.last_good_at) },
     { key: 'server', label: 'Server', width: 'minmax(6.5rem, 0.6fr)', value: (site) => site.server },
     { key: 'plan', label: 'Schedule', width: '8.5rem' },
+];
+
+/** On a phone there are no column names to press. */
+const sortings = [
+    { value: UNSORTED, label: 'Problems first' },
+    { value: 'name', label: 'Site, A to Z' },
+    { value: '-name', label: 'Site, Z to A' },
+    { value: 'good', label: 'Oldest copy first' },
+    { value: '-good', label: 'Newest copy first' },
+    { value: 'server', label: 'Server, A to Z' },
+    { value: '-server', label: 'Server, Z to A' },
 ];
 
 interface SitesViewProps {
@@ -90,6 +104,9 @@ export function SitesView({
     const [server, setServer] = useUrlState('server', '');
     const [sorting, setSorting] = useTableSort('sokmo:backups-sort', columns);
     const [planning, setPlanning] = useState<PublicId[] | null>(null);
+    const roomy = useRoomy();
+    // One sheet for every row of a phone.
+    const [sheet, setSheet] = useState<BackupSite | null>(null);
     const deferredQuery = useDeferredValue(query);
     const selection = useSelection(useMemo(() => sites.map((site) => site.id), [sites]));
 
@@ -163,6 +180,7 @@ export function SitesView({
             <AgentNotice servers={oldServers} />
             {storage.length === 0 && (
                 <Banner
+                    folded
                     tone="warn"
                     icon="backup"
                     title="Connect a bucket first."
@@ -201,7 +219,8 @@ export function SitesView({
                 }
                 planWhy={
                     canPlan
-                        ? `We suggest every day, kept for 14 days. ${suggestedWhy}`
+                        ? // The dialog of the button says it too.
+                          roomy && `We suggest every day, kept for 14 days. ${suggestedWhy}`
                         : 'Ask a deployer or admin of this team to turn it on.'
                 }
             />
@@ -209,7 +228,7 @@ export function SitesView({
             <Card as="section" aria-label="Sites">
                 {(many || filtered) && (
                     <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
-                        <label className="bar-field relative flex min-w-0 flex-[1_1_140px]">
+                        <label className="bar-field relative flex min-w-0 flex-[1_1_140px] max-sm:basis-20">
                             <span className="sr-only">Search sites</span>
                             <Search
                                 size={14}
@@ -227,67 +246,85 @@ export function SitesView({
                                 className={cn(control, 'pl-8 text-ellipsis')}
                             />
                         </label>
-                        <div
-                            {...stateRow.row}
-                            role="toolbar"
-                            aria-label="Filter by state"
-                            className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full"
+                        <FilterSheet
+                            title="Filter the sites"
+                            on={[server, project, chosenState !== 'all'].filter(Boolean).length}
                         >
-                            <Filter size={14} aria-hidden="true" className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden" />
-                            {(['all', ...siteGroups] as const)
-                                .filter((value) => value === 'all' || counts[value] > 0)
-                                .map((value) => (
-                                    <button
-                                        key={value}
-                                        {...stateRow.item(value)}
-                                        type="button"
-                                        aria-pressed={chosenState === value}
-                                        onClick={() => setState(value)}
-                                        className={cn(
-                                            'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
-                                            chosenState === value
-                                                ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
-                                                : 'text-fg-muted hover:bg-hover hover:text-fg',
-                                        )}
-                                    >
-                                        {value !== 'all' && <NightMark state={groupMark[value]} size={8} />}
-                                        <span className="trim-text">
-                                            {value === 'all' ? 'All' : filterLabels[value]}
-                                        </span>
-                                        <span className="trim-text num text-[11px] text-fg-subtle">
-                                            {formatNumber(value === 'all' ? inPlace.length : counts[value])}
-                                        </span>
-                                    </button>
-                                ))}
-                        </div>
-                        {projects.length > 1 && (
-                            <Picker
-                                label="Project"
-                                size="bar"
-                                value={project}
-                                searchPlaceholder="Find a project"
-                                options={[
-                                    { value: '', label: 'All projects' },
-                                    ...projects.map(([value, label]) => ({ value, label })),
-                                ]}
-                                onChange={setProject}
-                                className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
-                            />
-                        )}
-                        {servers.length > 1 && (
-                            <Picker
-                                label="Server"
-                                size="bar"
-                                value={server}
-                                searchPlaceholder="Find a server"
-                                options={[
-                                    { value: '', label: 'All servers' },
-                                    ...servers.map((name) => ({ value: name, label: name })),
-                                ]}
-                                onChange={setServer}
-                                className="max-w-40 max-sm:max-w-none max-sm:flex-[1_1_120px]"
-                            />
-                        )}
+                            <div
+                                {...stateRow.row}
+                                role="toolbar"
+                                aria-label="Filter by state"
+                                className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line bg-sunken p-0.5 max-lg:gap-y-3 max-sm:w-full max-sm:gap-y-3.5"
+                            >
+                                <Filter
+                                    size={14}
+                                    aria-hidden="true"
+                                    className="mx-1.5 shrink-0 text-fg-2 max-lg:hidden"
+                                />
+                                {(['all', ...siteGroups] as const)
+                                    .filter((value) => value === 'all' || counts[value] > 0)
+                                    .map((value) => (
+                                        <button
+                                            key={value}
+                                            {...stateRow.item(value)}
+                                            type="button"
+                                            aria-pressed={chosenState === value}
+                                            onClick={() => setState(value)}
+                                            className={cn(
+                                                'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2 text-[12px] whitespace-nowrap transition-colors duration-100 max-lg:min-w-11! max-lg:grow max-lg:justify-center pointer-coarse:h-[30px]',
+                                                chosenState === value
+                                                    ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
+                                                    : 'text-fg-muted hover:bg-hover hover:text-fg',
+                                            )}
+                                        >
+                                            {value !== 'all' && <NightMark state={groupMark[value]} size={8} />}
+                                            <span className="trim-text">
+                                                {value === 'all' ? 'All' : filterLabels[value]}
+                                            </span>
+                                            <span className="trim-text num text-[11px] text-fg-subtle">
+                                                {formatNumber(value === 'all' ? inPlace.length : counts[value])}
+                                            </span>
+                                        </button>
+                                    ))}
+                            </div>
+                            {projects.length > 1 && (
+                                <Picker
+                                    label="Project"
+                                    size="bar"
+                                    value={project}
+                                    searchPlaceholder="Find a project"
+                                    options={[
+                                        { value: '', label: 'All projects' },
+                                        ...projects.map(([value, label]) => ({ value, label })),
+                                    ]}
+                                    onChange={setProject}
+                                    className="max-w-40 max-sm:max-w-none"
+                                />
+                            )}
+                            {servers.length > 1 && (
+                                <Picker
+                                    label="Server"
+                                    size="bar"
+                                    value={server}
+                                    searchPlaceholder="Find a server"
+                                    options={[
+                                        { value: '', label: 'All servers' },
+                                        ...servers.map((name) => ({ value: name, label: name })),
+                                    ]}
+                                    onChange={setServer}
+                                    className="max-w-40 max-sm:max-w-none"
+                                />
+                            )}
+                            {!roomy && (
+                                <Picker
+                                    label="Order"
+                                    size="bar"
+                                    value={sorting}
+                                    options={sortings.filter(({ value }) => manyServers || !value.endsWith('server'))}
+                                    onChange={setSorting}
+                                />
+                            )}
+                        </FilterSheet>
                         {canSet && (
                             <div className="ml-auto">
                                 <SelectButton selection={selection} />
@@ -318,6 +355,18 @@ export function SitesView({
                     >
                         No site matches the current search and filters.
                     </EmptyState>
+                ) : !roomy ? (
+                    <ul aria-label="Backups by site" className="divide-y divide-line-muted">
+                        {shown.map((site) => (
+                            <PhoneSite
+                                key={site.id}
+                                site={site}
+                                picked={selection.on ? selection.chosen.has(site.id) : undefined}
+                                onPick={selection.toggle}
+                                onOpen={setSheet}
+                            />
+                        ))}
+                    </ul>
                 ) : (
                     <DataTable
                         label="Backups by site"
@@ -376,6 +425,17 @@ export function SitesView({
                     </Button>
                 </ChosenBar>
             </Card>
+            {!roomy && (
+                <SiteSheet
+                    site={sheet}
+                    canSet={canSet}
+                    onClose={() => setSheet(null)}
+                    onPlan={(id) => {
+                        setSheet(null);
+                        setPlanning([id]);
+                    }}
+                />
+            )}
             <PlanDialog
                 open={planning !== null}
                 onClose={() => setPlanning(null)}
@@ -497,6 +557,114 @@ const SiteLine = memo(function SiteLine({ site, canSet, server, picked, onPick, 
         </Row>
     );
 });
+
+/** Whether there is a night to draw. */
+const hasNights = (states: NightState[]) => states.some((state) => state !== 'unknown');
+
+const PhoneSite = memo(function PhoneSite({
+    site,
+    picked,
+    onPick,
+    onOpen,
+}: Pick<SiteLineProps, 'site' | 'picked' | 'onPick'> & { onOpen: (site: BackupSite) => void }) {
+    if (picked !== undefined) {
+        return (
+            <li className="has-checked:bg-accent-muted">
+                <label
+                    htmlFor={`pick-${site.id}`}
+                    className="flex min-h-14 cursor-pointer items-center gap-3 px-4 py-2.5"
+                >
+                    <Checkbox id={`pick-${site.id}`} checked={picked} onCheckedChange={() => onPick(site.id)} />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-[14px] leading-5 font-medium text-fg">{site.name}</span>
+                        <span className="truncate text-[12px] leading-[18px] text-fg-muted">{site.domain}</span>
+                    </span>
+                </label>
+            </li>
+        );
+    }
+    const states = nightsOf(site);
+    return (
+        <li>
+            <PhoneRow
+                title={site.name}
+                end={site.last_good_at ? <Time at={site.last_good_at} mode="near" /> : 'None yet'}
+                line={hasNights(states) ? <NightRow states={states} label={rowWords(states)} /> : site.domain}
+                lineEnd={
+                    site.needs_agent ? (
+                        <span className="text-attention-fg">Needs the agent</span>
+                    ) : site.every === 'off' && groupOf(site) === 'unplanned' ? (
+                        'No schedule'
+                    ) : (
+                        <LastWords site={site} />
+                    )
+                }
+                onClick={() => onOpen(site)}
+            />
+        </li>
+    );
+});
+
+/** All of one site on a phone. */
+function SiteSheet({
+    site,
+    canSet,
+    onClose,
+    onPlan,
+}: {
+    site: BackupSite | null;
+    canSet: boolean;
+    onClose: () => void;
+    onPlan: (id: PublicId) => void;
+}) {
+    const states = site ? nightsOf(site) : [];
+    return (
+        <Dialog open={site !== null} onClose={onClose} title={site?.name} description={site?.domain} closeButton>
+            {site && (
+                <>
+                    {site.needs_agent && (
+                        <p className="text-[13px] text-attention-fg">Its server needs the Sokmo agent first.</p>
+                    )}
+                    {site.reason && (
+                        <p className="text-[13px] [overflow-wrap:anywhere] text-danger-fg">{site.reason}</p>
+                    )}
+                    {hasNights(states) && (
+                        <div className="flex flex-col gap-2">
+                            <p className="lbl">Last {states.length} nights</p>
+                            <NightRow states={states} label={rowWords(states)} className="h-auto w-full" />
+                            <NightLegend states={states} />
+                        </div>
+                    )}
+                    <Facts>
+                        <Fact name="Last copy">
+                            {site.last_good_at ? <Time at={site.last_good_at} mode="near" /> : 'None yet'}
+                            <span className="block text-[12px]">
+                                <LastWords site={site} />
+                            </span>
+                        </Fact>
+                        <Fact name="Schedule">{site.every === 'off' ? 'Off' : shortPlan(site)}</Fact>
+                        <Fact name="Server">
+                            <Link
+                                href={`/servers/${site.server_id}`}
+                                className="-my-3 inline-block py-3 text-accent-fg hover:underline"
+                            >
+                                {site.server}
+                            </Link>
+                        </Fact>
+                    </Facts>
+                    <div className="flex flex-wrap justify-end gap-2">
+                        {canSet && !site.needs_agent && (
+                            <Button variant="default" aria-haspopup="dialog" onClick={() => onPlan(site.id)}>
+                                {site.every === 'off' ? 'Turn on backups' : 'Change the schedule'}
+                            </Button>
+                        )}
+                        <Button href={`/sites/${site.id}/backups`}>Open its backups</Button>
+                    </div>
+                </>
+            )}
+        </Dialog>
+    );
+}
 
 /** "Daily, 14 days". */
 const shortPlan = ({ every, keep_days }: BackupSite) =>
