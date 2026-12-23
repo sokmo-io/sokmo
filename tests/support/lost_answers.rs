@@ -46,6 +46,9 @@ impl Proxy {
         std::thread::spawn(move || {
             for client in listener.incoming().flatten() {
                 let server = TcpStream::connect(&state.server).unwrap();
+                // Messages go on one by one. Without this Linux holds each one back for up to 40 ms.
+                client.set_nodelay(true).unwrap();
+                server.set_nodelay(true).unwrap();
                 let lose = Arc::new(AtomicBool::new(false));
                 let to_server = (client.try_clone().unwrap(), server.try_clone().unwrap());
                 let (state, armed) = (Arc::clone(&state), Arc::clone(&lose));
