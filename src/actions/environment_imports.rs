@@ -5,7 +5,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use super::environments::{self, UpdateEnvironment};
-use crate::models::{SetupStatus, Site, User, environment_key};
+use crate::models::{Runtime, SetupStatus, Site, User, environment_key};
 
 #[laravel::input]
 pub struct PastedKey {
@@ -35,6 +35,17 @@ pub struct Comparison {
     pub hold: Option<&'static str>,
 }
 
+/// How Laravel PHP names its database. Any of them would lead the app away from the site's own.
+const PHP_DATABASE: &[&str] = &[
+    "DB_URL",
+    "DB_CONNECTION",
+    "DB_HOST",
+    "DB_PORT",
+    "DB_DATABASE",
+    "DB_USERNAME",
+    "DB_PASSWORD",
+];
+
 pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
     // Setup adds these to a new site, so the paste is compared with what the site will have.
     let coming = if site.setup_status == SetupStatus::Ok {
@@ -55,7 +66,8 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
                     let (_, value) = coming.iter().find(|(name, _)| *name == key)?;
                     Some(*value == entry.value)
                 });
-            let own_database = key == "DATABASE_URL" && site.database != "none";
+            let own_database = site.database != "none"
+                && (key == "DATABASE_URL" || (site.runtime == Runtime::Php && PHP_DATABASE.contains(&key)));
             // The first deploy makes this key on the server, where the panel may not have seen it.
             let own_key = key == "APP_KEY" && site.current_release_id.is_some();
             let state = match same {
@@ -67,7 +79,7 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
             let hold = match key {
                 "SERVER_HOST" | "SERVER_PORT" => Some("Sokmo sets this itself and ignores the one in .env."),
                 _ if state != Difference::Changed => None,
-                "DATABASE_URL" if own_database => Some("Sokmo sets this for the site’s own database."),
+                _ if own_database => Some("Sokmo sets this for the site’s own database."),
                 "APP_KEY" => Some("With another key, the app can’t read what it encrypted before."),
                 "APP_ENV" | "APP_DEBUG" | "APP_URL" => Some("The site’s own value fits a live site."),
                 _ => None,

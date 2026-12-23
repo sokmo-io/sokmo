@@ -4,10 +4,12 @@ import {
     cannotRun,
     databaseNotes,
     findings,
+    healthPath,
     keysToAdd,
     lookedFor,
     notLaravel,
     phpBlocked,
+    phpNeeds,
     phpReason,
     type Answer,
     type AppDatabase,
@@ -80,8 +82,8 @@ it('never shows a guess as a fact', () => {
     const guess = { value: '^13.0', certainty: 'guessed' as const, file: 'composer.json' };
     const app = detection({ kind: found('laravel_php', 'composer.json'), laravel: guess, php });
     expect(line(app, 'app')).toMatchObject({ value: 'Laravel ^13.0', certainty: 'guessed' });
-    // What Sokmo suggests is not something that the repository says.
-    expect(line(app, 'language')).toMatchObject({ value: 'PHP 8.5', certainty: 'suggested' });
+    // The version of PHP is a choice, so it is not in this list.
+    expect(line(app, 'language')).toBeUndefined();
     expect(line(app, 'program')).toBeUndefined();
     const go = detection({}, { program: { value: 'api', certainty: 'guessed', file: 'cmd' } });
     expect(line(go, 'program')?.certainty).toBe('guessed');
@@ -102,12 +104,34 @@ it('gives the reason for a PHP version', () => {
     );
     const none = { ...php, suggested: null, reason: 'app' as const };
     expect(phpReason(none)).toBe('Your app accepts none of the versions Sokmo installs, 8.3 to 8.6.');
-    const app = detection({
-        kind: found('laravel_php', 'composer.json'),
-        php: { ...none, missing_extensions: ['imagick', 'rdkafka'] },
-    });
-    expect(line(app, 'language')).toMatchObject({ value: 'No version fits', certainty: 'not_found' });
-    expect(line(app, 'language')?.note).toContain('does not install imagick and rdkafka');
+    expect(phpReason({ ...php, reason: 'platform' })).toContain('config.platform.php');
+});
+
+it('says what a PHP app still needs', () => {
+    const app = detection({}, { workflow: true, workflow_file: 'deploy.yml', workflow_php: '8.4' });
+    expect(phpNeeds({ ...php, missing_extensions: ['imagick', 'rdkafka'] }, '8.5', app)).toEqual([
+        expect.stringContaining('extensions imagick and rdkafka, which Sokmo does not install'),
+        expect.stringContaining('Set PHP_VERSION to 8.5 in deploy.yml, or choose 8.4'),
+    ]);
+    expect(phpNeeds(php, '8.4', app)).toEqual([]);
+    expect(phpNeeds(php, '8.5', detection({}, { workflow: false }))).toEqual([]);
+});
+
+it('checks the health of an app before Laravel 11 on its first page', () => {
+    const laravel = (value: string | null) =>
+        healthPath(
+            detection({
+                kind: found('laravel_php', 'composer.json'),
+                laravel: value ? found(value, 'composer.lock') : missing,
+            }).project,
+        );
+    expect([laravel('10.48.2'), laravel('^10.0'), laravel('12.1'), laravel(null), healthPath(null)]).toEqual([
+        '/',
+        '/',
+        '/up',
+        '/up',
+        '/up',
+    ]);
 });
 
 const run = (...names: AppFeature[]) =>
@@ -146,7 +170,7 @@ it('keeps a guess a guess there, and leaves out what it cannot run', () => {
         running: run('horizon', 'scheduler'),
     };
     expect(atAGlance(php).name).toBe('Laravel 13.4');
-    expect(parts(php)).toEqual(['livewire', 'npm', 'postgresql', 'horizon', 'scheduler']);
+    expect(parts(php)).toEqual(['livewire', 'npm', 'postgresql', 'scheduler']);
 });
 
 it('counts the keys and names what Sokmo cannot run', () => {

@@ -196,6 +196,7 @@ const verbs: Record<string, Verb> = {
     'profile.update': verb('changed their name', 'change their name'),
     'password.update': verb('changed their password', 'change their password'),
     'site.setup': verb('set up', 'set up'),
+    'site.php': verb('changed the PHP version of', 'change the PHP version of'),
     'server.create': verb('added the server', 'add the server'),
     'server.root_key.add': verb('added an SSH key to root on', 'add an SSH key to root on'),
     'server.provision': verb('provisioned', 'provision'),
@@ -306,6 +307,12 @@ function sentence(entry: AuditEntry): string {
         const { from, to } = entry.meta;
         if (entry.action === 'site.branch') return `changed the branch of ${target} from ${from} to ${to}.`;
         if (entry.action === 'site.health_path') return `changed the health path of ${target} from ${from} to ${to}.`;
+        if (entry.action === 'site.php') {
+            if (entry.result === 'started') return `started moving ${target} from PHP ${from} to ${to}.`;
+            return kind === 'failed'
+                ? `couldn’t move ${target} from PHP ${from} to ${to}.`
+                : `moved ${target} from PHP ${from} to ${to}.`;
+        }
         if (entry.result === 'queued') return `asked to make ${to} the main domain instead of ${from}.`;
         return kind === 'failed'
             ? `couldn’t make ${to} the main domain instead of ${from}.`

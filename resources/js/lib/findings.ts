@@ -26,9 +26,15 @@ export interface PhpFindings {
     asked: Answer<string>;
     choices: PhpChoice[];
     suggested: string | null;
-    reason: 'newest' | 'app' | 'package' | 'only' | 'unknown';
+    reason: 'newest' | 'platform' | 'app' | 'package' | 'only' | 'unknown';
     package: string | null;
     missing_extensions: string[];
+}
+
+/** The versions Sokmo installs, for every app. */
+export interface PhpDefaults {
+    suggested: string;
+    choices: Pick<PhpChoice, 'version' | 'state'>[];
 }
 
 /** What Sokmo read in a repository (`services/recognise`). */
@@ -54,6 +60,8 @@ export interface Detection {
     go_command: string | null;
     workflow: boolean | null;
     workflow_file?: string | null;
+    /** The PHP version the workflow builds with. */
+    workflow_php?: string | null;
     program?: Answer<string>;
     /** Missing when the repository could not be read. */
     project?: Project | null;
@@ -63,7 +71,7 @@ export interface Finding {
     id: 'app' | 'language' | 'program' | 'build' | 'pages' | 'assets' | 'database' | 'background' | 'keys';
     label: string;
     value: string;
-    certainty: Certainty | 'suggested';
+    certainty: Certainty;
     file?: string | null;
     note?: string;
     /** In place of "Not found" or "Guess". */
@@ -109,6 +117,8 @@ export function phpReason(php: PhpFindings): string {
     switch (php.reason) {
         case 'newest':
             return 'The newest that Laravel and its usual extensions fully support.';
+        case 'platform':
+            return 'composer.json is made for this version, in config.platform.php.';
         case 'app':
             return `The newest your app accepts. It asks for ${asked}.`;
         case 'package':
@@ -121,19 +131,6 @@ export function phpReason(php: PhpFindings): string {
 }
 
 function language(project: Project, kind: AppKind): Finding {
-    if (project.php) {
-        const { suggested, missing_extensions: missing } = project.php;
-        const extensions = missing.length ? ` Sokmo does not install ${listed(missing)}, which your app needs.` : '';
-        return {
-            id: 'language',
-            label: 'PHP',
-            value: suggested ? `PHP ${suggested}` : 'No version fits',
-            certainty: suggested ? 'suggested' : 'not_found',
-            word: suggested ? undefined : 'Check composer.json',
-            file: project.php.asked.file,
-            note: [phpReason(project.php), ...phpBlocked(project.php)].join(' ') + extensions,
-        };
-    }
     const { value, file } = project.language;
     const name = languages[kind];
     return {
@@ -175,8 +172,9 @@ export function findings(detection: Detection): Finding[] {
             file: program?.file?.replace('.github/workflows/', ''),
         });
     }
-    lines.push(language(project, kind));
-    if (kind !== 'laravel_php' && detection.workflow !== null) {
+    // The version of PHP is a choice, with a field of its own.
+    if (kind !== 'laravel_php') lines.push(language(project, kind));
+    if (detection.workflow !== null) {
         lines.push({
             id: 'build',
             label: 'Build',
@@ -268,10 +266,8 @@ export function atAGlance(project: Project): { name: string; parts: Part[] } {
             ...part(frontend.value?.library ?? (pages === 'inertia' ? 'inertia' : null), frontend.certainty),
             ...part(package_manager.value, package_manager.certainty),
             ...part(database.value, database.certainty),
-            // The others have a line of their own, unless Sokmo cannot run the app at all.
-            ...running
-                .filter((one) => one.supported || kind === 'laravel_php')
-                .flatMap((one) => part(one.feature, one.certainty)),
+            // The others have a line of their own.
+            ...running.filter((one) => one.supported).flatMap((one) => part(one.feature, one.certainty)),
         ],
     };
 }
@@ -308,6 +304,39 @@ export function phpBlocked(php: PhpFindings): string[] {
 export function cannotRun(project: Project): string | undefined {
     const others = project.running.filter((one) => !one.supported).map((one) => features[one.feature]);
     return others.length ? `Sokmo cannot run ${listed(others)} yet.` : undefined;
+}
+
+/** The versions to choose from when no composer.json says more. */
+export function anyPhp({ suggested, choices }: PhpDefaults): PhpFindings {
+    return {
+        asked: { value: null, certainty: 'not_found', file: null },
+        choices: choices.map((choice) => ({ ...choice, allowed: true })),
+        suggested,
+        reason: 'newest',
+        package: null,
+        missing_extensions: [],
+    };
+}
+
+/** What a PHP app needs that the server or the build does not give it yet. */
+export function phpNeeds(php: PhpFindings, chosen: string | null, detection?: Detection): string[] {
+    const missing = php.missing_extensions;
+    const built = detection?.workflow ? detection.workflow_php : null;
+    return [
+        missing.length > 0 &&
+            `Your app needs the PHP extension${missing.length > 1 ? 's' : ''} ${listed(missing)}, which Sokmo does not install. A deploy stops without ${missing.length > 1 ? 'them' : 'it'}.`,
+        built &&
+            chosen &&
+            built !== chosen &&
+            `Your build uses PHP ${built}. Set PHP_VERSION to ${chosen} in ${detection?.workflow_file ?? 'the build workflow'}, or choose ${built} here.`,
+    ].filter((need) => need !== false && need !== null && need !== '') as string[];
+}
+
+/** Laravel answers on `/up` from version 11. An older app has only its own pages. */
+export function healthPath(project: Project | null | undefined): string {
+    const major =
+        project?.kind.value === 'laravel_php' ? parseInt(project.laravel.value?.match(/\d+/)?.[0] ?? '', 10) : NaN;
+    return major < 11 ? '/' : '/up';
 }
 
 /** How many names in `.env.example` only a person can fill in. */

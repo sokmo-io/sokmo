@@ -189,6 +189,7 @@ fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site
             Runtime::Go => sokmo_mcp::Runtime::Go,
             Runtime::Php => sokmo_mcp::Runtime::Php,
         },
+        php_version: site.php_version.clone(),
         status: match site.status {
             SiteStatus::Up => sokmo_mcp::SiteState::Up,
             SiteStatus::Down => sokmo_mcp::SiteState::Down,
@@ -548,7 +549,7 @@ impl PanelApi for Panel {
                 }
                 match error.status().as_u16() {
                     422 => PanelError::InvalidInput(
-                        "Allowed commands are migrate:status (Rust) and queue:restart (Rust and Go).".into()
+                        "Allowed commands are migrate:status (Rust and PHP) and queue:restart (every site).".into()
                     ),
                     429 => PanelError::Conflict("Too many site actions. Try again in a minute.".into()),
                     _ => PanelError::Conflict("The command failed or timed out. Check the site and its logs.".into()),
@@ -562,7 +563,7 @@ impl PanelApi for Panel {
             let (user, site) = managed_site(&self.call, caller, site_id).await?;
             if site.server.team_id != site.team_id || site.server.status != ServerStatus::Ready
                 || site.server.switching_agent || site.removing() || site.revoking_database()
-                || actions::deployments::active(&site).await.map_err(internal)?
+                || actions::php_versions::site_busy(&site).await.map_err(internal)?
             {
                 return Err(PanelError::Conflict("Wait for the site and server to be ready.".into()));
             }
@@ -819,6 +820,13 @@ impl PanelApi for Panel {
                     ),
                     None => None,
                 };
+                let runtime = match site.runtime.as_str() {
+                    "rust" => Runtime::Rust,
+                    "go" => Runtime::Go,
+                    "php" => Runtime::Php,
+                    _ => return Err(PanelError::InvalidInput("Use rust, go or php.".into())),
+                };
+                let suggested = || sokmo_engine::php::PhpVersion::SUGGESTED.to_string();
                 let input = NewSite {
                     project_id,
                     database: site.database.map(|choice| match choice {
@@ -837,11 +845,8 @@ impl PanelApi for Panel {
                     domain: site.domain.to_ascii_lowercase(),
                     repository: site.repository,
                     branch: site.branch,
-                    runtime: match site.runtime.as_str() {
-                        "rust" => Runtime::Rust,
-                        "go" => Runtime::Go,
-                        _ => return Err(PanelError::InvalidInput("Use rust or go.".into())),
-                    },
+                    runtime,
+                    php_version: site.php_version.or_else(|| (runtime == Runtime::Php).then(suggested)),
                     binary_name: site.binary_name,
                     port: site.port,
                     health_path: site.health_path,

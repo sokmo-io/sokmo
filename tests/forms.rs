@@ -398,11 +398,10 @@ async fn a_site_cannot_use_another_teams_server_or_a_taken_port(app: Application
             ("repository", "asyraf/shop"),
             ("branch", "main"),
             ("runtime", "php"),
-            ("binary_name", "shop"),
             ("port", mine.port.to_string().as_str()),
         ])
         .await
-        .assert_redirect_back_with_errors(&["runtime", "port"]);
+        .assert_redirect_back_with_errors(&["php_version", "port"]);
 
     app.assert_database_count("sites", 1).await;
 

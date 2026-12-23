@@ -700,6 +700,10 @@ pub struct Site {
     pub branch: String,
     /// The runtime.
     pub runtime: Runtime,
+    /// The PHP version of a Laravel PHP site, such as `8.5`. Its web part, workers, scheduler and
+    /// terminal all run it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub php_version: Option<String>,
     /// The site's state.
     pub status: SiteState,
     /// The SHA of the live release, or `null` before the first deploy.
@@ -982,11 +986,14 @@ pub struct NewSite {
     pub repository: String,
     /// Deploy branch.
     pub branch: String,
-    /// rust or go.
+    /// rust, go or php. php is for Laravel PHP apps.
     pub runtime: String,
-    /// Executable in release.tar.gz.
-    pub binary_name: String,
-    /// Local port. Defaults to automatic.
+    /// With php: 8.3, 8.4, 8.5 or 8.6. Defaults to 8.5. Choose one that composer.json accepts. Sokmo
+    /// installs it on the server when it is missing.
+    pub php_version: Option<String>,
+    /// Executable in release.tar.gz. Required for rust and go, left out for php.
+    pub binary_name: Option<String>,
+    /// Local port for rust and go. Defaults to automatic.
     pub port: Option<i32>,
     /// Health endpoint. Defaults to /up.
     pub health_path: Option<String>,

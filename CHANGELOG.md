@@ -21,8 +21,21 @@ a dashed edge and the word "guess". **See details** opens the full list, with th
 Node, and the names in `.env.example` that only you can fill in. Above the form stands only what needs you: a guess to
 check, a database that Sokmo does not set up, something it cannot run yet, or a file it could not read. A repository without
 Laravel shows which files Sokmo looked for and what is missing, and asks you what the app is built with. Sokmo reads only a
-short list of files, never an `.env`, and runs nothing. For a Laravel PHP app it also suggests one PHP version, names the
-package that holds a newer one back, and says that it cannot run such a site yet.
+short list of files, never an `.env`, and runs nothing. For a Laravel PHP app it also suggests one PHP version and names the
+package that holds a newer one back.
+
+Create and run Laravel PHP sites from the panel. Sokmo reads which PHP versions your app accepts and suggests the newest one
+that fits, with the reason; you may choose another. There is no port and no binary name to fill in. The setup installs the
+version when the server does not have it, as a step of its own with live output, then prepares the site, its database, a
+worker and the scheduler. The page gives you a build workflow for GitHub Actions, with Node only when the repository has a
+`package.json`. Deploys, rollback, migrations and queue restarts then work as for other sites, with `php artisan`. Needs
+sokmo-agent 0.13.0; the page says so when a server has an older one.
+
+Change the PHP version of a live site under **Settings**, **What it runs**. The web part, workers, scheduler and terminal
+always share one version. Sokmo installs the new one if it is missing, tries it beside the running site and moves the site
+only when its health page answers. Otherwise the site stays where it was, and the page says why. If the build still uses
+another version, the page shows the line to change. Only owners and admins can do it. Needs sokmo-agent 0.14.0. AI agents
+can create a PHP site and read its version over MCP. See [Rust, Go and PHP versions](docs/build-versions.md#php).
 
 The list of servers on that page shows the free memory and disk of each one and how many sites it has. Sokmo suggests
 the server with the most free memory when at least two have a fresh reading and room left, and one has more than the

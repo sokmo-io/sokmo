@@ -1,0 +1,633 @@
+//! PHP versions of Laravel PHP sites: installing one for a new site, and changing the one a live
+//! site runs. See `docs/decisions/0026-php-sites.md`.
+
+use std::time::Duration;
+
+use laravel::cache;
+use laravel::db::{self, Json};
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::validation::invalid;
+use serde_json::json;
+use sokmo_engine::agent::{PHP_AGENT, parse_version};
+use sokmo_engine::job::{CHANGE_PHP_AGENT, JobAnswer, JobProblem, JobState, JobStatus, JobStep, OldPhp};
+use sokmo_engine::php::{self, Day, PhpState, PhpStatus, PhpVersion};
+
+use super::{agent_updates, backups, deployments, restore_tests, restores, sites};
+use crate::jobs::ChangeSitePhp;
+use crate::models::{
+    ActorType, AuditLog, LineTone, PhpChangeState, PhpLine, Release, Runtime, Server, ServerStatus, SetupStatus, Site,
+    SiteDomainChange, SitePhpChange, User,
+};
+use crate::services::remote::{Connection, Remote};
+use crate::services::{commands, jobs};
+use crate::support::counted;
+
+/// How long a server may say that it does not know a job that was just sent.
+const ARRIVAL_MINUTES: i64 = 3;
+/// Longer than the job itself may take. After that the panel no longer waits for its result.
+const GIVE_UP_MINUTES: i64 = 120;
+
+type AgentVersion = (u64, u64, u64);
+
+pub fn today() -> Day {
+    let now = laravel::now().timestamp().in_tz("UTC");
+    let now = now.map(|now| now.date()).unwrap_or_default();
+    (
+        now.year().unsigned_abs(),
+        now.month().unsigned_abs(),
+        now.day().unsigned_abs(),
+    )
+}
+
+/// The versions of the create page for an app that Sokmo could not read.
+pub fn choices() -> serde_json::Value {
+    let choices: Vec<_> = PhpVersion::ALL
+        .into_iter()
+        .rev()
+        .map(|version| json!({ "version": version, "state": version.state(today()) }))
+        .collect();
+    json!({ "suggested": PhpVersion::SUGGESTED, "choices": choices })
+}
+
+/// Why this server cannot run what needs `minimum` of its agent. `what` begins the sentence.
+fn agent_refusal(server: &Server, what: &str, minimum: AgentVersion) -> Option<String> {
+    let name = &server.name;
+    let (major, minor, patch) = minimum;
+    if !server.on_agent() {
+        // A server that is still being set up gets the newest agent.
+        return (server.status == ServerStatus::Ready).then(|| {
+            format!("{what} the Sokmo agent, and {name} still works over root. Switch it on its server page first.")
+        });
+    }
+    let has = parse_version(&format!("sokmo-agent {}", server.agent_version.as_deref()?))?;
+    (has < minimum).then(|| {
+        format!(
+            "{what} sokmo-agent {major}.{minor}.{patch} or later, and {name} has {}.{}.{}. Servers install a new agent \
+             by themselves within a day of its release.",
+            has.0, has.1, has.2
+        )
+    })
+}
+
+/// Why a Laravel PHP site cannot be created on this server now.
+pub fn cannot_host(server: &Server) -> Option<String> {
+    agent_refusal(server, "Laravel PHP sites need", PHP_AGENT)
+}
+
+/// Why the version of this site cannot change now, apart from work that is running.
+pub fn cannot_change(server: &Server, site: &Site) -> Option<String> {
+    agent_refusal(server, "Changing the PHP version needs", CHANGE_PHP_AGENT).or_else(|| {
+        site.current_release_id
+            .is_none()
+            .then(|| "Deploy the site first. Sokmo tries another version with the live release.".to_owned())
+    })
+}
+
+/// The versions that set-up sites of this server run, so it has them.
+pub async fn installed(server_id: u64) -> laravel::Result<Vec<String>> {
+    let sites = Site::query()
+        .filter(Site::server_id.eq(server_id) & Site::php_version.is_not_null())
+        .filter(Site::setup_status.eq(SetupStatus::Ok));
+    let versions: Vec<Option<String>> = sites.pluck(Site::php_version).await?;
+    Ok(versions.into_iter().flatten().collect())
+}
+
+/// The version the live release was built with, such as `8.5`.
+pub async fn built_with(site: &Site) -> laravel::Result<Option<String>> {
+    let Some(release) = site.current_release_id else {
+        return Ok(None);
+    };
+    let built: Option<Option<String>> = Release::query()
+        .filter(Release::id.eq(release))
+        .value(Release::built_with)
+        .await?;
+    // Such as `PHP 8.5.14`.
+    Ok(built.flatten().and_then(|built| {
+        let mut parts = built.strip_prefix("PHP ")?.split('.');
+        Some(format!("{}.{}", parts.next()?, parts.next()?))
+    }))
+}
+
+fn step(text: impl Into<String>) -> PhpLine {
+    PhpLine::new(LineTone::Step, text)
+}
+
+async fn status(connection: &Connection) -> laravel::Result<PhpStatus> {
+    let read = commands::capture_data(&*connection.runner, &php::status()).await?;
+    PhpStatus::parse(&read.lines.join("\n"))
+        .filter(|_| read.succeeded)
+        .ok_or_else(|| laravel::Error::msg("The server did not say which PHP versions it has. Try again."))
+}
+
+/// The exact release, such as `8.5.14`, when all of the version is installed.
+fn ready(status: &PhpStatus, version: PhpVersion) -> Option<String> {
+    let installed = status.versions.iter().find(|one| one.version == version)?;
+    installed
+        .ready
+        .then(|| installed.release.clone().unwrap_or_else(|| version.to_string()))
+}
+
+/// A person watches it, so it asks often.
+const PAUSE: Duration = Duration::from_secs(2);
+/// An installation takes about 40 seconds. Another job on the server can come first.
+const INSTALL_WAIT: Duration = Duration::from_secs(15 * 60);
+/// The connection can break for a moment while the server goes on.
+const LOST_ANSWERS: usize = 15;
+
+fn output_key(site: &Site) -> String {
+    format!("site-setup-php:{}", site.public_id)
+}
+
+/// The output is only for the person who watches, so the setup goes on without it.
+async fn show(site: &Site, lines: &[PhpLine]) {
+    let _ = cache::put(&output_key(site), lines, 60.minutes()).await;
+}
+
+/// What the installation for this site said, while the setup runs and after it failed.
+pub async fn install_output(site: &Site) -> Vec<PhpLine> {
+    let shown = matches!(site.setup_status, SetupStatus::Running | SetupStatus::Failed);
+    if !shown || site.php_version.is_none() {
+        return Vec::new();
+    }
+    cache::get(&output_key(site)).await.ok().flatten().unwrap_or_default()
+}
+
+/// Installs a version for a site that is being set up, unless the server has it.
+pub async fn install(connection: &Connection, server: &str, site: &Site, version: PhpVersion) -> laravel::Result<()> {
+    let mut lines = Vec::new();
+    show(site, &lines).await;
+    if let Some(release) = ready(&status(connection).await?, version) {
+        lines.push(PhpLine::new(
+            LineTone::Good,
+            format!("PHP {release} is on {server} already."),
+        ));
+        show(site, &lines).await;
+        return Ok(());
+    }
+    lines.push(step(format!("{server} does not have PHP {version} yet.")));
+    show(site, &lines).await;
+
+    let request = jobs::install_php(version);
+    let begun = std::time::Instant::now();
+    let mut lost = 0;
+    let mut sent = false;
+    let failed = |reason: String| laravel::Error::msg(format!("Could not install PHP {version}. {reason}"));
+    loop {
+        let answer = if sent {
+            jobs::status(connection, &request.id).await
+        } else {
+            // The same ID never starts a second job, so a lost answer is safe to ask for again.
+            jobs::start(connection, &request).await
+        };
+        match answer {
+            Ok(JobAnswer::Job(job)) => {
+                if !sent {
+                    lines.push(step(format!(
+                        "Installing PHP {version} and the extensions Laravel needs, about 40 MB"
+                    )));
+                    show(site, &lines).await;
+                }
+                (sent, lost) = (true, 0);
+                if job.state == JobState::Succeeded {
+                    break;
+                }
+                if job.state != JobState::Running && (job.finished_at.is_some() || job.state != JobState::Unknown) {
+                    let reason = match job.state {
+                        JobState::Stopped => "It was stopped on the server.".to_owned(),
+                        _ => explain(&job),
+                    };
+                    return Err(failed(reason));
+                }
+            }
+            Ok(JobAnswer::Busy { .. }) => {
+                lost = 0;
+                let text = format!("{server} is busy with another job. PHP comes after it.");
+                if lines.last().is_none_or(|last| last.text != text) {
+                    lines.push(step(text));
+                    show(site, &lines).await;
+                }
+            }
+            Ok(JobAnswer::Unknown) if sent => {
+                return Err(failed("The server no longer knows the job. Try again.".into()));
+            }
+            Ok(JobAnswer::Unknown) => return Err(failed("The server did not accept the job. Try again.".into())),
+            Err(error) => {
+                lost += 1;
+                if !sent || lost >= LOST_ANSWERS {
+                    return Err(failed(error.to_string()));
+                }
+            }
+        }
+        if begun.elapsed() > INSTALL_WAIT {
+            return Err(failed(format!(
+                "{server} was not done after 15 minutes. Try the setup again later."
+            )));
+        }
+        tokio::time::sleep(PAUSE).await;
+    }
+    let Some(release) = ready(&status(connection).await?, version) else {
+        return Err(failed("The server still lacks a part of it. Try again.".into()));
+    };
+    lines.push(PhpLine::new(
+        LineTone::Good,
+        format!(
+            "PHP {release} is ready after {} seconds.",
+            begun.elapsed().as_secs().max(1)
+        ),
+    ));
+    show(site, &lines).await;
+    Ok(())
+}
+
+fn explain(job: &JobStatus) -> String {
+    let Some(problem) = job.problem else {
+        return "It failed on the server.".to_owned();
+    };
+    let mut text = problem.message().to_owned();
+    if !job.missing.is_empty() {
+        text = format!("{text} Missing: {}.", job.missing.join(", "));
+    }
+    if problem == JobProblem::TrialFailed
+        && let Some(answer) = job.health
+    {
+        text = format!("{text} It answered {answer}.");
+    }
+    text
+}
+
+/// Whether the version of the site is being changed. Nothing else may touch the site meanwhile.
+pub async fn changing(site_id: u64) -> laravel::Result<bool> {
+    SitePhpChange::query()
+        .filter(SitePhpChange::site_id.eq(site_id) & SitePhpChange::state.is_in(PhpChangeState::MOVING))
+        .exists()
+        .await
+}
+
+/// Queues a change. The site keeps its version until the server says that the new one works.
+pub async fn change(user: &User, site: &Site, wanted: &str) -> laravel::Result<SitePhpChange> {
+    let change = db::transaction(async |_| {
+        let server = Server::query()
+            .filter(Server::id.eq(site.server_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        let site = Site::query()
+            .filter(Site::id.eq(site.id) & Site::team_id.eq(server.team_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        let Some(from) = site.php().filter(|_| site.runtime == Runtime::Php) else {
+            invalid!(version => "Only a Laravel PHP site has a PHP version.");
+        };
+        let Ok(to) = wanted.parse::<PhpVersion>() else {
+            invalid!(version => "Choose PHP 8.3, 8.4, 8.5 or 8.6.");
+        };
+        if to == from {
+            invalid!(version => format!("{} runs PHP {from} already.", site.name));
+        }
+        if to.state(today()) == PhpState::Ended {
+            invalid!(version => format!("PHP {to} gets no security fixes any more. Choose a newer one."));
+        }
+        if let Some(reason) = cannot_change(&server, &site) {
+            invalid!(version => reason);
+        }
+        if server.status != ServerStatus::Ready || server.switching_agent {
+            invalid!(version => format!("Wait until {} is ready.", server.name));
+        }
+        if server.unreachable_since().is_some() {
+            invalid!(version => format!("{} does not answer now. Try again when it does.", server.name));
+        }
+        if site.setup_status != SetupStatus::Ok {
+            invalid!(version => "Finish the setup of this site first.");
+        }
+        let moves = SiteDomainChange::latest(site.id)
+            .await?
+            .is_some_and(|change| change.unfinished());
+        if moves || sites::busy(std::slice::from_ref(&site)).await? {
+            invalid!(version => "A deploy or another change of this site is running. Try again when it is done.");
+        }
+        if backups::busy(server.id).await? || restores::busy_for_a_person(server.id, None).await? {
+            invalid!(version => format!("{} is busy with a backup. Try again when it is done.", server.name));
+        }
+        let change = create!(SitePhpChange {
+            site_id: site.id,
+            actor: &user.name,
+            from_version: from.as_str(),
+            to_version: to.as_str(),
+            log: Json(vec![step(format!("{} asked for PHP {to}", user.name))]),
+        })
+        .await?;
+        let meta = json!({ "from": from, "to": to });
+        AuditLog::for_team(user, site.team_id, "site.php", &site.domain, "started", Some(meta)).await?;
+        Ok(change)
+    })
+    .await?;
+    dispatch(change.id).await;
+    Ok(change)
+}
+
+/// The minute's check sends it too, so a queue that is down only delays it.
+async fn dispatch(change_id: u64) {
+    if let Err(error) = (ChangeSitePhp { change_id }).dispatch().await {
+        tracing::warn!(change_id, %error, "could not queue the change of the PHP version");
+    }
+}
+
+/// Every minute: goes on with the changes that a worker left.
+pub async fn move_along() -> laravel::Result<()> {
+    let open = SitePhpChange::query()
+        .filter(SitePhpChange::state.is_in(PhpChangeState::MOVING))
+        .pluck(SitePhpChange::id)
+        .await?;
+    for change_id in open {
+        (ChangeSitePhp { change_id }).dispatch().await?;
+    }
+    Ok(())
+}
+
+/// Sends the change to the server, or asks how it is going. Returns whether to ask again soon.
+pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<bool> {
+    let Some(change) = SitePhpChange::query().find(id).await?.filter(SitePhpChange::moving) else {
+        return Ok(false);
+    };
+    let site = Site::query()
+        .filter(Site::id.eq(change.site_id))
+        .first_or_fail()
+        .await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    if change.job_id.is_some() {
+        return Box::pin(follow(remote, change, &site, &server)).await;
+    }
+    match Box::pin(send(remote, &change, &site, server)).await {
+        Ok(()) => Ok(true),
+        Err(reason) => {
+            Box::pin(settle(id, End::Failed(reason))).await?;
+            Ok(false)
+        }
+    }
+}
+
+/// An error is the reason a person reads. Nothing was changed then.
+async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut server: Server) -> Result<(), String> {
+    let id = change.id;
+    let unexpected = |error: laravel::Error| {
+        tracing::error!(change_id = id, %error, "could not start a change of the PHP version");
+        "The panel could not start the change. Try again.".to_owned()
+    };
+    let version: PhpVersion = change
+        .to_version
+        .parse()
+        .map_err(|_| "This Sokmo does not know the PHP version.".to_owned())?;
+    let connection = remote.connect(&server).await.map_err(|error| {
+        tracing::warn!(change_id = id, %error, "could not connect for a change of the PHP version");
+        format!("Could not connect to {}. Check the server and try again.", server.name)
+    })?;
+    let has = Box::pin(agent_updates::keep_current_now(
+        &connection,
+        &mut server,
+        CHANGE_PHP_AGENT,
+    ))
+    .await
+    .map_err(unexpected)?;
+    if has.is_none_or(|has| has < CHANGE_PHP_AGENT) {
+        return Err(cannot_change(&server, site)
+            .unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name)));
+    }
+    Box::pin(restore_tests::make_way_for(remote, site)).await;
+    // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
+    let job: Uuid = laravel::str::uuid7();
+    let waiting = SitePhpChange::query().filter(
+        SitePhpChange::id.eq(id) & SitePhpChange::state.eq(PhpChangeState::Queued) & SitePhpChange::job_id.is_null(),
+    );
+    let saved = update!(waiting {
+        state: PhpChangeState::Running,
+        job_id: Some(job),
+        sent_at: Some(laravel::now().timestamp()),
+    })
+    .await
+    .map_err(unexpected)?;
+    if saved == 0 {
+        return Ok(());
+    }
+    match jobs::start(&connection, &jobs::change_php(&job.to_string(), site, version)).await {
+        Ok(JobAnswer::Job(_)) => Ok(()),
+        Ok(JobAnswer::Busy { .. }) => Err(format!(
+            "{} is busy with another job. Nothing was changed. Try again when it is done.",
+            server.name
+        )),
+        Ok(JobAnswer::Unknown) => Err(format!("{} did not accept the job. Nothing was changed.", server.name)),
+        // The connection can break after the server took the job. Following it tells.
+        Err(error) => {
+            tracing::warn!(change_id = id, %error, "the server did not confirm the change of the PHP version");
+            match jobs::status(&connection, &job.to_string()).await {
+                Ok(JobAnswer::Unknown) => Err(error.to_string()),
+                _ => Ok(()),
+            }
+        }
+    }
+}
+
+async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server: &Server) -> laravel::Result<bool> {
+    let id = change.id;
+    let Some(job) = change.job_id else {
+        return Ok(false);
+    };
+    let sent = change.sent_at.unwrap_or(change.updated_at);
+    let before = |minutes: i64| sent <= laravel::now().minus(minutes.minutes()).timestamp();
+    let (connection, answer) = match remote.connect_for_poll(server).await {
+        Ok(connection) => {
+            let answer = jobs::status(&connection, &job.to_string()).await;
+            (Some(connection), answer)
+        }
+        Err(error) => (None, Err(error)),
+    };
+    let status = match answer {
+        Ok(JobAnswer::Job(status)) => status,
+        Ok(_) if !before(ARRIVAL_MINUTES) => return Ok(true),
+        Ok(_) => {
+            let reason = format!("{} does not know this job. It never started there.", server.name);
+            Box::pin(ended(connection.as_ref(), &change, site, reason)).await?;
+            return Ok(false);
+        }
+        Err(error) => {
+            tracing::warn!(change_id = id, %error, "could not read the change of the PHP version");
+            if before(GIVE_UP_MINUTES) {
+                let reason = format!(
+                    "Sokmo could not reach {} for two hours, so it does not know how this ended. Check the site.",
+                    server.name
+                );
+                Box::pin(settle(id, End::Failed(reason))).await?;
+                return Ok(false);
+            }
+            let note = format!(
+                "Sokmo cannot reach {} right now. The work goes on there, and Sokmo keeps asking.",
+                server.name
+            );
+            if change.error.as_ref() != Some(&note) {
+                update!(running(&change) { error: Some(note) }).await?;
+            }
+            return Ok(true);
+        }
+    };
+    match status.state {
+        JobState::Running => {}
+        JobState::Unknown if status.finished_at.is_none() => {}
+        JobState::Succeeded => {
+            Box::pin(settle(id, End::Done(status.old_php))).await?;
+            return Ok(false);
+        }
+        JobState::Stopped => {
+            Box::pin(ended(
+                connection.as_ref(),
+                &change,
+                site,
+                "It was stopped on the server.".into(),
+            ))
+            .await?;
+            return Ok(false);
+        }
+        JobState::Failed | JobState::Unknown => {
+            Box::pin(ended(connection.as_ref(), &change, site, explain(&status))).await?;
+            return Ok(false);
+        }
+    }
+    let mut log = change.log.0.clone();
+    if let Some(words) = words(status.step, &change)
+        && !log.iter().any(|line| line.text == words)
+    {
+        log.push(step(words));
+    }
+    if log != change.log.0 || change.error.is_some() {
+        update!(running(&change) { log: Json(log), error: None::<String> }).await?;
+    }
+    Ok(true)
+}
+
+fn running(change: &SitePhpChange) -> db::Builder<SitePhpChange> {
+    SitePhpChange::query().filter(SitePhpChange::id.eq(change.id) & SitePhpChange::state.eq(PhpChangeState::Running))
+}
+
+/// What a step looks like in the output.
+fn words(step: JobStep, change: &SitePhpChange) -> Option<String> {
+    let (from, to) = (&change.from_version, &change.to_version);
+    Some(match step {
+        JobStep::Installing => format!("Installing PHP {to}, unless the server has it"),
+        JobStep::Checking => format!("Checking the live release with PHP {to}"),
+        JobStep::Trying => format!("Trying PHP {to} beside the running site"),
+        JobStep::Changing => format!("The trial worked. Moving the site to PHP {to}"),
+        JobStep::RestartingWorkers => format!("The site answers on PHP {to}. Restarting the workers"),
+        JobStep::Restoring => format!("Going back to PHP {from}"),
+        _ => return None,
+    })
+}
+
+/// A job that was cut off can still have moved the site: the server's own record decides.
+async fn ended(
+    connection: Option<&Connection>,
+    change: &SitePhpChange,
+    site: &Site,
+    reason: String,
+) -> laravel::Result<()> {
+    let to = change.to_version.as_str();
+    let moved = match connection {
+        Some(connection) => status(connection).await.is_ok_and(|status| {
+            let on = |version: &PhpVersion| {
+                status
+                    .versions
+                    .iter()
+                    .any(|one| one.version == *version && one.sites.contains(&site.id))
+            };
+            to.parse().is_ok_and(|version| on(&version))
+        }),
+        None => false,
+    };
+    settle(change.id, if moved { End::Done(None) } else { End::Failed(reason) }).await
+}
+
+enum End {
+    Done(Option<OldPhp>),
+    Failed(String),
+}
+
+/// Saves how a change ended, once. Only here does the site get another version.
+async fn settle(id: u64, end: End) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        let known = SitePhpChange::find_or_fail(id).await?;
+        let mut site = Site::query().lock_for_update().find_or_fail(known.site_id).await?;
+        let mut change = SitePhpChange::query().lock_for_update().find_or_fail(id).await?;
+        if !change.moving() {
+            return Ok(());
+        }
+        let mut log = change.log.0.clone();
+        let mut meta = json!({ "from": change.from_version, "to": change.to_version });
+        let (state, error) = match end {
+            End::Done(old) => {
+                update!(site {
+                    php_version: Some(change.to_version.as_str())
+                })
+                .await?;
+                log.push(PhpLine::new(
+                    LineTone::Good,
+                    format!("The site runs PHP {}", change.to_version),
+                ));
+                if let Some(rest) = old.and_then(|old| still_old(old, &change.from_version)) {
+                    log.push(step(rest));
+                }
+                (PhpChangeState::Done, None)
+            }
+            End::Failed(reason) => {
+                log.push(PhpLine::new(LineTone::Bad, &*reason));
+                meta["reason"] = reason.as_str().into();
+                (PhpChangeState::Failed, Some(reason))
+            }
+        };
+        update!(change {
+            state,
+            error,
+            log: Json(log),
+            finished_at: Some(laravel::now().timestamp()),
+        })
+        .await?;
+        create!(AuditLog {
+            team_id: site.team_id,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Sokmo",
+            action: "site.php",
+            target: &site.domain,
+            result: if state == PhpChangeState::Done {
+                "succeeded"
+            } else {
+                "failed"
+            },
+            meta: Some(meta),
+        })
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// None of these is wrong: they finish what they do, and whatever starts next is on the new version.
+fn still_old(old: OldPhp, from: &str) -> Option<String> {
+    let parts: Vec<String> = [
+        (old.workers, "worker"),
+        (old.scheduler, "scheduled task"),
+        (old.web + old.other, "other process"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, what)| match (count, what) {
+        (1, what) => format!("1 {what}"),
+        (count, "other process") => format!("{count} other processes"),
+        (count, what) => counted(count.into(), what),
+    })
+    .collect();
+    (!parts.is_empty()).then(|| format!("Still finishing on PHP {from}: {}", parts.join(", ")))
+}
+
+/// Whether a deploy or a change of version works on the site.
+pub async fn site_busy(site: &Site) -> laravel::Result<bool> {
+    Ok(deployments::active(site).await? || changing(site.id).await?)
+}

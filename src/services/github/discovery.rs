@@ -1,5 +1,6 @@
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize};
+use sokmo_engine::php::PhpVersion;
 use sokmo_github::{AccessibleRepository, AppAuth, RepoName, Secret, TokenRequest};
 
 use super::{GitHub, GitHubApp};
@@ -23,6 +24,8 @@ pub struct Detection {
     pub workflow_file: Option<String>,
     /// Whether a push to the branch starts it. `None` when Sokmo cannot tell.
     pub builds_branch: Option<bool>,
+    /// The `PHP_VERSION` it builds with, such as `8.5`.
+    pub workflow_php: Option<String>,
     /// The binary's name again, with the file that says it.
     pub program: Answer<String>,
     /// `None` when the repository could not be read.
@@ -49,6 +52,7 @@ impl Detection {
             }
             self.workflow_file = Some(workflow.file);
             self.builds_branch = workflow.builds_branch;
+            self.workflow_php = workflow.php.filter(|_| self.runtime == Some(Runtime::Php));
         }
         self.binary = self.program.value.clone();
         self
@@ -80,6 +84,7 @@ impl Repository for Branch<'_> {
 struct Workflow {
     file: String,
     binary: Option<String>,
+    php: Option<String>,
     builds_branch: Option<bool>,
 }
 
@@ -243,6 +248,7 @@ impl GitHub {
             if let Some(yaml) = yaml.as_deref().filter(|yaml| uploads_release(yaml)) {
                 return Ok(Some(Workflow {
                     binary: workflow_binary(yaml),
+                    php: workflow_php(yaml),
                     builds_branch: builds_branch(yaml, branch),
                     file: entry.name,
                 }));
@@ -253,14 +259,7 @@ impl GitHub {
 }
 
 fn detect(files: &Files) -> Detection {
-    let now = laravel::now().timestamp().in_tz("UTC");
-    let now = now.map(|now| now.date()).unwrap_or_default();
-    let today = (
-        now.year().unsigned_abs(),
-        now.month().unsigned_abs(),
-        now.day().unsigned_abs(),
-    );
-    let project = recognise(files, today);
+    let project = recognise(files, crate::actions::php_versions::today());
     let cargo = files.text("Cargo.toml");
     let module = files.text("go.mod");
     // Without Laravel these still help a person to fill in the form.
@@ -293,15 +292,24 @@ fn binary(name: &str) -> Option<String> {
     .then(|| name.to_owned())
 }
 
-/// `BINARY_NAME: name` as Sokmo's build workflows set it (env of the build job).
-fn workflow_binary(yaml: &str) -> Option<String> {
+/// A setting of the build job, as Sokmo's build workflows write it.
+fn workflow_setting<'a>(yaml: &'a str, name: &str) -> Option<&'a str> {
     yaml.lines().find_map(|line| {
-        let line = line.trim();
-        let value = line.strip_prefix("BINARY_NAME:")?;
-        let value = value.split(" #").next()?.trim().trim_matches(|c| c == '"' || c == '\'');
-        // The template's own placeholder says nothing about this app.
-        binary(value).filter(|name| name != "example-app")
+        let value = line.trim().strip_prefix(name)?.strip_prefix(':')?;
+        Some(unquoted(value.split(" #").next()?))
     })
+}
+
+fn workflow_binary(yaml: &str) -> Option<String> {
+    // The template's own placeholder says nothing about this app.
+    binary(workflow_setting(yaml, "BINARY_NAME")?).filter(|name| name != "example-app")
+}
+
+/// `8.5` also for an exact version, such as `8.5.14`.
+fn workflow_php(yaml: &str) -> Option<String> {
+    let mut parts = workflow_setting(yaml, "PHP_VERSION")?.split('.');
+    let short = format!("{}.{}", parts.next()?, parts.next()?);
+    short.parse::<PhpVersion>().is_ok().then_some(short)
 }
 
 /// Whether `on: push` of a workflow covers `branch`. Reads the forms people write by hand, and says
@@ -469,6 +477,21 @@ mod tests {
     }
 
     #[test]
+    fn the_workflow_names_its_php_version() {
+        let template = include_str!("../../../ops/github-actions/deploy-php.yml");
+        assert_eq!(workflow_php(template).as_deref(), Some(PhpVersion::SUGGESTED.as_str()));
+        for (yaml, php) in [
+            ("PHP_VERSION: 8.4 # as on the server", Some("8.4")),
+            ("PHP_VERSION: \"8.3.27\"", Some("8.3")),
+            ("PHP_VERSION: ${{ vars.PHP }}", None),
+            ("PHP_VERSION: 7.4", None),
+            ("php-version: 8.4", None),
+        ] {
+            assert_eq!(workflow_php(yaml).as_deref(), php, "{yaml}");
+        }
+    }
+
+    #[test]
     fn a_push_to_the_branch_starts_the_workflow_or_not() {
         let block = |branches: &str| {
             format!("name: Build\non:\n    push:\n{branches}    workflow_dispatch:\njobs:\n    push:\n")
@@ -546,6 +569,7 @@ mod tests {
         for file in [
             include_str!("../../../ops/github-actions/deploy-rust.yml"),
             include_str!("../../../ops/github-actions/deploy-go.yml"),
+            include_str!("../../../ops/github-actions/deploy-php.yml"),
         ] {
             assert!(uploads_release(file));
             assert!(!uploads_release(&file.replace("github.sha", "github.ref")));

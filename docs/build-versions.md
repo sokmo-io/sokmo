@@ -44,7 +44,20 @@ go get toolchain@go1.27.4
 
 ## PHP
 
-PHP sites are not in the panel yet. In a workflow that uses `shivammathur/setup-php`, the version is a line of that step:
+A PHP site has one version, which you choose when you create it. The build needs the same one, because Composer chooses packages for the PHP it runs on. In Sokmo's workflow it is one line:
+
+```yaml
+PHP_VERSION: '8.5'
+```
+
+To move a live site:
+
+1. In the panel, open **Settings**, **What it runs**, **PHP version** and choose **Change**. Sokmo tries the new version beside the running site and moves only when the health page answers.
+2. Put the new version in `PHP_VERSION`, commit and push. Until then the settings show which version the build uses.
+
+When you go to an older version, do step 2 first: packages chosen for a newer PHP may refuse to start on an older one, and the site then stays where it is.
+
+In a workflow of your own with `shivammathur/setup-php`, the version is a line of that step:
 
 ```yaml
 - uses: shivammathur/setup-php@v2

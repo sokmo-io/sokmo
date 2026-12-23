@@ -336,6 +336,41 @@ export interface ServerOption {
     read_at?: string | null;
     /** What is free, only from a fresh reading. */
     room?: { memory: FreeSpace | null; disk: FreeSpace | null } | null;
+    /** Why it cannot run Laravel PHP sites now. */
+    php_problem?: string;
+    /** The PHP versions its sites run already. */
+    php_versions?: string[];
+}
+
+/** One line of what the server does. */
+export interface OutputLine {
+    at: Timestamp;
+    tone: 'step' | 'good' | 'bad';
+    text: string;
+}
+
+export type PhpState = 'new' | 'suggested' | 'supported' | 'security_only' | 'ended';
+
+/** The PHP version of a site, and what it can change to. */
+export interface SitePhp {
+    version: string;
+    state: PhpState;
+    /** The newest first. `installed`: another site on the server runs it. */
+    choices: Array<{ version: string; state: PhpState; installed: boolean }>;
+    /** Why it cannot change now. */
+    problem?: string;
+    /** The version that built the live release, when it is another one. */
+    built_for?: string;
+    /** The change that goes on, or the last one when it failed. */
+    change?: {
+        from: string;
+        to: string;
+        state: 'queued' | 'running' | 'failed';
+        log: OutputLine[];
+        error: string | null;
+        started_at: Timestamp;
+        finished_at: Timestamp | null;
+    };
 }
 
 export interface FreeSpace {
@@ -365,6 +400,9 @@ export interface SiteDetail {
     repository?: string;
     branch?: string;
     binary_name?: string;
+    /** Only for Laravel PHP, such as `8.5`. */
+    php_version?: string;
+    /** Missing for Laravel PHP, which listens on a socket. */
     port?: number;
     health_path?: string;
     server_id?: PublicId;

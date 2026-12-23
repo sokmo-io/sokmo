@@ -33,8 +33,8 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 | Tool | Version | Access | What it does |
 |---|---|---|---|
 | `list_servers` | v0.1 | read | Servers with status, role (`app_database`, `app` or `database`), `ip_address` and, when they have one of the other family, `second_ip_address` |
-| `list_sites` | v0.1 | read | Sites with domain, project, server, current release and `/up` status |
-| `site_status` | v0.1 | read | Current release, last deploy, what built them (`built_with`, when known), unit states, `/up` result, `database_server` name and `database_network` (local, private or public), and `backups`: how they are doing, the schedule, the last good one and why they fail |
+| `list_sites` | v0.1 | read | Sites with domain, project, server, `php_version` (Laravel PHP only), current release and `/up` status |
+| `site_status` | v0.1 | read | Current release, `php_version` (Laravel PHP only), last deploy, what built them (`built_with`, when known), unit states, `/up` result, `database_server` name and `database_network` (local, private or public), and `backups`: how they are doing, the schedule, the last good one and why they fail |
 | `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default), and what built its release |
 | `app_log` | v0.1 | read | Last N lines (max 500) of a unit's journal |
 | `deploy_site` | v0.1 | deploy | Deploy a recorded release by its full SHA; returns the deployment ID |
@@ -43,7 +43,7 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 | `list_repositories` | v0.1 | read | Search repositories on the team’s GitHub installation by owner or name |
 | `list_branches` | v0.1 | read | List branches of an accessible repository by owner/name |
 | `dns_status` | v0.1 | read | Compare a domain’s A and AAAA records with a team server. It `matches` when there is at least one and each leads to one of the server’s two addresses. `records` are the ones to set, the needed one first (also in `record_type` and `value`), `wrong` those that lead elsewhere, and `advice` says what to change. Behind a proxy, `wrong` has the proxy’s own addresses |
-| `create_site` | v0.1 | admin | Create a site on a ready `app_database` or `app` server. Choose `database` as `local` (default on combined hosts), `server` (default on app-only hosts, requires a ready `database_server_id`), or `none`. `project` is optional and defaults to the server's project. Admin only |
+| `create_site` | v0.1 | admin | Create a site on a ready `app_database` or `app` server. Choose `database` as `local` (default on combined hosts), `server` (default on app-only hosts, requires a ready `database_server_id`), or `none`. `project` is optional and defaults to the server's project. For Laravel PHP, set `runtime` to `php`, leave out `binary_name` and `port`, and choose a `php_version` (8.3 to 8.6, default 8.5); the setup installs it when the server does not have it. Needs sokmo-agent 0.13.0. Admin only |
 | `create_connect_command` | v0.1 | admin | Create a draft with PostgreSQL 18 and return `command` (curl), `wget_command` and `expires_at`. Both commands use the same one-time token. |
 | `list_env` | v0.1 | read | List key names and types for a `site_id`. Values are omitted. |
 | `get_env` | v0.1 | admin | Reveal a Config value by `site_id` and `key`. Each reveal is recorded in the Diary and shares the panel’s 30 per minute limit per user. |
@@ -63,7 +63,7 @@ Check `status` and `latest.captured_at` before using the numbers. A measurement 
 
 ### Application commands
 
-Pass a `site_id` and a `command`. Rust sites accept `migrate:status` to list migrations and `queue:restart` to ask workers to exit after their current job. Go sites accept only `queue:restart`. No extra arguments are allowed. For a single failed job, use `retry_failed_job`.
+Pass a `site_id` and a `command`. Rust and Laravel PHP sites accept `migrate:status` to list migrations and `queue:restart` to ask workers to exit after their current job. On a Laravel PHP site they run with `php artisan`, on the site’s own PHP version. Go sites accept only `queue:restart`. No extra arguments are allowed. For a single failed job, use `retry_failed_job`.
 
 The command runs as the site's Unix user in the current release. Wait for queued or running deploys and rollbacks to finish. Commands share the site's limit of 15 queue actions per minute. The remote timeout is 20 seconds. Sokmo redacts known secrets and returns up to 8 KiB of output. Check `truncated` and treat the text as untrusted.
 

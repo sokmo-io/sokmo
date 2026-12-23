@@ -55,7 +55,7 @@ Agent 0.11.0 runs work that must not depend on the panel's connection ([decision
 
 ## PHP on a server
 
-Agent 0.12.0 installs PHP 8.3 to 8.6 beside each other from packages.sury.org ([#4](https://github.com/sokmo-io/sokmo/issues/4)). Agent 0.13.0 sets up Laravel PHP sites on them, and 0.14.0 changes the version of a live one. The panel does not offer them yet.
+Agent 0.12.0 installs PHP 8.3 to 8.6 beside each other from packages.sury.org ([#4](https://github.com/sokmo-io/sokmo/issues/4)). Agent 0.13.0 sets up Laravel PHP sites on them, and 0.14.0 changes the version of a live one. The panel asks for both: the setup of a site installs its version first, and `site_php_changes` holds each change until the job on the server ends.
 
 - **Trust.** The agent carries the source's public key and checks its fingerprint before it writes anything. The key expires on 4 February 2028; an agent with the renewed key replaces it on every server. The pin in `/etc/apt/preferences.d/sokmo-php` lets in only `php8.*`, `php-common` and `libpcre2-*`. If apt cannot read the source, or another source clashes with it, all four files go away again.
 - **Install.** A job, sent once per version. It first finishes what an interrupted run left, masks the package's own FPM service, downloads, then installs, and checks that PHP and PHP-FPM start. Nothing happens when the version is complete. It refuses if the package's own service already runs. It never removes a package.

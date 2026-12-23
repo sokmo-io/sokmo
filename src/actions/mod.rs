@@ -18,6 +18,7 @@ pub mod metric_alerts;
 pub mod metrics;
 pub mod oauth;
 pub mod panel_updates;
+pub mod php_versions;
 pub mod projects;
 pub mod recovery;
 pub mod releases;

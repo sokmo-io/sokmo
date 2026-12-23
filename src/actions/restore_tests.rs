@@ -195,7 +195,7 @@ pub(super) fn never_started() -> Why {
 }
 
 /// Whether something on this server goes before a test: a restore that a person asked for, a backup
-/// whose time has come, a deploy, or a site that is being set up.
+/// whose time has come, a deploy, a change of a PHP version, or a site that is being set up.
 pub(super) async fn in_the_way(server_id: u64) -> laravel::Result<bool> {
     let server = i64::try_from(server_id)?;
     let now = laravel::now().timestamp();
@@ -210,6 +210,8 @@ pub(super) async fn in_the_way(server_id: u64) -> laravel::Result<bool> {
                 SELECT FROM sites WHERE (server_id = {server} OR database_server_id = {server})
                     AND (setup_status = 'running' OR EXISTS (
                         SELECT FROM deployments WHERE site_id = sites.id AND status IN ('queued', 'running')
+                    ) OR EXISTS (
+                        SELECT FROM site_php_changes WHERE site_id = sites.id AND state IN ('queued', 'running')
                     ))
             )"
     )

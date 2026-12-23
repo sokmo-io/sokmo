@@ -15,6 +15,7 @@ import type { DnsFacts } from '@/types/models';
 import type { Runtime } from '@/types/models';
 import rust from '../../../ops/github-actions/deploy-rust.yml?raw';
 import go from '../../../ops/github-actions/deploy-go.yml?raw';
+import php from '../../../ops/github-actions/deploy-php.yml?raw';
 
 export interface Repository {
     full_name: string;
@@ -340,13 +341,26 @@ interface Build {
     branch: string;
     runtime: Runtime;
     binary_name: string;
+    /** Only for Laravel PHP. */
+    php_version?: string | null;
     command?: string | null;
-    /** What the app installs its packages with. The file uses npm. */
+    /** What the app installs its frontend with. The file uses npm. Null: it has no package.json. */
     packages?: PackageManager | null;
 }
 
-export function workflowFile({ runtime, branch, binary_name, command }: Build) {
-    if (!/^[a-zA-Z0-9._/-]{1,200}$/.test(branch) || !/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$/.test(binary_name)) return '';
+/** The steps that only an app with a package.json needs. */
+const nodeSteps = /            - uses: actions\/setup-node@[\s\S]*?(?=            - name: Check the build)/;
+
+export function workflowFile({ runtime, branch, binary_name, php_version, command, packages }: Build) {
+    if (!/^[a-zA-Z0-9._/-]{1,200}$/.test(branch)) return '';
+    if (runtime === 'php') {
+        if (!/^\d\.\d$/.test(php_version ?? '')) return '';
+        const file = php
+            .replace('branches: [main]', "branches: ['" + branch + "']")
+            .replace(/PHP_VERSION: '[\d.]+'/, `PHP_VERSION: '${php_version}'`);
+        return packages === null ? file.replace(nodeSteps, '').replace(/ *NPM_BUILD_SCRIPT: build\n/, '') : file;
+    }
+    if (!/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$/.test(binary_name)) return '';
     const file = runtime === 'rust' ? rust : go;
     const release = file
         .replace('branches: [main]', "branches: ['" + branch + "']")
@@ -394,7 +408,10 @@ export function WorkflowHelp(props: Build) {
                         </details>
                     </>
                 ) : (
-                    <p>Check the binary name and branch to get the workflow file.</p>
+                    <p>
+                        Check the {props.runtime === 'php' ? 'PHP version' : 'binary name'} and branch to get the
+                        workflow file.
+                    </p>
                 )}
             </div>
         </Card>

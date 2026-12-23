@@ -16,7 +16,7 @@ use sokmo_mcp::{EnvKey, EnvType};
 use super::databases;
 use crate::jobs::PushEnvironment;
 use crate::models::{
-    AuditLog, Deployment, DeploymentStatus, SetupStatus, Site, SitePolicy, SiteStatus, User, environment_key,
+    AuditLog, Deployment, DeploymentStatus, Runtime, SetupStatus, Site, SitePolicy, SiteStatus, User, environment_key,
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
@@ -261,6 +261,7 @@ pub(crate) async fn busy(site: &Site) -> laravel::Result<bool> {
     Ok(site.removing()
         || site.setup_status == SetupStatus::Running
         || site.status == SiteStatus::Deploying
+        || super::php_versions::changing(site.id).await?
         || site
             .deployments()
             .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
@@ -461,13 +462,19 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
                 .pending_database_url
                 .as_deref()
                 .ok_or_else(|| laravel::abort(409))?;
-            let environment = if value.is_empty() {
+            let mut environment = if value.is_empty() {
                 without_key(contents(&latest), "DATABASE_URL")
             } else {
                 with_key(contents(&latest), "DATABASE_URL", value)
             };
             let mut config = latest.environment_config_keys.0.clone();
             config.retain(|key| key != "DATABASE_URL");
+            // It would refer to nothing.
+            let reference = format!("DB_URL={PHP_DATABASE_URL}");
+            if value.is_empty() && environment.lines().any(|line| line == reference) {
+                environment = without_key(&environment, "DB_URL");
+                config.retain(|key| key != "DB_URL");
+            }
             update!(latest {
                 database: "none",
                 database_server_id: None::<u64>,
@@ -501,10 +508,20 @@ pub async fn add_baseline(site: &mut Site) -> laravel::Result<String> {
     Ok(contents(site).to_owned())
 }
 
+/// Laravel PHP reads `DB_URL`. As a reference the password stays in one line, so a change of it reaches
+/// both. The app's loader only knows the lines above, so it comes after `DATABASE_URL`.
+const PHP_DATABASE_URL: &str = r#""${DATABASE_URL}""#;
+
 pub async fn set_database_url(site: &mut Site, url: &str) -> laravel::Result<()> {
+    let php = site.runtime == Runtime::Php;
     modify(site, |current, config| {
         config.retain(|name| name != "DATABASE_URL");
-        Ok(with_key(current, "DATABASE_URL", url))
+        let environment = with_key(current, "DATABASE_URL", url);
+        if !php || environment.lines().any(|line| environment_key(line) == Some("DB_URL")) {
+            return Ok(environment);
+        }
+        config.push("DB_URL".to_owned());
+        Ok(with_line(&environment, "DB_URL", PHP_DATABASE_URL))
     })
     .await
 }
@@ -521,9 +538,23 @@ pub fn baseline(site: &Site, database_url: Option<&str>) -> Vec<(&'static str, S
         ("QUEUE_CONNECTION", "database".to_owned()),
         ("SESSION_DRIVER", "database".to_owned()),
     ];
+    let php = site.runtime == Runtime::Php;
     if site.database == "none" {
         values.retain(|(key, _)| !matches!(*key, "CACHE_STORE" | "QUEUE_CONNECTION" | "SESSION_DRIVER"));
-    } else if let Some(url) = database_url {
+        if php {
+            // Laravel PHP itself falls back to a SQLite file that no release has.
+            values.extend([
+                ("CACHE_STORE", "file".to_owned()),
+                ("QUEUE_CONNECTION", "sync".to_owned()),
+                ("SESSION_DRIVER", "file".to_owned()),
+            ]);
+        }
+        return values;
+    }
+    if php {
+        values.push(("DB_CONNECTION", "pgsql".to_owned()));
+    }
+    if let Some(url) = database_url {
         values.push(("DATABASE_URL", url.to_owned()));
     }
     values

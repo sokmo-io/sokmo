@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep};
 use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name};
 
-use super::{agent_updates, backup_plans, backups, deployments, restore_tests, site_data, storage};
+use super::{agent_updates, backup_plans, backups, deployments, php_versions, restore_tests, site_data, storage};
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStatus, LineTone,
@@ -150,6 +150,14 @@ pub(super) async fn busy(server_id: u64, except: Option<u64>) -> laravel::Result
     at_work(server_id, except).exists().await
 }
 
+/// The same without the tests, which make way for what a person asks for.
+pub(super) async fn busy_for_a_person(server_id: u64, except: Option<u64>) -> laravel::Result<bool> {
+    at_work(server_id, except)
+        .filter(BackupRestore::purpose.eq(RestorePurpose::Keep))
+        .exists()
+        .await
+}
+
 fn at_work(server_id: u64, except: Option<u64>) -> db::Builder<BackupRestore> {
     BackupRestore::query()
         .filter(BackupRestore::server_id.eq(server_id) & BackupRestore::finished_at.is_null())
@@ -275,12 +283,10 @@ async fn halt(remote: &dyn Remote, restore: &BackupRestore, reason: &str) -> lar
 }
 
 async fn refuse_when_busy(server: &Server, site: &Site, restore: &BackupRestore) -> laravel::Result<()> {
-    if site.removing() || deployments::active(site).await? {
+    if site.removing() || php_versions::site_busy(site).await? {
         invalid!(restore => "A deploy of this site is running. Try again when it is done.");
     }
-    // A test makes way, so it is no reason to send a person away.
-    let restoring = at_work(server.id, Some(restore.id)).filter(BackupRestore::purpose.eq(RestorePurpose::Keep));
-    if backups::busy(server.id).await? || restoring.exists().await? {
+    if backups::busy(server.id).await? || busy_for_a_person(server.id, Some(restore.id)).await? {
         invalid!(restore => format!("{} is busy with a backup. Try again when it is done.", server.name));
     }
     Ok(())
@@ -461,6 +467,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             || server.switching_agent
             || site.removing()
             || site.setup_status == SetupStatus::Running
+            || php_versions::changing(site.id).await?
             || (switches && deployments::active(&site).await?)
             || backups::busy(server.id).await?
             || busy(server.id, Some(id)).await?
