@@ -102,6 +102,12 @@ The new main domain is always one the site already has, so its certificate is th
 
 The slug, folder, units, Unix user, database, port, releases and backups keep their names. `site_domain_changes` remembers the old domains, so the Diary still finds the site by them.
 
+### A new database password
+
+PostgreSQL knows one password per login, so the app must get a new one at the same moment. The job `sites.change_database_password` first looks: the agent, the health page, and the old password set once more, which shows that the way back works. Then it writes `.env`, and sets the password and restarts the app in one command, so nothing can come between them. With the database on another server these are two commands. The health page must answer, and `migrate:status` too when it worked before.
+
+Until then `sites.environment` keeps the old password, and `site_password_changes` holds the new one, encrypted. Whatever goes wrong, the way out is the same: the old password goes to every place again. A run says every 10 seconds that it is alive. When it is silent for 45 seconds, the minute's recovery takes over and goes back. When a server is away, the site is free for other work and Sokmo tries again. During the change the site holds the lock of its environment, so deploys, setups and other changes wait.
+
 ```
 /home/<user>/<site>/
   releases/<sha>/        binary, public/, resources/views/ and lang/ (Rust only)
@@ -161,7 +167,7 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 - **Stay signed in for 30 days** is off by default. It gives this browser its own token, which starts a new session when the old one has ended. It is created only after the second factor is accepted, so a new device always goes through the full sign-in. The 30 days count from the sign-in and are never extended.
 - **The token** is random and stored as a SHA-256 hash. Its cookie is encrypted, `Secure`, `HttpOnly`, `SameSite=Lax` and bound to the exact host (`__Host-`) on HTTPS. It is replaced each time it starts a session. For 60 seconds the previous one still works, for tabs that open together. An older one used after that signs the device out and adds a Diary entry.
 - **Remembered devices** are listed on the Security page and can be signed out one by one, or all together. Signing out, or changing the password or a second factor, forgets them too. Someone who is in no team any more is not let back in by a device.
-- **Sensitive actions** ask for the password, an authenticator code or a passkey again if the last confirmation is older than 15 minutes: showing an environment value, adding SSH keys, changing two-factor sign-in or passkeys, creating a token or connecting an app, saving or removing the DigitalOcean token, creating a droplet, inviting someone, changing a member's role or removing them, and deleting a site or server. The `require_confirmation` middleware in `src/routes/web.rs` answers `423` until then; the panel asks once and sends the same request again. A session started by a remembered device does not count as a confirmation.
+- **Sensitive actions** ask for the password, an authenticator code or a passkey again if the last confirmation is older than 15 minutes: showing an environment value, showing or changing the database password, adding SSH keys, changing two-factor sign-in or passkeys, creating a token or connecting an app, saving or removing the DigitalOcean token, creating a droplet, inviting someone, changing a member's role or removing them, and deleting a site or server. The `require_confirmation` middleware in `src/routes/web.rs` answers `423` until then; the panel asks once and sends the same request again. A session started by a remembered device does not count as a confirmation.
 
 ### Teams and invitations
 

@@ -238,6 +238,7 @@ const verbs: Record<string, Verb> = {
     'site.database_login': verb('looked at the database password of', 'look at the database password of'),
     'site.database_login.add': verb('made a database login on', 'make a database login on'),
     'site.database_login.remove': verb('removed a database login from', 'remove a database login from'),
+    'site.database_password': verb('gave a new password to the database of', 'give a new password to the database of'),
     'environment.show': verb('made settings readable on', 'make settings readable on'),
     'server.connect.create': verb('made an install command for', 'make an install command for'),
     create_connect_command: verb('made an install command for', 'make an install command for'),
@@ -424,6 +425,12 @@ function sentence(entry: AuditEntry): string {
         return kind === 'failed'
             ? `couldn’t remove the database login of ${login} from ${target}.`
             : `removed the database login of ${login} from ${target}.`;
+    }
+    if (entry.action === 'site.database_password') {
+        if (entry.result === 'started') return `asked for a new database password for ${target}.`;
+        return kind === 'failed'
+            ? `couldn’t give the database of ${target} a new password. The old one stays.`
+            : `gave the database of ${target} a new password.`;
     }
     if (entry.action === 'environment.show') {
         return `made ${entry.meta?.key ?? 'a setting'} readable on ${target}.`;

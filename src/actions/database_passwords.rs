@@ -1,0 +1,748 @@
+//! A new password for the login that an app uses for its own database.
+//!
+//! PostgreSQL knows one password per login, so the app must get the new one at the same moment. Until
+//! its health page answered with it, the site's environment in the panel keeps the old password. Whatever
+//! stops a change halfway, the way out is always the same: the old password goes back to every place.
+
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+use laravel::crypt::Encrypted;
+use laravel::db::{self, Builder};
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::rate_limit::{self, Limit};
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use laravel::validation::invalid;
+use serde_json::json;
+use sokmo_engine::agent::{DATABASE_PASSWORD_AGENT, DATABASE_TLS_AGENT, ENVIRONMENT_AGENT, RemoteDatabase};
+use sokmo_engine::{DeployOptions, HealthChecker, SiteTarget};
+use sokmo_mcp::AppCommand;
+
+use super::php_versions::{agent_refusal, at_work, away};
+use super::{agent_updates, database_logins, databases, environments, sites};
+use crate::jobs::ChangeDatabasePassword;
+use crate::models::{
+    ActorType, AuditLog, PasswordChangeState, Runtime, Server, SetupStatus, Site, SitePasswordChange, User,
+};
+use crate::notifications;
+use crate::services::remote::{Connection, Remote};
+use crate::services::{commands, site_data};
+
+const PASSWORD_LENGTH: usize = 32;
+
+/// How often a run says that it is alive, and how long a silent one keeps its claim.
+const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
+const SILENT_SECONDS: i64 = 45;
+
+const UNCHANGED: &str = "Nothing was changed.";
+const STOPPED: &str = "Sokmo stopped before the new password was in use.";
+
+type AgentVersion = (u64, u64, u64);
+
+/// Where the database is, seen from its app.
+#[derive(Clone, Copy)]
+enum Place {
+    Local,
+    Server {
+        source: IpAddr,
+        address: IpAddr,
+        public: bool,
+    },
+}
+
+/// The old password, when it is one that Sokmo made for a database it looks after.
+fn managed_password(site: &Site) -> Option<String> {
+    let login = database_logins::read(site).filter(|login| login.tunnel && login.user == site.database_name())?;
+    let ours = login.password.len() == PASSWORD_LENGTH && login.password.bytes().all(|b| b.is_ascii_alphanumeric());
+    ours.then_some(login.password)
+}
+
+/// Why the site cannot have a new password at all, or not now.
+async fn refusal(site: &Site, server: &Server, host: Option<&Server>) -> laravel::Result<Option<String>> {
+    if site.setup_status != SetupStatus::Ok || site.current_release_id.is_none() {
+        return Ok(Some(
+            "Deploy the site first. Its app must run to try the new password.".into(),
+        ));
+    }
+    if managed_password(site).is_none() {
+        return Ok(Some(
+            "This app does not use the login that Sokmo made, so Sokmo cannot change its password.".into(),
+        ));
+    }
+    let needs = "A new database password needs";
+    let old = match host {
+        None => agent_refusal(server, needs, DATABASE_PASSWORD_AGENT),
+        Some(host) => {
+            agent_refusal(server, needs, ENVIRONMENT_AGENT).or_else(|| agent_refusal(host, needs, DATABASE_TLS_AGENT))
+        }
+    };
+    if let Some(reason) = old.or_else(|| away(server)).or_else(|| host.and_then(away)) {
+        return Ok(Some(reason));
+    }
+    if site.environment_pending_at.is_some() || site.revoking_database() {
+        return Ok(Some("Wait until the current change of the environment is done.".into()));
+    }
+    if site.environment_error.is_some() || !site.environment_changes.0.is_empty() {
+        return Ok(Some(
+            "Some settings on the Environment tab are not in use yet. Restart the app there first.".into(),
+        ));
+    }
+    if let Some(reason) = Box::pin(at_work(server, site)).await? {
+        return Ok(Some(reason));
+    }
+    match host {
+        Some(host) => Box::pin(at_work(host, site)).await,
+        None => Ok(None),
+    }
+}
+
+/// Saves the new password and keeps every other change away from the site until it is in use.
+pub async fn start(user: &User, site: &Site) -> laravel::Result<SitePasswordChange> {
+    rate_limit::attempt(&format!("database:password:{}", site.id), Limit::per_minute(3)).await??;
+    let change = db::transaction(async |_| {
+        let mut ids = vec![site.server_id];
+        ids.extend(site.database_server_id);
+        // Always in the same order, so that two presses cannot wait for each other.
+        let servers = Server::query()
+            .filter(Server::id.is_in(ids) & Server::team_id.eq(site.team_id))
+            .order_by(Server::id)
+            .lock_for_update()
+            .get()
+            .await?;
+        let mut site = databases::lock_placement(site).await?;
+        let find = |id: u64| servers.iter().find(|server| server.id == id);
+        let server = find(site.server_id).or_abort(409)?;
+        let host = match site.database_server_id {
+            Some(id) => Some(find(id).or_abort(409)?),
+            None => None,
+        };
+        if SitePasswordChange::open()
+            .filter(SitePasswordChange::site_id.eq(site.id))
+            .exists()
+            .await?
+        {
+            invalid!(password => "Sokmo is already working on the password of this database.");
+        }
+        if let Some(reason) = Box::pin(refusal(&site, server, host)).await? {
+            invalid!(password => reason);
+        }
+        let change = create!(SitePasswordChange {
+            site_id: site.id,
+            password: Some(laravel::str::random(PASSWORD_LENGTH)),
+        })
+        .await?;
+        update!(site {
+            environment_pending_at: laravel::now(),
+            environment_claimed: true,
+        })
+        .await?;
+        AuditLog::for_team(
+            user,
+            site.team_id,
+            "site.database_password",
+            &site.domain,
+            "started",
+            None,
+        )
+        .await?;
+        Ok(change)
+    })
+    .await?;
+    dispatch(change.id).await;
+    Ok(change)
+}
+
+/// The minute's check sends it too, so a queue that is down only delays it.
+async fn dispatch(change_id: u64) {
+    if let Err(error) = (ChangeDatabasePassword { change_id }).dispatch().await {
+        tracing::warn!(change_id, %error, "could not queue the new database password");
+    }
+}
+
+/// Every minute: takes up what a worker left, and tries again to put an old password back.
+pub async fn move_along() -> laravel::Result<()> {
+    for change in SitePasswordChange::open().get().await? {
+        if due(&change) {
+            dispatch(change.id).await;
+        }
+    }
+    Ok(())
+}
+
+fn due(change: &SitePasswordChange) -> bool {
+    let Some(seen) = change.seen_at else {
+        return true;
+    };
+    let quiet = laravel::now().timestamp().as_second() - seen.as_second();
+    if change.holds_site {
+        return quiet >= SILENT_SECONDS;
+    }
+    // A server that is away for days is not asked every minute.
+    let age = laravel::now().timestamp().as_second() - change.created_at.as_second();
+    quiet >= (age / 10).clamp(SILENT_SECONDS, 30 * 60)
+}
+
+/// One run of a change. It lost its claim when another run took over.
+struct Run {
+    change_id: u64,
+    claim_id: Uuid,
+    site: Site,
+    server: Server,
+    host: Option<Server>,
+    old: String,
+    /// `None` when the old password goes back.
+    new: Option<String>,
+    /// Why the change goes back, from an earlier run.
+    reason: Option<String>,
+}
+
+enum End {
+    Done,
+    /// The app has its old password.
+    Kept {
+        reason: String,
+        alarm: bool,
+    },
+    /// The old password is not back everywhere.
+    Stuck(String),
+}
+
+/// Goes on with a change, unless another run is at it.
+pub async fn advance(remote: &dyn Remote, options: &DeployOptions, change_id: u64) -> laravel::Result<()> {
+    let Some(run) = Box::pin(claim(change_id)).await? else {
+        return Ok(());
+    };
+    let end = tokio::select! {
+        end = Box::pin(run.work(remote, options)) => end?,
+        // Another run puts the old password back, so this one must not touch anything any more.
+        () = run.stay_alive() => {
+            tracing::warn!(change_id, "another run took over the new database password");
+            return Ok(());
+        }
+    };
+    Box::pin(run.finish(end)).await
+}
+
+fn mine(change_id: u64, claim_id: Uuid) -> Builder<SitePasswordChange> {
+    SitePasswordChange::open().filter(SitePasswordChange::id.eq(change_id) & SitePasswordChange::claim_id.eq(claim_id))
+}
+
+async fn claim(change_id: u64) -> laravel::Result<Option<Run>> {
+    let claim_id = laravel::str::uuid();
+    let run = db::transaction(async |_| {
+        let Some(change) = SitePasswordChange::find(change_id).await? else {
+            return Ok(None);
+        };
+        let Some(mut site) = Site::query().lock_for_update().find(change.site_id).await? else {
+            return Ok(None);
+        };
+        let Some(mut change) = SitePasswordChange::query().lock_for_update().find(change_id).await? else {
+            return Ok(None);
+        };
+        if change.finished_at.is_some() || !due(&change) {
+            return Ok(None);
+        }
+        if !change.holds_site && (site.environment_pending_at.is_some() || Box::pin(environments::busy(&site)).await?) {
+            return Ok(None);
+        }
+        let Some(old) = managed_password(&site) else {
+            // Somebody gave the app another database meanwhile, and it does not need this login.
+            let reason = "The app uses another database now, so the new password was dropped.".to_owned();
+            Box::pin(settle(&mut change, &mut site, &End::Kept { reason, alarm: false })).await?;
+            return Ok(None);
+        };
+        // A run that went silent may have done any of its steps. Only going back is right for each.
+        let new = match (change.state, &change.password) {
+            (PasswordChangeState::Queued, Some(password)) => Some(password.to_string()),
+            _ => None,
+        };
+        let server = Server::find_or_fail(site.server_id).await?;
+        let host = match site.database_server_id {
+            Some(_) => Some(databases::host(&site).await?),
+            None => None,
+        };
+        let reason = change.error.clone();
+        update!(change {
+            state: if new.is_some() {
+                PasswordChangeState::Running
+            } else {
+                PasswordChangeState::Undoing
+            },
+            claim_id: Some(claim_id),
+            seen_at: laravel::now(),
+            holds_site: true,
+        })
+        .await?;
+        update!(site {
+            environment_pending_at: laravel::now(),
+            environment_claimed: true,
+        })
+        .await?;
+        Ok(Some(Run {
+            change_id,
+            claim_id,
+            site,
+            server,
+            host,
+            old,
+            new,
+            reason,
+        }))
+    })
+    .await?;
+    Ok(run)
+}
+
+/// Ends or parks a change, and gives the site back. The caller holds both rows.
+async fn settle(change: &mut SitePasswordChange, site: &mut Site, end: &End) -> laravel::Result<()> {
+    update!(site {
+        environment_pending_at: None::<Timestamp>,
+        environment_claimed: false,
+    })
+    .await?;
+    let (state, error) = match end {
+        End::Done => (PasswordChangeState::Done, None),
+        End::Kept { reason, .. } => (PasswordChangeState::Kept, Some(reason.clone())),
+        End::Stuck(reason) => {
+            update!(change {
+                state: PasswordChangeState::Undoing,
+                error: Some(reason.clone()),
+                holds_site: false,
+                claim_id: None::<Uuid>,
+                seen_at: laravel::now(),
+            })
+            .await?;
+            return Ok(());
+        }
+    };
+    update!(change {
+        state,
+        error: error.clone(),
+        password: None::<Encrypted<String>>,
+        holds_site: false,
+        finished_at: laravel::now(),
+    })
+    .await?;
+    create!(AuditLog {
+        team_id: site.team_id,
+        actor_type: ActorType::Sokmo,
+        actor_name: "Sokmo",
+        action: "site.database_password",
+        target: &site.domain,
+        result: if error.is_some() { "failed" } else { "succeeded" },
+        meta: error.map(|reason| json!({ "reason": reason })),
+    })
+    .await?;
+    Ok(())
+}
+
+/// What is needed to reach every place that has the password.
+struct Places {
+    app: Connection,
+    database: Option<Connection>,
+    target: SiteTarget,
+    place: Place,
+}
+
+/// What came out of setting a password and restarting the app.
+enum Switched {
+    Restarted,
+    /// PostgreSQL has the password, and the app did not start.
+    NotRestarted,
+    Unknown,
+}
+
+impl Run {
+    /// Ends only when this run is no longer the one that works on the change.
+    async fn stay_alive(&self) {
+        loop {
+            tokio::time::sleep(SIGN_OF_LIFE).await;
+            let seen = update!(mine(self.change_id, self.claim_id) { seen_at: laravel::now() }).await;
+            if matches!(seen, Ok(0)) {
+                return;
+            }
+        }
+    }
+
+    async fn is_mine(&self) -> bool {
+        update!(mine(self.change_id, self.claim_id) { seen_at: laravel::now() })
+            .await
+            .is_ok_and(|rows| rows == 1)
+    }
+
+    async fn work(&self, remote: &dyn Remote, options: &DeployOptions) -> laravel::Result<End> {
+        let Some(new) = &self.new else {
+            let reason = self.reason.clone().unwrap_or_else(|| STOPPED.into());
+            return Ok(Box::pin(self.go_back(remote, options, &reason)).await);
+        };
+        let unchanged = |reason: String| End::Kept {
+            reason: format!("{reason} {UNCHANGED}"),
+            alarm: false,
+        };
+        let places = match Box::pin(self.reach(remote)).await {
+            Ok(places) => places,
+            Err(reason) => return Ok(unchanged(reason)),
+        };
+        let signs_in = match Box::pin(self.look(remote, &places)).await {
+            Ok(signs_in) => signs_in,
+            Err(Look::Unchanged(reason)) => return Ok(unchanged(reason)),
+            Err(Look::Closed(reason)) => {
+                self.turn_back(&reason).await?;
+                return Ok(Box::pin(self.go_back(remote, options, &reason)).await);
+            }
+        };
+        let tried = Box::pin(self.try_new(remote, options, &places, new, signs_in)).await;
+        let Err(reason) = tried else {
+            return Ok(End::Done);
+        };
+        self.turn_back(&reason).await?;
+        Ok(Box::pin(self.go_back(remote, options, &reason)).await)
+    }
+
+    /// Saved first, so that the page says it and a later run knows why.
+    async fn turn_back(&self, reason: &str) -> laravel::Result<()> {
+        update!(mine(self.change_id, self.claim_id) {
+            state: PasswordChangeState::Undoing,
+            error: Some(reason),
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Connects to both servers. Nothing is changed for the site.
+    async fn reach(&self, remote: &dyn Remote) -> Result<Places, String> {
+        let target = self
+            .site
+            .target()
+            .map_err(|_| "The settings of the site are not complete.")?;
+        let place = self.place()?;
+        let minimum = match place {
+            Place::Local => DATABASE_PASSWORD_AGENT,
+            Place::Server { .. } => ENVIRONMENT_AGENT,
+        };
+        let app = Box::pin(connect(remote, &self.server, minimum)).await?;
+        let mut server = self.server.clone();
+        Box::pin(agent_updates::ready_for(&app, &mut server, &self.site)).await?;
+        let database = match &self.host {
+            Some(host) => Some(Box::pin(connect(remote, host, DATABASE_TLS_AGENT)).await?),
+            None => None,
+        };
+        Ok(Places {
+            app,
+            database,
+            target,
+            place,
+        })
+    }
+
+    fn place(&self) -> Result<Place, String> {
+        let Some(host) = &self.host else {
+            return Ok(Place::Local);
+        };
+        let public = self.site.database_network.as_deref() == Some("public");
+        let pair = if public {
+            Some((self.server.ip_address, host.ip_address))
+        } else {
+            self.server.private_ip_address.zip(host.private_ip_address)
+        };
+        let known = databases::tunnel_address(&self.site);
+        let (source, address) = pair
+            .filter(|(_, address)| known == Some(*address))
+            .ok_or_else(|| format!("The address of {} is not the one that the app uses.", host.name))?;
+        Ok(Place::Server {
+            source,
+            address,
+            public,
+        })
+    }
+
+    /// Checks what can be checked before anything changes, and that the way back works. Returns whether
+    /// the app can say by itself that it reaches its database.
+    async fn look(&self, remote: &dyn Remote, places: &Places) -> Result<bool, Look> {
+        let mut site = self.site.clone();
+        environments::take_app_key(&places.app, &mut site)
+            .await
+            .map_err(|_| Look::Unchanged("Sokmo could not read the environment on the server.".into()))?;
+        if !up(&*remote.health(), &places.target).await {
+            return Err(Look::Unchanged(format!(
+                "{} does not answer with 200 now, so Sokmo could not tell whether the app works with a new password.",
+                self.site.health_path
+            )));
+        }
+        let signs_in = Box::pin(self.signs_in(places)).await;
+        let Some(database) = &places.database else {
+            let same = commands::agent_database(self.site.id, &self.old).map_err(|_| Look::password())?;
+            let set = commands::capture(&*places.app.runner, &same).await;
+            return match set {
+                Ok(set) if set.succeeded => Ok(signs_in),
+                _ => Err(Look::password()),
+            };
+        };
+        if self.grant(database, places.place, &self.old).await {
+            return Ok(signs_in);
+        }
+        // A grant that fails halfway closes the access. Then the app needs it back.
+        let status = RemoteDatabase::Status {
+            site: self.site.database_identity(),
+            queue: false,
+        };
+        let open = match status.command() {
+            Ok(status) => commands::capture(&*database.runner, &status)
+                .await
+                .is_ok_and(|out| out.succeeded),
+            Err(_) => false,
+        };
+        Err(if open {
+            Look::password()
+        } else {
+            Look::Closed("PostgreSQL did not take a password, and its access may be closed.".into())
+        })
+    }
+
+    /// `migrate:status` reads the database, which the health page of an app may not do.
+    async fn signs_in(&self, places: &Places) -> bool {
+        if self.site.runtime == Runtime::Go {
+            return false;
+        }
+        let command = site_data::app_command(&places.target, places.app.agent(), AppCommand::MigrateStatus);
+        commands::capture(&*places.app.runner, &command)
+            .await
+            .is_ok_and(|out| out.succeeded)
+    }
+
+    async fn grant(&self, database: &Connection, place: Place, password: &str) -> bool {
+        let Place::Server {
+            source,
+            address,
+            public,
+        } = place
+        else {
+            return false;
+        };
+        let grant = RemoteDatabase::Grant {
+            site: self.site.database_identity(),
+            password: password.to_owned(),
+            source,
+            address,
+            public,
+        };
+        match grant.command() {
+            Ok(grant) => commands::capture(&*database.runner, &grant)
+                .await
+                .is_ok_and(|out| out.succeeded),
+            Err(_) => false,
+        }
+    }
+
+    async fn try_new(
+        &self,
+        remote: &dyn Remote,
+        options: &DeployOptions,
+        places: &Places,
+        new: &str,
+        signs_in: bool,
+    ) -> Result<(), String> {
+        // The app key may have come from the server a moment ago.
+        let site = Site::find_or_fail(self.site.id)
+            .await
+            .map_err(|_| "Sokmo could not read the environment.")?;
+        let environment = with_password(&site, &self.old, new);
+        environments::write(&places.app, &site, &environment)
+            .await
+            .map_err(|_| "Sokmo could not write the environment on the server.")?;
+        // Too late after another run took over: that one puts the old password back.
+        if !self.is_mine().await {
+            return Err(STOPPED.into());
+        }
+        match Box::pin(self.switch(places, new)).await {
+            Switched::Restarted => {}
+            Switched::NotRestarted => return Err("The app did not restart with the new password.".into()),
+            Switched::Unknown => return Err("The new password could not be set.".into()),
+        }
+        if !comes_up(&*remote.health(), options, &places.target).await {
+            return Err(format!(
+                "With the new password, {} did not answer with 200.",
+                self.site.health_path
+            ));
+        }
+        if signs_in && !Box::pin(self.signs_in(places)).await {
+            return Err("With the new password, the app could not open its database.".into());
+        }
+        Ok(())
+    }
+
+    /// PostgreSQL gets the password and the app restarts, with as little as possible in between.
+    async fn switch(&self, places: &Places, password: &str) -> Switched {
+        let cached = match commands::cache_environment(&places.target) {
+            // An app may ask its database meanwhile, which does not have the password yet.
+            Some(cache) => commands::capture(&*places.app.runner, &cache)
+                .await
+                .is_ok_and(|out| out.succeeded),
+            None => true,
+        };
+        let local = match &places.database {
+            Some(database) => {
+                if !self.grant(database, places.place, password).await {
+                    return Switched::Unknown;
+                }
+                None
+            }
+            None => Some(password),
+        };
+        let Ok(command) = commands::use_database_password(&places.target, local, cached) else {
+            return Switched::Unknown;
+        };
+        let Ok(out) = commands::capture(&*places.app.runner, &command).await else {
+            return Switched::Unknown;
+        };
+        if sites::refresh_units(&places.app, &self.site).await.is_err() {
+            tracing::warn!(
+                site_id = self.site.id,
+                "could not refresh unit states after a new database password"
+            );
+        }
+        let said = |marker: &str| out.lines.iter().any(|line| line.trim() == marker);
+        if local.is_some() && !said(commands::PASSWORD_SET) {
+            return Switched::Unknown;
+        }
+        if said(commands::APP_RESTARTED) {
+            Switched::Restarted
+        } else if said(commands::APP_NOT_RESTARTED) {
+            Switched::NotRestarted
+        } else {
+            Switched::Unknown
+        }
+    }
+
+    /// Puts the old password into every place, however far the change came.
+    async fn go_back(&self, remote: &dyn Remote, options: &DeployOptions, reason: &str) -> End {
+        let stuck = || End::Stuck(reason.to_owned());
+        let Ok(places) = Box::pin(self.reach(remote)).await else {
+            return stuck();
+        };
+        let Ok(site) = Site::find_or_fail(self.site.id).await else {
+            return stuck();
+        };
+        if environments::write(&places.app, &site, environments::contents(&site))
+            .await
+            .is_err()
+        {
+            return stuck();
+        }
+        let restarted = match Box::pin(self.switch(&places, &self.old)).await {
+            Switched::Restarted => true,
+            Switched::NotRestarted => false,
+            Switched::Unknown => return stuck(),
+        };
+        if restarted && comes_up(&*remote.health(), options, &places.target).await {
+            return End::Kept {
+                reason: format!("{reason} The old password is back, and the app works with it."),
+                alarm: false,
+            };
+        }
+        End::Kept {
+            reason: format!(
+                "{reason} The old password is back in PostgreSQL and in the environment, but the app does not answer. \
+                 Look at its logs."
+            ),
+            alarm: true,
+        }
+    }
+
+    async fn finish(&self, end: End) -> laravel::Result<()> {
+        let first_time = db::transaction(async |_| {
+            let mut site = Site::query().lock_for_update().find_or_fail(self.site.id).await?;
+            let Some(mut change) = mine(self.change_id, self.claim_id).lock_for_update().first().await? else {
+                return Ok(None);
+            };
+            if let (End::Done, Some(new)) = (&end, &self.new) {
+                let environment = with_password(&site, &self.old, new);
+                update!(site {
+                    environment: environment.as_str()
+                })
+                .await?;
+            }
+            let first_time = change.told_at.is_none();
+            if first_time && matches!(end, End::Stuck(_)) {
+                update!(change {
+                    told_at: laravel::now()
+                })
+                .await?;
+            }
+            Box::pin(settle(&mut change, &mut site, &end)).await?;
+            Ok(Some((site, first_time)))
+        })
+        .await?;
+        let Some((site, first_time)) = first_time else {
+            return Ok(());
+        };
+        match &end {
+            End::Stuck(reason) if first_time => {
+                let text = format!(
+                    "{reason} Sokmo could not put the old password back yet, so the app may be without its database. It \
+                     tries again by itself."
+                );
+                notifications::database_password_stuck(&site, &text).await;
+            }
+            End::Kept { reason, alarm: true } => notifications::environment_failed(&site, reason).await,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+enum Look {
+    Unchanged(String),
+    Closed(String),
+}
+
+impl Look {
+    fn password() -> Self {
+        Self::Unchanged("PostgreSQL did not take a password from Sokmo.".into())
+    }
+}
+
+/// People put the password into other settings too, such as a second address with a pool. It is random
+/// and 32 characters long, so it cannot be a part of anything else.
+fn with_password(site: &Site, old: &str, new: &str) -> String {
+    environments::contents(site).replace(old, new)
+}
+
+async fn connect(remote: &dyn Remote, server: &Server, minimum: AgentVersion) -> Result<Connection, String> {
+    let connection = remote
+        .connect(server)
+        .await
+        .map_err(|_| format!("Sokmo could not connect to {}.", server.name))?;
+    let mut server = server.clone();
+    let version = Box::pin(agent_updates::keep_current_now(&connection, &mut server, minimum)).await;
+    match version {
+        Ok(Some(version)) if version >= minimum => Ok(connection),
+        Ok(_) => Err(format!(
+            "A new database password needs sokmo-agent {}.{}.{} or later on {}.",
+            minimum.0, minimum.1, minimum.2, server.name
+        )),
+        Err(_) => Err(format!("Sokmo could not reach the agent on {}.", server.name)),
+    }
+}
+
+async fn up(health: &dyn HealthChecker, target: &SiteTarget) -> bool {
+    health
+        .check(&target.health_url())
+        .await
+        .is_ok_and(|answer| answer.is_up())
+}
+
+async fn comes_up(health: &dyn HealthChecker, options: &DeployOptions, target: &SiteTarget) -> bool {
+    let started = Instant::now();
+    loop {
+        if up(health, target).await {
+            return true;
+        }
+        if started.elapsed() >= options.health_timeout {
+            return false;
+        }
+        tokio::time::sleep(options.health_interval).await;
+    }
+}

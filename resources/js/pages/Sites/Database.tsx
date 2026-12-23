@@ -6,6 +6,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { CopyConnection, ShowPassword } from '@/components/database/AppLogin';
 import { Logins } from '@/components/database/Logins';
+import { NewPassword } from '@/components/database/NewPassword';
 import { DatabaseSpace } from '@/components/database/Space';
 import { Banner } from '@/components/FormAlert';
 import { FoldedCard } from '@/components/Phone';
@@ -28,6 +29,7 @@ export function DatabasePanel({
     disk,
     access,
     host,
+    passwordChange,
     canManage = false,
 }: {
     site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name'>;
@@ -35,6 +37,7 @@ export function DatabasePanel({
     disk?: [number, number] | null;
     access?: SshAccess;
     host?: Host;
+    passwordChange?: SiteShowPageProps['database_login_change'];
     canManage?: boolean;
 }) {
     const [busy, setBusy] = useState(false);
@@ -96,6 +99,7 @@ export function DatabasePanel({
                         answers={!!facts}
                         canManage={canManage}
                         tunnel={access?.database_tunnel}
+                        foot={<NewPassword site={site} change={passwordChange} canManage={canManage} />}
                     />
                     <FromYourComputer
                         siteId={site.id}
@@ -132,6 +136,7 @@ function AppConnection({
     answers,
     canManage,
     tunnel,
+    foot,
 }: {
     site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name'>;
     host?: Host;
@@ -142,6 +147,7 @@ function AppConnection({
     answers: boolean;
     canManage: boolean;
     tunnel?: string | null;
+    foot: ReactNode;
 }) {
     const unknown = loading ? <Skeleton className="w-20" /> : <Unknown />;
     const line = answers ? 'bg-cell-ok' : 'bg-line-strong';
@@ -215,6 +221,7 @@ function AppConnection({
                     </div>
                 </dl>
             </div>
+            {foot}
         </Card>
     );
 }

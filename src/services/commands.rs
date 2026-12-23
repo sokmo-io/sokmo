@@ -237,6 +237,74 @@ pub fn restart_environment(site: &SiteTarget, agent: bool) -> RemoteCommand {
     }
 }
 
+/// Lets a Laravel PHP site keep the `.env` that was just written, while its web pages go on with the old
+/// one until the next reload. Other sites read it when they start.
+pub fn cache_environment(site: &SiteTarget) -> Option<RemoteCommand> {
+    site.php.map(|_| RemoteCommand {
+        key: "site.optimize".into(),
+        script: optimize(site),
+        display: "Cache the configuration".into(),
+        stdin: None,
+        timeout: Duration::from_secs(120),
+    })
+}
+
+fn optimize(site: &SiteTarget) -> String {
+    use sokmo_engine::agent::{CURRENT, release_task};
+    use sokmo_engine::laravel_php::ReleaseTask;
+    release_task(site.id, CURRENT, ReleaseTask::Optimize)
+}
+
+/// PostgreSQL has the password, so nothing before this has to happen again.
+pub const PASSWORD_SET: &str = "sokmo:password-set";
+pub const APP_RESTARTED: &str = "sokmo:app-restarted";
+pub const APP_NOT_RESTARTED: &str = "sokmo:app-not-restarted";
+
+/// Sets the password of the site's database and restarts the app, which has it in its `.env`. One
+/// command, because in between the running app cannot open a connection. `password` is `None` when the
+/// database is on another server and has it already.
+pub fn use_database_password(
+    site: &SiteTarget,
+    password: Option<&str>,
+    cached: bool,
+) -> laravel::Result<RemoteCommand> {
+    let id = site.id;
+    let mut steps = Vec::new();
+    if site.php.is_some() {
+        if !cached {
+            steps.push(optimize(site));
+        }
+        // Web pages first: a worker may take minutes to end its job.
+        steps.push(format!("{HELPER} unit {id} reload web"));
+        steps.push(format!("{HELPER} unit {id} restart workers"));
+    } else {
+        steps.push(format!("{HELPER} unit {id} restart environment"));
+    }
+    let steps: Vec<_> = steps.iter().map(|step| format!("{step} </dev/null")).collect();
+    let steps = steps.join(" && ");
+    let set = match password {
+        Some(_) => format!("{HELPER} db create {id}\necho {PASSWORD_SET} || :\n"),
+        None => String::new(),
+    };
+    let mut timeout = sokmo_engine::UNIT_RESTART_TIMEOUT + Duration::from_secs(60);
+    if !cached {
+        timeout += Duration::from_secs(120);
+    }
+    Ok(RemoteCommand {
+        key: "site.database.password".into(),
+        // It goes on when the panel is gone and nobody reads what it prints.
+        script: format!(
+            "set -eu\ntrap '' PIPE\n{set}if {steps}; then echo {APP_RESTARTED}; else echo {APP_NOT_RESTARTED}; fi\n"
+        ),
+        display: format!("set the database password of site {id} and restart it"),
+        stdin: match password {
+            Some(password) => Some(serde_json::to_vec(&serde_json::json!({ "password": password }))?),
+            None => None,
+        },
+        timeout,
+    })
+}
+
 /// The state of the web unit and every worker instance, one `systemctl is-active` line each, then
 /// the state of the scheduler timer.
 pub fn unit_states(site: &SiteTarget, agent: bool) -> RemoteCommand {
@@ -510,6 +578,63 @@ mod agent_tests {
             redirects: Vec::new(),
             workers: Default::default(),
         }
+    }
+
+    /// Runs the script with a stand-in for the agent that writes down what it was asked, and fails at
+    /// commands that contain `fails`. Returns its answer, what the agent saw, and whether it ended well.
+    fn change_password(site: &SiteTarget, password: Option<&str>, cached: bool, fails: &str) -> (String, String, bool) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let agent = format!(
+            "#!/bin/sh\necho \"$* <$(cat)\" >> {}/seen\ncase \"$*\" in {fails}) exit 1;; esac\n",
+            dir.path().display()
+        );
+        let helper = dir.path().join("agent");
+        std::fs::write(&helper, agent).unwrap();
+        let command = use_database_password(site, password, cached).unwrap();
+        let script = command.script.replace(HELPER, &format!("sh {}", helper.display()));
+        let mut child = Command::new("sh")
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = command.stdin.unwrap_or_default();
+        child.stdin.take().unwrap().write_all(&input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let seen = std::fs::read_to_string(dir.path().join("seen")).unwrap_or_default();
+        (String::from_utf8(out.stdout).unwrap(), seen, out.status.success())
+    }
+
+    #[test]
+    fn a_new_database_password_goes_only_to_the_agent_and_says_how_far_it_came() {
+        let mut site = target();
+        site.id = 7;
+        let set = "db create 7 <{\"password\":\"abc\"}\n";
+        let (out, seen, ok) = change_password(&site, Some("abc"), true, "none");
+        assert_eq!((out.as_str(), ok), ("sokmo:password-set\nsokmo:app-restarted\n", true));
+        assert_eq!(seen, format!("{set}unit 7 restart environment <\n"));
+
+        let (out, _, ok) = change_password(&site, Some("abc"), true, "unit*");
+        assert_eq!(
+            (out.as_str(), ok),
+            ("sokmo:password-set\nsokmo:app-not-restarted\n", true)
+        );
+        // Without the password in PostgreSQL the app keeps running as it is.
+        let (out, seen, ok) = change_password(&site, Some("abc"), true, "db*");
+        assert_eq!((out.as_str(), seen.as_str(), ok), ("", set, false));
+        // Another server has the password already.
+        let (_, seen, _) = change_password(&site, None, true, "none");
+        assert_eq!(seen, "unit 7 restart environment <\n");
+
+        site.php = Some(sokmo_engine::php::PhpVersion::V8_4);
+        let (_, seen, _) = change_password(&site, Some("abc"), false, "none");
+        let web = "unit 7 reload web <\nunit 7 restart workers <\n";
+        assert_eq!(seen, format!("{set}site release 7 current optimize <\n{web}"));
+        let (_, seen, _) = change_password(&site, Some("abc"), true, "none");
+        assert_eq!(seen, format!("{set}{web}"));
     }
 
     #[test]

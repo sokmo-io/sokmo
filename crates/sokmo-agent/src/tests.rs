@@ -273,7 +273,15 @@ fn postgres_receives_only_checked_sql_over_stdin() {
             assert!(!args.join(" ").contains("secret"));
             let sql = std::str::from_utf8(input)?;
             assert!(sql.contains("sokmo:owner-1"));
-            assert!(sql.contains("ALTER ROLE \"site_1\" WITH LOGIN PASSWORD 'secret'"));
+            let password = sql.find("ALTER ROLE \"site_1\" WITH LOGIN PASSWORD 'secret'").unwrap();
+            // Sokmo logs statements over 500 ms, and nobody may read a password there.
+            for quiet in [
+                "log_min_duration_statement = -1",
+                "log_statement = 'none'",
+                "log_min_error_statement = 'panic'",
+            ] {
+                assert!(sql.find(quiet).unwrap() < password, "{quiet}");
+            }
             Ok(String::new())
         }
     }

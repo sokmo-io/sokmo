@@ -792,6 +792,11 @@ const databaseProps = {
     can_manage: true,
     database_logins: { most: 5, logins: [] },
 };
+const passwordChange = (state, change = {}) => ({
+    ...databaseProps,
+    database_login_change: { id: 1, state, error: null, waiting: false, at: before, ...change },
+});
+const passwordError = 'With the new password, /up/with/a/long/health/path did not answer with 200.';
 /** The page of a site's database. The example server cannot be asked, so its answers stand here. */
 const databasePages = [
     { name: 'site-database-full', props: databaseProps },
@@ -812,6 +817,20 @@ const databasePages = [
             database_disk: [152 * gigabyte, 160 * gigabyte],
         },
     },
+    { name: 'site-database-password', props: databaseProps, press: ['New password'] },
+    { name: 'site-database-password-running', props: passwordChange('running') },
+    { name: 'site-database-password-undoing', props: passwordChange('undoing', { error: passwordError }) },
+    {
+        name: 'site-database-password-waiting',
+        props: passwordChange('undoing', { error: passwordError, waiting: true }),
+    },
+    {
+        name: 'site-database-password-kept',
+        props: passwordChange('kept', {
+            error: `${passwordError} The old password is back in PostgreSQL and in the environment, but the app does not answer. Look at its logs.`,
+        }),
+    },
+    { name: 'site-database-password-done', props: passwordChange('done') },
     { name: 'site-database-gone', props: { ...databaseProps, database: null, database_disk: null } },
     {
         name: 'site-database-people',

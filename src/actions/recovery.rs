@@ -21,7 +21,7 @@ use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, ProvisionStep, Server, ServerStatus, SetupStatus, Site,
     SiteStatus, StepStatus,
 };
-use crate::models::{DomainChangeState, SiteDomainChange};
+use crate::models::{DomainChangeState, SiteDomainChange, SitePasswordChange};
 
 /// A deploy job stops after 40 minutes (`RunDeployment`); a run still marked running 5 minutes
 /// after that is lost.
@@ -55,6 +55,7 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     // builds of the scheduler do not overflow the worker thread's stack.
     Box::pin(crate::notifications::retry_unqueued()).await?;
     Box::pin(interrupted_revocations()).await?;
+    Box::pin(super::database_passwords::move_along()).await?;
     Box::pin(crate::jobs::CheckLiveRelease::retry_unknown()).await?;
     let (provisions, agent_switches) = Box::pin(lost_server_operations()).await?;
     Ok(Recovered {
@@ -262,8 +263,13 @@ async fn lost_setups() -> laravel::Result<usize> {
 async fn lost_environments() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(ENVIRONMENT_LOST_AFTER_MINUTES.minutes());
     let lost = db::transaction(async |_| {
+        // A new database password holds the same lock, and ends by itself.
+        let held = SitePasswordChange::open()
+            .filter(SitePasswordChange::holds_site.eq(true))
+            .pluck(SitePasswordChange::site_id)
+            .await?;
         let mut lost = Site::query()
-            .filter(Site::environment_pending_at.lt(cutoff))
+            .filter(Site::environment_pending_at.lt(cutoff) & Site::id.is_not_in(held))
             .lock_for_update()
             .skip_locked()
             .get()

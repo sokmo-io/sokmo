@@ -27,6 +27,7 @@ use crate::http::fleet_map::went_down_after_deploy;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::handlers::site_backups::SiteBackups;
+use crate::http::handlers::site_database_passwords::PasswordChange;
 use crate::http::handlers::site_database_people::DatabaseLogins;
 use crate::http::handlers::site_domains::SiteDomains;
 use crate::http::handlers::site_php::SitePhp;
@@ -724,6 +725,7 @@ pub async fn show(
                 }
                 DatabaseLogins::load(&page.site).await
             })),
+            database_login_change => inertia::lazy(async move || PasswordChange::load(site_id).await),
             storage_connections => inertia::lazy(page.callback(async |page| {
                 if page.can_manage().await? {
                     StorageConnection::options(page.site.team_id).await

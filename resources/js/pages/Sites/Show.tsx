@@ -64,6 +64,7 @@ import { siteParts, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/sitePa
 import { siteStory } from '@/lib/siteStory';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { BackupsPanel } from '@/pages/Sites/Backups';
+import { passwordMoves } from '@/components/database/NewPassword';
 import { DatabasePanel } from '@/pages/Sites/Database';
 import { LogsPanel } from '@/pages/Sites/Logs';
 import { PhpPanel } from '@/pages/Sites/Php';
@@ -269,6 +270,7 @@ export default function SitesShow({
     database_choice,
     database_host,
     database_disk,
+    database_login_change,
     queue_status,
     worker_states,
     domains,
@@ -311,7 +313,13 @@ export default function SitesShow({
     // fleet summary, so nothing on the page is left showing the deploy as running.
     const movingDomain = domains?.change?.state === 'queued' || domains?.change?.state === 'running';
     const working =
-        Boolean(site.removing) || deploying || setupBusy || environmentPending || movingDomain || phpWorks(php);
+        Boolean(site.removing) ||
+        deploying ||
+        setupBusy ||
+        environmentPending ||
+        movingDomain ||
+        phpWorks(php) ||
+        passwordMoves(database_login_change);
     useLivePoll(working, 3000, [
         'env_keys',
         'domains',
@@ -328,6 +336,7 @@ export default function SitesShow({
         'php_extensions',
         'database_host',
         'database_choice',
+        'database_login_change',
         'releases_kept',
         'rollback_target',
         'outage',
@@ -888,6 +897,7 @@ export default function SitesShow({
                             disk={database_disk}
                             access={ssh_access}
                             host={database_host}
+                            passwordChange={database_login_change}
                             canManage={can_manage}
                         />
                     )

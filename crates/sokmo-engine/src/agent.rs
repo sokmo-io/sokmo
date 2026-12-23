@@ -665,6 +665,9 @@ pub const FOLLOW_AGENT: (u64, u64, u64) = (0, 15, 0);
 /// Read and follow the logs of the server itself.
 pub const SERVER_LOGS_AGENT: (u64, u64, u64) = (0, 15, 0);
 
+/// Set another password for a site's database without a trace in PostgreSQL's log.
+pub const DATABASE_PASSWORD_AGENT: (u64, u64, u64) = (0, 15, 0);
+
 /// In place of a release's folder: the one that is live.
 pub const CURRENT: &str = "current";
 
