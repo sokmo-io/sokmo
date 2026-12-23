@@ -1,7 +1,7 @@
 //! Jobs that a server finishes without the panel. See [`sokmo_engine::job`].
 
 use sokmo_engine::RemoteCommand;
-use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobRequest, JobWork, Upload};
+use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobProblem, JobRequest, JobWork, Upload};
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions::ExtensionChoice;
 use sokmo_engine::php::settings::PhpSettings;
@@ -154,6 +154,9 @@ async fn send(connection: &Connection, command: RemoteCommand) -> laravel::Resul
             .any(|words| result.last_line().contains(words))
         {
             return Err(too_old());
+        }
+        if result.last_line().contains(JobProblem::SiteBusy.message()) {
+            return Err(JobProblem::SiteBusy.into());
         }
         return Err(laravel::Error::msg(format!(
             "{} failed ({}): {}",

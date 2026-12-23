@@ -7,9 +7,9 @@ use app::actions::deployments::{Actor, SiteBusy};
 use app::actions::{deployments, environments, php_extensions, php_versions};
 use app::jobs::{ServerUpkeep, SetUpSite};
 use app::models::{
-    AccessToken, AppFacts, AuditLog, ChosenExtensions, LineTone, Membership, PHP_PROGRAM, PhpChangeState, PhpLeftover,
-    Release, Runtime, Server, ServerMetric, SetupStatus, Site, SiteAppReading, SitePhpChange, SitePhpUsage, Team,
-    TeamRole, TokenScope, Trigger, User,
+    AccessToken, AppFacts, AuditLog, ChosenExtensions, Deployment, DeploymentStatus, DeploymentStep, LineTone,
+    Membership, PHP_PROGRAM, PhpChangeState, PhpLeftover, Release, Runtime, Server, ServerMetric, SetupStatus, Site,
+    SiteAppReading, SitePhpChange, SitePhpUsage, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
 };
 use app::services::github::GitHub;
 use app::services::ssh_keys;
@@ -1705,6 +1705,113 @@ async fn a_site_gets_the_extension_and_every_other_change_keeps_it(app: Applicat
     let (change, _) = start(extensions(None)).await?;
     finish(&change).await?;
     assert!(Site::find_or_fail(site.id).await?.php_extensions.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_right_after_a_deploy_waits_for_the_server(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let busy = || {
+        let runner = support::backups::server("0.15.0");
+        runner.on_key("php.status", extensions(None));
+        let says = format!("Error: {}\n", JobProblem::SiteBusy);
+        runner.on_key("job.start", FakeResponse::exit(1).stderr(says));
+        runner.on_key("job.status", support::backups::unknown());
+        runner
+    };
+    let waits = "to finish the last deploy of this site";
+
+    extend(&app, &owner, &site, json!({ "add": ["imagick"] }))
+        .await
+        .assert_redirect();
+    // Every two seconds, and it says so once.
+    for _ in 0..3 {
+        let (change, again) = step(&newest().await?, &busy()).await?;
+        assert!(again);
+        assert_eq!(
+            (change.state, change.job_id, change.error),
+            (PhpChangeState::Queued, None, None)
+        );
+        assert_eq!(change.log.iter().filter(|line| line.text.contains(waits)).count(), 1);
+        app.travel(2.seconds());
+    }
+    let (change, work) = start(extensions(None)).await?;
+    assert!(matches!(
+        work,
+        JobWork::ChangePhp {
+            extensions: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(finish(&change).await?.state, PhpChangeState::Done);
+    assert_eq!(
+        Site::find_or_fail(site.id).await?.chosen_extensions().on,
+        on(&["imagick"])
+    );
+
+    // Not for ever.
+    app.travel(1.minute());
+    extend(&app, &owner, &site, json!({ "add": ["gmp"] }))
+        .await
+        .assert_redirect();
+    assert!(step(&newest().await?, &busy()).await?.1);
+    app.travel(5.minutes());
+    let (change, again) = step(&newest().await?, &busy()).await?;
+    assert!(!again);
+    assert_eq!(change.state, PhpChangeState::Failed);
+    let error = change.error.unwrap();
+    assert!(
+        error.starts_with("A deploy or another command of this site still runs on "),
+        "{error}"
+    );
+    assert!(error.contains("Nothing was changed."), "{error}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_that_lacked_an_extension_names_it(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    let release = Release::find_or_fail(site.current_release_id.or_abort(500)?).await?;
+    let deployment = Deployment::factory()
+        .recycle(&team)
+        .recycle(&site)
+        .recycle(&release)
+        .create()
+        .status(DeploymentStatus::Failed)
+        .await?;
+    create!(DeploymentStep {
+        deployment_id: deployment.id,
+        position: 2i16,
+        key: "link",
+        label: "Link",
+        command: "",
+        status: StepStatus::Failed,
+        output: "`ln -s` failed with exit status 1: This release needs PHP extensions that PHP 8.4.29 on this \
+                 server does not have: zend-acme, imagick.",
+    })
+    .await?;
+    let shown = async || {
+        let page = app
+            .get(format!("/deployments/{}", deployment.public_id))
+            .acting_as(&owner)
+            .await;
+        page.assert_ok().assert_inertia().page().props["cause"]["extensions"].clone()
+    };
+    let acme = json!({ "id": null, "name": "zend-acme", "on": false });
+    let imagick = |on: bool| json!({ "id": "imagick", "name": "imagick", "on": on });
+    assert_eq!(shown().await, json!([acme, imagick(false)]));
+    let chosen = ChosenExtensions {
+        on: on(&["imagick"]),
+        until: None,
+    };
+    update!(site {
+        php_extensions: laravel::db::Json(chosen)
+    })
+    .await?;
+    assert_eq!(shown().await, json!([acme, imagick(true)]));
     Ok(())
 }
 

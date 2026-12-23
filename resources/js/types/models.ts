@@ -733,6 +733,8 @@ export interface LogLine {
 export interface DeploymentCause {
     summary: string;
     detail?: string | null;
+    /** The PHP extensions that the release needed and the site did not have. `on`: it has them by now. */
+    extensions?: { id: string | null; name: string; on: boolean }[];
 }
 
 export interface Daemon {

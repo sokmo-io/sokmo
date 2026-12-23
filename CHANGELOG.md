@@ -52,11 +52,12 @@ often and when, and suggests values that help and still fit the server.
 
 A site can have **PHP extensions** of its own, such as `imagick` for pictures or `soap` for older web services. The page PHP
 says in one sentence whether the app has everything it needs, from its `composer.json` and `composer.lock`, and adds what is
-missing with one button. The list has a search and says what each extension is for and which package needs it. Sokmo tries an
-extension beside the running site first, and the other sites on the server do not get it. One that a package of the app needs
-cannot be removed. Xdebug and PCOV turn off by themselves, after 5 minutes to 24 hours. Another PHP version brings the
-extensions along, and one that lacks them cannot start. When a deploy brings an app that needs an extension the site lacks,
-the page of the site says so. This needs sokmo-agent 0.15.0.
+missing with one button. When a deploy stopped because the app lacks one, its page names it and has the same button. The list
+has a search and says what each extension is for and which package needs it. Sokmo tries an extension beside the running site
+first, and the other sites on the server do not get it. One that a package of the app needs cannot be removed. Xdebug and PCOV
+turn off by themselves, after 5 minutes to 24 hours. Another PHP version brings the extensions along, and one that lacks them
+cannot start. When a deploy brings an app that needs an extension the site lacks, the page of the site says so. This needs
+sokmo-agent 0.15.0.
 
 On a phone the PHP values are a short list, and each opens a sheet with large buttons and the picture of the memory. The other
 pages of a site start higher on the screen, and the deploy buttons no longer stand over the forms.

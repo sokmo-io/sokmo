@@ -3,7 +3,7 @@
  * A step is only there if it can work now and this person may take it.
  */
 
-import { shortSha } from '@/lib/format';
+import { formatList, plural, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { stepName } from '@/lib/status';
 import type {
@@ -26,6 +26,7 @@ export type StoryStep =
     | { kind: 'host-key'; server: string }
     | { kind: 'build'; url: string; sha: string }
     | { kind: 'environment'; key: string }
+    | { kind: 'extensions'; ids: string[]; label: string }
     | { kind: 'redeploy' }
     | { kind: 'github' }
     | { kind: 'log-line'; line: number };
@@ -263,6 +264,19 @@ export function errorLine(log: LogLine[], cause?: DeploymentCause | null, stepKe
     return at(find((line) => line.kind === 'err'));
 }
 
+/** What a release lacked, in one sentence instead of the command that stopped. */
+function lackedSentence(lacked: NonNullable<DeploymentCause['extensions']>, newest: boolean): string {
+    const of = (list: typeof lacked) =>
+        `the PHP ${list.length > 1 ? 'extensions' : 'extension'} ${formatList(list.map(({ name }) => name))}`;
+    const them = (list: typeof lacked) => (list.length > 1 ? 'them' : 'it');
+    const away = lacked.filter(({ on }) => !on);
+    if (!newest) return `It needed ${of(lacked)}.`;
+    if (away.length === 0) return `It needed ${of(lacked)}. The site has ${them(lacked)} now.`;
+    const never = away.filter(({ id }) => !id);
+    const offer = never.length > 0 ? ` Sokmo does not offer ${formatList(never.map(({ name }) => name))}.` : '';
+    return `It needs ${of(away)}, and this site does not have ${them(away)}.${offer}`;
+}
+
 export interface DeployStory extends SiteStory {
     /** The words of the failed step itself, shown as it printed them. */
     said: string | null;
@@ -302,6 +316,9 @@ export function deployStory({
     const key = cause ? missingEnvKey(cause) : null;
     const facts = [outcome(deployment, steps, restored ? deployment.previous_sha : null), ...findings(deployment)];
     const wanted: Array<StoryStep | null | false | undefined> = [];
+    const lacked = cause?.extensions ?? [];
+    const add = lacked.flatMap(({ id, on, name }) => (id && !on ? [{ id, name }] : []));
+    if (lacked.length > 0) facts.push(lackedSentence(lacked, newest));
 
     if (!newest) {
         facts.push('A newer deploy came after this one.');
@@ -327,6 +344,13 @@ export function deployStory({
             rollback && !onServer && rollbackSha && canDeploy ? { kind: 'rollback', sha: shortSha(rollbackSha) } : null,
             key !== null && !keyIsSet && canManage && { kind: 'environment', key },
             keyIsSet && canDeploy && { kind: 'redeploy' },
+            add.length > 0 &&
+                canManage && {
+                    kind: 'extensions',
+                    ids: add.map(({ id }) => id),
+                    label: `Add ${add.length > 1 ? plural(add.length, 'extension') : add[0].name}`,
+                },
+            lacked.length > 0 && lacked.every(({ on }) => on) && canDeploy && { kind: 'redeploy' },
             key === null && canManage && /github app/i.test(said) && { kind: 'github' },
         );
     }
@@ -341,7 +365,7 @@ export function deployStory({
         title: serverTrouble ? SERVER_TROUBLE : siteState(site),
         facts,
         ...(fine && !serverTrouble && { news: deployNews(deployment) }),
-        said: key || deployment.findings?.length ? null : cause?.detail?.trim() || null,
+        said: key || lacked.length > 0 || deployment.findings?.length ? null : cause?.detail?.trim() || null,
         step,
         more,
     };

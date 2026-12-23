@@ -237,6 +237,35 @@ describe('the banner of a deploy', () => {
         expect(kinds(tell({ cause: missing, envKeys: ['APP_KEY'], canDeploy: false }))).toEqual(['log-line']);
     });
 
+    it('says which PHP extension the release lacked, and offers to add it', () => {
+        const lacks = (...extensions: { id: string | null; name: string; on: boolean }[]) => ({
+            cause: { summary: 'Link failed', detail: '`ln -s …` failed with exit status 1: …', extensions },
+        });
+        const imagick = { id: 'imagick', name: 'imagick', on: false };
+        const gmp = { id: 'gmp', name: 'gmp', on: false };
+        const acme = { id: null, name: 'acme', on: false };
+        const told = tell(lacks(imagick));
+        expect(told?.facts.at(-1)).toBe('It needs the PHP extension imagick, and this site does not have it.');
+        expect(told).toMatchObject({
+            said: null,
+            step: { kind: 'extensions', ids: ['imagick'], label: 'Add imagick' },
+        });
+        expect(tell(lacks(imagick, gmp))?.step).toMatchObject({ ids: ['imagick', 'gmp'], label: 'Add 2 extensions' });
+        // A button only for what Sokmo offers, and only for who may press it.
+        const both = tell(lacks(imagick, acme));
+        expect(both?.facts.at(-1)).toBe(
+            'It needs the PHP extensions imagick and acme, and this site does not have them. Sokmo does not offer acme.',
+        );
+        expect(both?.step).toMatchObject({ ids: ['imagick'] });
+        expect(kinds(tell(lacks(acme)))).toEqual(['log-line']);
+        expect(kinds(tell({ ...lacks(imagick), canManage: false }))).toEqual(['log-line']);
+        // Added since: the next step is the deploy.
+        const added = tell(lacks({ ...imagick, on: true }));
+        expect(added?.facts.at(-1)).toBe('It needed the PHP extension imagick. The site has it now.');
+        expect(kinds(added)).toEqual(['redeploy', 'log-line']);
+        expect(kinds(tell({ ...lacks(imagick), newest: false }))).toEqual(['log-line']);
+    });
+
     it('sends host key, server and GitHub problems to their own page', () => {
         const cause = (detail: string) => ({ summary: 'Download the release failed', detail });
         expect(kinds(tell({ cause: cause('SECURITY: the SSH host key of sg-1 changed') }))[0]).toBe('host-key');
