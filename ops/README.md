@@ -450,6 +450,8 @@ You can also verify build provenance with `gh attestation verify sokmo-linux-x86
 
 `deploy-php.yml` is for Laravel PHP: set `PHP_VERSION` to the version of the site. See [below](#laravel-php).
 
+Checked on 23 December 2026 with apps on Laravel for Rust 0.5 and Laravel for Go 0.5, on Ubuntu 24.04 and 26.04.
+
 On each push to `main` (or a manual run), on `ubuntu-24.04` to keep the older glibc baseline, they:
 
 1. build the frontend first (`npm ci`, `npm run build`, or `build:ssr`);
