@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::Value;
+use sokmo_engine::php::extensions::{Extension, ExtensionKind};
 use sokmo_engine::php::{Day, PhpDates, PhpState, PhpVersion};
 
 use super::constraint::allows;
@@ -52,8 +53,27 @@ pub struct Php {
     pub reason: Reason,
     /// With `Reason::Package`: its name.
     pub package: Option<String>,
-    /// Extensions the app needs that Sokmo does not install, without `ext-`.
+    /// Extensions the app needs that a person can add to the site, without `ext-`.
+    pub addable_extensions: Vec<String>,
+    /// Extensions the app needs that Sokmo does not offer.
     pub missing_extensions: Vec<String>,
+    /// Every extension that the app asks for. The create page has no use for it.
+    #[serde(skip)]
+    pub extensions: Vec<NeededExtension>,
+    /// Whether there was a `composer.lock` with packages.
+    #[serde(skip)]
+    pub locked: bool,
+}
+
+/// A PHP extension that an app asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeededExtension {
+    /// Without `ext-`.
+    pub name: String,
+    /// The first few that ask for it, the app itself as `composer.json`.
+    pub by: Vec<String>,
+    /// How many others ask for it.
+    pub more: usize,
 }
 
 pub fn requires(composer: &Value, package: &str) -> bool {
@@ -212,6 +232,8 @@ fn php(composer: &Value, packages: &[Value], today: Day) -> Php {
             Reason::Package
         }
     };
+    let extensions = extensions(composer, packages);
+    let (addable_extensions, missing_extensions) = missing(&extensions);
     Php {
         asked: asked
             .and_then(short)
@@ -221,91 +243,102 @@ fn php(composer: &Value, packages: &[Value], today: Day) -> Php {
         suggested,
         reason,
         package,
-        missing_extensions: missing_extensions(composer, packages),
+        addable_extensions,
+        missing_extensions,
+        extensions,
+        locked: !packages.is_empty(),
     }
 }
 
-/// What PHP and the packages that Sokmo installs bring, as Composer names them.
-const EXTENSIONS: [&str; 57] = [
-    "bcmath",
+/// What PHP itself brings, as Composer names it.
+pub const BUILT_IN: [&str; 35] = [
     "calendar",
     "ctype",
-    "curl",
     "date",
-    "dom",
     "exif",
     "ffi",
     "fileinfo",
     "filter",
     "ftp",
-    "gd",
     "gettext",
     "hash",
     "iconv",
-    "igbinary",
-    "intl",
     "json",
     "lexbor",
     "libxml",
-    "mbstring",
-    "mysqli",
-    "mysqlnd",
-    "opcache",
     "openssl",
     "pcntl",
     "pcre",
     "pdo",
-    "pdo_mysql",
-    "pdo_pgsql",
-    "pdo_sqlite",
-    "pgsql",
     "phar",
     "posix",
     "random",
     "readline",
-    "redis",
     "reflection",
     "session",
     "shmop",
-    "simplexml",
     "sockets",
     "sodium",
     "spl",
-    "sqlite3",
     "standard",
     "sysvmsg",
     "sysvsem",
     "sysvshm",
     "tokenizer",
     "uri",
-    "xml",
-    "xmlreader",
-    "xmlwriter",
-    "xsl",
-    "zip",
     "zlib",
 ];
 
-fn missing_extensions(composer: &Value, packages: &[Value]) -> Vec<String> {
-    let names = |list: &str| -> BTreeSet<String> {
-        std::iter::once(composer)
-            .chain(packages)
-            .filter_map(|package| package[list].as_object())
+/// How many packages are named for one extension, and how many extensions of one app are kept.
+const NAMED: usize = 3;
+const MOST: usize = 60;
+
+/// The extensions that the app and its packages ask for, by name.
+fn extensions(composer: &Value, packages: &[Value]) -> Vec<NeededExtension> {
+    let names = |package: &Value, list: &str| -> Vec<String> {
+        let list = package[list].as_object();
+        list.into_iter()
             .flat_map(|list| list.keys())
             .filter_map(|name| Some(name.to_ascii_lowercase().strip_prefix("ext-")?.replace(' ', "-")))
             .collect()
     };
+    let all = || std::iter::once(composer).chain(packages);
     // A polyfill stands in for an extension.
-    let (provided, replaced) = (names("provide"), names("replace"));
-    let given = |name: &String| provided.contains(name) || replaced.contains(name);
-    let plain = |name: &String| {
-        let normal = name.strip_prefix("zend-").unwrap_or(name);
-        !EXTENSIONS.contains(&normal)
-    };
-    names("require")
-        .into_iter()
-        .filter(|name| plain(name) && !given(name))
-        .filter_map(|name| short(&name))
-        .take(8)
-        .collect()
+    let given: BTreeSet<String> = all()
+        .flat_map(|package| ["provide", "replace"].into_iter().flat_map(|list| names(package, list)))
+        .collect();
+    let mut needed: BTreeMap<String, NeededExtension> = BTreeMap::new();
+    for (at, package) in all().enumerate() {
+        let who = match at {
+            0 => Some(COMPOSER.to_owned()),
+            _ => package["name"].as_str().and_then(short),
+        };
+        for name in names(package, "require") {
+            if given.contains(&name) || short(&name).is_none() {
+                continue;
+            }
+            let extension = needed.entry(name.clone()).or_insert_with(|| NeededExtension {
+                name,
+                by: Vec::new(),
+                more: 0,
+            });
+            match &who {
+                Some(who) if extension.by.len() < NAMED => extension.by.push(who.clone()),
+                _ => extension.more += 1,
+            }
+        }
+    }
+    needed.into_values().take(MOST).collect()
+}
+
+/// Those that a site does not have by itself, first the ones that a person can add.
+fn missing(extensions: &[NeededExtension]) -> (Vec<String>, Vec<String>) {
+    let missing = extensions.iter().filter(|extension| {
+        !BUILT_IN.contains(&extension.name.as_str())
+            && Extension::of_composer(&extension.name).is_none_or(|known| known.kind != ExtensionKind::Needed)
+    });
+    let (add, not): (Vec<_>, Vec<_>) =
+        missing.partition(|extension| Extension::of_composer(&extension.name).is_some_and(Extension::offered));
+    let names = |list: Vec<&NeededExtension>| list.into_iter().take(8).map(|one| one.name.clone()).collect();
+    (names(add), names(not))
 }

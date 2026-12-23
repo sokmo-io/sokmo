@@ -6,6 +6,8 @@
  * screen without scrolling where it is at least 800 px tall. `open` names buttons that open a dialog without
  * saying so in aria-haspopup; the ones that do are found and opened by themselves.
  */
+import { phpExtensions } from './phpExtensions.mjs';
+
 const soon = new Date(Date.now() + 9e6).toISOString();
 const before = new Date(Date.now() - 9e6).toISOString();
 
@@ -526,7 +528,23 @@ const phpValues = (more = {}) => ({
         neighbours: 2,
         ...more,
     },
+    php_extensions: phpHas(),
 });
+const phpAsks = (missing = [], more = {}) => ({ sha: 'a1b2c3d', live: true, packages: true, missing, ...more });
+const phpNeeded = {
+    gd: { needed_by: ['composer.json', 'acme/pictures'], needed_more: 2 },
+    gmp: { needed_by: ['acme-logistics-europe/warehouse-stock-synchronisation'] },
+    xml: { needed_by: ['laravel/framework'], needed_more: 14 },
+};
+const phpHas = (on = [], more = {}, rows = {}) => ({
+    list: phpExtensions(on, { ...phpNeeded, ...rows }),
+    built_in: ['ctype', 'fileinfo', 'openssl', 'pcntl', 'pcre', 'sockets', 'sodium', 'tokenizer'],
+    app: phpAsks(),
+    ...more,
+});
+const imagick = { id: 'imagick', name: 'imagick', by: 'acme-logistics-europe/warehouse-stock-synchronisation' };
+const acme = { id: null, name: 'acme', by: 'acme/bridge' };
+const manyExtensions = ['imagick', 'gmp', 'memcached', 'msgpack', 'soap', 'mongodb', 'xdebug'];
 const phpMost = (most) => ({ most, at: before });
 const phpQuiet = {
     read_at: before,
@@ -547,6 +565,12 @@ const phpUsed = {
     full: { ...phpQuiet, processes: phpMost(16), hits: { processes: phpHit } },
 };
 const phpPage = (...given) => ({ ...phpSite(...given), ...phpValues() });
+const phpExt = (site, name, php_extensions, press = [], query = '') => ({
+    name: `site-php-ext-${name}`,
+    path: `/sites/${site}/settings${query}`,
+    press,
+    props: { ...phpPage({}, '8.5'), php_extensions },
+});
 const phpChange = (state, more) => ({
     from: '8.4',
     to: '8.5',
@@ -949,6 +973,80 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             path: `/sites/${longSite}/settings`,
             props: phpPage({}, '8.4', { change: phpChange('running', { to: '8.4', settings: true }) }),
         },
+        phpExt(longSite, 'extensions', phpHas(['gmp', 'memcached', 'msgpack']), ['Find an extension']),
+        phpExt(longSite, 'needs', phpHas(['gmp'], { app: phpAsks([imagick]) })),
+        phpExt(
+            longSite,
+            'needs-list',
+            phpHas(['gmp'], { app: phpAsks([imagick, acme]) }, { imagick: { needed_by: [imagick.by] } }),
+            ['Find an extension'],
+        ),
+        phpExt(
+            longSite,
+            'needs-many',
+            phpHas([], { app: phpAsks([imagick, { id: 'soap', name: 'soap', by: 'composer.json' }]) }),
+        ),
+        phpExt(longSite, 'group', phpHas(['gmp', 'soap']), ['Find an extension', 'Databases and search']),
+        phpExt(longSite, 'none', phpHas()),
+        phpExt(longSite, 'many', phpHas(manyExtensions, { until: soon })),
+        phpExt(longSite, 'unknown', phpHas([], { app: null })),
+        phpExt(longSite, 'broken', phpHas(['imagick', 'gmp'], {}, { imagick: { failing: true } })),
+        phpExt(longSite, 'temporary', phpHas(['gmp', 'xdebug'], { until: soon })),
+        phpExt(longSite, 'add', phpHas(['gmp', 'imagick']), [], '?add=memcached'),
+        phpExt(longSite, 'add-xdebug', phpHas(['gmp', 'imagick']), [], '?add=xdebug'),
+        phpExt(longSite, 'add-many', phpHas(manyExtensions, { until: soon }), [], '?add=pcov,rdkafka,opentelemetry'),
+        phpExt(longSite, 'remove', phpHas(['gmp', 'soap']), ['Remove soap']),
+        phpExt(longSite, 'refused', phpHas(['gmp', 'soap']), ['Remove gmp']),
+        phpExt(
+            longSite,
+            'absent',
+            phpHas([], { app: phpAsks([{ ...imagick, by: null }]) }, { imagick: { available: false } }),
+            [],
+        ),
+        {
+            name: 'site-php-ext-moving',
+            path: `/sites/${longSite}/settings`,
+            props: {
+                ...phpPage({}, '8.4', {
+                    change: phpChange('running', { to: '8.4', extensions: { added: ['imagick'], removed: [] } }),
+                }),
+                php_extensions: phpHas(['gmp'], { app: phpAsks([imagick]) }),
+            },
+        },
+        {
+            name: 'site-php-ext-failed',
+            path: `/sites/${longSite}/settings`,
+            props: {
+                ...phpPage({}, '8.4', {
+                    change: phpChange('failed', {
+                        to: '8.4',
+                        extensions: { added: ['imagick'], removed: [] },
+                        finished_at: new Date().toISOString(),
+                        error: 'In a trial, PHP started without imagick. The live site was not touched.',
+                    }),
+                }),
+                php_extensions: phpHas(['gmp'], { app: phpAsks([imagick]) }),
+            },
+        },
+        {
+            name: 'site-php-ext-version',
+            path: `/sites/${longSite}/settings`,
+            press: ['Change version'],
+            answers: { '/php-version': { refused: [] } },
+            props: {
+                ...phpPage({}, '8.4', {
+                    choices: phpSite({}).php.choices.map((choice) =>
+                        choice.version === '8.6' ? { ...choice, lacks: ['imagick', 'gmp'] } : choice,
+                    ),
+                }),
+                php_extensions: phpHas(['gmp', 'imagick', 'soap']),
+            },
+        },
+        {
+            name: 'site-php-ext-news',
+            path: `/sites/${longSite}`,
+            props: { app_news: { sha: 'a1b2c3d', live: true, php: null, extensions: [imagick], queue: null } },
+        },
         {
             name: 'site-app-news',
             path: `/sites/${longSite}`,
@@ -962,6 +1060,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                         blocked_by: 'acme-logistics-europe/warehouse-stock-synchronisation',
                         suggested: '8.5',
                     },
+                    extensions: [],
                     queue: { workers: 1, sync: false },
                 },
             },

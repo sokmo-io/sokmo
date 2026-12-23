@@ -140,3 +140,33 @@ it('shows the removal and how it ended', () => {
     expect(news({ state: 'removed', error: null }).text).toContain('PHP 8.5 is removed from web-1.');
     expect(button()).toBeNull();
 });
+
+it('does not start a version that lacks an extension of the site', async () => {
+    panelJson.mockResolvedValue({ refused: [] });
+    const lacking = {
+        ...php,
+        choices: php.choices.map((choice) => (choice.version === '8.6' ? { ...choice, lacks: ['imagick'] } : choice)),
+    };
+    act(() => root.render(<ChangePhp site={site} php={lacking} extensions={['gmp', 'imagick']} close={() => {}} />));
+    await act(() => new Promise((done) => setTimeout(done, 5)));
+    expect(radio('8.6').disabled).toBe(true);
+    expect(document.body.textContent).toContain('web-1 has no imagick for it');
+    expect(document.body.textContent).toContain('Its extensions come along: gmp and imagick.');
+});
+
+it('says which extension comes, and which one did not', () => {
+    const change = {
+        from: '8.4',
+        to: '8.4',
+        settings: false,
+        extensions: { added: ['imagick'], removed: [] },
+        log: [],
+        error: null,
+        started_at: new Date().toISOString(),
+        finished_at: null,
+    };
+    act(() => root.render(<PhpNews php={{ ...php, change: { ...change, state: 'running' } }} site={site} canManage />));
+    expect(document.body.textContent).toContain('Adding imagick to shop');
+    act(() => root.render(<PhpNews php={{ ...php, change: { ...change, state: 'failed' } }} site={site} canManage />));
+    expect(document.body.textContent).toContain('imagick was not added');
+});

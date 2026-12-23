@@ -20,6 +20,7 @@ pub mod metric_alerts;
 pub mod metrics;
 pub mod oauth;
 pub mod panel_updates;
+pub mod php_extensions;
 pub mod php_leftovers;
 pub mod php_settings;
 pub mod php_usage;

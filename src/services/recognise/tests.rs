@@ -242,13 +242,26 @@ fn a_php_version_without_support_is_not_suggested() {
 fn extensions_that_a_server_would_not_have() {
     let composer = r#"{"require":{"laravel/framework":"^13.0","ext-imagick":"*","ext-PDO":"*","ext-gd":"*"}}"#;
     let lock = r#"{"packages":[
-        {"name":"acme/queue","require":{"ext-rdkafka":"*","ext-zend-opcache":"*","ext-apcu":"*"}},
+        {"name":"acme/queue","require":{"ext-rdkafka":"*","ext-zend-opcache":"*","ext-apcu":"*","ext-acme":"*"}},
+        {"name":"acme/images","require":{"ext-imagick":"^3.7","ext-gd":"*"}},
+        {"name":"acme/pages","require":{"ext-gd":"*"}},
+        {"name":"acme/print","require":{"ext-gd":"*"}},
         {"name":"symfony/polyfill-apcu","provide":{"ext-apcu":"*"}}
     ]}"#;
     let php = seen(&[("composer.json", composer), ("composer.lock", lock)])
         .php
         .unwrap();
-    assert_eq!(php.missing_extensions, ["imagick", "rdkafka"]);
+    assert_eq!(php.addable_extensions, ["imagick", "rdkafka"]);
+    assert_eq!(php.missing_extensions, ["acme"]);
+    // The page of the site says who asks for each, also for those that every site has.
+    let by = |name: &str| {
+        let one = php.extensions.iter().find(|one| one.name == name).unwrap();
+        (one.by.join(" "), one.more)
+    };
+    assert!(php.locked);
+    assert_eq!(by("imagick"), ("composer.json acme/images".into(), 0));
+    assert_eq!(by("gd"), ("composer.json acme/images acme/pages".into(), 1));
+    assert!(php.extensions.iter().all(|one| one.name != "apcu"));
 }
 
 #[test]

@@ -14,6 +14,7 @@ use serde_json::json;
 use tokio::sync::OnceCell;
 
 use crate::actions::environments::PlainSettings;
+use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
@@ -703,6 +704,12 @@ pub async fn show(
                     return Ok(None);
                 }
                 PhpValues::load(page.with_server().await?).await
+            })),
+            php_extensions => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Php) {
+                    return Ok(None);
+                }
+                SiteExtensions::load(page.with_server().await?).await
             })),
             ssh_access => inertia::lazy(page.callback(async |page| {
                 let (site, can_manage) = laravel::task::try_join!(page.with_server(), page.can_manage())?;

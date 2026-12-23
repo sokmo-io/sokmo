@@ -4,11 +4,12 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use sokmo_engine::php::extensions::{ExtensionChoice, PhpExtensions};
 use sokmo_engine::php::settings::PhpSettings;
 
-use crate::models::{LineTone, Site};
+use crate::models::{ChosenExtensions, LineTone, Site};
 
-/// One change of a site's PHP version, or of its PHP settings. The server does it as a job of its own.
+/// One change of a site's PHP version, of its PHP settings, or of its PHP extensions. The server does it as a job of its own.
 #[model]
 pub struct SitePhpChange {
     pub id: u64,
@@ -20,6 +21,9 @@ pub struct SitePhpChange {
     /// Only when the settings change. The version is then the same before and after.
     pub from_settings: Option<Json<PhpSettings>>,
     pub to_settings: Option<Json<PhpSettings>>,
+    /// Only when the extensions change.
+    pub from_extensions: Option<Json<ChosenExtensions>>,
+    pub to_extensions: Option<Json<ExtensionChoice>>,
     #[default]
     pub state: PhpChangeState,
     /// The job on the server. Saved before it is sent, so a lost connection never loses it.
@@ -111,6 +115,18 @@ impl SitePhpChange {
 
     pub fn moving(&self) -> bool {
         PhpChangeState::MOVING.contains(&self.state)
+    }
+
+    /// Whether the site gets another version, and not other settings or extensions.
+    pub fn moves_version(&self) -> bool {
+        self.to_settings.is_none() && self.to_extensions.is_none()
+    }
+
+    /// The extensions that come and those that go.
+    pub fn extensions(&self) -> Option<(PhpExtensions, PhpExtensions)> {
+        let to = self.to_extensions.as_ref()?.on;
+        let from = self.from_extensions.as_ref().map(|from| from.on).unwrap_or_default();
+        Some((to.without(from), from.without(to)))
     }
 
     /// Whether the version that it left is being removed.

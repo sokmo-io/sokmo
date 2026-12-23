@@ -1,5 +1,5 @@
-//! PHP versions of Laravel PHP sites: installing one for a new site, and changing the version or the
-//! settings of a live one. See `docs/decisions/0026-php-sites.md`.
+//! PHP versions of Laravel PHP sites: installing one for a new site, and changing the version, the settings
+//! or the extensions of a live one. See `docs/decisions/0026-php-sites.md`.
 
 use std::time::Duration;
 
@@ -15,15 +15,17 @@ use sokmo_engine::agent::{PHP_AGENT, parse_version};
 use sokmo_engine::job::{
     CHANGE_PHP_AGENT, JobAnswer, JobProblem, JobState, JobStatus, JobStep, OldPhp, PHP_SETTINGS_AGENT,
 };
+use sokmo_engine::php::extensions::{Extension, ExtensionChoice};
 use sokmo_engine::php::room::PhpRoom;
 use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::php::{self, Day, PhpState, PhpStatus, PhpVersion};
 
+use super::php_extensions::{self, Ask};
 use super::{agent_updates, backups, deployments, php_leftovers, php_settings, restore_tests, restores, sites};
 use crate::jobs::ChangeSitePhp;
 use crate::models::{
-    ActorType, AuditLog, LineTone, PhpChangeState, PhpLeftover, PhpLine, Release, Runtime, Server, ServerStatus,
-    SetupStatus, Site, SiteDomainChange, SitePhpChange, User,
+    ActorType, AuditLog, ChosenExtensions, LineTone, PhpChangeState, PhpLeftover, PhpLine, Release, Runtime, Server,
+    ServerStatus, SetupStatus, Site, SiteDomainChange, SitePhpChange, User,
 };
 use crate::services::remote::{Connection, Remote};
 use crate::services::{commands, jobs};
@@ -123,6 +125,12 @@ pub fn cannot_choose(server: &Server, site: &Site) -> Option<String> {
     })
 }
 
+/// Why no PHP extension can be added now, apart from work that is running. A site needs no release for
+/// it, because its first deploy can need one.
+pub fn cannot_extend(server: &Server) -> Option<String> {
+    agent_refusal(server, "Adding PHP extensions needs", PHP_SETTINGS_AGENT)
+}
+
 /// Why a version cannot be removed from this server now.
 pub(super) fn cannot_remove(server: &Server) -> Option<String> {
     agent_refusal(server, "Removing a PHP version needs", CHANGE_PHP_AGENT)
@@ -174,7 +182,7 @@ pub(super) fn hear(log: &mut Vec<PhpLine>, job: &JobStatus, seen: u32) -> u32 {
     seen
 }
 
-async fn status(connection: &Connection) -> laravel::Result<PhpStatus> {
+pub(super) async fn status(connection: &Connection) -> laravel::Result<PhpStatus> {
     let read = commands::capture_data(&*connection.runner, &php::status()).await?;
     PhpStatus::parse(&read.lines.join("\n"))
         .filter(|_| read.succeeded)
@@ -329,6 +337,9 @@ fn explain_change(job: &JobStatus, change: &SitePhpChange) -> String {
         .health
         .map(|answer| format!(" It answered {answer}."))
         .unwrap_or_default();
+    if let Some((added, removed)) = change.extensions() {
+        return explain_extensions(job, change, &answered, php_extensions::called(added.and(removed)));
+    }
     match job.problem.filter(|_| change.to_settings.is_some()) {
         Some(JobProblem::SiteUnhealthy) => {
             "The site does not answer on its health page now. Repair it first, then change its PHP values.".into()
@@ -343,6 +354,44 @@ fn explain_change(job: &JobStatus, change: &SitePhpChange) -> String {
         Some(JobProblem::PhpNotRestored) => {
             "The site did not work with the new values, and going back did not work either. Check the site now.".into()
         }
+        _ => explain(job),
+    }
+}
+
+/// `changed` names the ones that came or went.
+fn explain_extensions(job: &JobStatus, change: &SitePhpChange, answered: &str, changed: String) -> String {
+    // The agent names some of them as in the list, and Composer has another word for a few.
+    let named = |name: &String| Extension::by_id(name).map_or_else(|| name.clone(), |one| one.called().to_owned());
+    let names: Vec<_> = job.missing.iter().map(named).collect();
+    let failing = match names.is_empty() {
+        true => changed.clone(),
+        false => php_extensions::listed(names.iter().map(String::as_str)),
+    };
+    let version = &change.to_version;
+    match job.problem {
+        Some(JobProblem::ExtensionsUnavailable) => {
+            format!("The server cannot install {failing} for PHP {version}. Nothing was changed.")
+        }
+        Some(JobProblem::ExtensionsNotLoaded) => {
+            format!("In a trial, PHP started without {failing}. The live site was not touched.")
+        }
+        Some(JobProblem::MissingExtensions) => {
+            format!("The live release needs {failing}, so nothing was changed.")
+        }
+        Some(JobProblem::SiteUnhealthy) => {
+            "The site does not answer on its health page now. Repair it first, then change its PHP extensions.".into()
+        }
+        Some(JobProblem::TrialFailed) => format!(
+            "In a trial with the change of {changed}, the health page did not answer 200. The live site was not \
+             touched.{answered}"
+        ),
+        Some(JobProblem::PhpUndone) => {
+            format!("The site did not work after the change of {changed}, so it has its old extensions again.")
+        }
+        Some(JobProblem::PhpNotRestored) => format!(
+            "The site did not work after the change of {changed}, and going back did not work either. Check the site \
+             now."
+        ),
         _ => explain(job),
     }
 }
@@ -403,6 +452,7 @@ pub(super) async fn at_work(server: &Server, site: &Site) -> laravel::Result<Opt
 enum Want<'a> {
     Version(&'a str),
     Settings(PhpSettings),
+    Extensions(&'a Ask),
 }
 
 /// Queues a change. The site keeps its version until the server says that the new one works.
@@ -413,6 +463,11 @@ pub async fn change(user: &User, site: &Site, wanted: &str) -> laravel::Result<S
 /// Queues other settings. The site keeps the ones it has until the server says that these work.
 pub async fn choose(user: &User, site: &Site, settings: PhpSettings) -> laravel::Result<SitePhpChange> {
     ask_for(user, site, Want::Settings(settings)).await
+}
+
+/// Queues other extensions. The site keeps the ones it has until the server says that these load.
+pub async fn extend(user: &User, site: &Site, ask: &Ask) -> laravel::Result<SitePhpChange> {
+    ask_for(user, site, Want::Extensions(ask)).await
 }
 
 async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<SitePhpChange> {
@@ -432,16 +487,39 @@ async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<Si
             Err(reason) => match want {
                 Want::Version(_) => invalid!(version => reason),
                 Want::Settings(_) => invalid!(settings => reason),
+                Want::Extensions(_) => invalid!(extensions => reason),
             },
         };
+        let mut extensions = None;
         let (settings, words, action, meta) = match want {
             Want::Version(_) => {
                 let meta = json!({ "from": from, "to": to });
-                (None, format!("PHP {to}"), "site.php", meta)
+                (None, format!("asked for PHP {to}"), "site.php", meta)
+            }
+            Want::Extensions(ask) => {
+                let choice = match ask.choice(&server, &site).await? {
+                    Ok(choice) => choice,
+                    Err(reason) => invalid!(extensions => reason),
+                };
+                let has = site.chosen_extensions();
+                extensions = Some((has, choice));
+                let (added, removed) = (choice.on.without(has.on), has.on.without(choice.on));
+                let words: Vec<_> = [("add", added), ("remove", removed)]
+                    .into_iter()
+                    .filter(|(_, some)| !some.is_empty())
+                    .map(|(verb, some)| format!("to {verb} {}", php_extensions::told(some, choice.minutes)))
+                    .collect();
+                let meta = extension_meta(has, choice);
+                (
+                    None,
+                    format!("asked {}", words.join(" and ")),
+                    "site.php_extensions",
+                    meta,
+                )
             }
             Want::Settings(settings) => {
                 let changed = php_settings::changed(site.chosen_php(), settings);
-                let words = format!("other PHP settings: {}", changed.join(", "));
+                let words = format!("asked for other PHP settings: {}", changed.join(", "));
                 (
                     Some(settings),
                     words,
@@ -457,7 +535,9 @@ async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<Si
             to_version: to.as_str(),
             from_settings: settings.map(|_| Json(site.chosen_php())),
             to_settings: settings.map(Json),
-            log: Json(vec![step(format!("{} asked for {words}", user.name))]),
+            from_extensions: extensions.map(|(has, _)| Json(has)),
+            to_extensions: extensions.map(|(_, choice)| Json(choice)),
+            log: Json(vec![step(format!("{} {words}", user.name))]),
         })
         .await?;
         AuditLog::for_team(user, site.team_id, action, &site.domain, "started", Some(meta)).await?;
@@ -466,6 +546,14 @@ async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<Si
     .await?;
     dispatch(change.id).await;
     Ok(change)
+}
+
+/// The old and the new ones, for the Diary.
+fn extension_meta(has: ChosenExtensions, choice: ExtensionChoice) -> serde_json::Value {
+    json!({
+        "from": php_extensions::told(has.on, None),
+        "to": php_extensions::told(choice.on, choice.minutes),
+    })
 }
 
 /// The version before and after the change, or why it cannot begin.
@@ -478,6 +566,7 @@ async fn possible(
         return Ok(Err(match want {
             Want::Version(_) => "Only a Laravel PHP site has a PHP version.".into(),
             Want::Settings(_) => "Only a Laravel PHP site has PHP settings.".into(),
+            Want::Extensions(_) => "Only a Laravel PHP site has PHP extensions.".into(),
         }));
     };
     let (to, refusal) = match want {
@@ -493,8 +582,14 @@ async fn possible(
                     "PHP {to} gets no security fixes any more. Choose a newer one."
                 )));
             }
-            (to, cannot_change(server, site))
+            let lacking = match site.chosen_extensions().on {
+                none if none.is_empty() => Vec::new(),
+                on => php_extensions::report(server.id).await?.lacking(on, to),
+            };
+            let refusal = cannot_change(server, site).or_else(|| php_extensions::lacks(server, &lacking, to));
+            (to, refusal)
         }
+        Want::Extensions(_) => (from, cannot_extend(server)),
         Want::Settings(settings) => {
             if settings == site.chosen_php() {
                 return Ok(Err(format!("{} has these values already.", site.name)));
@@ -581,21 +676,38 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
         format!("Could not connect to {}. Check the server and try again.", server.name)
     })?;
     let settings = change.to_settings.as_ref().map(|settings| settings.0);
-    let needs = settings.map_or(CHANGE_PHP_AGENT, |_| PHP_SETTINGS_AGENT);
+    let extensions = change.to_extensions.as_ref().map(|choice| choice.0);
+    // The change of a version that brings extensions along names none of them.
+    let needs = match change.moves_version() {
+        true => CHANGE_PHP_AGENT,
+        false => PHP_SETTINGS_AGENT,
+    };
     let has = Box::pin(agent_updates::keep_current_now(&connection, &mut server, needs))
         .await
         .map_err(unexpected)?;
     if has.is_none_or(|has| has < needs) {
-        let reason = match settings {
-            Some(_) => cannot_choose(&server, site),
-            None => cannot_change(&server, site),
+        let reason = match (settings, extensions) {
+            (Some(_), _) => cannot_choose(&server, site),
+            (_, Some(_)) => cannot_extend(&server),
+            _ => cannot_change(&server, site),
         };
         return Err(reason.unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name)));
     }
     Box::pin(restore_tests::make_way_for(remote, site)).await;
+    let status = status(&connection).await;
+    if let Ok(status) = &status
+        && has >= Some(PHP_SETTINGS_AGENT)
+    {
+        php_extensions::remember(server.id, status).await.map_err(unexpected)?;
+        let on = extensions.map_or(site.chosen_extensions().on, |choice| choice.on);
+        let report = php_extensions::report(server.id).await.map_err(unexpected)?;
+        if let Some(reason) = php_extensions::lacks(&server, &report.lacking(on, version), version) {
+            return Err(format!("{reason} Nothing was changed."));
+        }
+    }
     // Only for the offer to remove it after a failed try, so the change goes on without an answer.
-    let brought = match status(&connection).await {
-        Ok(_) if settings.is_some() => Some(false),
+    let brought = match status {
+        Ok(_) if !change.moves_version() => Some(false),
         Ok(status) => {
             let has = status.versions.iter().any(|one| one.version == version);
             Some(!has || php_leftovers::left(server.id, version).await.map_err(unexpected)?)
@@ -626,7 +738,7 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
     }
     match jobs::start(
         &connection,
-        &jobs::change_php(&job.to_string(), site, version, settings, None),
+        &jobs::change_php(&job.to_string(), site, version, settings, extensions),
     )
     .await
     {
@@ -712,9 +824,10 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
         }
         JobState::Failed | JobState::Unknown => {
             let reason = if status.problem == Some(JobProblem::Interrupted) {
-                let keeps = match change.to_settings {
-                    Some(_) => "its values".to_owned(),
-                    None => format!("PHP {}", change.from_version),
+                let keeps = match (&change.to_settings, &change.to_extensions) {
+                    (Some(_), _) => "its values".to_owned(),
+                    (_, Some(_)) => "its extensions".to_owned(),
+                    _ => format!("PHP {}", change.from_version),
                 };
                 format!("The change was cut off, for example by a server restart. The site keeps {keeps}. Try again.")
             } else {
@@ -794,6 +907,26 @@ fn words(step: JobStep, change: &SitePhpChange) -> Option<String> {
         return Some(words.to_owned());
     }
     let (from, to) = (&change.from_version, &change.to_version);
+    if let Some((added, removed)) = change.extensions() {
+        // Removing one installs nothing.
+        let all = php_extensions::called(added);
+        let with = match (added.is_empty(), removed.is_empty()) {
+            (false, true) => format!("with {all}"),
+            (true, _) => format!("without {}", php_extensions::called(removed)),
+            (false, false) => format!("with {all}, without {}", php_extensions::called(removed)),
+        };
+        return Some(match step {
+            JobStep::Installing if !added.is_empty() => {
+                format!("Installing {all} for PHP {to}, unless the server has it")
+            }
+            JobStep::Checking => format!("Checking the live release {with}"),
+            JobStep::Trying => format!("Trying PHP {with} beside the running site"),
+            JobStep::Changing => "The trial worked. Giving the change to the site".to_owned(),
+            JobStep::RestartingWorkers => "The site answers. Restarting the workers".to_owned(),
+            JobStep::Restoring => "Going back to the extensions of before".to_owned(),
+            _ => return None,
+        });
+    }
     Some(match step {
         JobStep::Installing => format!("Installing PHP {to}, unless the server has it"),
         JobStep::Checking => format!("Checking the live release with PHP {to}"),
@@ -820,13 +953,17 @@ async fn ended(
     let installed = status
         .as_ref()
         .and_then(|status| status.versions.iter().find(|one| Some(one.version) == version));
-    let moved = match &change.to_settings {
+    let moved = match (&change.to_settings, &change.to_extensions) {
         // Without an entry it has the defaults.
-        Some(wanted) => status.as_ref().is_some_and(|status| {
+        (Some(wanted), _) => status.as_ref().is_some_and(|status| {
             let has = status.settings.iter().find(|one| one.site == site.id);
             has.map(|one| one.settings).unwrap_or_default() == wanted.0
         }),
-        None => installed.is_some_and(|php| php.sites.contains(&site.id)),
+        (_, Some(wanted)) => status.as_ref().is_some_and(|status| {
+            let has = status.site_extensions.iter().find(|one| one.site == site.id);
+            has.map(|one| one.on).unwrap_or_default() == wanted.on
+        }),
+        _ => installed.is_some_and(|php| php.sites.contains(&site.id)),
     };
     let end = if moved {
         End::Done(None)
@@ -868,7 +1005,12 @@ async fn settle(id: u64, end: End) -> laravel::Result<()> {
         }
         let mut log = change.log.0.clone();
         let settings = change.to_settings.as_ref().map(|settings| settings.0);
+        let extensions = change.to_extensions.as_ref().map(|choice| choice.0);
         let (action, mut meta) = match settings {
+            _ if let Some(choice) = extensions => {
+                let has = change.from_extensions.as_ref().map(|has| has.0).unwrap_or_default();
+                ("site.php_extensions", extension_meta(has, choice))
+            }
             Some(settings) => {
                 let changed = php_settings::changed(site.chosen_php(), settings);
                 ("site.php_settings", json!({ "changed": changed }))
@@ -884,6 +1026,13 @@ async fn settle(id: u64, end: End) -> laravel::Result<()> {
                 let chosen = (!settings.is_default()).then_some(Json(settings));
                 update!(site { php_settings: chosen }).await?;
                 log.push(PhpLine::new(LineTone::Good, "The site has the new values"));
+                (PhpChangeState::Done, None)
+            }
+            End::Done(_) if let Some(choice) = extensions => {
+                let sent = change.sent_at.unwrap_or(change.updated_at);
+                let chosen = php_extensions::chosen(&site, choice, sent).map(Json);
+                update!(site { php_extensions: chosen }).await?;
+                log.push(PhpLine::new(LineTone::Good, "The site has the change"));
                 (PhpChangeState::Done, None)
             }
             End::Done(old) => {
@@ -903,7 +1052,7 @@ async fn settle(id: u64, end: End) -> laravel::Result<()> {
             End::Failed { reason, leftover } => {
                 // The offer of an earlier try stays when this one did not get as far as the server.
                 let still = match leftover {
-                    _ if settings.is_some() => false,
+                    _ if !change.moves_version() => false,
                     Some(leftover) => leftover,
                     None => match change.to_version.parse() {
                         Ok(version) => php_leftovers::left(site.server_id, version).await?,

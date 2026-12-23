@@ -571,3 +571,29 @@ export const SunMoon = glyph(
         <path d="M8 1.5v13a6.5 6.5 0 0 0 0-13Z" {...ink} />
     </>,
 );
+
+// What a PHP extension is for
+export const Picture = glyph(
+    'Picture',
+    <>
+        <rect x="1.5" y="2.5" width="13" height="11" rx="2" {...tint} />
+        <circle cx="5.25" cy="6" r="1.1" {...ink} />
+        <path d="m2.5 12 3.75-3.5 2.25 2 2.75-3 3 3" />
+    </>,
+);
+
+export const Page = glyph(
+    'Page',
+    <>
+        <path d="M3 3.5a2 2 0 0 1 2-2h4L13 5.5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" {...tint} />
+        <path d="M9 1.75V5.5h3.75M5.75 8.5h4.5M5.75 11h3" />
+    </>,
+);
+
+export const Numbers = glyph(
+    'Numbers',
+    <>
+        <rect x="2.5" y="1.5" width="11" height="13" rx="2" {...tint} />
+        <path d="M5.25 4.75h5.5M5.5 8h.25M8 8h.25M10.5 8h.25M5.5 11h.25M8 11h.25M10.5 11h.25" />
+    </>,
+);

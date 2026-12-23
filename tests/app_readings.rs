@@ -149,3 +149,35 @@ async fn github_not_answering_changes_nothing(app: Application) -> laravel::Resu
     assert_eq!(http.requests().len(), 2);
     Ok(())
 }
+
+#[laravel::test]
+async fn an_extension_that_the_site_lacks_is_told_with_who_needs_it(app: Application) -> laravel::Result<()> {
+    let (user, site, releases, http) = php_site(&app).await?;
+    let composer = json!({"require":{"php":"^8.3","laravel/framework":"^13.0","ext-gd":"*","ext-acme":"*"}});
+    let lock = json!({"packages":[
+        {"name":"laravel/framework","version":"v13.1.0","require":{"php":"^8.3","ext-mbstring":"*"}},
+        {"name":"acme/images","version":"1.0.0","require":{"ext-imagick":"^3.7"}},
+    ]});
+    let body = json!({"data":{"repository":{
+        "p0": {"__typename":"Blob","text":composer.to_string(),"isTruncated":false},
+        "p1": {"__typename":"Blob","text":lock.to_string(),"isTruncated":false},
+    }}});
+    http.respond(201, TOKEN).respond(200, body.to_string());
+    read(&app, &site, &releases[1]).await;
+    assert_eq!(
+        news(&app, &user, &site).await["extensions"],
+        json!([
+            {"id": null, "name": "acme", "by": "composer.json"},
+            {"id": "imagick", "name": "imagick", "by": "acme/images"},
+        ])
+    );
+    // A reading from before Sokmo looked at extensions says nothing about them.
+    let old = json!({"php":{"asked":null,"suggested":null,"refused":[]},"jobs":false,"jobs_began":false});
+    let mut reading = SiteAppReading::query().first_or_fail().await?;
+    update!(reading {
+        facts: laravel::db::Json(serde_json::from_value(old).unwrap())
+    })
+    .await?;
+    assert!(news(&app, &user, &site).await.is_null());
+    Ok(())
+}

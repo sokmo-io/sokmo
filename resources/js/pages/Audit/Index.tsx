@@ -200,6 +200,7 @@ const verbs: Record<string, Verb> = {
     'password.update': verb('changed their password', 'change their password'),
     'site.setup': verb('set up', 'set up'),
     'site.php': verb('changed the PHP version of', 'change the PHP version of'),
+    'site.php_extensions': verb('changed the PHP extensions of', 'change the PHP extensions of'),
     'site.php_settings': verb('changed the PHP settings of', 'change the PHP settings of'),
     'server.php_remove': verb('removed a PHP version from', 'remove a PHP version from'),
     'server.create': verb('added the server', 'add the server'),
@@ -307,6 +308,14 @@ function sentence(entry: AuditEntry): string {
         return to
             ? `saw the second address of ${target} change from ${from} to ${to}.`
             : `saw that ${target} no longer has the address ${from}.`;
+    }
+    if (entry.action === 'site.php_extensions') {
+        const { from, to } = entry.meta ?? {};
+        const was = from && to ? `: ${to}, before ${from}` : '';
+        if (entry.result === 'started') return `asked for other PHP extensions for ${target}${was}.`;
+        return kind === 'failed'
+            ? `couldn’t change the PHP extensions of ${target}.`
+            : `changed the PHP extensions of ${target}${was}.`;
     }
     if (entry.meta?.from && entry.meta.to) {
         const { from, to } = entry.meta;

@@ -4,6 +4,7 @@ mod support;
 
 use app::models::{Deployment, DeploymentStatus, Server, Site, TeamRole, User};
 use app::seeders;
+use laravel::model::update;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
@@ -706,6 +707,57 @@ async fn the_diary_reads_every_kind_of_entry_as_a_sentence(app: Application) -> 
 }
 
 #[laravel::test]
+async fn the_php_extensions_have_the_fields_of_the_page(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let mut site = site("shop.example.com").await?;
+    update!(site {
+        runtime: app::models::Runtime::Php,
+        php_version: "8.4",
+        binary_name: app::models::PHP_PROGRAM,
+    })
+    .await?;
+    let props = async |tab: &str| {
+        let page = app
+            .get(format!("/sites/{}/{tab}", site.public_id))
+            .acting_as(&owner)
+            .await;
+        page.assert_ok().assert_inertia().page().props.clone()
+    };
+    let shown = props("php").await["php_extensions"].clone();
+    let keys = |value: &serde_json::Value| value.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let mut fields = keys(&shown);
+    fields.retain(|key| key != "problem");
+    fields.sort();
+    assert_eq!(fields, ["app", "built_in", "list"]);
+    assert_eq!(shown["list"].as_array().unwrap().len(), 55);
+    let mut fields = keys(&shown["list"][0]);
+    fields.sort();
+    assert_eq!(
+        fields,
+        [
+            "about",
+            "available",
+            "called",
+            "everywhere",
+            "failing",
+            "group",
+            "id",
+            "kind",
+            "modules",
+            "name",
+            "needed_by",
+            "needed_more",
+            "needs",
+            "note",
+            "on",
+        ]
+    );
+    // The other pages of the site do not load the list.
+    assert!(props("queue").await["php_extensions"].is_null());
+    Ok(())
+}
+
+#[laravel::test]
 async fn no_diary_entry_shows_its_internal_action_name(app: Application) -> laravel::Result<()> {
     use app::http::resources::DiaryEntry;
     use app::models::{ActorType, AuditLog};
@@ -729,6 +781,9 @@ async fn no_diary_entry_shows_its_internal_action_name(app: Application) -> lara
         "server.reboot_window",
         "server.root_key.add",
         "server.update",
+        "site.php",
+        "site.php_extensions",
+        "site.php_settings",
         "site.queue.flush",
         "site.queue.forget",
         "site.queue.retry",

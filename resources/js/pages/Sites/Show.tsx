@@ -263,6 +263,7 @@ export default function SitesShow({
     setup_php = [],
     php,
     php_values,
+    php_extensions,
     ssh_access,
     database,
     database_choice,
@@ -323,6 +324,7 @@ export default function SitesShow({
         'setup_php',
         'php',
         'php_values',
+        'php_extensions',
         'database_host',
         'database_choice',
         'releases_kept',
@@ -781,7 +783,7 @@ export default function SitesShow({
                 </Banner>
             )}
 
-            {app_news && tab === 'overview' && <AppNews siteId={site.id} news={app_news} />}
+            {app_news && tab === 'overview' && <AppNews siteId={site.id} news={app_news} canManage={canManage} />}
 
             {!canDeploy && (
                 <Banner tone="info">
@@ -895,6 +897,7 @@ export default function SitesShow({
                             site={site}
                             php={php}
                             values={php_values}
+                            extensions={php_extensions}
                             canManage={canManage}
                             onDirty={setDirty}
                         />

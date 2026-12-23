@@ -15,6 +15,7 @@ import { useLookup } from '@/components/SiteSource';
 import { VersionList } from '@/components/VersionList';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
+import { formatChoice, formatList } from '@/lib/format';
 import type { SiteDetail, SitePhp } from '@/types/models';
 
 /** How long a failed change stays on the page. */
@@ -32,6 +33,17 @@ function phpRemoves(php: SitePhp | null | undefined): boolean {
 /** Whether the server works on a PHP version for this site. */
 export function phpWorks(php: SitePhp | null | undefined): boolean {
     return phpMoves(php) || phpRemoves(php);
+}
+
+/** The start of a sentence about a change of extensions, such as "Adding imagick to shop". */
+function extending({ added, removed }: { added: string[]; removed: string[] }, site: string): string {
+    if (added.length === 0) return `Removing ${formatList(removed)} from ${site}`;
+    return `Adding ${formatList(added)} to ${site}`;
+}
+
+function notExtended({ added, removed }: { added: string[]; removed: string[] }): string {
+    const names = added.length > 0 ? added : removed;
+    return `${formatList(names)} ${names.length > 1 ? 'were' : 'was'} not ${added.length > 0 ? 'added' : 'removed'}`;
 }
 
 /** What a person has to know about the version: a change that goes on or failed, and a build for another one. */
@@ -53,15 +65,17 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
                 <Card className="flex flex-col gap-3 p-4">
                     <div role="status" className="flex flex-col gap-0.5">
                         <p className="text-[12.5px] font-medium text-fg">
-                            {change.settings
-                                ? `Giving ${site.name} the new values`
-                                : `Moving the site from PHP ${change.from} to ${change.to}`}
+                            {change.extensions
+                                ? extending(change.extensions, site.name)
+                                : change.settings
+                                  ? `Giving ${site.name} the new values`
+                                  : `Moving the site from PHP ${change.from} to ${change.to}`}
                         </p>
                         <p className="text-[11.5px] leading-normal text-fg-muted">
                             {change.error ?? 'The site keeps answering. You can leave this page.'}
                         </p>
                     </div>
-                    {!change.settings && (
+                    {!change.settings && !change.extensions && (
                         <PhpPicture site={site.name} from={change.from} to={change.to} tag="being tried" />
                     )}
                     <OutputLines lines={change.log} live />
@@ -72,7 +86,11 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
                     <Banner
                         tone="danger"
                         title={
-                            change.settings ? 'The values did not change' : `The site did not move to PHP ${change.to}`
+                            change.extensions
+                                ? notExtended(change.extensions)
+                                : change.settings
+                                  ? 'The values did not change'
+                                  : `The site did not move to PHP ${change.to}`
                         }
                     >
                         {change.error}
@@ -235,14 +253,30 @@ interface Refused {
     refused: Array<{ version: string; /** Null: `composer.json` itself. */ blocked_by: string | null }>;
 }
 
-export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp; close: () => void }) {
+export function ChangePhp({
+    site,
+    php,
+    extensions = [],
+    close,
+}: {
+    site: SiteDetail;
+    php: SitePhp;
+    /** The names of those that somebody added to the site. */
+    extensions?: string[];
+    close: () => void;
+}) {
     const others = php.choices.filter((choice) => choice.version !== php.version && choice.state !== 'ended');
     const form = useForm({ version: others.find((choice) => choice.state === 'suggested')?.version ?? '' });
     const [errors, setErrors] = useState<Record<string, string | undefined>>({});
     // Without an answer every version stays, and the server decides.
     const accepted = useLookup<Refused>(`/sites/${site.id}/php-version`);
     const refusal = (version: string) => accepted.data?.refused.find((one) => one.version === version);
-    const chosen = others.find((choice) => choice.version === form.data.version && !refusal(choice.version));
+    const why = ({ version, lacks = [] }: (typeof others)[number]) => {
+        const refused = refusal(version);
+        if (refused) return `${refused.blocked_by ?? 'composer.json'} does not accept it`;
+        return lacks.length > 0 ? `${site.server_name} has no ${formatChoice(lacks)} for it` : undefined;
+    };
+    const chosen = others.find((choice) => choice.version === form.data.version && !why(choice));
     const none = others.every((choice) => refusal(choice.version));
 
     function submit(event: FormEvent) {
@@ -270,17 +304,14 @@ export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp
                         setErrors({});
                         form.setData('version', version);
                     }}
-                    options={others.map(({ version, state, until, all_until }) => {
-                        const refused = refusal(version);
-                        return {
-                            value: version,
-                            label: `PHP ${version}`,
-                            until,
-                            allUntil: all_until,
-                            badge: state === 'suggested' || state === 'new' ? state : undefined,
-                            refused: refused && `${refused.blocked_by ?? 'composer.json'} does not accept it`,
-                        };
-                    })}
+                    options={others.map((choice) => ({
+                        value: choice.version,
+                        label: `PHP ${choice.version}`,
+                        until: choice.until,
+                        allUntil: choice.all_until,
+                        badge: choice.state === 'suggested' || choice.state === 'new' ? choice.state : undefined,
+                        refused: why(choice),
+                    }))}
                 />
                 <p role="status" className="-mt-2 min-h-4 text-[11.5px] leading-4 text-fg-muted">
                     {accepted.loading
@@ -298,6 +329,12 @@ export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp
                             ? `${site.server_name} has PHP ${chosen.version}, so this takes a few seconds.`
                             : `If ${site.server_name} does not have the version yet, Sokmo installs it first. That takes about a minute.`}
                     </li>
+                    {extensions.length > 0 && (
+                        <li>
+                            {extensions.length > 1 ? 'Its extensions come' : 'Its extension comes'} along:{' '}
+                            {formatList(extensions)}.
+                        </li>
+                    )}
                     {chosen?.state === 'new' && (
                         <li>Some extensions and packages may not support PHP {chosen.version} yet.</li>
                     )}

@@ -206,6 +206,7 @@ const php = (suggested: string, refused: string[] = []): PhpFindings => ({
     suggested,
     reason: 'app',
     package: null,
+    addable_extensions: [],
     missing_extensions: [],
 });
 const laravel = (version: string, rest: PhpFindings): Detection => ({

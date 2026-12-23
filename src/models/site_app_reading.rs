@@ -38,6 +38,27 @@ pub struct AskedPhp {
     /// The best version that the app accepts. `None` when Sokmo has none.
     pub suggested: Option<String>,
     pub refused: Vec<RefusedPhp>,
+    /// `None` in a reading from before Sokmo looked at them.
+    #[serde(default)]
+    pub extensions: Option<AskedExtensions>,
+}
+
+/// The PHP extensions that an app asks for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedExtensions {
+    pub list: Vec<AskedExtension>,
+    /// Whether `composer.lock` told what its packages ask for.
+    pub packages: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedExtension {
+    /// As Composer calls it, without `ext-`.
+    pub name: String,
+    /// The first few that ask for it. `composer.json` is the app itself.
+    pub by: Vec<String>,
+    /// How many others ask for it.
+    pub more: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

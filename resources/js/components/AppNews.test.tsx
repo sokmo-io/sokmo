@@ -7,9 +7,13 @@ import { AppNews } from './AppNews';
 
 vi.mock('@inertiajs/react', () => ({ Link: 'a', usePage: () => ({ url: '/', props: {} }) }));
 
-const text = (news: Partial<News>) =>
+const text = (news: Partial<News>, canManage = true) =>
     renderToStaticMarkup(
-        <AppNews siteId="shop" news={{ sha: 'a1b2c3d', live: true, php: null, queue: null, ...news }} />,
+        <AppNews
+            siteId="shop"
+            canManage={canManage}
+            news={{ sha: 'a1b2c3d', live: true, php: null, extensions: [], queue: null, ...news }}
+        />,
     ).replace(/<[^>]*>/g, '');
 const php = { runs: '8.4', asked: '^8.5', blocked_by: null, suggested: '8.5' };
 
@@ -22,4 +26,15 @@ it('says in one line what the app asks for now', () => {
         'Release a1b2c3d began to use a queue. 1 worker runs its jobs.Open queue',
     );
     expect(text({ queue: { workers: 2, sync: true } })).toContain('QUEUE_CONNECTION is sync');
+});
+
+it('names the extensions that the site lacks, with a button for the ones that can be added', () => {
+    const imagick = { id: 'imagick', name: 'imagick', by: 'acme/images' };
+    const acme = { id: null, name: 'acme', by: 'composer.json' };
+    expect(text({ extensions: [imagick] })).toBe(
+        'In release a1b2c3d the package acme/images needs the PHP extension imagick. This site does not have it.Add imagick',
+    );
+    expect(text({ extensions: [imagick] }, false)).not.toContain('Add');
+    expect(text({ extensions: [acme] })).toBe('Release a1b2c3d needs the PHP extension acme. Sokmo does not offer it.');
+    expect(text({ extensions: [acme, imagick] })).toContain('needs the PHP extensions acme and imagick.');
 });

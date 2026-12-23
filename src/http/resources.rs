@@ -1525,7 +1525,12 @@ impl AuditDetail {
         let moved = meta.filter(|_| {
             matches!(
                 entry.action.as_str(),
-                "site.main_domain" | "site.branch" | "site.health_path" | "site.php" | "server.address"
+                "site.main_domain"
+                    | "site.branch"
+                    | "site.health_path"
+                    | "site.php"
+                    | "site.php_extensions"
+                    | "server.address"
             )
         });
         let list = |key: &str| -> Vec<String> {
@@ -1969,6 +1974,9 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "incident.note" => ("added a note to an incident on", "add a note to an incident on"),
         "incident.note.edit" => ("changed a note on an incident on", "change a note on an incident on"),
         "incident.open" => ("opened an incident on", "open an incident on"),
+        "site.php" => ("changed the PHP version of", "change the PHP version of"),
+        "site.php_extensions" => ("changed the PHP extensions of", "change the PHP extensions of"),
+        "site.php_settings" => ("changed the PHP settings of", "change the PHP settings of"),
         "status_page.create" => ("created the status page", "create the status page"),
         "status_page.delete" => ("deleted the status page", "delete the status page"),
         "status_page.domain.remove" => (
