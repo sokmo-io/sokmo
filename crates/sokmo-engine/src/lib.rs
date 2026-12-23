@@ -21,6 +21,7 @@
 //!     domain: "example.com".into(),
 //!     runtime: Runtime::Rust,
 //!     php: None,
+//!     php_settings: Default::default(),
 //!     binary_name: "example-app".into(),
 //!     user: "site_1".into(),
 //!     base_dir: "/home/site_1/example-com".into(),
