@@ -3,14 +3,20 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@/components/Button';
 import { Alert, Check, CircleDashed, Minus } from '@/components/icons';
 import { PartMark, partName, RuntimeMark } from '@/components/icons/Chips';
+import { OtherMark } from '@/components/icons/OtherApps';
 import { Skeleton } from '@/components/Skeleton';
 import { VersionList } from '@/components/VersionList';
 import { cn } from '@/lib/cn';
 import {
+    appName,
     lookedFor,
+    otherApps,
     phpReason,
     type AppKind,
+    type FilledIn,
     type Finding,
+    type FolderApp,
+    type OtherApp,
     type Part,
     type PhpFindings,
     type Project,
@@ -287,5 +293,167 @@ export function LookedFor({ project }: { project: Project | null | undefined }) 
                 );
             })}
         </ul>
+    );
+}
+
+const markOf = (kind: AppKind) => (kind === 'laravel_php' ? 'laravel' : kind === 'laravel_rust' ? 'rust' : 'go');
+
+function AppMark({ app, size }: { app: Pick<FolderApp, 'kind' | 'other'>; size?: number }) {
+    if (app.kind) return <PartMark part={markOf(app.kind)} size={size} />;
+    return app.other ? <OtherMark app={app.other} size={size} /> : null;
+}
+
+const appRow = 'grid grid-cols-[1rem_1.25rem_minmax(0,1fr)] items-center gap-x-2.5 rounded-md px-2 py-2';
+
+function AppName({ app, mixed }: { app: FolderApp; mixed: boolean }) {
+    return (
+        <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+            <span className={cn('text-[12.5px] leading-5 font-medium', app.kind ? 'text-fg' : 'text-fg-muted')}>
+                {app.kind ? appName(app.kind) : app.other && otherApps[app.other]}
+                {mixed && !app.kind && <span className="font-normal"> · not a Laravel app</span>}
+            </span>
+            <code className="min-w-0 text-[11.5px] leading-4 [overflow-wrap:anywhere] text-fg-muted">{app.folder}</code>
+        </span>
+    );
+}
+
+/** The apps in the folders of a repository. One that Sokmo cannot run stands there too, and cannot be chosen. */
+export function FolderAppList({
+    apps,
+    more,
+    value,
+    onChange,
+}: {
+    apps: FolderApp[];
+    more: number;
+    value: string | null;
+    onChange: (folder: string) => void;
+}) {
+    return (
+        <fieldset className="min-w-0 border-t border-line px-4 py-3">
+            <legend className="float-left mb-1.5 text-[12.5px] font-medium text-fg">
+                {apps.length === 1 ? 'The app is in a folder' : 'Choose the app for this site'}
+            </legend>
+            <div className="clear-both grid gap-0.5 rounded-lg border border-line p-1">
+                {apps.map((app) => (
+                    <label
+                        key={app.folder}
+                        className={cn(
+                            appRow,
+                            'cursor-pointer transition-colors duration-[120ms] hover:bg-hover has-checked:bg-accent-muted has-disabled:cursor-not-allowed has-disabled:hover:bg-transparent pointer-coarse:min-h-11',
+                            'has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-(--color-ring)',
+                        )}
+                    >
+                        <input
+                            type="radio"
+                            name="folder"
+                            value={app.folder}
+                            checked={value === app.folder}
+                            disabled={!app.kind}
+                            onChange={() => onChange(app.folder)}
+                            className="size-4 shrink-0 accent-accent-fg focus-visible:outline-none"
+                        />
+                        <AppMark app={app} size={18} />
+                        <AppName app={app} mixed />
+                    </label>
+                ))}
+            </div>
+            {more > 0 && (
+                <p className="mt-2 text-xs leading-relaxed text-fg-muted">
+                    Sokmo did not look into {more === 1 ? 'one more folder' : `${more} more folders`}.
+                </p>
+            )}
+        </fieldset>
+    );
+}
+
+/** The same apps when Sokmo can run none of them. */
+export function OtherAppList({ apps }: { apps: FolderApp[] }) {
+    return (
+        <ul className="grid gap-0.5 border-t border-line px-2 py-2">
+            {apps.map((app) => (
+                <li
+                    key={app.folder}
+                    className="grid grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-x-3 px-2 py-1.5"
+                >
+                    <AppMark app={app} size={18} />
+                    <AppName app={app} mixed={false} />
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+/** Why there is no site to make of this yet: one title, one or two sentences, and where to go from here. */
+export function Stopped({
+    app,
+    title,
+    actions,
+    children,
+}: {
+    app?: OtherApp;
+    title: string;
+    actions: ReactNode;
+    children: ReactNode;
+}) {
+    return (
+        <div role="status" className="grid gap-4 border-t border-line px-4 pt-4 pb-4">
+            <div className="grid gap-1.5">
+                <p className="flex items-center gap-3 text-[17px] leading-7 font-semibold tracking-[-0.01em] text-fg">
+                    {app && <OtherMark app={app} size={26} />}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+                </p>
+                <div className="prose-width grid gap-1.5 text-[13px] leading-relaxed text-fg-2">{children}</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">{actions}</div>
+        </div>
+    );
+}
+
+const runs: { kind: AppKind; file: string; needs: string }[] = [
+    { kind: 'laravel_php', file: 'composer.json', needs: 'laravel/framework' },
+    { kind: 'laravel_rust', file: 'Cargo.toml', needs: 'laravel-rust' },
+    { kind: 'laravel_go', file: 'go.mod', needs: 'go.laravel.com' },
+];
+
+/** The apps that Sokmo runs, each with the file that says so. */
+export function WhatSokmoRuns() {
+    return (
+        <ul className="grid gap-3.5">
+            {runs.map(({ kind, file, needs }) => (
+                <li key={kind} className="flex items-start gap-3">
+                    <PartMark part={markOf(kind)} size={18} />
+                    <span className="grid min-w-0 gap-0.5 [overflow-wrap:anywhere]">
+                        <span className="font-medium text-fg">{appName(kind)}</span>
+                        <span>
+                            <code className="text-fg-2">{needs}</code> in <code className="text-fg-2">{file}</code>
+                        </span>
+                    </span>
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+/** What the form took from the new branch, in place of what the last one said. */
+export function BranchChanges({
+    changes,
+}: {
+    changes: { id: keyof FilledIn; name: string; from: string; to: string }[];
+}) {
+    if (!changes.length) return null;
+    return (
+        <p
+            role="status"
+            className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line px-4 py-2.5 text-xs leading-5 text-fg-muted"
+        >
+            <span>Changed with the branch:</span>
+            {changes.map(({ id, name, from, to }) => (
+                <span key={id} className="min-w-0 [overflow-wrap:anywhere]">
+                    {name} {from} <span aria-hidden="true">→</span>
+                    <span className="sr-only">is now</span> <span className="font-medium text-fg">{to}</span>
+                </span>
+            ))}
+        </p>
     );
 }

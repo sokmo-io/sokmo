@@ -1,7 +1,7 @@
 //! GitHub REST calls: manifest code exchange, installation tokens and Actions artifacts.
 
 mod discovery;
-pub use discovery::{AccessibleRepository, ContentEntry};
+pub use discovery::{AccessibleRepository, ContentEntry, GitObject, TreeEntry};
 
 use std::collections::BTreeMap;
 use std::fmt;

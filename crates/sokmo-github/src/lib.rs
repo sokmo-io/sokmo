@@ -27,8 +27,8 @@ mod secret;
 pub mod webhook;
 
 pub use client::{
-    API_BASE, API_VERSION, AccessibleRepository, Artifact, ArtifactRun, ContentEntry, GitHubClient, InstallationToken,
-    RepoName, RunDetails, TokenRequest,
+    API_BASE, API_VERSION, AccessibleRepository, Artifact, ArtifactRun, ContentEntry, GitHubClient, GitObject,
+    InstallationToken, RepoName, RunDetails, TokenRequest, TreeEntry,
 };
 pub use error::{Error, SignatureError};
 pub use http::{FakeHttpClient, HttpClient, HttpRequest, HttpResponse, Method, ReqwestClient, TransportError};

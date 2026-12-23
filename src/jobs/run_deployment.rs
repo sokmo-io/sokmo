@@ -12,7 +12,7 @@ use sokmo_engine::{
 use crate::actions;
 use crate::actions::deployments::DEPLOY_STEPS;
 use crate::config::sokmo::Sokmo;
-use crate::jobs::FetchFavicon;
+use crate::jobs::{FetchFavicon, ReadRelease};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Server, Site, SiteStatus, StepStatus,
 };
@@ -233,6 +233,16 @@ impl RunDeployment {
         )
         .await;
 
+        // Also after a failed one: a PHP version that the app does not accept can be the reason.
+        if !is_rollback {
+            let reading = ReadRelease {
+                site: site.clone(),
+                release,
+            };
+            if let Err(error) = reading.dispatch().await {
+                tracing::warn!(site_id = site.id, %error, "could not queue the reading of the release");
+            }
+        }
         if ending.status == DeploymentStatus::Succeeded {
             let site_id = site.id;
             if let Err(error) = (FetchFavicon { site }).dispatch().await {

@@ -3,8 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import type { Detection } from '@/lib/findings';
-import { picker } from '@/components/pickerTesting';
+import type { Detection, FolderApps, PhpFindings } from '@/lib/findings';
+import { pick, picker } from '@/components/pickerTesting';
 import Create from '@/pages/Sites/Create';
 
 const mock = vi.hoisted(() => ({ post: vi.fn(), branch: undefined as unknown, detection: {} as unknown }));
@@ -41,9 +41,17 @@ vi.mock('./SiteSource', async (importOriginal) => ({
         temporary && <button onClick={() => fill(temporary)}>Temporary</button>,
     useLookup: (path: string | null) =>
         path?.startsWith('branches')
-            ? { data: { branches: ['main'] }, loading: false }
-            : { data: mock.detection, loading: !mock.detection, retry: vi.fn() },
+            ? { data: { branches: ['main', 'next'] }, loading: false }
+            : answer(path ? new URLSearchParams(path.split('?')[1]) : null),
 }));
+
+/** The same answer for each question, or one that depends on its branch and folder. */
+function answer(asked: URLSearchParams | null) {
+    const { detection } = mock;
+    const data =
+        typeof detection === 'function' ? asked && detection(asked.get('folder') ?? asked.get('branch')) : detection;
+    return { data, loading: !data, retry: vi.fn() };
+}
 
 const found = <T,>(value: T, file: string) => ({ value, certainty: 'found' as const, file });
 const missing = { value: null, certainty: 'not_found' as const, file: null };
@@ -145,6 +153,8 @@ it('takes a person from the guess to its field', () => {
 it('asks which app it is before anything else, when Sokmo does not know', () => {
     mock.detection = { ...rust, runtime: null, binary: null, project: { ...rust.project!, kind: missing } };
     draw();
+    expect(box.textContent).not.toContain('Web address');
+    press('Fill it in yourself');
     expect(box.querySelector('[name=runtime]:checked')).toBeNull();
     send();
     expect(mock.post).not.toHaveBeenCalled();
@@ -182,4 +192,90 @@ it('keeps the temporary address in step with the name, until a person types thei
     type('Web address', 'shop.example.com');
     type('Name', 'shop-three');
     expect(field('Web address').value).toBe('shop.example.com');
+});
+
+const php = (suggested: string, refused: string[] = []): PhpFindings => ({
+    asked: found('^8.4', 'composer.json'),
+    choices: ['8.5', '8.4'].map((version) => ({
+        version,
+        state: 'supported',
+        all_until: '2027-12-31',
+        until: '2029-12-31',
+        allowed: !refused.includes(version),
+    })),
+    suggested,
+    reason: 'app',
+    package: null,
+    missing_extensions: [],
+});
+const laravel = (version: string, rest: PhpFindings): Detection => ({
+    ...rust,
+    runtime: 'php',
+    binary: null,
+    project: {
+        ...rust.project!,
+        kind: found('laravel_php', 'composer.json'),
+        laravel: found(version, 'composer.lock'),
+        php: rest,
+    },
+});
+const radio = (value: string) => box.querySelector<HTMLInputElement>(`input[type=radio][value="${value}"]`)!;
+
+it('keeps what a person typed on another branch, and says what the branch changed', () => {
+    mock.detection = (branch: string) =>
+        branch === 'main' ? laravel('10.4.0', php('8.4', ['8.5'])) : laravel('13.4.0', php('8.5'));
+    draw();
+    expect(box.textContent).not.toContain('Changed with the branch');
+    pick('Branch', 'next');
+    expect(box.textContent).toMatch(
+        /Changed with the branch:App Laravel 10\.4.*Laravel 13\.4PHP 8\.4.*8\.5Health path/,
+    );
+    expect(radio('8.5').checked).toBe(true);
+
+    // A version that a person chose stays, also where the app refuses it.
+    act(() => radio('8.4').click());
+    act(() => radio('8.5').click());
+    pick('Branch', 'main');
+    expect(box.textContent).toContain('You chose PHP 8.5, and your app does not accept it on this branch.');
+    expect(box.textContent).not.toMatch(/Changed with the branch:.*PHP 8\.5 →/);
+    send();
+    expect(mock.post).not.toHaveBeenCalled();
+    press('Use 8.4');
+    expect(radio('8.4').checked).toBe(true);
+    expect(box.textContent).not.toContain('You chose PHP');
+});
+
+const nothing = { ...rust, runtime: null, binary: null, project: { ...rust.project!, kind: missing } };
+const folders = (...list: FolderApps['list']) => ({ ...nothing, apps: { list, more: 0, unread: false } });
+const shop = { folder: 'apps/shop', kind: 'laravel_php' as const, other: null };
+const api = { folder: 'services/api', kind: 'laravel_rust' as const, other: null };
+const web = { folder: 'apps/web', kind: null, other: 'nextjs' as const };
+
+it('lets a person choose between the apps of a repository', () => {
+    const inside: Record<string, Detection> = { 'apps/shop': laravel('13.4.0', php('8.5')), 'services/api': rust };
+    mock.detection = (at: string) => inside[at] ?? folders(shop, api, web);
+    draw();
+    expect(box.textContent).toContain('Choose the app for this site');
+    expect(radio('apps/web').disabled).toBe(true);
+    expect(box.textContent).not.toContain('Create site');
+    act(() => radio('apps/shop').click());
+    expect(box.textContent).toContain('Laravel 13.4');
+    expect(box.textContent).toContain('It has to pack only apps/shop.');
+    expect(box.textContent).toContain('only one of these apps can be live');
+    expect(box.textContent).toContain('Create site');
+    // The other branch has the folder too.
+    pick('Branch', 'next');
+    expect(radio('apps/shop').checked).toBe(true);
+});
+
+it('says plainly that a folder cannot be deployed without a workflow of its own', () => {
+    mock.detection = (at: string) =>
+        at === 'apps/shop' ? { ...laravel('13.4.0', php('8.5')), workflow: false } : folders(shop);
+    draw();
+    expect(radio('apps/shop').checked).toBe(true);
+    expect(box.textContent).toContain('Sokmo cannot deploy from a folder yet');
+    expect(box.textContent).not.toContain('needs a build workflow');
+    expect(box.textContent).not.toContain('Create site');
+    press('Use my own workflow');
+    expect(box.textContent).toContain('Create site');
 });

@@ -206,6 +206,172 @@ async fn a_repository_says_what_the_app_is(app: Application) -> laravel::Result<
     Ok(())
 }
 
+/// The token and the list of repositories, which is kept for the later questions.
+fn connected(http: &FakeHttpClient) {
+    let catalog = json!({"total_count":1,"repositories":[repo("acme/shop")]});
+    http.respond(201, TOKEN).respond(200, catalog.to_string());
+}
+
+fn names(entries: &[(&str, &str)]) -> String {
+    let entries = entries
+        .iter()
+        .map(|(kind, name)| json!({"type":kind,"name":name,"size":90}));
+    json!(entries.collect::<Vec<_>>()).to_string()
+}
+
+fn objects(objects: &[serde_json::Value]) -> String {
+    let named = objects
+        .iter()
+        .enumerate()
+        .map(|(n, object)| (format!("p{n}"), object.clone()));
+    json!({"data":{"repository": named.collect::<serde_json::Map<_, _>>()}}).to_string()
+}
+
+fn file(text: &str) -> serde_json::Value {
+    json!({"__typename":"Blob","text":text,"isTruncated":false})
+}
+
+#[laravel::test]
+async fn an_app_that_sokmo_cannot_run_is_named(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    connected(&http);
+    for (name, text, other) in [
+        ("package.json", r#"{"dependencies":{"next":"^16.0"}}"#, "nextjs"),
+        ("requirements.txt", "Django==5.2", "django"),
+        (
+            "composer.json",
+            r#"{"require":{"symfony/framework-bundle":"^8.0"}}"#,
+            "symfony",
+        ),
+    ] {
+        let before = http.requests().len();
+        http.respond(201, TOKEN)
+            .respond(200, names(&[("file", name)]))
+            .respond(200, text)
+            .respond(404, "");
+        let answer = app.get(SOURCE).acting_as(&user).await;
+        answer
+            .assert_ok()
+            .assert_json_path("runtime", serde_json::Value::Null)
+            .assert_json_path("project.kind.value", serde_json::Value::Null)
+            .assert_json_path("project.other", other)
+            .assert_json_path("apps", json!({"list":[],"more":0,"unread":false}));
+        // The first answer also needed the list of repositories.
+        let asked = http.requests().len() - before;
+        assert!(asked == 4 || (before == 0 && asked == 6), "{asked}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_in_a_folder_is_found_and_read(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    let composer = r#"{"require":{"php":"^8.4","laravel/framework":"^13.0"}}"#;
+    let folder = |names: &[&str]| {
+        let entries: Vec<_> = names.iter().map(|name| json!({"name":name,"type":"blob"})).collect();
+        json!({"entries":entries})
+    };
+    let apps = json!({"__typename":"Tree","entries":[
+        {"name":"shop","type":"tree","object":folder(&["artisan", "composer.json"])},
+        {"name":"web","type":"tree","object":folder(&["package.json"])},
+    ]});
+    let top = names(&[("dir", "apps"), ("dir", ".github"), ("file", "README.md")]);
+    connected(&http);
+    http.respond(201, TOKEN)
+        .respond(200, top.clone())
+        .respond(200, objects(&[apps]))
+        .respond(
+            200,
+            objects(&[file(composer), file(r#"{"dependencies":{"next":"^16.0"}}"#)]),
+        )
+        .respond(404, "");
+    app.get(SOURCE).acting_as(&user).await.assert_ok().assert_json_path(
+        "apps",
+        json!({
+            "list": [
+                {"folder": "apps/shop", "kind": "laravel_php", "other": null},
+                {"folder": "apps/web", "kind": null, "other": "nextjs"},
+            ],
+            "more": 0,
+            "unread": false,
+        }),
+    );
+    let asked = http.requests();
+    assert_eq!(asked.len(), 7);
+    assert!(asked[4].url.ends_with("/graphql") && asked[5].url.ends_with("/graphql"));
+
+    http.respond(201, TOKEN)
+        .respond(200, names(&[("file", "composer.json")]))
+        .respond(200, composer)
+        .respond(404, "");
+    app.get(format!("{SOURCE}&folder=apps%2Fshop"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("project.kind.value", "laravel_php")
+        .assert_json_path("project.php.asked.value", "^8.4")
+        .assert_json_path("apps", serde_json::Value::Null);
+    let asked = http.requests();
+    assert!(asked[8].url.ends_with("/repos/acme/shop/contents/apps/shop?ref=trunk"));
+    assert!(asked[9].url.ends_with("/contents/apps/shop/composer.json?ref=trunk"));
+
+    // A path that leaves the repository asks GitHub nothing.
+    for folder in ["..%2Fother", "apps%2F..%2F..", "%2Fetc", "main%3Aapps"] {
+        let answer = app.get(format!("{SOURCE}&folder={folder}")).acting_as(&user).await;
+        answer.assert_status(422);
+    }
+    assert_eq!(http.requests().len(), asked.len());
+
+    // GitHub can fail for the folders alone, or say it in a body with status 200.
+    let refused = r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"No"}]}"#;
+    for (status, body) in [(502, ""), (200, refused)] {
+        http.respond(201, TOKEN)
+            .respond(200, top.clone())
+            .respond(status, body)
+            .respond(404, "");
+        app.get(SOURCE)
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_json_path("apps", json!({"list":[],"more":0,"unread":true}));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn very_many_workflows_are_not_all_read(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    connected(&http);
+    let files: Vec<String> = (0..30)
+        .map(|n| format!("check-{n}.yml"))
+        .chain(["release.yml".into()])
+        .collect();
+    let files: Vec<_> = files.iter().map(|name| ("file", name.as_str())).collect();
+    http.respond(201, TOKEN).respond(200, "[]").respond(200, names(&files));
+    for _ in 0..10 {
+        http.respond(200, "on: push");
+    }
+    // Sokmo does not say that there is no workflow when it did not read them all.
+    app.get(SOURCE)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("workflow", serde_json::Value::Null);
+    let asked = http.requests();
+    assert_eq!(asked.len(), 2 + 1 + 1 + 1 + 10);
+    assert!(asked[5].url.ends_with("/workflows/release.yml?ref=trunk"));
+    Ok(())
+}
+
 struct FakeDns;
 #[async_trait::async_trait]
 impl Resolver for FakeDns {

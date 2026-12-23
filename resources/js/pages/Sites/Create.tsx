@@ -15,12 +15,17 @@ import {
 } from '@/components/SiteSource';
 import {
     AppPicture,
+    BranchChanges,
     CardFoot,
     FindingCell,
     FindingsLoading,
+    FolderAppList,
     LookedFor,
     Need,
+    OtherAppList,
     PhpField,
+    Stopped,
+    WhatSokmoRuns,
     wide,
 } from '@/components/RepositoryFindings';
 import { ServerRoom } from '@/components/ServerRoom';
@@ -29,6 +34,7 @@ import {
     anyPhp,
     atAGlance,
     cannotRun,
+    changedWithBranch,
     databaseNotes,
     findings,
     healthPath,
@@ -38,7 +44,9 @@ import {
     notLaravel,
     phpNeeds,
     phpReason,
+    whyNot,
     type Detection,
+    type FilledIn,
 } from '@/lib/findings';
 import { roomiest } from '@/lib/serverRoom';
 import { checkUserName, suggestUser, SiteUser } from '@/components/SiteUser';
@@ -266,7 +274,9 @@ export default function SitesCreate({
     const [otherDatabase, setOtherDatabase] = useState(false);
     const [changing, setChanging] = useState<{ app?: boolean; program?: boolean }>({});
     const [detailsOpen, setDetailsOpen] = useState(false);
-    const [byHand, setByHand] = useState(false);
+    /** The place in the repository that a person describes without Sokmo. */
+    const [byHandAt, setByHandAt] = useState<string | null>(null);
+    const [chosenFolder, setChosenFolder] = useState<string | null>(null);
     const [runtimeTouched, setRuntimeTouched] = useState(false);
     const [binaryTouched, setBinaryTouched] = useState(false);
 
@@ -308,9 +318,21 @@ export default function SitesCreate({
     const branches = useLookup<{ branches: string[] }>(
         repository ? 'branches?' + new URLSearchParams({ repository }) : null,
     );
-    const source = useLookup<Detection>(
+    const top = useLookup<Detection>(
         repository && branch ? 'source?' + new URLSearchParams({ repository, branch }) : null,
     );
+    const apps = top.data?.apps;
+    const laravelApps = apps?.list.filter((app) => app.kind) ?? [];
+    // Another branch keeps the folder when it has it too.
+    const folder =
+        (laravelApps.find((app) => app.folder === chosenFolder) ?? (laravelApps.length === 1 ? laravelApps[0] : null))
+            ?.folder ?? null;
+    const inside = useLookup<Detection>(
+        folder ? 'source?' + new URLSearchParams({ repository, branch, folder }) : null,
+    );
+    const source = folder ? inside : top;
+    const place = [repository, branch, folder].join('\n');
+    const byHand = byHandAt === place;
     const server = ready.find((server) => server.id === server_id);
     const database_servers = hostsFor(server_id);
     const host = database_servers.find((db) => db.id === form.data.database_server_id);
@@ -349,6 +371,8 @@ export default function SitesCreate({
     const php = runtime === 'php' ? (project?.php ?? anyPhp(phpDefaults)) : null;
     const php_version = php && (form.data.php_version ?? php.suggested);
     const health_path = form.data.health_path ?? healthPath(project);
+    const phpRefused =
+        php?.suggested && php.choices.some((choice) => choice.version === php_version && !choice.allowed);
     const values = {
         ...form.data,
         name,
@@ -386,12 +410,53 @@ export default function SitesCreate({
             ? host
             : undefined;
     const waiting = source.loading && !source.data && !byHand;
-    const fields = !waiting && !found.length;
+    /** Nothing here can become a site, so the rest of the form waits. */
+    const stopped =
+        !waiting &&
+        !byHand &&
+        !!project &&
+        (found.length
+            ? !!folder && source.data?.workflow === false
+            : lookedFor(project).every((one) => one.state !== 'unread'));
+    const fields = !waiting && !found.length && !stopped;
+    /** What the form took from each branch, to say what another one changed. */
+    const [lastRead, setLastRead] = useState<{
+        place: string;
+        branch: string;
+        folder: string | null;
+        now: FilledIn;
+        before?: FilledIn;
+    }>();
+    const filled: FilledIn | null =
+        source.data && project?.kind.value
+            ? {
+                  app: atAGlance(project).name,
+                  program: read === 'php' ? null : (source.data.binary ?? binaryFromRepository(repository)),
+                  php: project.php?.suggested ?? null,
+                  health: healthPath(project),
+              }
+            : null;
+    if (filled && lastRead?.place !== place) {
+        const same = lastRead && lastRead.branch !== branch && lastRead.folder === folder;
+        setLastRead({ place, branch, folder, now: filled, before: same ? lastRead.now : undefined });
+    }
+    const changes =
+        lastRead?.place === place && lastRead.before
+            ? changedWithBranch(lastRead.before, lastRead.now, {
+                  app: runtimeTouched,
+                  program: binaryTouched,
+                  php: form.data.php_version !== null,
+                  health: form.data.health_path !== null,
+              })
+            : [];
+    const why = project && whyNot(project, apps);
     const hasBranch = branches.data?.branches.includes(branch);
     function choose(repo: Repository) {
         setChanging({});
         setDetailsOpen(false);
-        setByHand(false);
+        setByHandAt(null);
+        setChosenFolder(null);
+        setLastRead(undefined);
         setRuntimeTouched(false);
         setBinaryTouched(false);
         form.clearErrors('name', 'repository', 'branch', 'runtime', 'binary_name');
@@ -405,6 +470,15 @@ export default function SitesCreate({
             php_version: null,
             health_path: null,
         }));
+    }
+    /** Another folder is another app, so nothing that was said about the last one stays. */
+    function chooseFolder(next: string) {
+        setChosenFolder(next);
+        setChanging({});
+        setRuntimeTouched(false);
+        setBinaryTouched(false);
+        form.clearErrors('runtime', 'binary_name', 'php_version', 'health_path');
+        form.setData((data) => ({ ...data, runtime: null, binary_name: '', php_version: null, health_path: null }));
     }
     const foundTitle = useRef<HTMLHeadingElement>(null);
     useEffect(() => {
@@ -460,8 +534,9 @@ export default function SitesCreate({
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (!hasBranch || waiting || form.processing) return;
+        if (!hasBranch || waiting || stopped || form.processing) return;
         const problems = check(values, server, reserved_names);
+        if (phpRefused) problems.php_version = `Your app does not accept PHP ${php_version} on this branch.`;
         if (nameError) problems.name = nameError;
         if (Object.keys(problems).length > 0) {
             form.clearErrors();
@@ -625,37 +700,43 @@ export default function SitesCreate({
             {header}
             <FormLayout
                 aside={
-                    <>
-                        {/* On a narrow screen it would stand under the form and only repeat it. */}
-                        <div className="max-xl:hidden">
-                            <SitePlan
-                                repository={repository}
-                                branch={hasBranch ? branch : ''}
-                                known={!!runtime}
-                                build={source.data?.workflow ?? null}
-                                server={server?.name}
-                                domain={values.domain}
-                                database={
-                                    form.data.database === 'none'
-                                        ? null
-                                        : { on: form.data.database === 'server' ? host?.name : undefined }
-                                }
-                                php={php_version}
-                                workers={form.data.workers}
-                            />
-                        </div>
-                        {source.data?.workflow === false && runtime && (
-                            <WorkflowHelp
-                                repository={repository}
-                                branch={branch}
-                                binary_name={binary_name}
-                                runtime={runtime}
-                                command={source.data.go_command}
-                                php_version={php_version}
-                                packages={project?.package_manager.value}
-                            />
-                        )}
-                    </>
+                    stopped && !laravelApps.length ? (
+                        <Context icon="site" title="What Sokmo runs">
+                            <WhatSokmoRuns />
+                        </Context>
+                    ) : (
+                        <>
+                            {/* On a narrow screen it would stand under the form and only repeat it. */}
+                            <div className="max-xl:hidden">
+                                <SitePlan
+                                    repository={repository}
+                                    branch={hasBranch ? branch : ''}
+                                    known={!!runtime}
+                                    build={source.data?.workflow ?? null}
+                                    server={server?.name}
+                                    domain={values.domain}
+                                    database={
+                                        form.data.database === 'none'
+                                            ? null
+                                            : { on: form.data.database === 'server' ? host?.name : undefined }
+                                    }
+                                    php={php_version}
+                                    workers={form.data.workers}
+                                />
+                            </div>
+                            {source.data?.workflow === false && runtime && !folder && (
+                                <WorkflowHelp
+                                    repository={repository}
+                                    branch={branch}
+                                    binary_name={binary_name}
+                                    runtime={runtime}
+                                    command={source.data.go_command}
+                                    php_version={php_version}
+                                    packages={project?.package_manager.value}
+                                />
+                            )}
+                        </>
+                    )
                 }
             >
                 <form ref={formRef} onSubmit={submit} className="flex min-w-0 flex-col gap-3.5" noValidate>
@@ -730,8 +811,59 @@ export default function SitesCreate({
                             </div>
                         </div>
                         <div aria-busy={source.loading || undefined}>
-                            {waiting && <FindingsLoading key={branch} byHand={() => setByHand(true)} />}
-                            {found.length > 0 && project?.kind.value && runtime && (
+                            {laravelApps.length > 0 && !byHand && (
+                                <FolderAppList
+                                    apps={apps!.list}
+                                    more={apps!.more}
+                                    value={folder}
+                                    onChange={chooseFolder}
+                                />
+                            )}
+                            {stopped && folder && (
+                                <Stopped
+                                    title="Sokmo cannot deploy from a folder yet"
+                                    actions={
+                                        <>
+                                            <Button variant="default" onClick={() => set('repository', '')}>
+                                                Choose another repository
+                                            </Button>
+                                            <Button variant="invisible" onClick={() => setByHandAt(place)}>
+                                                Use my own workflow
+                                            </Button>
+                                        </>
+                                    }
+                                >
+                                    <p>
+                                        Its build workflow packs the top of the repository, not{' '}
+                                        <code className="text-fg">{folder}</code>. Give this app a repository of its
+                                        own, or write a workflow that packs only this folder.
+                                    </p>
+                                </Stopped>
+                            )}
+                            {stopped && !laravelApps.length && why && (
+                                <Stopped
+                                    app={why.app}
+                                    title={why.title}
+                                    actions={
+                                        <>
+                                            <Button variant="primary" onClick={() => set('repository', '')}>
+                                                Choose another repository
+                                            </Button>
+                                            {apps?.unread && <TryAgain onClick={top.retry} />}
+                                            <Button variant="invisible" onClick={() => setByHandAt(place)}>
+                                                Fill it in yourself
+                                            </Button>
+                                        </>
+                                    }
+                                >
+                                    <p>{why.text}</p>
+                                </Stopped>
+                            )}
+                            {stopped && !laravelApps.length && !project?.other && (apps?.list.length ?? 0) > 1 && (
+                                <OtherAppList apps={apps!.list} />
+                            )}
+                            {waiting && <FindingsLoading key={branch} byHand={() => setByHandAt(place)} />}
+                            {!stopped && found.length > 0 && project?.kind.value && runtime && (
                                 <>
                                     <AppPicture
                                         key={branch}
@@ -740,8 +872,34 @@ export default function SitesCreate({
                                         {...atAGlance(project)}
                                         {...(ownRuntime && { name: runtimeLabels[runtime] })}
                                     />
+                                    <BranchChanges changes={changes} />
                                     {phpField}
                                     <ul>
+                                        {phpRefused && (
+                                            <Need
+                                                action={
+                                                    <Button
+                                                        size="sm"
+                                                        variant="default"
+                                                        onClick={() => set('php_version', null)}
+                                                    >
+                                                        Use {php?.suggested}
+                                                    </Button>
+                                                }
+                                            >
+                                                You chose PHP {php_version}, and your app does not accept it on this
+                                                branch.
+                                            </Need>
+                                        )}
+                                        {folder && (
+                                            <Need>
+                                                Sokmo deploys what{' '}
+                                                {source.data?.workflow_file?.split('/').at(-1) ?? 'your workflow'}{' '}
+                                                packs. It has to pack only <code>{folder}</code>.
+                                                {laravelApps.length > 1 &&
+                                                    ' Each site of this branch gets the same build, so only one of these apps can be live.'}
+                                            </Need>
+                                        )}
                                         {unsureProgram && (
                                             <Need
                                                 action={
@@ -908,390 +1066,400 @@ export default function SitesCreate({
                             )}
                         </div>
                     </Card>
-                    <Card as="section" aria-labelledby="site-details-title">
-                        <CardHeader id="site-details-title" title="Site details" icon="site" />
-                        <div className="flex flex-col">
-                            <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
-                                <Field
-                                    label="Server"
-                                    error={form.errors.server_id}
-                                    hint={
-                                        ready.length === 0
-                                            ? 'None of your servers is ready yet. Open Servers to finish setup.'
-                                            : undefined
-                                    }
-                                >
-                                    {({ id, describedBy, invalid }) => (
-                                        <>
-                                            {knownServer ? (
-                                                <Known
+                    {!stopped && (
+                        <Card as="section" aria-labelledby="site-details-title">
+                            <CardHeader id="site-details-title" title="Site details" icon="site" />
+                            <div className="flex flex-col">
+                                <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
+                                    <Field
+                                        label="Server"
+                                        error={form.errors.server_id}
+                                        hint={
+                                            ready.length === 0
+                                                ? 'None of your servers is ready yet. Open Servers to finish setup.'
+                                                : undefined
+                                        }
+                                    >
+                                        {({ id, describedBy, invalid }) => (
+                                            <>
+                                                {knownServer ? (
+                                                    <Known
+                                                        id={id}
+                                                        name={knownServer.name}
+                                                        icon="server"
+                                                        change="Choose another server"
+                                                        onChange={() => setOtherServer(true)}
+                                                    />
+                                                ) : (
+                                                    <Picker
+                                                        label="Server"
+                                                        id={id}
+                                                        describedBy={describedBy}
+                                                        invalid={invalid}
+                                                        value={form.data.server_id}
+                                                        placeholder="Pick a ready server"
+                                                        searchPlaceholder="Find a server"
+                                                        note={
+                                                            has_database_servers &&
+                                                            'Servers that only run databases can’t host sites, so they are not listed.'
+                                                        }
+                                                        options={listedServers.map((server) => ({
+                                                            value: server.id,
+                                                            label: server.name,
+                                                            badge: server === suggested ? 'suggested' : undefined,
+                                                            hint:
+                                                                [
+                                                                    // First, because a long project name is cut off.
+                                                                    isReady(server)
+                                                                        ? php && server.php_problem
+                                                                            ? 'Not ready for PHP'
+                                                                            : php && server.php_full
+                                                                              ? 'No room for more PHP sites'
+                                                                              : server.sites !== undefined &&
+                                                                                plural(server.sites, 'site')
+                                                                        : (serverState[server.status ?? ''] ??
+                                                                          server.status),
+                                                                    mixed &&
+                                                                        server.web_server &&
+                                                                        partName(server.web_server),
+                                                                    showProject &&
+                                                                        projects.find((p) => p.id === server.project_id)
+                                                                            ?.name,
+                                                                ]
+                                                                    .filter(Boolean)
+                                                                    .join(' · ') || undefined,
+                                                            detail: isReady(server) && server.sites !== undefined && (
+                                                                <span className="grid gap-1">
+                                                                    {server === suggested && (
+                                                                        <span className="text-[11.5px] leading-4 text-fg-muted">
+                                                                            Most free memory
+                                                                        </span>
+                                                                    )}
+                                                                    <ServerRoom server={server} />
+                                                                </span>
+                                                            ),
+                                                            disabled: !isReady(server),
+                                                        }))}
+                                                        onChange={(next) => {
+                                                            const address = ready.find(
+                                                                (s) => s.id === next,
+                                                            )?.ip_address;
+                                                            if (address && domain === temporary)
+                                                                set('domain', temporaryAddress(name, address));
+                                                            form.setData((data) => ({ ...data, ...defaults(next) }));
+                                                            form.clearErrors('database', 'database_server_id');
+                                                            set('server_id', next);
+                                                            set('share_with', null);
+                                                            form.clearErrors(
+                                                                'name',
+                                                                'share_with',
+                                                                'user_name',
+                                                                'server_id',
+                                                            );
+                                                        }}
+                                                    />
+                                                )}
+                                                {php && server && !form.errors.server_id && (
+                                                    <PhpOnServer server={server} version={php_version} />
+                                                )}
+                                            </>
+                                        )}
+                                    </Field>
+                                    <div className="grid gap-2.5">
+                                        <Field label="Web address" error={form.errors.domain}>
+                                            {({ id, describedBy, invalid }) => (
+                                                <TextInput
                                                     id={id}
-                                                    name={knownServer.name}
-                                                    icon="server"
-                                                    change="Choose another server"
-                                                    onChange={() => setOtherServer(true)}
+                                                    mono
+                                                    aria-describedby={describedBy}
+                                                    aria-invalid={invalid}
+                                                    value={form.data.domain}
+                                                    onChange={(event) =>
+                                                        set('domain', event.target.value.trim().toLowerCase())
+                                                    }
+                                                    onBlur={(event) => {
+                                                        const domain = domainFrom(event.target.value);
+                                                        // setData, not set: re-checking here could remove an error
+                                                        // line and move the submit button under the pointer.
+                                                        if (domain !== form.data.domain) {
+                                                            form.setData('domain', domain);
+                                                        }
+                                                    }}
+                                                    placeholder="shop.example.com"
+                                                    autoComplete="off"
+                                                    autoCapitalize="none"
+                                                    spellCheck={false}
+                                                    required
                                                 />
-                                            ) : (
+                                            )}
+                                        </Field>
+                                        <DnsHelp
+                                            server={server_id}
+                                            domain={values.domain}
+                                            ip={ip}
+                                            temporary={temporary}
+                                            fill={(value) => set('domain', value)}
+                                        />
+                                    </div>
+                                    {showProject && server && (
+                                        <Field label="Project" error={errors.project_id}>
+                                            {({ id, describedBy, invalid }) => (
                                                 <Picker
-                                                    label="Server"
+                                                    label="Project"
                                                     id={id}
                                                     describedBy={describedBy}
                                                     invalid={invalid}
-                                                    value={form.data.server_id}
-                                                    placeholder="Pick a ready server"
-                                                    searchPlaceholder="Find a server"
-                                                    note={
-                                                        has_database_servers &&
-                                                        'Servers that only run databases can’t host sites, so they are not listed.'
-                                                    }
-                                                    options={listedServers.map((server) => ({
-                                                        value: server.id,
-                                                        label: server.name,
-                                                        badge: server === suggested ? 'suggested' : undefined,
-                                                        hint:
-                                                            [
-                                                                // First, because a long project name is cut off.
-                                                                isReady(server)
-                                                                    ? php && server.php_problem
-                                                                        ? 'Not ready for PHP'
-                                                                        : php && server.php_full
-                                                                          ? 'No room for more PHP sites'
-                                                                          : server.sites !== undefined &&
-                                                                            plural(server.sites, 'site')
-                                                                    : (serverState[server.status ?? ''] ??
-                                                                      server.status),
-                                                                mixed &&
-                                                                    server.web_server &&
-                                                                    partName(server.web_server),
-                                                                showProject &&
-                                                                    projects.find((p) => p.id === server.project_id)
-                                                                        ?.name,
-                                                            ]
-                                                                .filter(Boolean)
-                                                                .join(' · ') || undefined,
-                                                        detail: isReady(server) && server.sites !== undefined && (
-                                                            <span className="grid gap-1">
-                                                                {server === suggested && (
-                                                                    <span className="text-[11.5px] leading-4 text-fg-muted">
-                                                                        Most free memory
-                                                                    </span>
-                                                                )}
-                                                                <ServerRoom server={server} />
-                                                            </span>
-                                                        ),
-                                                        disabled: !isReady(server),
-                                                    }))}
-                                                    onChange={(next) => {
-                                                        const address = ready.find((s) => s.id === next)?.ip_address;
-                                                        if (address && domain === temporary)
-                                                            set('domain', temporaryAddress(name, address));
-                                                        form.setData((data) => ({ ...data, ...defaults(next) }));
-                                                        form.clearErrors('database', 'database_server_id');
-                                                        set('server_id', next);
-                                                        set('share_with', null);
-                                                        form.clearErrors(
-                                                            'name',
-                                                            'share_with',
-                                                            'user_name',
-                                                            'server_id',
-                                                        );
+                                                    value={project_id}
+                                                    searchPlaceholder="Find a project"
+                                                    options={named(projects)}
+                                                    onChange={(project) => {
+                                                        form.clearErrors('project_id');
+                                                        form.setData('project_id', project);
                                                     }}
                                                 />
                                             )}
-                                            {php && server && !form.errors.server_id && (
-                                                <PhpOnServer server={server} version={php_version} />
-                                            )}
-                                        </>
+                                        </Field>
                                     )}
-                                </Field>
-                                <div className="grid gap-2.5">
-                                    <Field label="Web address" error={form.errors.domain}>
-                                        {({ id, describedBy, invalid }) => (
-                                            <TextInput
-                                                id={id}
-                                                mono
-                                                aria-describedby={describedBy}
-                                                aria-invalid={invalid}
-                                                value={form.data.domain}
-                                                onChange={(event) =>
-                                                    set('domain', event.target.value.trim().toLowerCase())
-                                                }
-                                                onBlur={(event) => {
-                                                    const domain = domainFrom(event.target.value);
-                                                    // setData, not set: re-checking here could remove an error
-                                                    // line and move the submit button under the pointer.
-                                                    if (domain !== form.data.domain) {
-                                                        form.setData('domain', domain);
-                                                    }
-                                                }}
-                                                placeholder="shop.example.com"
-                                                autoComplete="off"
-                                                autoCapitalize="none"
-                                                spellCheck={false}
-                                                required
-                                            />
-                                        )}
-                                    </Field>
-                                    <DnsHelp
-                                        server={server_id}
-                                        domain={values.domain}
-                                        ip={ip}
-                                        temporary={temporary}
-                                        fill={(value) => set('domain', value)}
-                                    />
-                                </div>
-                                {showProject && server && (
-                                    <Field label="Project" error={errors.project_id}>
-                                        {({ id, describedBy, invalid }) => (
-                                            <Picker
-                                                label="Project"
-                                                id={id}
-                                                describedBy={describedBy}
-                                                invalid={invalid}
-                                                value={project_id}
-                                                searchPlaceholder="Find a project"
-                                                options={named(projects)}
-                                                onChange={(project) => {
-                                                    form.clearErrors('project_id');
-                                                    form.setData('project_id', project);
-                                                }}
-                                            />
-                                        )}
-                                    </Field>
-                                )}
 
-                                <SiteNameField
-                                    value={draft}
-                                    onChange={(value) => {
-                                        const next = slugify(value);
-                                        if (ip && next && domain === temporary)
-                                            set('domain', temporaryAddress(next, ip));
-                                        set('name', value);
-                                    }}
-                                    normalize={slugify}
-                                    error={form.errors.name ?? nameError}
-                                    hint={
-                                        <span aria-live="polite" className="[overflow-wrap:anywhere]">
-                                            {name && (
-                                                <>
-                                                    Site name <code className="text-fg">{name}</code> ·{' '}
-                                                </>
-                                            )}
-                                            {name && !nameError ? (
-                                                <>
-                                                    permanent folder <code>{name}/</code> · units <code>{name}-*</code>
-                                                </>
-                                            ) : (
-                                                'Use lowercase letters, digits and single hyphens.'
-                                            )}
-                                        </span>
-                                    }
-                                />
-                                {server && (
-                                    <fieldset
-                                        className="grid min-w-0 gap-2"
-                                        aria-describedby={
-                                            errors.database || errors.database_server_id ? 'database-error' : undefined
-                                        }
-                                    >
-                                        <legend className="mb-2 text-[12.5px] font-medium text-fg">Database</legend>
-                                        {database.field && (
-                                            <p className="prose-width text-xs leading-relaxed text-fg-muted">
-                                                {database.field}
-                                            </p>
-                                        )}
-                                        {knownHost ? (
-                                            <Known
-                                                name={knownHost.name}
-                                                icon="database"
-                                                change="Choose another place for the database"
-                                                onChange={() => setOtherDatabase(true)}
-                                            />
-                                        ) : (
-                                            <div className="flex flex-col gap-2 sm:flex-row">
-                                                {(
-                                                    [
-                                                        ['local', 'This server'],
-                                                        ['server', 'A database server'],
-                                                        ['none', 'None'],
-                                                    ] as const
-                                                ).map(([value, label]) =>
-                                                    value === 'local' && server.role === 'app' ? null : (
-                                                        <label
-                                                            key={value}
-                                                            className="flex flex-1 cursor-pointer items-center gap-2 rounded-lg border border-line bg-subtle px-3 py-2.5 text-ui text-fg-2 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
-                                                        >
-                                                            <input
-                                                                type="radio"
-                                                                className="size-3.5 accent-accent-fg"
-                                                                name="database"
-                                                                value={value}
-                                                                checked={form.data.database === value}
-                                                                onChange={() => {
-                                                                    form.clearErrors('database', 'database_server_id');
-                                                                    form.setData((data) => ({
-                                                                        ...data,
-                                                                        database: value,
-                                                                        database_server_id:
-                                                                            value === 'server'
-                                                                                ? (database_servers[0]?.id ?? null)
-                                                                                : null,
-                                                                    }));
-                                                                }}
-                                                            />
-                                                            {label}
-                                                        </label>
-                                                    ),
+                                    <SiteNameField
+                                        value={draft}
+                                        onChange={(value) => {
+                                            const next = slugify(value);
+                                            if (ip && next && domain === temporary)
+                                                set('domain', temporaryAddress(next, ip));
+                                            set('name', value);
+                                        }}
+                                        normalize={slugify}
+                                        error={form.errors.name ?? nameError}
+                                        hint={
+                                            <span aria-live="polite" className="[overflow-wrap:anywhere]">
+                                                {name && (
+                                                    <>
+                                                        Site name <code className="text-fg">{name}</code> ·{' '}
+                                                    </>
                                                 )}
-                                            </div>
-                                        )}
-                                        {form.data.database === 'server' && (
-                                            <>
-                                                {!knownHost && database_servers.length ? (
-                                                    <Picker
-                                                        label="Database server"
-                                                        name="database_server_id"
-                                                        value={form.data.database_server_id ?? ''}
-                                                        searchPlaceholder="Find a server"
-                                                        options={named(database_servers)}
-                                                        onChange={(server) => set('database_server_id', server)}
-                                                    />
-                                                ) : null}
-                                                <p className="text-ui text-fg-muted">
-                                                    {!host
-                                                        ? 'No database servers are ready. Select None to continue without a database.'
-                                                        : privateNetwork
-                                                          ? 'Private network if reachable. Otherwise over the internet, encrypted.'
-                                                          : 'Connects over the internet, encrypted.'}
+                                                {name && !nameError ? (
+                                                    <>
+                                                        permanent folder <code>{name}/</code> · units{' '}
+                                                        <code>{name}-*</code>
+                                                    </>
+                                                ) : (
+                                                    'Use lowercase letters, digits and single hyphens.'
+                                                )}
+                                            </span>
+                                        }
+                                    />
+                                    {server && (
+                                        <fieldset
+                                            className="grid min-w-0 gap-2"
+                                            aria-describedby={
+                                                errors.database || errors.database_server_id
+                                                    ? 'database-error'
+                                                    : undefined
+                                            }
+                                        >
+                                            <legend className="mb-2 text-[12.5px] font-medium text-fg">Database</legend>
+                                            {database.field && (
+                                                <p className="prose-width text-xs leading-relaxed text-fg-muted">
+                                                    {database.field}
                                                 </p>
-                                            </>
-                                        )}
-                                        {(errors.database || errors.database_server_id) && (
-                                            <p id="database-error" role="alert" className="text-ui text-danger-fg">
-                                                {errors.database ?? errors.database_server_id}
-                                            </p>
-                                        )}
-                                    </fieldset>
-                                )}
-                                <SiteUser
-                                    key={server_id}
-                                    name={user_name}
-                                    shareWith={form.data.share_with}
-                                    sites={server?.site_users ?? []}
-                                    error={errors.user_name ?? errors.share_with}
-                                    change={(user_name, share_with) => {
-                                        form.clearErrors('user_name', 'share_with');
-                                        form.setData((data) => ({ ...data, user_name, share_with }));
-                                    }}
-                                />
-                                <details
-                                    open={advancedOpen || advancedError}
-                                    onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
-                                    className="group rounded-lg border border-line bg-sunken"
-                                >
-                                    <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2.5 rounded-lg px-3 py-2 transition-colors duration-100 hover:bg-hover [&::-webkit-details-marker]:hidden">
-                                        <ChevronRight
-                                            size={16}
-                                            aria-hidden="true"
-                                            className="ui-chevron shrink-0 text-fg-2 group-open:rotate-90"
-                                        />
-                                        <span className="flex min-w-0 flex-col gap-0.5">
-                                            <span className="text-[12.5px] font-medium text-fg">Advanced</span>
-                                            <span className="text-[11.5px] text-fg-muted">
-                                                {php ? 'Health path' : 'Port, health path'}, aliases, redirects and
-                                                workers
+                                            )}
+                                            {knownHost ? (
+                                                <Known
+                                                    name={knownHost.name}
+                                                    icon="database"
+                                                    change="Choose another place for the database"
+                                                    onChange={() => setOtherDatabase(true)}
+                                                />
+                                            ) : (
+                                                <div className="flex flex-col gap-2 sm:flex-row">
+                                                    {(
+                                                        [
+                                                            ['local', 'This server'],
+                                                            ['server', 'A database server'],
+                                                            ['none', 'None'],
+                                                        ] as const
+                                                    ).map(([value, label]) =>
+                                                        value === 'local' && server.role === 'app' ? null : (
+                                                            <label
+                                                                key={value}
+                                                                className="flex flex-1 cursor-pointer items-center gap-2 rounded-lg border border-line bg-subtle px-3 py-2.5 text-ui text-fg-2 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
+                                                            >
+                                                                <input
+                                                                    type="radio"
+                                                                    className="size-3.5 accent-accent-fg"
+                                                                    name="database"
+                                                                    value={value}
+                                                                    checked={form.data.database === value}
+                                                                    onChange={() => {
+                                                                        form.clearErrors(
+                                                                            'database',
+                                                                            'database_server_id',
+                                                                        );
+                                                                        form.setData((data) => ({
+                                                                            ...data,
+                                                                            database: value,
+                                                                            database_server_id:
+                                                                                value === 'server'
+                                                                                    ? (database_servers[0]?.id ?? null)
+                                                                                    : null,
+                                                                        }));
+                                                                    }}
+                                                                />
+                                                                {label}
+                                                            </label>
+                                                        ),
+                                                    )}
+                                                </div>
+                                            )}
+                                            {form.data.database === 'server' && (
+                                                <>
+                                                    {!knownHost && database_servers.length ? (
+                                                        <Picker
+                                                            label="Database server"
+                                                            name="database_server_id"
+                                                            value={form.data.database_server_id ?? ''}
+                                                            searchPlaceholder="Find a server"
+                                                            options={named(database_servers)}
+                                                            onChange={(server) => set('database_server_id', server)}
+                                                        />
+                                                    ) : null}
+                                                    <p className="text-ui text-fg-muted">
+                                                        {!host
+                                                            ? 'No database servers are ready. Select None to continue without a database.'
+                                                            : privateNetwork
+                                                              ? 'Private network if reachable. Otherwise over the internet, encrypted.'
+                                                              : 'Connects over the internet, encrypted.'}
+                                                    </p>
+                                                </>
+                                            )}
+                                            {(errors.database || errors.database_server_id) && (
+                                                <p id="database-error" role="alert" className="text-ui text-danger-fg">
+                                                    {errors.database ?? errors.database_server_id}
+                                                </p>
+                                            )}
+                                        </fieldset>
+                                    )}
+                                    <SiteUser
+                                        key={server_id}
+                                        name={user_name}
+                                        shareWith={form.data.share_with}
+                                        sites={server?.site_users ?? []}
+                                        error={errors.user_name ?? errors.share_with}
+                                        change={(user_name, share_with) => {
+                                            form.clearErrors('user_name', 'share_with');
+                                            form.setData((data) => ({ ...data, user_name, share_with }));
+                                        }}
+                                    />
+                                    <details
+                                        open={advancedOpen || advancedError}
+                                        onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+                                        className="group rounded-lg border border-line bg-sunken"
+                                    >
+                                        <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2.5 rounded-lg px-3 py-2 transition-colors duration-100 hover:bg-hover [&::-webkit-details-marker]:hidden">
+                                            <ChevronRight
+                                                size={16}
+                                                aria-hidden="true"
+                                                className="ui-chevron shrink-0 text-fg-2 group-open:rotate-90"
+                                            />
+                                            <span className="flex min-w-0 flex-col gap-0.5">
+                                                <span className="text-[12.5px] font-medium text-fg">Advanced</span>
+                                                <span className="text-[11.5px] text-fg-muted">
+                                                    {php ? 'Health path' : 'Port, health path'}, aliases, redirects and
+                                                    workers
+                                                </span>
                                             </span>
-                                        </span>
-                                        {advancedError && (
-                                            <span className="ml-auto shrink-0 text-[12px] font-medium text-danger-fg">
-                                                Needs a fix
-                                            </span>
-                                        )}
-                                    </summary>
-                                    <div className="border-t border-line px-3 pt-4 pb-4">
-                                        <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-                                            {!php && (
+                                            {advancedError && (
+                                                <span className="ml-auto shrink-0 text-[12px] font-medium text-danger-fg">
+                                                    Needs a fix
+                                                </span>
+                                            )}
+                                        </summary>
+                                        <div className="border-t border-line px-3 pt-4 pb-4">
+                                            <div className="mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                                {!php && (
+                                                    <Field
+                                                        label="Port"
+                                                        hint="Leave empty for a free local port."
+                                                        error={form.errors.port}
+                                                    >
+                                                        {({ id, describedBy, invalid }) => (
+                                                            <TextInput
+                                                                id={id}
+                                                                mono
+                                                                type="number"
+                                                                inputMode="numeric"
+                                                                min={1024}
+                                                                max={65535}
+                                                                aria-describedby={describedBy}
+                                                                aria-invalid={invalid}
+                                                                value={form.data.port}
+                                                                placeholder="auto"
+                                                                onChange={(event) =>
+                                                                    set(
+                                                                        'port',
+                                                                        event.target.value === ''
+                                                                            ? ''
+                                                                            : Number(event.target.value),
+                                                                    )
+                                                                }
+                                                            />
+                                                        )}
+                                                    </Field>
+                                                )}
                                                 <Field
-                                                    label="Port"
-                                                    hint="Leave empty for a free local port."
-                                                    error={form.errors.port}
+                                                    label="Health path"
+                                                    hint="Must return HTTP 200 without sign-in."
+                                                    error={form.errors.health_path}
                                                 >
                                                     {({ id, describedBy, invalid }) => (
                                                         <TextInput
                                                             id={id}
                                                             mono
-                                                            type="number"
-                                                            inputMode="numeric"
-                                                            min={1024}
-                                                            max={65535}
                                                             aria-describedby={describedBy}
                                                             aria-invalid={invalid}
-                                                            value={form.data.port}
-                                                            placeholder="auto"
+                                                            value={health_path}
                                                             onChange={(event) =>
-                                                                set(
-                                                                    'port',
-                                                                    event.target.value === ''
-                                                                        ? ''
-                                                                        : Number(event.target.value),
-                                                                )
+                                                                set('health_path', event.target.value.trim())
                                                             }
+                                                            autoComplete="off"
+                                                            spellCheck={false}
+                                                            required
                                                         />
                                                     )}
                                                 </Field>
-                                            )}
-                                            <Field
-                                                label="Health path"
-                                                hint="Must return HTTP 200 without sign-in."
-                                                error={form.errors.health_path}
-                                            >
-                                                {({ id, describedBy, invalid }) => (
-                                                    <TextInput
-                                                        id={id}
-                                                        mono
-                                                        aria-describedby={describedBy}
-                                                        aria-invalid={invalid}
-                                                        value={health_path}
-                                                        onChange={(event) =>
-                                                            set('health_path', event.target.value.trim())
-                                                        }
-                                                        autoComplete="off"
-                                                        spellCheck={false}
-                                                        required
-                                                    />
-                                                )}
-                                            </Field>
-                                        </div>
+                                            </div>
 
-                                        <SiteSettingsFields
-                                            domain={form.data.domain}
-                                            value={{
-                                                aliases: form.data.aliases,
-                                                www_redirect: form.data.www_redirect,
-                                                workers: form.data.workers,
-                                                queues: form.data.queues,
-                                            }}
-                                            onChange={changeSettings}
-                                            errors={errors}
-                                            disabled={form.processing}
-                                        />
-                                    </div>
-                                </details>
+                                            <SiteSettingsFields
+                                                domain={form.data.domain}
+                                                value={{
+                                                    aliases: form.data.aliases,
+                                                    www_redirect: form.data.www_redirect,
+                                                    workers: form.data.workers,
+                                                    queues: form.data.queues,
+                                                }}
+                                                onChange={changeSettings}
+                                                errors={errors}
+                                                disabled={form.processing}
+                                            />
+                                        </div>
+                                    </details>
+                                </div>
+                                <ActionBar sticky cancel={cancel} busy={form.processing}>
+                                    <Button
+                                        type="submit"
+                                        icon="site"
+                                        variant="primary"
+                                        disabled={!hasBranch || waiting || !ready.length}
+                                        loading={form.processing}
+                                        loadingText="Creating…"
+                                    >
+                                        Create site
+                                    </Button>
+                                </ActionBar>
                             </div>
-                            <ActionBar sticky cancel={cancel} busy={form.processing}>
-                                <Button
-                                    type="submit"
-                                    icon="site"
-                                    variant="primary"
-                                    disabled={!hasBranch || waiting || !ready.length}
-                                    loading={form.processing}
-                                    loadingText="Creating…"
-                                >
-                                    Create site
-                                </Button>
-                            </ActionBar>
-                        </div>
-                    </Card>
+                        </Card>
+                    )}
                 </form>
             </FormLayout>
         </>

@@ -1,13 +1,15 @@
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::PhpVersion;
-use sokmo_github::{AccessibleRepository, AppAuth, RepoName, Secret, TokenRequest};
+use sokmo_github::{AccessibleRepository, AppAuth, GitObject, RepoName, Secret, TokenRequest, TreeEntry};
 
 use super::{GitHub, GitHubApp};
 use crate::actions::failed_builds::FailedRun;
-use crate::models::Runtime;
+use crate::actions::php_versions::today;
+use crate::models::{Release, Runtime, Site};
 use crate::services::recognise::{
-    self, Answer, COMPOSER, COMPOSER_LOCK, Entry, Files, Kind, Php, Project, Repository, accepted, recognise,
+    self, Answer, Apps, COMPOSER, COMPOSER_LOCK, Entry, Files, Found, Kind, Php, Project, Repository, accepted,
+    recognise,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -32,14 +34,24 @@ pub struct Detection {
     pub program: Answer<String>,
     /// `None` when the repository could not be read.
     pub project: Option<Project>,
+    /// The apps in its folders. `None` when Sokmo did not look there: the top is an app itself.
+    pub apps: Option<Apps>,
 }
 
-/// One branch of a repository on GitHub.
+/// One branch or commit of a repository on GitHub, from one of its folders on.
 struct Branch<'a> {
     github: &'a GitHub,
     token: &'a Secret,
     repo: &'a RepoName,
     branch: &'a str,
+    /// Empty for the top.
+    folder: Vec<&'a str>,
+}
+
+impl Branch<'_> {
+    fn path<'p>(&'p self, below: &[&'p str]) -> Vec<&'p str> {
+        [&self.folder, below].concat()
+    }
 }
 
 impl Detection {
@@ -64,7 +76,8 @@ impl Detection {
 impl Repository for Branch<'_> {
     async fn list(&self, folder: &[&str]) -> laravel::Result<Vec<Entry>> {
         let client = &self.github.client;
-        let entries = client.directory(self.token, self.repo, self.branch, folder).await;
+        let folder = self.path(folder);
+        let entries = client.directory(self.token, self.repo, self.branch, &folder).await;
         let entries = entries.map_err(unavailable)?.into_iter();
         Ok(entries
             .filter(|entry| matches!(entry.kind.as_str(), "file" | "dir"))
@@ -72,16 +85,45 @@ impl Repository for Branch<'_> {
                 folder: entry.kind == "dir",
                 name: entry.name,
                 size: entry.size,
+                inside: Vec::new(),
             })
             .collect())
     }
 
     async fn text(&self, path: &[&str]) -> laravel::Result<Option<String>> {
         let client = &self.github.client;
-        let text = client.text_file(self.token, self.repo, self.branch, path).await;
+        let path = self.path(path);
+        let text = client.text_file(self.token, self.repo, self.branch, &path).await;
         text.map_err(unavailable)
     }
+
+    async fn look(&self, paths: &[String]) -> laravel::Result<Vec<Option<Found>>> {
+        let paths: Vec<String> = paths.iter().map(|path| self.path(&[path]).join("/")).collect();
+        let client = &self.github.client;
+        let found = client.objects(self.token, self.repo, self.branch, &paths).await;
+        let found = found.map_err(unavailable)?.into_iter();
+        Ok(found
+            .map(|object| {
+                Some(match object? {
+                    GitObject::File(text) => Found::File(text),
+                    GitObject::Folder(entries) => Found::Folder(entries.into_iter().map(entry).collect()),
+                })
+            })
+            .collect())
+    }
 }
+
+fn entry(entry: TreeEntry) -> Entry {
+    Entry {
+        name: entry.name,
+        folder: entry.folder,
+        size: None,
+        inside: entry.inside.into_iter().map(self::entry).collect(),
+    }
+}
+
+/// Workflows that are read. A repository can have a hundred.
+const WORKFLOWS: usize = 10;
 
 struct Workflow {
     file: String,
@@ -184,17 +226,60 @@ impl GitHub {
         self.client.branches(&token, &repo).await.map_err(unavailable)
     }
 
-    pub async fn inspect(&self, team: u64, name: &str, branch: &str) -> laravel::Result<Detection> {
+    /// What the app on a branch is. `folder` is one that an earlier answer named; without it Sokmo
+    /// looks at the top, and into the folders only when there is no app.
+    pub async fn inspect(
+        &self,
+        team: u64,
+        name: &str,
+        branch: &str,
+        folder: Option<&str>,
+    ) -> laravel::Result<Detection> {
+        let folder = folder.map(folders).unwrap_or(Some(Vec::new())).or_abort(422)?;
         let (repo, token) = self.source(team, name).await?;
         let source = Branch {
             github: self,
             token: &token,
             repo: &repo,
             branch,
+            folder,
         };
-        let (files, workflow) = tokio::join!(recognise::read(&source), self.workflow_in_time(&token, &repo, branch));
-        let detected = files.map(|files| detect(&files)).unwrap_or_default();
+        let read = async {
+            let Ok(files) = recognise::read(&source).await else {
+                return Detection::default();
+            };
+            let mut detected = detect(&files);
+            let nothing = |project: &Project| project.kind.value.is_none() && project.unread.is_empty();
+            if source.folder.is_empty() && detected.project.as_ref().is_some_and(nothing) {
+                detected.apps = Some(recognise::apps::search(&source, &files, today()).await);
+            }
+            detected
+        };
+        let (detected, workflow) = tokio::join!(read, self.workflow_in_time(&token, &repo, branch));
         Ok(detected.with(workflow))
+    }
+
+    /// What the app of a release is, as far as one request says it.
+    pub async fn read_release(&self, app: &GitHubApp, site: &Site, release: &Release) -> laravel::Result<Project> {
+        let repo = RepoName::parse(&site.repository).map_err(unavailable)?;
+        let installation = release.github_installation_id.or(app.installation_id).or_abort(409)?;
+        let request = TokenRequest {
+            repositories: vec![repo.name().to_owned()],
+            permissions: [("contents".into(), "read".into())].into(),
+        };
+        let token = self
+            .client
+            .installation_token(&app_auth(app)?, installation, &request)
+            .await
+            .map_err(unavailable)?;
+        let source = Branch {
+            github: self,
+            token: &token.token,
+            repo: &repo,
+            branch: &release.sha,
+            folder: Vec::new(),
+        };
+        Ok(recognise(&recognise::read_again(&source).await?, today()))
     }
 
     /// Only the build workflow of a branch, for a site that is already there.
@@ -212,7 +297,7 @@ impl GitHub {
             read.map_err(unavailable)
         };
         let (composer, lock) = laravel::task::try_join!(file(COMPOSER), file(COMPOSER_LOCK))?;
-        Ok(composer.and_then(|composer| accepted(&composer, lock.as_deref(), crate::actions::php_versions::today())))
+        Ok(composer.and_then(|composer| accepted(&composer, lock.as_deref(), today())))
     }
 
     /// `None` when GitHub did not answer, `Some(None)` when the branch has no such workflow.
@@ -239,25 +324,26 @@ impl GitHub {
     }
 
     /// The workflow that uploads a Sokmo release, if there is one.
-    async fn workflow(
-        &self,
-        token: &Secret,
-        repo: &RepoName,
-        branch: &str,
-    ) -> Result<Option<Workflow>, sokmo_github::Error> {
+    async fn workflow(&self, token: &Secret, repo: &RepoName, branch: &str) -> laravel::Result<Option<Workflow>> {
         let mut entries = self
             .client
             .directory(token, repo, branch, &[".github", "workflows"])
-            .await?;
-        entries.sort_by_key(|e| e.name != "sokmo.yml");
-        for entry in entries
-            .into_iter()
-            .filter(|e| e.kind == "file" && (e.name.ends_with(".yml") || e.name.ends_with(".yaml")))
-        {
+            .await
+            .map_err(unavailable)?;
+        entries.retain(|e| e.kind == "file" && (e.name.ends_with(".yml") || e.name.ends_with(".yaml")));
+        let likely = |name: &str| {
+            ["sokmo", "deploy", "release", "build"]
+                .iter()
+                .any(|word| name.contains(word))
+        };
+        entries.sort_by_key(|e| (e.name != "sokmo.yml", !likely(&e.name)));
+        let many = entries.len() > WORKFLOWS;
+        for entry in entries.into_iter().take(WORKFLOWS) {
             let yaml = self
                 .client
                 .text_file(token, repo, branch, &[".github", "workflows", &entry.name])
-                .await?;
+                .await
+                .map_err(unavailable)?;
             if let Some(yaml) = yaml.as_deref().filter(|yaml| uploads_release(yaml)) {
                 return Ok(Some(Workflow {
                     binary: workflow_binary(yaml),
@@ -267,12 +353,24 @@ impl GitHub {
                 }));
             }
         }
+        if many {
+            return Err(laravel::Error::msg("This repository has too many workflows to read."));
+        }
         Ok(None)
     }
 }
 
+/// The parts of `apps/shop`. `None` for a path that could leave the repository.
+fn folders(path: &str) -> Option<Vec<&str>> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let plain = |part: &&str| {
+        !matches!(*part, "" | "." | "..") && !part.contains(['\\', ':']) && !part.contains(char::is_control)
+    };
+    parts.iter().all(plain).then_some(parts)
+}
+
 fn detect(files: &Files) -> Detection {
-    let project = recognise(files, crate::actions::php_versions::today());
+    let project = recognise(files, today());
     let cargo = files.text("Cargo.toml");
     let module = files.text("go.mod");
     // Without Laravel these still help a person to fill in the form.
@@ -563,6 +661,25 @@ mod tests {
             Some("web")
         );
         assert!(rust_binary("[workspace]").is_none());
+    }
+
+    #[test]
+    fn a_folder_stays_inside_the_repository() {
+        assert_eq!(folders("apps/shop"), Some(vec!["apps", "shop"]));
+        for path in [
+            "",
+            "/",
+            "/apps",
+            "apps/",
+            "apps//shop",
+            "../other",
+            "apps/..",
+            "a\\b",
+            "main:a",
+            "a\nb",
+        ] {
+            assert_eq!(folders(path), None, "{path:?}");
+        }
     }
 
     #[test]

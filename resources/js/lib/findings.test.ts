@@ -2,6 +2,7 @@ import { expect, it } from 'vite-plus/test';
 import {
     atAGlance,
     cannotRun,
+    changedWithBranch,
     databaseNotes,
     findings,
     healthPath,
@@ -10,6 +11,7 @@ import {
     notLaravel,
     phpNeeds,
     phpReason,
+    whyNot,
     type Answer,
     type AppDatabase,
     type AppFeature,
@@ -216,4 +218,33 @@ it('shows what it looked for when it is not a Laravel app', () => {
     expect(notLaravel(unread)).toBe('Sokmo could not tell what this app is');
     expect(states(unread)[2]).toBe('composer.json: Could not be read');
     expect(lookedFor(null).every((one) => one.state === 'unread')).toBe(true);
+});
+
+it('says in one sentence what the app is and what Sokmo runs', () => {
+    const other = { ...project, kind: missing };
+    const none = { list: [], more: 0, unread: false };
+    const next = whyNot({ ...other, other: 'nextjs' }, none);
+    expect(next.title).toBe('This is a Next.js app');
+    expect(next.text).toBe('Sokmo runs Laravel apps, in PHP, Rust and Go. It cannot run Next.js yet.');
+    expect(whyNot({ ...other, other: 'express' }).title).toBe('This is an Express app');
+    expect(whyNot({ ...other, other: 'php_package' }).title).toBe('This is a PHP package, not an app');
+    const lacking = [{ file: 'Cargo.toml', needs: 'laravel-rust' }];
+    expect(whyNot({ ...other, lacking }).text).toContain('The Cargo.toml here has no laravel-rust in it.');
+    const web = { folder: 'apps/web', kind: null, other: 'astro' as const };
+    expect(whyNot(other, { ...none, list: [web] }).title).toBe('The app in apps/web is an Astro app');
+    expect(whyNot(other, { ...none, list: [web, { ...web, folder: 'apps/blog' }] }).title).toBe(
+        '2 apps here, and none is a Laravel app',
+    );
+    expect(whyNot(other, { ...none, unread: true }).text).toContain('could not look into the folders');
+});
+
+it('names what another branch changed, and leaves out what a person chose', () => {
+    const before = { app: 'Laravel 12.1', program: null, php: '8.4', health: '/up' };
+    const now = { ...before, app: 'Laravel 13.4', php: '8.5' };
+    expect(changedWithBranch(before, now, {}).map(({ name, from, to }) => [name, from, to])).toEqual([
+        ['App', 'Laravel 12.1', 'Laravel 13.4'],
+        ['PHP', '8.4', '8.5'],
+    ]);
+    expect(changedWithBranch(before, now, { php: true }).map((one) => one.id)).toEqual(['app']);
+    expect(changedWithBranch(before, before, {})).toEqual([]);
 });

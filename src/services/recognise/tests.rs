@@ -451,12 +451,12 @@ fn a_repository_that_is_not_a_laravel_app() {
         assert_eq!(project.kind, Answer::default());
         assert_eq!(project.package_manager, Answer::default());
         let lacking: Vec<_> = project.lacking.iter().map(|lack| (lack.file, lack.needs)).collect();
-        (lacking, project.looks_like)
+        (lacking, project.other.or(project.looks_like))
     };
     let symfony = r#"{"require":{"php":">=8.4","symfony/framework-bundle":"8.0.*"}}"#;
     assert_eq!(
         lacking(&[("composer.json", symfony), ("package.json", "{}")]),
-        (vec![("composer.json", "laravel/framework")], Some("PHP"))
+        (vec![("composer.json", "laravel/framework")], Some("symfony"))
     );
     // A package for Laravel is not an app.
     let package = r#"{"require":{"illuminate/support":"^13.0"},"require-dev":{"laravel/framework":"^13.0"}}"#;
@@ -471,9 +471,63 @@ fn a_repository_that_is_not_a_laravel_app() {
             Some("Rust")
         )
     );
-    assert_eq!(lacking(&[("package.json", PACKAGE_JSON)]), (vec![], Some("JavaScript")));
+    assert_eq!(lacking(&[("package.json", PACKAGE_JSON)]), (vec![], Some("vite")));
     assert_eq!(lacking(&[("README.md", "")]), (vec![], None));
     assert_eq!(lacking(&[]), (vec![], None));
+}
+
+#[test]
+fn an_app_that_sokmo_cannot_run_has_a_name() {
+    let node = |name: &str| format!(r#"{{"dependencies":{{"react":"^19","express":"^5","{name}":"^1"}}}}"#);
+    let named = |texts: &[(&str, &str)]| {
+        let project = seen(texts);
+        assert_eq!(project.kind, Answer::default());
+        project.other
+    };
+    for (package, name) in [
+        ("next", "nextjs"),
+        ("nuxt", "nuxt"),
+        ("astro", "astro"),
+        ("@nestjs/core", "nestjs"),
+        ("left-pad", "express"),
+    ] {
+        assert_eq!(named(&[("package.json", &node(package))]), Some(name));
+    }
+    for (file, text, name) in [
+        ("requirements.txt", "psycopg==3.2\nDjango>=5.2,<6\n", "django"),
+        (
+            "pyproject.toml",
+            "[project]\ndependencies = [\n    \"fastapi[standard]>=0.115\",\n]\n",
+            "fastapi",
+        ),
+        (
+            "Gemfile",
+            "source \"https://rubygems.org\"\ngem \"rails\", \"~> 8.1\"\n",
+            "rails",
+        ),
+        ("mix.exs", "defp deps do\n  [\n    {:phoenix, \"~> 1.8\"}\n", "phoenix"),
+        ("wp-config-sample.php", "", "wordpress"),
+        (
+            "composer.json",
+            r#"{"type":"library","require":{"php":"^8.3"}}"#,
+            "php_package",
+        ),
+    ] {
+        assert_eq!(named(&[(file, text)]), Some(name));
+        // Its frontend does not decide.
+        assert_eq!(named(&[(file, text), ("package.json", &node("next"))]), Some(name));
+    }
+    // Only the whole name counts.
+    for (file, text) in [
+        ("requirements.txt", "django-environ\n# flask\n"),
+        ("Gemfile", "# gem \"rails\"\ngem \"rails-i18n\"\n"),
+        ("package.json", r#"{"dependencies":{"next-themes":"^1"}}"#),
+        ("composer.json", "{"),
+    ] {
+        assert_eq!(named(&[(file, text)]), None, "{text}");
+    }
+    let laravel = seen(&[("composer.json", COMPOSER_JSON), ("package.json", &node("next"))]);
+    assert_eq!(laravel.other, None);
 }
 
 #[test]
@@ -535,12 +589,13 @@ impl Fake {
         }
         Ok(path)
     }
-}
 
-impl Repository for Fake {
-    async fn list(&self, folder: &[&str]) -> laravel::Result<Vec<Entry>> {
-        let folder = self.answer(folder).await?;
-        let start = if folder.is_empty() { folder } else { folder + "/" };
+    fn entries(&self, folder: &str, levels: usize) -> Vec<Entry> {
+        let start = if folder.is_empty() {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
         let mut entries: Vec<Entry> = Vec::new();
         for (path, text) in &self.texts {
             let Some(rest) = path.strip_prefix(&start) else {
@@ -552,10 +607,34 @@ impl Repository for Fake {
                     name: name.to_owned(),
                     folder,
                     size: (!folder).then_some(text.len() as u64),
+                    inside: if folder && levels > 1 {
+                        self.entries(&format!("{start}{name}"), levels - 1)
+                    } else {
+                        Vec::new()
+                    },
                 });
             }
         }
-        Ok(entries)
+        entries
+    }
+}
+
+impl Repository for Fake {
+    async fn list(&self, folder: &[&str]) -> laravel::Result<Vec<Entry>> {
+        let folder = self.answer(folder).await?;
+        Ok(self.entries(&folder, 1))
+    }
+
+    async fn look(&self, paths: &[String]) -> laravel::Result<Vec<Option<Found>>> {
+        self.answer(&[&paths.join(" ")]).await?;
+        let found = paths.iter().map(|path| {
+            if let Some((_, text)) = self.texts.iter().find(|(name, _)| name == path) {
+                return Some(Found::File((text.len() < 500_000).then(|| text.clone())));
+            }
+            let entries = self.entries(path, 2);
+            (!entries.is_empty()).then_some(Found::Folder(entries))
+        });
+        Ok(found.collect())
     }
 
     async fn text(&self, path: &[&str]) -> laravel::Result<Option<String>> {
@@ -622,5 +701,108 @@ async fn without_the_top_there_is_no_answer() {
             ..Fake::new(&[("composer.json", COMPOSER_JSON)])
         };
         assert!(read(&fake).await.is_err());
+    }
+}
+
+async fn found_in(fake: &Fake) -> (Apps, Vec<String>) {
+    let files = read(fake).await.unwrap();
+    fake.asked.lock().unwrap().clear();
+    let apps = apps::search(fake, &files, TODAY).await;
+    (apps, fake.asked.lock().unwrap().clone())
+}
+
+#[tokio::test(start_paused = true)]
+async fn apps_in_folders_take_two_requests() {
+    let next = r#"{"dependencies":{"next":"^16"}}"#;
+    let fake = Fake::new(&[
+        ("package.json", r#"{"workspaces":["apps/*"]}"#),
+        ("apps/shop/composer.json", COMPOSER_JSON),
+        ("apps/shop/artisan", ""),
+        ("apps/shop/package.json", PACKAGE_JSON),
+        ("apps/web/package.json", next),
+        ("apps/README.md", ""),
+        ("packages/money/composer.json", r#"{"type":"library"}"#),
+        ("packages/icons/package.json", "{}"),
+        ("api/Cargo.toml", CARGO_TOML),
+        // Below an app there are no more apps.
+        ("api/client/package.json", next),
+        ("vendor/acme/shop/composer.json", COMPOSER_JSON),
+        (".github/workflows/sokmo.yml", ""),
+    ]);
+    let (apps, asked) = found_in(&fake).await;
+    let app = |folder: &str, kind, other| apps::App {
+        folder: folder.into(),
+        kind,
+        other,
+    };
+    assert_eq!(
+        apps.list,
+        [
+            app("api", Some(Kind::LaravelRust), None),
+            app("apps/shop", Some(Kind::LaravelPhp), None),
+            app("apps/web", None, Some("nextjs")),
+        ]
+    );
+    assert_eq!((apps.more, apps.unread), (0, false));
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0], "apps packages api");
+    assert!(asked[1].starts_with("apps/shop/composer.json "));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repository_with_very_many_folders_is_cut_short() {
+    let mut texts: Vec<(String, &str)> = (0..30)
+        .map(|n| (format!("packages/tool-{n}/package.json"), "{}"))
+        .chain((0..40).map(|n| (format!("folder-{n}/README.md"), "")))
+        .collect();
+    texts.push(("services/shop/composer.json".into(), COMPOSER_JSON));
+    let texts: Vec<_> = texts.iter().map(|(path, text)| (path.as_str(), *text)).collect();
+    let (apps, asked) = found_in(&Fake::new(&texts)).await;
+    assert_eq!(apps.list.len(), 1);
+    assert_eq!(apps.list[0].folder, "services/shop");
+    // 22 folders at the top, and 19 of the 31 with a file that names an app.
+    assert_eq!(apps.more, 22 + 19);
+    assert_eq!(asked[1].split(' ').count(), 12);
+}
+
+#[tokio::test(start_paused = true)]
+async fn folders_that_cannot_be_read_are_said_to_be_so() {
+    for (slow, broken) in [(vec!["apps"], vec![]), (vec![], vec!["apps"])] {
+        let fake = Fake {
+            slow,
+            broken,
+            ..Fake::new(&[("apps/shop/composer.json", COMPOSER_JSON)])
+        };
+        let (apps, _) = found_in(&fake).await;
+        assert!(apps.unread && apps.list.is_empty());
+    }
+    let (apps, asked) = found_in(&Fake::new(&[("README.md", ""), ("docs/a.md", "")])).await;
+    assert_eq!((apps, asked.len()), (Apps::default(), 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_later_commit_is_read_with_one_request() {
+    let fake = Fake::new(&[
+        ("composer.json", COMPOSER_JSON),
+        ("composer.lock", COMPOSER_LOCKED),
+        ("app/Jobs/Ship.php", ""),
+        (".env.example", "QUEUE_CONNECTION=database"),
+    ]);
+    let files = read_again(&fake).await.unwrap();
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+    let project = recognise(&files, TODAY);
+    assert_eq!(project.kind.value, Some(Kind::LaravelPhp));
+    assert_eq!(project.running[0].feature, Feature::Horizon);
+    assert_eq!(project.php.unwrap().asked.value.as_deref(), Some("^8.3"));
+
+    for (manifest, text, job) in [
+        ("Cargo.toml", CARGO_TOML, "src/jobs/ship.rs"),
+        ("go.mod", GO_MOD, "jobs/ship.go"),
+    ] {
+        for (path, runs) in [(job, true), ("README.md", false)] {
+            let files = read_again(&Fake::new(&[(manifest, text), (path, "")])).await.unwrap();
+            let project = recognise(&files, TODAY);
+            assert_eq!(project.running.iter().any(|one| one.feature == Feature::Queue), runs);
+        }
     }
 }

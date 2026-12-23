@@ -1,4 +1,5 @@
 pub mod agent_updates;
+pub mod app_readings;
 pub mod backup_keys;
 pub mod backup_plans;
 pub mod backup_retention;

@@ -145,7 +145,7 @@ const coverage = ['problem', 'unplanned', 'pending', 'good', 'good', 'good', 'un
 }));
 
 /** The create page after a repository was chosen, with what Sokmo read in it. */
-const chosen = (name, project, rest, { press = [], seen, path = '/sites/create', ...props } = {}) => ({
+const chosen = (name, project, rest, { press = [], seen, path = '/sites/create', others = {}, ...props } = {}) => ({
     name: `site-create-${name}`,
     path,
     press: [repository, ...press],
@@ -157,6 +157,8 @@ const chosen = (name, project, rest, { press = [], seen, path = '/sites/create',
             settings_url: 'https://github.com/settings/installations/1',
         },
         'create/branches': { branches: ['main', 'feature/the-checkout-page-with-every-payment-method-in-it'] },
+        // The first address that fits counts, so a folder and another branch stand before the rest.
+        ...others,
         'create/source': { binary: null, go_command: null, workflow: false, program: missing, project, ...rest },
     },
 });
@@ -210,6 +212,38 @@ const longNamed = {
     project_id: 'p',
     php_problem: undefined,
 };
+/** A repository without an app at its top, and what is in its folders. */
+const noApp = { ...app, kind: missing, unread: [] };
+const shopApp = { folder: 'apps/shop', kind: 'laravel_php', other: null };
+const apps = {
+    list: [
+        shopApp,
+        { folder: 'services/customer-support-and-warehouse-synchronisation', kind: 'laravel_rust', other: null },
+        { folder: 'services/stock', kind: 'laravel_go', other: null },
+        { folder: 'apps/web', kind: null, other: 'nextjs' },
+        { folder: 'packages/documentation', kind: null, other: 'astro' },
+    ],
+    more: 14,
+    unread: false,
+};
+const oneApp = { runtime: null, apps: { list: [shopApp], more: 0, unread: false } };
+const plainPhp = {
+    ...phpApp,
+    laravel: found('13.4.0', 'composer.lock'),
+    database: found('postgresql', 'composer.json'),
+    running: app.running.slice(0, 2),
+    environment: null,
+    unread: [],
+};
+const phpAnswer = {
+    runtime: 'php',
+    binary: null,
+    go_command: null,
+    workflow: false,
+    workflow_php: null,
+    program: missing,
+};
+const phpInside = { ...phpAnswer, project: plainPhp };
 const repositories = [
     chosen(
         'ordinary',
@@ -302,6 +336,24 @@ const repositories = [
         },
         { runtime: null },
     ),
+    chosen('nextjs', { ...app, kind: missing, lacking: [], other: 'nextjs', unread: [] }, { runtime: null }),
+    chosen('unread', { ...app, kind: missing, lacking: [], unread: ['composer.json'] }, { runtime: null }),
+    chosen('no-laravel', noApp, { runtime: null, apps: { ...apps, list: apps.list.filter((one) => !one.kind) } }),
+    chosen('apps', noApp, { runtime: null, apps }),
+    chosen('folder-no-workflow', noApp, oneApp, { others: { 'folder=': phpInside } }),
+    chosen(
+        'folder',
+        noApp,
+        { runtime: null, apps },
+        {
+            press: [shopApp.folder],
+            others: { 'folder=': { ...phpInside, workflow: true, workflow_file: 'deploy-the-shop.yml' } },
+        },
+    ),
+    chosen('other-branch', { ...plainPhp, laravel: found('10.48.2', 'composer.lock') }, phpAnswer, {
+        press: ['main', 'feature/'],
+        others: { 'branch=feature': { ...phpInside, workflow: true } },
+    }),
 ];
 
 /** The site of the demo data as a Laravel PHP site. */
@@ -876,6 +928,23 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             name: 'site-php-values-moving',
             path: `/sites/${longSite}/settings`,
             props: phpPage({}, '8.4', { change: phpChange('running', { to: '8.4', settings: true }) }),
+        },
+        {
+            name: 'site-app-news',
+            path: `/sites/${longSite}`,
+            props: {
+                app_news: {
+                    sha: 'a1b2c3d',
+                    live: true,
+                    php: {
+                        runs: '8.4',
+                        asked: '^8.5',
+                        blocked_by: 'acme-logistics-europe/warehouse-stock-synchronisation',
+                        suggested: '8.5',
+                    },
+                    queue: { workers: 1, sync: false },
+                },
+            },
         },
         { name: 'site-php-settings', path: `/sites/${longSite}/settings`, props: phpSite({}) },
         {

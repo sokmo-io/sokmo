@@ -263,7 +263,7 @@ it('says when the build and the site use another version of PHP', () => {
     state.detection = { ...state.detection, workflow_php: '8.5' };
     expect(render(<Create {...naming} github_connected servers={[server]} />)).not.toContain('Your build uses PHP');
 });
-it('says what is missing in another app and lets a person fill in the form', () => {
+it('stops at an app it cannot run, before a server is asked for', () => {
     state.selected = true;
     state.detection = {
         runtime: null,
@@ -278,12 +278,16 @@ it('says what is missing in another app and lets a person fill in the form', () 
     };
     const view = () => render(<Create {...naming} github_connected servers={[server]} />);
     expect(view()).toContain('This does not look like a Laravel app');
-    expect(view()).toContain('No laravel/framework in it');
-    expect(view()).toContain('Binary name');
-    expect(view()).not.toMatch(/checked="" value="(rust|go)"/);
-    expect(view()).not.toContain('needs a build workflow');
+    expect(view()).toContain('The composer.json here has no laravel/framework in it.');
+    for (const absent of ['Binary name', 'Create site', 'Web address', 'needs a build workflow'])
+        expect(view()).not.toContain(absent);
     // A Cargo.toml without Laravel is no reason to choose Rust.
     state.detection = { ...state.detection, runtime: 'rust' };
+    expect(view()).toContain('This does not look like a Laravel app');
+    // A file that did not arrive says nothing about the app, so a person can go on.
+    state.detection = { ...state.detection, project: { ...state.detection.project!, unread: ['go.mod'] } };
+    expect(view()).toContain('Sokmo could not tell what this app is');
+    expect(view()).toContain('No laravel/framework in it');
     expect(view()).not.toMatch(/checked="" value="rust"/);
     state.detection = { ...state.detection, runtime: null, project: null };
     expect(view()).toContain('Couldn’t read the repository');

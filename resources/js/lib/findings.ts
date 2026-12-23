@@ -14,6 +14,56 @@ export type AppDatabase = 'postgresql' | 'mysql' | 'mariadb' | 'sqlite' | 'sqlse
 export type AppFeature = 'queue' | 'scheduler' | 'horizon' | 'octane' | 'reverb';
 export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 
+/** Apps that Sokmo knows by name and cannot run. */
+export const otherApps = {
+    nextjs: 'Next.js',
+    nuxt: 'Nuxt',
+    sveltekit: 'SvelteKit',
+    remix: 'Remix',
+    react_router: 'React Router',
+    astro: 'Astro',
+    gatsby: 'Gatsby',
+    docusaurus: 'Docusaurus',
+    angular: 'Angular',
+    expo: 'Expo',
+    react_native: 'React Native',
+    electron: 'Electron',
+    strapi: 'Strapi',
+    nestjs: 'NestJS',
+    fastify: 'Fastify',
+    hono: 'Hono',
+    express: 'Express',
+    vite: 'Vite',
+    react: 'React',
+    lumen: 'Lumen',
+    symfony: 'Symfony',
+    drupal: 'Drupal',
+    wordpress: 'WordPress',
+    cakephp: 'CakePHP',
+    codeigniter: 'CodeIgniter',
+    php_package: 'PHP package',
+    django: 'Django',
+    fastapi: 'FastAPI',
+    flask: 'Flask',
+    rails: 'Ruby on Rails',
+    phoenix: 'Phoenix',
+};
+export type OtherApp = keyof typeof otherApps;
+
+/** An app in a folder of the repository. */
+export interface FolderApp {
+    folder: string;
+    kind: AppKind | null;
+    other: OtherApp | null;
+}
+
+/** `more`: folders that were left out. `unread`: they could not be read. */
+export interface FolderApps {
+    list: FolderApp[];
+    more: number;
+    unread: boolean;
+}
+
 export interface PhpChoice {
     version: string;
     state: 'new' | 'suggested' | 'supported' | 'security_only' | 'ended';
@@ -44,6 +94,7 @@ export interface PhpDefaults {
 export interface Project {
     kind: Answer<AppKind>;
     lacking: { file: string; needs: string }[];
+    other?: OtherApp | null;
     looks_like: string | null;
     laravel: Answer<string>;
     language: Answer<string>;
@@ -68,6 +119,8 @@ export interface Detection {
     program?: Answer<string>;
     /** Missing when the repository could not be read. */
     project?: Project | null;
+    /** Only when the top of the repository is no app that Sokmo runs. */
+    apps?: FolderApps | null;
 }
 
 export interface Finding {
@@ -362,8 +415,63 @@ export function databaseNotes(project: Project | null | undefined): { now?: stri
 export function notLaravel(project: Project): string {
     const files = lookedFor(project);
     if (files.some((one) => one.state === 'unread')) return 'Sokmo could not tell what this app is';
+    if (project.other === 'php_package') return 'This is a PHP package, not an app';
+    if (project.other) return `This is ${named(project.other)} app`;
     if (files.some((one) => one.state === 'lacking')) return 'This does not look like a Laravel app';
     return project.looks_like
         ? `This looks like ${project.looks_like}, not a Laravel app`
         : 'No Laravel app at the top of this branch';
+}
+
+/** "a Next.js", "an Astro". */
+function named(app: OtherApp) {
+    const name = otherApps[app];
+    return `${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name}`;
+}
+
+/** Why this repository cannot become a site: what Sokmo found, and what it needs in its place. */
+export function whyNot(project: Project, apps?: FolderApps | null): { title: string; text: string; app?: OtherApp } {
+    const runs = 'Sokmo runs Laravel apps, in PHP, Rust and Go.';
+    const { other } = project;
+    if (other && other !== 'php_package') {
+        return { title: notLaravel(project), text: `${runs} It cannot run ${otherApps[other]} yet.`, app: other };
+    }
+    if (!other && apps?.list.length) {
+        const [first, second] = apps.list;
+        return second
+            ? { title: `${apps.list.length} apps here, and none is a Laravel app`, text: runs }
+            : {
+                  title: `The app in ${first.folder} is ${named(first.other!)} app`,
+                  text: `${runs} It cannot run ${otherApps[first.other!]} yet.`,
+                  app: first.other!,
+              };
+    }
+    const [lack] = project.lacking;
+    if (lack && !other) {
+        return { title: notLaravel(project), text: `${runs} The ${lack.file} here has no ${lack.needs} in it.` };
+    }
+    const text = apps?.unread ? `${runs} It could not look into the folders of this one.` : runs;
+    return { title: notLaravel(project), text, app: other ?? undefined };
+}
+
+/** What the form took from the repository. A person can change each of them. */
+export interface FilledIn {
+    app: string;
+    program: string | null;
+    php: string | null;
+    health: string;
+}
+
+const filledNames: Record<keyof FilledIn, string> = {
+    app: 'App',
+    program: 'Program',
+    php: 'PHP',
+    health: 'Health path',
+};
+
+/** What another branch changed in the form, without the values that a person chose (`own`). */
+export function changedWithBranch(before: FilledIn, now: FilledIn, own: Partial<Record<keyof FilledIn, boolean>>) {
+    return (Object.keys(filledNames) as (keyof FilledIn)[])
+        .filter((id) => !own[id] && before[id] !== now[id] && before[id] && now[id])
+        .map((id) => ({ id, name: filledNames[id], from: before[id]!, to: now[id]! }));
 }

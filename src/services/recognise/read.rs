@@ -11,6 +11,16 @@ pub struct Entry {
     pub folder: bool,
     /// In bytes, when the provider says it.
     pub size: Option<u64>,
+    /// What is in a folder, when [`Repository::look`] found it.
+    pub inside: Vec<Entry>,
+}
+
+/// What stands at a path.
+pub enum Found {
+    /// `None` when it is not text, or too long.
+    File(Option<String>),
+    /// The names in it, with one level below them.
+    Folder(Vec<Entry>),
 }
 
 /// One commit or branch of a repository, at any Git provider.
@@ -20,6 +30,9 @@ pub trait Repository: Sync {
 
     /// A small text file. `None` when it is not there, is too large or is not text.
     fn text(&self, path: &[&str]) -> impl Future<Output = laravel::Result<Option<String>>> + Send;
+
+    /// Several files and folders in one request, in the order of `paths`.
+    fn look(&self, paths: &[String]) -> impl Future<Output = laravel::Result<Vec<Option<Found>>>> + Send;
 }
 
 /// For all requests together, so a slow provider does not hold up the page.
@@ -54,13 +67,17 @@ const BELOW: [(&str, &[&str], &[&str]); 3] = [
     ("go.mod", &["commands/schedule.go"], &["cmd", "jobs"]),
 ];
 
+/// Read at the top when none of the files above names a language that Sokmo runs.
+const OTHER: [&str; 4] = ["requirements.txt", "pyproject.toml", "Gemfile", "mix.exs"];
+
 enum Wanted {
     File(&'static str),
     Folder(&'static str),
 }
 
 /// Reads what [`super::recognise`] needs: the names at the top, at most 11 files there and 4 files
-/// and folders below for each language, in a limited time. Fails only when the top cannot be read.
+/// and folders below for each language, in a limited time. An app in another language has none of
+/// those, and at most 4 files of its own. Fails only when the top cannot be read.
 pub async fn read(repository: &impl Repository) -> laravel::Result<Files> {
     let until = Instant::now() + TIME;
     let slow = |_| laravel::Error::msg("The repository took too long to answer.");
@@ -72,7 +89,9 @@ pub async fn read(repository: &impl Repository) -> laravel::Result<Files> {
         files.names.insert(format!("{}{end}", entry.name));
     }
     let mut wanted = Vec::new();
-    for name in TOP {
+    let known = BELOW.iter().any(|(manifest, ..)| files.has(manifest));
+    let other = OTHER.into_iter().filter(|_| !known);
+    for name in TOP.into_iter().chain(other) {
         match top.iter().find(|entry| entry.name == name && !entry.folder) {
             Some(entry) if entry.size.is_some_and(|size| size > FILE_SIZE) => files.unread.push(name.to_owned()),
             Some(_) => wanted.push(Wanted::File(name)),
@@ -115,6 +134,49 @@ pub async fn read(repository: &impl Repository) -> laravel::Result<Files> {
     Ok(files)
 }
 
+/// The same app at a later commit, with one request: only what says which PHP it asks for and
+/// whether it has jobs.
+pub async fn read_again(repository: &impl Repository) -> laravel::Result<Files> {
+    let paths = [
+        "composer.json",
+        "composer.lock",
+        "app/Jobs",
+        "Cargo.toml",
+        "src/jobs",
+        "go.mod",
+        "jobs",
+    ]
+    .map(str::to_owned);
+    let slow = |_| laravel::Error::msg("The repository took too long to answer.");
+    let found = timeout_at(Instant::now() + TIME, repository.look(&paths))
+        .await
+        .map_err(slow)??;
+    let mut files = Files::default();
+    for (path, found) in paths.into_iter().zip(found) {
+        match found {
+            Some(Found::File(Some(text))) => {
+                files.names.insert(path.clone());
+                files.texts.insert(path, text);
+            }
+            Some(Found::File(None)) => files.unread.push(path),
+            Some(Found::Folder(entries)) => {
+                files.folders.insert(path, names(entries));
+            }
+            None => {}
+        }
+    }
+    Ok(files)
+}
+
+/// A folder ends with `/`.
+fn names(entries: Vec<Entry>) -> Vec<String> {
+    let names = entries.into_iter().map(|entry| {
+        let end = if entry.folder { "/" } else { "" };
+        entry.name + end
+    });
+    names.collect()
+}
+
 impl Files {
     async fn take(&mut self, repository: &impl Repository, next: &Wanted, until: Instant) {
         match *next {
@@ -133,11 +195,7 @@ impl Files {
                 let path: Vec<&str> = name.split('/').collect();
                 match timeout_at(until, repository.list(&path)).await {
                     Ok(Ok(entries)) => {
-                        let names = entries.into_iter().map(|entry| {
-                            let end = if entry.folder { "/" } else { "" };
-                            entry.name + end
-                        });
-                        self.folders.insert(name.to_owned(), names.collect());
+                        self.folders.insert(name.to_owned(), names(entries));
                     }
                     _ => self.unread.push(name.to_owned()),
                 }

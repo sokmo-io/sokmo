@@ -323,7 +323,7 @@ async function checkPage(tab, page, view, found) {
     }
     for (const text of page.press ?? [])
         await tab.evaluate(`(async () => {
-            const all = ['main button', 'main summary', 'dialog[open] :is(button, summary, label)']
+            const all = ['main button', 'main summary', 'dialog[open] :is(button, summary, label)', 'main label', '[role=option]']
                 .flatMap((where) => [...document.querySelectorAll(where)]);
             const has = (words) => words?.includes(${JSON.stringify(text)});
             (all.find((button) => has(button.textContent)) ?? all.find((button) => has(button.ariaLabel)))?.click();
