@@ -215,19 +215,22 @@ export function RepositoryRows({
     );
 }
 
-export function temporaryAddress(ip: string) {
-    return ip.replace(/[.:]/g, '-') + '.sslip.io';
+/** A name that points to the server without any DNS record. The site's name keeps two sites apart. */
+export function temporaryAddress(name: string, ip: string) {
+    return `${name}.${ip.replace(/[.:]/g, '-')}.sslip.io`;
 }
 
 export function DnsHelp({
     server,
     domain,
     ip,
+    temporary,
     fill,
 }: {
     server: string;
     domain: string;
     ip: string;
+    temporary: string | null;
     fill: (domain: string) => void;
 }) {
     const query = server && !checkDomain(domain) ? 'dns?' + new URLSearchParams({ server_id: server, domain }) : null;
@@ -262,8 +265,8 @@ export function DnsHelp({
             </div>
             <div className="flex w-full flex-wrap items-center gap-2 empty:hidden">
                 {!domain && <span>No domain yet? Start with one that works right away.</span>}
-                {ip && domain !== temporaryAddress(ip) && (
-                    <Button variant="default" size="sm" onClick={() => fill(temporaryAddress(ip))}>
+                {temporary && domain !== temporary && (
+                    <Button variant="default" size="sm" onClick={() => fill(temporary)}>
                         Use a temporary address
                     </Button>
                 )}

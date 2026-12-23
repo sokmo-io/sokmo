@@ -296,6 +296,7 @@ export default function SitesCreate({
     const draft = form.data.name ?? suggestSiteName(repository.split('/').at(-1) ?? '', taken);
     const name = slugify(draft);
     const nameError = checkSiteName(name, taken);
+    const temporary = ip && name ? temporaryAddress(name, ip) : null;
     const php = runtime === 'php' ? (project?.php ?? anyPhp(phpDefaults)) : null;
     const php_version = php && (form.data.php_version ?? php.suggested);
     const health_path = form.data.health_path ?? healthPath(project);
@@ -907,8 +908,8 @@ export default function SitesCreate({
                                                 }))}
                                                 onChange={(next) => {
                                                     const address = ready.find((s) => s.id === next)?.ip_address;
-                                                    if (ip && address && domain === temporaryAddress(ip))
-                                                        set('domain', temporaryAddress(address));
+                                                    if (address && domain === temporary)
+                                                        set('domain', temporaryAddress(name, address));
                                                     form.setData((data) => ({ ...data, ...defaults(next) }));
                                                     form.clearErrors('database', 'database_server_id');
                                                     set('server_id', next);
@@ -954,6 +955,7 @@ export default function SitesCreate({
                                         server={server_id}
                                         domain={values.domain}
                                         ip={ip}
+                                        temporary={temporary}
                                         fill={(value) => set('domain', value)}
                                     />
                                 </div>
@@ -979,7 +981,12 @@ export default function SitesCreate({
 
                                 <SiteNameField
                                     value={draft}
-                                    onChange={(value) => set('name', value)}
+                                    onChange={(value) => {
+                                        const next = slugify(value);
+                                        if (ip && next && domain === temporary)
+                                            set('domain', temporaryAddress(next, ip));
+                                        set('name', value);
+                                    }}
                                     normalize={slugify}
                                     error={form.errors.name ?? nameError}
                                     hint={

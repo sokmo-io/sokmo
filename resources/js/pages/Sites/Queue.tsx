@@ -158,7 +158,8 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
             ) : status.state === 'missing' ? (
                 <Banner tone="info" title="This app has no queue tables. Run its migrations.">
                     Include the queue tables in your migrations and deploy, or run{' '}
-                    <code>./{site.binary_name} migrate --force</code> in the current release.
+                    <code>{site.runtime === 'php' ? 'php artisan' : `./${site.binary_name}`} migrate --force</code> in
+                    the current release.
                 </Banner>
             ) : (
                 <>

@@ -37,7 +37,8 @@ vi.mock('@inertiajs/react', async () => {
 });
 vi.mock('./SiteSource', async (importOriginal) => ({
     ...(await importOriginal<typeof import('./SiteSource')>()),
-    DnsHelp: () => null,
+    DnsHelp: ({ temporary, fill }: { temporary: string | null; fill: (domain: string) => void }) =>
+        temporary && <button onClick={() => fill(temporary)}>Temporary</button>,
     useLookup: (path: string | null) =>
         path?.startsWith('branches')
             ? { data: { branches: ['main'] }, loading: false }
@@ -158,4 +159,24 @@ it('asks for the server first, because the DNS record depends on it', () => {
     expect(mock.post).not.toHaveBeenCalled();
     expect(box.querySelectorAll('[aria-invalid="true"]')).toHaveLength(2);
     expect(document.activeElement).toBe(picker('Server'));
+});
+it('keeps the temporary address in step with the name, until a person types their own', () => {
+    draw();
+    const field = (label: string) => {
+        const found = [...box.querySelectorAll('label')].find((one) => one.textContent?.trim() === label)!;
+        return box.querySelector<HTMLInputElement>('#' + CSS.escape(found.htmlFor))!;
+    };
+    const type = (name: string, value: string) =>
+        act(() => {
+            const input = field(name);
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    press('Temporary');
+    expect(field('Web address').value).toBe('shop.203-0-113-8.sslip.io');
+    type('Name', 'Shop two');
+    expect(field('Web address').value).toBe('shop-two.203-0-113-8.sslip.io');
+    type('Web address', 'shop.example.com');
+    type('Name', 'shop-three');
+    expect(field('Web address').value).toBe('shop.example.com');
 });

@@ -33,6 +33,11 @@ Laravel shows which files Sokmo looked for and what is missing, and asks you wha
 short list of files, never an `.env`, and runs nothing. For a Laravel PHP app it also suggests one PHP version and names the
 package that holds a newer one back.
 
+The long rows of dots that `php artisan` prints are one mark in a deploy log, so each step stays on one line.
+
+The temporary address on **Create a site** starts with the site's name, such as `shop.203-0-113-8.sslip.io`. Before, a second
+site on the same server got the address of the first one and was refused.
+
 Create and run Laravel PHP sites from the panel. Sokmo reads which PHP versions your app accepts and suggests the newest one
 that fits, with the reason; you may choose another. There is no port and no binary name to fill in. The setup installs the
 version when the server does not have it, as a step of its own with live output, then prepares the site, its database, a
@@ -608,6 +613,7 @@ is older than the version it needs and records each update in the Diary.
   for a web server that the server does not run is refused.
 - `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
   in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
+- `db remote` on a database server reads the queue of a Laravel PHP site too, whose tables have other columns.
 
 ### 0.14.0 — 2026-12-23
 
