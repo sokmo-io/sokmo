@@ -54,8 +54,27 @@ webauthn-authenticator-rs = { version = "0.6.3", default-features = false, featu
 [profile.dev]
 debug = "line-tables-only"
 
-[profile.dev.package."*"]
-debug = false
+[profile.dev.package]
+"*".debug = false
+# Tests encrypt and hash files of many megabytes. Generic code is built where it is used, so the callers of a
+# cipher are here too.
+aead.opt-level = 3
+age.opt-level = 3
+age-core.opt-level = 3
+block-buffer.opt-level = 3
+chacha20.opt-level = 3
+chacha20poly1305.opt-level = 3
+cipher.opt-level = 3
+crypto-common.opt-level = 3
+digest.opt-level = 3
+hybrid-array.opt-level = 3
+inout.opt-level = 3
+pbkdf2.opt-level = 3
+poly1305.opt-level = 3
+scrypt.opt-level = 3
+sha2.opt-level = 3
+universal-hash.opt-level = 3
+zeroize.opt-level = 3
 
 [workspace]
 members = ["crates/*"]
