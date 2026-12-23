@@ -24,6 +24,8 @@ export type StreamState =
 export interface StreamLine {
     t: string;
     msg: string;
+    /** What the journal says about a line of a server's own log. */
+    level?: 'warn' | 'err';
 }
 
 export interface StreamBatch {

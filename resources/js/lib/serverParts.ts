@@ -21,6 +21,7 @@ const names: Record<ServerTab, [label: string, icon: IconName, about: string, fi
     backups: ['Backups', 'history', 'Last nights, schedules and copies', 'restore storage'],
     access: ['Access', 'ssh-key', 'SSH keys and how Sokmo signs in', 'host fingerprint agent user'],
     updates: ['Updates', 'refresh', 'Ubuntu, PHP and restarts', 'security packages reboot versions install'],
+    logs: ['Logs', 'logs', 'Web server, system, agent and sites', 'errors journal caddy nginx postgresql live'],
     settings: ['Settings', 'settings', 'Name, warnings and remove', 'limits address rename delete about'],
 };
 
@@ -32,10 +33,18 @@ const order = Object.keys(names) as ServerTab[];
 export const hasTab = (tab: ServerTab, lists?: ServerLists) =>
     tab === 'sites' || tab === 'databases' || tab === 'backups' ? lists?.[tab] === true : true;
 
-type Facts = Pick<ServerShowPageProps, 'server' | 'sites' | 'tab' | 'lists' | 'updates' | 'reading'>;
+type Facts = Pick<ServerShowPageProps, 'server' | 'sites' | 'tab' | 'lists' | 'updates' | 'reading' | 'can_manage'>;
 
 /** The parts of a server's page, settings last. Each has an address of its own. */
-export function serverParts({ server, sites, tab, lists, updates, reading }: Facts): PlacePart<ServerTab>[] {
+export function serverParts({
+    server,
+    sites,
+    tab,
+    lists,
+    updates,
+    reading,
+    can_manage,
+}: Facts): PlacePart<ServerTab>[] {
     const counts: Partial<Record<ServerTab, PartCount>> = {
         sites: { value: sites.filter((site) => site.status === 'down').length, tone: 'bad', words: 'down' },
         access: {
@@ -49,15 +58,19 @@ export function serverParts({ server, sites, tab, lists, updates, reading }: Fac
             words: 'to do',
         },
     };
-    return order
-        .filter((part) => part === tab || hasTab(part, lists))
-        .map((part) => ({
-            tab: part,
-            label: names[part][0],
-            icon: names[part][1],
-            about: names[part][2],
-            finds: names[part][3],
-            href: tabHref(server.id, part),
-            count: counts[part]?.value ? counts[part] : undefined,
-        }));
+    return (
+        order
+            .filter((part) => part === tab || hasTab(part, lists))
+            // The lines can be about everything on the server.
+            .filter((part) => part !== 'logs' || can_manage)
+            .map((part) => ({
+                tab: part,
+                label: names[part][0],
+                icon: names[part][1],
+                about: names[part][2],
+                finds: names[part][3],
+                href: tabHref(server.id, part),
+                count: counts[part]?.value ? counts[part] : undefined,
+            }))
+    );
 }

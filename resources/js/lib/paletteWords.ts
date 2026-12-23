@@ -105,6 +105,14 @@ export const serverParts: Part[] = [
         at: '/updates',
     },
     {
+        key: 'server-logs',
+        label: 'Logs of',
+        icon: 'logs',
+        keywords: 'error journal caddy nginx postgresql system agent',
+        at: '/logs',
+        manage: true,
+    },
+    {
         key: 'server-settings',
         label: 'Settings of',
         icon: 'settings',

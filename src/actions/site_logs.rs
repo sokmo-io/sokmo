@@ -1,4 +1,4 @@
-//! A site's log lines: one read of the journal, and what the live stream makes of its entries.
+//! Log lines: one read of a site's journal, and what the live stream makes of the entries of any log.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -6,9 +6,11 @@ use std::time::Duration;
 
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use sokmo_engine::agent::ServerLog;
 use sokmo_engine::{OutputStream, RunningCommand, SiteTarget};
 use tokio::time::Instant;
 
+use crate::actions::log_sources::Loaded;
 use crate::models::{DaemonKind, Server, Site};
 use crate::services::{commands, remote::Remote};
 use crate::support::redact::{Redactor, Seams, hide};
@@ -30,6 +32,16 @@ pub struct Journal {
 pub struct Line {
     pub t: Timestamp,
     pub msg: String,
+    /// What the journal says about a line of a server's own log. A site's lines are all alike to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Warn,
+    Err,
 }
 
 /// One journal entry without its secrets. A message can have several lines.
@@ -47,6 +59,10 @@ struct Raw {
     micros: String,
     #[serde(rename = "_SYSTEMD_UNIT", default)]
     unit: Option<String>,
+    #[serde(rename = "SYSLOG_IDENTIFIER", default)]
+    program: Option<serde_json::Value>,
+    #[serde(rename = "PRIORITY", default)]
+    priority: Option<serde_json::Value>,
     #[serde(rename = "MESSAGE")]
     message: Option<serde_json::Value>,
 }
@@ -74,7 +90,20 @@ pub async fn read(
     let command = commands::journal_entries(&target, kind, limit, since, connection.agent());
     let running = connection.runner.run(&command).await.map_err(|_| laravel::abort(502))?;
     let cleaner = Cleaner::new(&target, kind, Redactor::for_site(site));
-    collect(running, &missing_file(&target, kind), cleaner, limit as usize).await
+    let missing = missing_file(&target, kind);
+    collect(running, Some(&missing), cleaner, limit as usize).await
+}
+
+/// The newest lines of a log of a server itself.
+pub async fn newest(remote: &dyn Remote, source: &Loaded, lines: u32) -> laravel::Result<Journal> {
+    let connection = remote
+        .connect_for_poll(&source.server)
+        .await
+        .map_err(|_| laravel::abort(502))?;
+    let limit = lines.clamp(1, 2000);
+    let command = source.read(limit);
+    let running = connection.runner.run(&command).await.map_err(|_| laravel::abort(502))?;
+    collect(running, None, source.cleaner(), limit as usize).await
 }
 
 /// What the agent says when the site has no such unit: a missing managed file stops its
@@ -89,7 +118,7 @@ pub fn missing_file(target: &SiteTarget, kind: DaemonKind) -> String {
 
 async fn collect(
     mut running: RunningCommand,
-    missing_file: &str,
+    missing_file: Option<&str>,
     mut cleaner: Cleaner,
     limit: usize,
 ) -> laravel::Result<Journal> {
@@ -97,7 +126,7 @@ async fn collect(
     let mut missing_unit = false;
     while let Some(line) = running.next_line().await {
         if line.stream == OutputStream::Stderr {
-            missing_unit |= line.text == missing_file;
+            missing_unit |= Some(line.text.as_str()) == missing_file;
         } else if line.text == "not-found" {
             log.missing = true;
         } else if !line.text.is_empty() {
@@ -136,6 +165,8 @@ impl Journal {
 pub struct Cleaner {
     redactor: Redactor,
     workers: Vec<String>,
+    /// Set for a log of several programs: a line says who wrote it, except the one the log is named after.
+    server: Option<ServerLog>,
     seams: Seams,
     waiting: VecDeque<Waiting>,
     next_line: u64,
@@ -146,6 +177,7 @@ struct Waiting {
     t: Timestamp,
     process: String,
     prefix: String,
+    level: Option<Level>,
     lines: Vec<(u64, String, Vec<Range<usize>>)>,
     since: Instant,
     open: bool,
@@ -160,10 +192,18 @@ impl Cleaner {
         Self::with(workers, redactor)
     }
 
+    pub fn for_server(log: ServerLog, redactor: Redactor) -> Self {
+        Self {
+            server: Some(log),
+            ..Self::with(vec![], redactor)
+        }
+    }
+
     fn with(workers: Vec<String>, redactor: Redactor) -> Self {
         Self {
             redactor,
             workers,
+            server: None,
             seams: Seams::default(),
             waiting: VecDeque::new(),
             next_line: 0,
@@ -240,7 +280,11 @@ impl Cleaner {
             let shown = self.redactor.redact(&hide(&text, hidden));
             let mut msg = format!("{}{shown}", entry.prefix);
             msg.truncate(msg.floor_char_boundary(MAX_LINE));
-            Line { t: entry.t, msg }
+            Line {
+                t: entry.t,
+                msg,
+                level: entry.level,
+            }
         };
         Entry {
             cursor: entry.cursor,
@@ -254,8 +298,18 @@ impl Cleaner {
             return None;
         }
         let t = Timestamp::from_microsecond(raw.micros.parse().ok()?).ok()?;
-        let process = raw.unit.unwrap_or_default();
-        let prefix = if self.workers.len() > 1 {
+        let mut process = raw.unit.unwrap_or_default();
+        let mut level = None;
+        let prefix = if let Some(log) = self.server {
+            level = level_of(raw.priority.as_ref());
+            let program = program_name(raw.program.as_ref());
+            process = format!("{process} {program}");
+            if program.is_empty() || main_programs(log).contains(&program.as_str()) {
+                String::new()
+            } else {
+                format!("{program}: ")
+            }
+        } else if self.workers.len() > 1 {
             let index = self.workers.iter().position(|unit| *unit == process)?;
             format!("@{} ", index + 1)
         } else {
@@ -270,6 +324,13 @@ impl Cleaner {
             }
             _ => "[Journal message omitted]".to_owned(),
         };
+        let message = match self.server.and_then(|_| structured(&message)) {
+            Some((text, said)) => {
+                level = level.max(said);
+                text
+            }
+            None => message,
+        };
         let lines = message
             .split('\n')
             .map(|line| {
@@ -282,10 +343,69 @@ impl Cleaner {
             t,
             process,
             prefix,
+            level,
             lines,
             since: Instant::now(),
             open: false,
         })
+    }
+}
+
+fn main_programs(log: ServerLog) -> &'static [&'static str] {
+    match log {
+        ServerLog::WebServer => &["caddy", "nginx"],
+        ServerLog::Postgresql => &["postgres"],
+        ServerLog::System | ServerLog::Agent => &[],
+    }
+}
+
+/// A program chooses its own name, so only what a name is made of stays.
+fn program_name(name: Option<&serde_json::Value>) -> String {
+    let name = name.and_then(serde_json::Value::as_str).unwrap_or_default();
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '/'))
+        .take(48)
+        .collect()
+}
+
+/// Caddy writes JSON. What happened comes first, then the part of Caddy, then the rest as it was.
+fn structured(message: &str) -> Option<(String, Option<Level>)> {
+    let mut fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(message).ok()?;
+    if !fields.get("msg")?.is_string() || !fields.get("level")?.is_string() {
+        return None;
+    }
+    // The journal has the time.
+    fields.remove("ts");
+    let mut take = |name| match fields.remove(name) {
+        Some(serde_json::Value::String(text)) => text,
+        _ => String::new(),
+    };
+    let (text, level, logger) = (take("msg"), take("level"), take("logger"));
+    let level = match level.as_str() {
+        "warn" => Some(Level::Warn),
+        "error" | "dpanic" | "panic" | "fatal" => Some(Level::Err),
+        _ => None,
+    };
+    let rest = if fields.is_empty() {
+        String::new()
+    } else {
+        serde_json::Value::Object(fields).to_string()
+    };
+    let parts = [text, logger, rest];
+    let parts: Vec<_> = parts
+        .iter()
+        .filter(|part| !part.is_empty())
+        .map(String::as_str)
+        .collect();
+    Some((parts.join("  "), level))
+}
+
+/// The levels of syslog: 3 is an error, and lower is worse.
+fn level_of(priority: Option<&serde_json::Value>) -> Option<Level> {
+    match priority?.as_str()?.parse::<u8>().ok()? {
+        0..=3 => Some(Level::Err),
+        4 => Some(Level::Warn),
+        _ => None,
     }
 }
 
@@ -336,13 +456,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_line_of_a_servers_log_says_who_wrote_it_and_how_bad_it_is() {
+        let entry = |program: serde_json::Value, priority: &str, message: &str| {
+            serde_json::json!({
+                "__CURSOR": "s=1", "__REALTIME_TIMESTAMP": "1704067200000000",
+                "SYSLOG_IDENTIFIER": program, "PRIORITY": priority, "MESSAGE": message,
+            })
+            .to_string()
+        };
+        let read = |log, lines: Vec<String>| {
+            let mut cleaner = Cleaner::for_server(log, Redactor::for_environment("TOKEN=abcdef-123456"));
+            assert!(lines.iter().all(|line| cleaner.push(line)));
+            let lines = cleaner.rest().into_iter().flat_map(|entry| entry.lines);
+            lines.map(|line| (line.msg, line.level)).collect::<Vec<_>>()
+        };
+        let system = vec![
+            entry("kernel".into(), "3", "Out of memory: Killed process 71 (shop)"),
+            entry(
+                "systemd".into(),
+                "4",
+                "shop-web.service: Failed with result 'exit-code'.",
+            ),
+            entry("odd\nname: [x]".into(), "6", "abcdef-123456"),
+            entry(serde_json::Value::Null, "", "nobody"),
+        ];
+        assert_eq!(
+            read(ServerLog::System, system),
+            [
+                (
+                    "kernel: Out of memory: Killed process 71 (shop)".into(),
+                    Some(Level::Err)
+                ),
+                (
+                    "systemd: shop-web.service: Failed with result 'exit-code'.".into(),
+                    Some(Level::Warn)
+                ),
+                ("oddnamex: [redacted]".into(), None),
+                ("nobody".into(), None),
+            ]
+        );
+        let caddy = |message: &str| entry("caddy".into(), "6", message);
+        let web_server = vec![
+            caddy(
+                r#"{"level":"error","ts":1.5,"logger":"http.log.error","msg":"no answer","request":{"uri":"/?t=abcdef-123456"}}"#,
+            ),
+            caddy(r#"{"level":"info","ts":1.5,"msg":"shutdown complete"}"#),
+            caddy(r#"{"msg":7}"#),
+        ];
+        assert_eq!(
+            read(ServerLog::WebServer, web_server),
+            [
+                (
+                    r#"no answer  http.log.error  {"request":{"uri":"/?t=[redacted]"}}"#.into(),
+                    Some(Level::Err)
+                ),
+                ("shutdown complete".into(), None),
+                (r#"{"msg":7}"#.into(), None),
+            ]
+        );
+        let postgresql = vec![
+            entry("postgres".into(), "4", "ERROR:  relation \"x\" does not exist"),
+            entry("systemd".into(), "6", "Started postgresql@18-main.service."),
+        ];
+        assert_eq!(
+            read(ServerLog::Postgresql, postgresql),
+            [
+                ("ERROR:  relation \"x\" does not exist".into(), Some(Level::Warn)),
+                ("systemd: Started postgresql@18-main.service.".into(), None),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn a_missing_worker_template_is_distinct_from_an_unreadable_journal() {
         let missing = "Error: Missing managed file /etc/systemd/system/shop-worker@.service";
         let failed =
             |message: &str| RunningCommand::finished(vec![OutputLine::stderr(message)], CommandExit { code: Some(1) });
         let cleaner = || Cleaner::with(vec![], Redactor::default());
-        assert!(collect(failed(missing), missing, cleaner(), 200).await.unwrap().missing);
-        let unreadable = collect(failed("Permission denied"), missing, cleaner(), 200).await;
+        assert!(
+            collect(failed(missing), Some(missing), cleaner(), 200)
+                .await
+                .unwrap()
+                .missing
+        );
+        let unreadable = collect(failed("Permission denied"), Some(missing), cleaner(), 200).await;
         assert!(unreadable.is_err());
     }
 
@@ -358,7 +555,9 @@ mod tests {
         ];
         let command = RunningCommand::finished(output, CommandExit { code: Some(0) });
         let workers = vec!["worker@1".into(), "worker@2".into()];
-        let log = collect(command, "", Cleaner::with(workers, redactor), 2).await.unwrap();
+        let log = collect(command, None, Cleaner::with(workers, redactor), 2)
+            .await
+            .unwrap();
         assert_eq!(log.lines.len(), 2);
         assert_eq!(log.lines[0].msg, "@2 [redacted] [redacted]");
         assert_eq!(log.lines[1].msg, format!("@1 [redacted] {}", "🐈".repeat(508)));

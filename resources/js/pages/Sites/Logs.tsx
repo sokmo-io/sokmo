@@ -32,6 +32,8 @@ interface Journal {
 interface LogsProps {
     siteId: string;
     name: string;
+    /** In front of the site's own processes, such as a choice of another log. */
+    lead?: ReactNode;
 }
 
 export function LogsPanel({
@@ -46,10 +48,24 @@ export function LogsPanel({
     streams: boolean;
 }) {
     const source = requested === 'worker' || requested === 'scheduler' ? requested : 'web';
-    const View = streams ? StreamView : JournalView;
+    const picker = <SourcePicker {...{ source, onSourceChange }} />;
+    const missing = `No ${source} unit is installed for this site.`;
     return (
         <section aria-label="Application logs" className="flex w-full min-w-0 flex-col gap-3">
-            <View key={source} {...props} source={source} picker={<SourcePicker {...{ source, onSourceChange }} />} />
+            {streams ? (
+                <StreamView
+                    key={source}
+                    base={`/sites/${props.siteId}`}
+                    name={props.name}
+                    source={source}
+                    label={sources[source]}
+                    missing={missing}
+                    lead={props.lead}
+                    picker={picker}
+                />
+            ) : (
+                <JournalView key={source} {...props} source={source} missing={missing} picker={picker} />
+            )}
         </section>
     );
 }
@@ -71,9 +87,7 @@ function SourcePicker({ source, onSourceChange }: { source: Source; onSourceChan
                     aria-pressed={source === key}
                     className="tap-compact focus-inset trim-text h-[26px] rounded-md px-3 text-xs font-medium whitespace-nowrap text-fg-muted hover:text-fg aria-pressed:bg-raised aria-pressed:text-fg aria-pressed:shadow-sm max-sm:flex-auto max-sm:px-1.5 pointer-coarse:h-[30px]"
                     onClick={() => {
-                        if (source !== key && parseLineHash(location.hash)) {
-                            history.replaceState(history.state, '', location.pathname + location.search);
-                        }
+                        if (source !== key) forgetLine();
                         onSourceChange(key);
                     }}
                 >
@@ -84,9 +98,22 @@ function SourcePicker({ source, onSourceChange }: { source: Source; onSourceChan
     );
 }
 
-interface ViewProps extends LogsProps {
-    source: Source;
-    picker: ReactNode;
+/** A line in the address belongs to the log that is open. */
+export function forgetLine() {
+    if (parseLineHash(location.hash)) {
+        history.replaceState(history.state, '', location.pathname + location.search);
+    }
+}
+
+/** What is chosen, and at the end how the log arrives. A `lead` has a line of its own where both do not fit. */
+function Bar({ lead, picker, children }: { lead?: ReactNode; picker?: ReactNode; children: ReactNode }) {
+    return (
+        <div className={cn('flex items-center justify-between gap-2', Boolean(lead) && 'max-sm:flex-wrap')}>
+            {lead}
+            {picker}
+            {children}
+        </div>
+    );
 }
 
 const liveButton =
@@ -133,11 +160,25 @@ const gaps = {
     behind: 'Too many lines came in the meantime. Showing the newest.',
 };
 
-function StreamView({ siteId, name, source, picker }: ViewProps) {
+interface StreamProps {
+    /** The page of the site or the server, such as `/sites/{id}`. */
+    base: string;
+    name: string;
+    source: string;
+    label: string;
+    /** Says that there is no such process. */
+    missing: string;
+    place?: 'site' | 'server';
+    lead?: ReactNode;
+    picker?: ReactNode;
+}
+
+export function StreamView({ base, name, source, label, missing, place = 'site', lead, picker }: StreamProps) {
     const [paused, setPaused] = useState(false);
-    const log = useLogStream(siteId, source, paused);
+    const log = useLogStream(base, source, paused);
     const { state, lines, waiting } = log;
-    const { word, text, action } = states[state];
+    const { word, action } = states[state];
+    const text = state === 'removed' ? `This ${place} was removed.` : states[state].text;
     const over = word === 'Stopped';
     const troubled = !over && text !== undefined;
     const live = !paused && word === 'Live';
@@ -181,17 +222,16 @@ function StreamView({ siteId, name, source, picker }: ViewProps) {
     );
     return (
         <>
-            <div className="flex items-center justify-between gap-2">
-                {picker}
-                <div className="flex min-w-0 items-center gap-3">
+            <Bar lead={lead} picker={picker}>
+                <div className="flex min-w-0 items-center gap-3 sm:ml-auto">
                     {lines.length > 0 && saying('-my-1 hidden truncate py-1 lg:block')}
                     {hint ? <Tip text={hint}>{button}</Tip> : button}
                 </div>
-            </div>
+            </Bar>
             {lines.length > 0 ? (
                 <LogViewer
                     lines={lines}
-                    label={`${sources[source]} log`}
+                    label={`${label} log`}
                     live={live}
                     onHold={log.onHold}
                     startAtEnd
@@ -204,11 +244,7 @@ function StreamView({ siteId, name, source, picker }: ViewProps) {
                     className="rounded-lg border border-line bg-panel px-4 py-8 text-center text-ui text-code-muted"
                 >
                     {text ??
-                        (state === 'opening'
-                            ? 'Reading logs…'
-                            : state === 'missing'
-                              ? `No ${source} unit is installed for this site.`
-                              : 'No log lines yet')}
+                        (state === 'opening' ? 'Reading logs…' : state === 'missing' ? missing : 'No log lines yet')}
                 </p>
             )}
             {/* Under the log, so that nothing here moves the lines. */}
@@ -240,7 +276,14 @@ function StreamView({ siteId, name, source, picker }: ViewProps) {
 }
 
 /** For servers whose agent cannot follow a log yet: a new read every 3 seconds while Live is on. */
-function JournalView({ siteId, name, source, picker }: ViewProps) {
+function JournalView({
+    siteId,
+    name,
+    source,
+    missing: missingText,
+    lead,
+    picker,
+}: LogsProps & { source: Source; missing: string; picker: ReactNode }) {
     const [live, setLive] = useState(false);
     const [lines, setLines] = useState<LogLine[]>([]);
     const [missing, setMissing] = useState(false);
@@ -329,8 +372,7 @@ function JournalView({ siteId, name, source, picker }: ViewProps) {
 
     return (
         <>
-            <div className="flex items-center justify-between gap-2">
-                {picker}
+            <Bar lead={lead} picker={picker}>
                 <button
                     type="button"
                     aria-pressed={live}
@@ -338,13 +380,14 @@ function JournalView({ siteId, name, source, picker }: ViewProps) {
                     className={cn(
                         liveButton,
                         quietButton,
+                        'sm:ml-auto',
                         'aria-pressed:border-success-line aria-pressed:text-success-fg',
                     )}
                 >
                     <LiveDot colour={live ? 'live' : 'off'} />
                     <span className="trim-text">Live</span>
                 </button>
-            </div>
+            </Bar>
             {lines.length > 0 ? (
                 <>
                     <LogViewer
@@ -377,11 +420,7 @@ function JournalView({ siteId, name, source, picker }: ViewProps) {
                         role="status"
                         className="rounded-lg border border-line bg-panel px-4 py-8 text-center text-ui text-code-muted"
                     >
-                        {busy
-                            ? 'Reading logs…'
-                            : missing
-                              ? `No ${source} unit is installed for this site.`
-                              : 'No log lines yet'}
+                        {busy ? 'Reading logs…' : missing ? missingText : 'No log lines yet'}
                     </p>
                 )
             )}

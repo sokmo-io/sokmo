@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { plural } from '@/lib/format';
 import { followLog, type StreamBatch, type StreamLine, type StreamState } from '@/lib/logStream';
-import { logKind } from '@/lib/logKind';
+import { lineKind } from '@/lib/logKind';
 import { panelJson } from '@/lib/panelHttp';
 import type { LogLine } from '@/types/models';
 
@@ -38,7 +38,7 @@ function append(lines: LogLine[], from: number, { lines: added, skipped }: Pick<
     let n = numberOf(lines.at(-1)) || from;
     const next = lines.slice();
     if (skipped > 0 && added[0]) next.push(skippedLine(skipped, { t: added[0].t, n: ++n }));
-    for (const line of added) next.push({ ...line, kind: logKind(line.msg), n: ++n });
+    for (const line of added) next.push({ t: line.t, msg: line.msg, kind: lineKind(line), n: ++n });
     return next;
 }
 
@@ -50,7 +50,8 @@ function startIn(tail: StreamLine[], lines: LogLine[]) {
     );
 }
 
-export function useLogStream(siteId: string, source: string, paused: boolean) {
+/** @param base the page of the site or the server, such as `/sites/{id}` */
+export function useLogStream(base: string, source: string, paused: boolean) {
     const [state, setState] = useState<StreamState>('opening');
     const [lines, setLines] = useState(none);
     const [gap, setGap] = useState<StreamBatch['start']>(null);
@@ -77,7 +78,7 @@ export function useLogStream(siteId: string, source: string, paused: boolean) {
         try {
             const tail = await panelJson<{ lines: StreamLine[] }>({
                 method: 'get',
-                url: `/sites/${siteId}/logs/lines?${params}`,
+                url: `${base}/logs/lines?${params}`,
                 signal: controller.signal,
             });
             if (controller.signal.aborted) return;
@@ -89,8 +90,9 @@ export function useLogStream(siteId: string, source: string, paused: boolean) {
                 const found = tail.lines.slice(0, Math.max(0, startIn(tail.lines, lines.shown)));
                 const older = found.slice(Math.max(0, found.length - room));
                 const numbered = older.map((line, i): LogLine => ({
-                    ...line,
-                    kind: logKind(line.msg),
+                    t: line.t,
+                    msg: line.msg,
+                    kind: lineKind(line),
                     n: room + 1 - older.length + i,
                 }));
                 return { ...lines, shown: numbered.concat(lines.shown) };
@@ -103,7 +105,7 @@ export function useLogStream(siteId: string, source: string, paused: boolean) {
                 setLoading(false);
             }
         }
-    }, [siteId, source]);
+    }, [base, source]);
 
     useEffect(() => {
         let from: number | null = null;
@@ -142,7 +144,7 @@ export function useLogStream(siteId: string, source: string, paused: boolean) {
             });
         };
 
-        follow.current = followLog(`/sites/${siteId}/logs/stream?source=${source}`, {
+        follow.current = followLog(`${base}/logs/stream?source=${source}`, {
             onState: setState,
             onOpen: (waiting, partial) => {
                 if (from !== null) return;
@@ -161,7 +163,7 @@ export function useLogStream(siteId: string, source: string, paused: boolean) {
             follow.current?.end();
             request.current?.abort();
         };
-    }, [siteId, source]);
+    }, [base, source]);
 
     useEffect(() => {
         if (paused) return;

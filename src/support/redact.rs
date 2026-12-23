@@ -55,6 +55,12 @@ impl Redactor {
         )
     }
 
+    /// A redactor for a log in which several sites can appear.
+    pub fn for_sites(sites: &[Site]) -> Self {
+        let secrets = sites.iter().flat_map(|site| Self::for_site(site).secrets).collect();
+        Self::hiding(secrets)
+    }
+
     pub fn for_environment(environment: &str) -> Self {
         Self::for_environment_with_config(environment, &[])
     }
@@ -108,8 +114,12 @@ impl Redactor {
 
         secrets.retain(|secret| secret.len() >= MIN_SECRET_LEN);
         secrets.extend(database_passwords.into_iter().filter(|password| !password.is_empty()));
+        Self::hiding(secrets)
+    }
+
+    fn hiding(mut secrets: Vec<String>) -> Self {
         // Longer secrets first, so a secret that contains another is replaced whole.
-        secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+        secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         secrets.dedup();
 
         Self { secrets }

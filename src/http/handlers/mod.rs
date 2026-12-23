@@ -41,6 +41,8 @@ pub mod restores;
 pub mod search;
 pub mod server_agents;
 pub mod server_host_keys;
+pub mod server_log_streams;
+pub mod server_logs;
 pub mod server_maintenance;
 pub mod server_metric_limits;
 pub mod server_projects;

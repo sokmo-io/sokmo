@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app::models::{Server, Site, Team, TeamRole, User};
+use app::models::{Membership, Server, Site, Team, TeamRole, User};
 use app::services::live_logs::{LiveLogs, Settings};
 use app::services::remote::{Connection, Remote};
 use async_trait::async_trait;
-use laravel::model::update;
+use laravel::model::{joined, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use sokmo_engine::agent::HELPER;
@@ -616,6 +616,132 @@ async fn a_probe_says_whether_the_stream_would_open(app: Application) -> laravel
         .acting_as(&user)
         .await
         .assert_status(422);
+    assert_eq!(remote.started(), 0);
+    Ok(())
+}
+
+async fn set_role(user: &User, team: &Team, role: TeamRole) -> laravel::Result<()> {
+    user.teams().detach(team.id).await?;
+    user.teams().attach((team.id, joined!(Membership { role }))).await?;
+    Ok(())
+}
+
+/// The server of [`site`], who manages it, and the address of one of its own logs.
+async fn server_log(
+    app: &Application,
+    settings: Settings,
+    agent: &str,
+    source: &str,
+) -> laravel::Result<(FakeServer, User, Site, String)> {
+    let (remote, viewer, team, site) = site(app, settings, agent).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        host_key: "ssh-ed25519 AAAAexample"
+    })
+    .await?;
+    set_role(&viewer, &team, TeamRole::Admin).await?;
+    let user = viewer;
+    let url = format!("/servers/{}/logs/stream?source={source}", server.public_id);
+    Ok((remote, user, site, url))
+}
+
+#[laravel::test]
+async fn a_servers_own_log_is_followed_by_the_same_rules(app: Application) -> laravel::Result<()> {
+    let (remote, user, _, url) = server_log(&app, quick(), "0.15.0", "system").await?;
+    let written = |n: u32, program: &str, priority: &str, message: &str| {
+        let mut entry: serde_json::Value = serde_json::from_str(&entry(n, message)).unwrap();
+        entry["SYSLOG_IDENTIFIER"] = program.into();
+        entry["PRIORITY"] = priority.into();
+        entry.to_string()
+    };
+    let watch = || app.get(&url).acting_as(&user);
+    let (one, two, ()) = tokio::join!(watch(), watch(), async {
+        remote.wait_for(1).await;
+        remote.says(0, written(1, "kernel", "3", "Out of memory: Killed process 71 (shop)"));
+        remote.says(0, "following");
+        // A program of the server can print what a site sends it, also in two pieces.
+        remote.says(0, written(2, "proxy", "4", "sent abcdef"));
+        remote.says(0, written(3, "proxy", "6", "-123456 on"));
+        sleep(Duration::from_millis(300)).await;
+        remote.ends(0, 255);
+        remote.wait_for(2).await;
+        remote.says(1, "following");
+    });
+    for response in [one, two] {
+        let events = events(&response);
+        assert_eq!(
+            lines(&events),
+            [
+                "kernel: Out of memory: Killed process 71 (shop)",
+                "proxy: sent [redacted]",
+                "proxy: [redacted] on"
+            ]
+        );
+        let levels = events
+            .iter()
+            .flat_map(|event| event.data["lines"].as_array().cloned().unwrap_or_default())
+            .map(|line| line["level"].clone());
+        assert_eq!(levels.collect::<Vec<_>>(), [json!("err"), json!("warn"), json!(null)]);
+        assert!(states(&events).ends_with(&["silent".into(), "live".into()]));
+    }
+    assert_eq!(remote.script(0), format!("{HELPER} log system 200 follow"));
+    assert_eq!(remote.script(1), format!("{HELPER} log system 200 follow 's=a;i=3'"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_servers_log_and_the_log_of_its_site_are_two_logs(app: Application) -> laravel::Result<()> {
+    let (remote, user, site, url) = server_log(&app, quick(), "0.15.0", "web-server").await?;
+    let (server, of_site, ()) = tokio::join!(
+        app.get(&url).acting_as(&user),
+        app.get(stream(&site)).acting_as(&user),
+        async {
+            remote.wait_for(2).await;
+            for follow in 0..2 {
+                remote.says(follow, "not-found");
+                remote.says(follow, "following");
+            }
+        }
+    );
+    for response in [server, of_site] {
+        assert_eq!(states(&events(&response)).last().unwrap(), "missing");
+    }
+    let mut scripts = [remote.script(0), remote.script(1)];
+    scripts.sort();
+    assert_eq!(
+        scripts,
+        [
+            format!("{HELPER} journal {} web 200 follow", site.id),
+            format!("{HELPER} log web-server 200 follow"),
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_servers_log_ends_with_the_right_to_manage_it(app: Application) -> laravel::Result<()> {
+    let settings = Settings {
+        longest_stream: Duration::from_secs(20),
+        ..quick()
+    };
+    let (remote, user, _, url) = server_log(&app, settings, "0.15.0", "agent").await?;
+    let (response, changed) = tokio::join!(app.get(&url).acting_as(&user), async {
+        remote.wait_for(1).await;
+        remote.says(0, "following");
+        let team = Team::find_or_fail(user.current_team_id).await?;
+        set_role(&user, &team, TeamRole::Deployer).await
+    });
+    changed?;
+    assert_eq!(end(&events(&response)), "access");
+    app.get(&url).acting_as(&user).await.assert_forbidden();
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_agent_without_server_logs_is_never_asked_for_one(app: Application) -> laravel::Result<()> {
+    let (remote, user, _, url) = server_log(&app, quick(), "0.14.0", "system").await?;
+    let events = events(&app.get(&url).acting_as(&user).await);
+    assert_eq!(end(&events), "agent");
     assert_eq!(remote.started(), 0);
     Ok(())
 }

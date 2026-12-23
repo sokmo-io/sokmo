@@ -206,10 +206,12 @@ fn derives_commands_from_registered_units_and_filters_by_uid() {
     unit(&host, &site, "restart", "workers").unwrap();
     unit(&host, &site, "restart", "environment").unwrap();
     assert!(unit(&host, &site, "stop", "environment").is_err());
-    journal(&host, &site, 1234, "worker", 99999, &[]).unwrap();
-    journal(&host, &site, 1234, "scheduler", 10, &[]).unwrap();
-    assert!(journal(&host, &site, 1234, "worker", 1, &["json", "--file=/tmp/x"]).is_err());
-    journal(&host, &site, 1234, "worker", 99999, &["json", "s=abc;i=1"]).unwrap();
+    let source = |kind| journal_source(&site, 1234, kind).unwrap();
+    assert!(journal_source(&site, 1234, "ssh.service").is_err());
+    journal(&host, &source("worker"), 99999, &[]).unwrap();
+    journal(&host, &source("scheduler"), 10, &[]).unwrap();
+    assert!(journal(&host, &source("worker"), 1, &["json", "--file=/tmp/x"]).is_err());
+    journal(&host, &source("worker"), 99999, &["json", "s=abc;i=1"]).unwrap();
     assert_eq!(
         *host.0.borrow(),
         [

@@ -1,5 +1,11 @@
 import type { LogKind } from '@/types/models';
 
+/** The worst that a line and the journal say about it. */
+export function lineKind({ msg, level }: { msg: string; level?: 'warn' | 'err' }): LogKind {
+    const kind = level === 'err' ? 'err' : logKind(msg);
+    return level === 'warn' && kind !== 'err' ? 'warn' : kind;
+}
+
 export function logKind(message: string): LogKind {
     const text = message.replace(/^@\d+ /, '').trim();
     // Laravel's tracing and slog text formats, plus their JSON channels.

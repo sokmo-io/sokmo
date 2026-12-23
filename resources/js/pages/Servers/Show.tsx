@@ -26,6 +26,7 @@ import { focusRetrust, HostKeyCard } from '@/components/server/HostKey';
 import { NoSites, Overview } from '@/components/server/Overview';
 import { ServerBackups } from '@/components/server/ServerBackups';
 import { ServerDatabases } from '@/components/server/ServerDatabases';
+import { ServerLogs } from '@/components/server/ServerLogs';
 import { openAll, ServerScope, useHasOthers } from '@/components/server/ServerScope';
 import { RemoveServer, RemoveServerButton } from '@/components/server/RemoveServer';
 import { ServerSites } from '@/components/server/ServerSites';
@@ -807,6 +808,7 @@ export default function ServersShow(page: ServerShowPageProps) {
             {ready && (tab === null || tab === 'updates') && (
                 <Updates key={`updates-${server.id}`} page={page} onFix={canManage ? setFix : undefined} />
             )}
+            {tab === 'logs' && page.logs && <ServerLogs key={`logs-${server.id}`} page={page} logs={page.logs} />}
             {ready && (tab === null || tab === 'settings') && (
                 <Settings key={`settings-${server.id}`} page={page} setup={steps.length > 0 ? items : []} />
             )}

@@ -15,6 +15,11 @@ mark of its language, and a line down to its server, which opens it. A server ha
 for how full its processor, memory and disk are. The state sits on the corner of the mark. The list that
 opens from it is narrower, and shows each site and server the same way.
 
+A server has a page **Logs**, for owners and admins. It shows the log of its web server, of PostgreSQL, of Ubuntu and of the
+Sokmo agent, and of each site on it, live and with search and only the errors, like the log of a site. It opens at the newest
+problem that Sokmo knows of: a site that is down, a queue worker that failed, a scheduler that stopped. The logs of the server
+itself need sokmo-agent 0.15.0; those of its sites are there with older agents too.
+
 On a server with Nginx, each new site gets its certificate within seconds. Before, it could wait a minute for it when the site
 was added shortly after another one, and its first deploy failed.
 
@@ -771,6 +776,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   goes with the next write or with the site.
 - It can run sites on a server with Nginx: the site's file, a check of the whole configuration before each reload, and
   for an app on a port two units where visitors wait while it restarts. Nothing changes on servers with Caddy.
+- `log <name> <lines>` prints or follows a log of the server itself: its web server, PostgreSQL, Ubuntu or the agent. The
+  names are fixed, and so is what each of them reads.
+- PostgreSQL also writes its log to the journal, where the panel reads it. Its files in `/var/log/postgresql` stay.
 - `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
   in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
 - `db remote` on a database server reads the queue of a Laravel PHP site too, whose tables have other columns.

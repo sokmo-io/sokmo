@@ -1,4 +1,5 @@
-//! `journal <site> <kind> <lines> follow [cursor]`: a site's log for as long as someone watches it.
+//! `journal <site> <kind> <lines> follow [cursor]` and `log <name> <lines> follow [cursor]`: a log for as
+//! long as someone watches it.
 //!
 //! The caller keeps the input open and sends nothing. The words in [`sokmo_engine::agent::follow`]
 //! say what happened, and every other line is one journal entry as JSON.
@@ -9,11 +10,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use sokmo_engine::SiteTarget;
 use sokmo_engine::agent::{follow as words, valid_journal_cursor};
 
 use crate::host::Host;
-use crate::{JOURNALCTL, SYSTEMCTL, journal_source};
+use crate::{JOURNALCTL, Source};
 
 /// How often it looks whether `journalctl` ended by itself.
 const TICK: Duration = Duration::from_secs(1);
@@ -28,29 +28,14 @@ fn cursor_of(entry: Option<&str>) -> Option<&str> {
     serde_json::from_str::<Entry>(entry?).ok().map(|entry| entry.cursor)
 }
 
-pub fn follow(
-    host: &impl Host,
-    out: &mut impl Write,
-    site: &SiteTarget,
-    uid: u32,
-    kind: &str,
-    lines: u32,
-    after: Option<&str>,
-) -> Result<()> {
-    let (filters, unit) = journal_source(site, uid, kind)?;
+pub fn follow(host: &impl Host, out: &mut impl Write, source: &Source, lines: u32, after: Option<&str>) -> Result<()> {
     let command = |options: &[&str]| -> Vec<String> {
-        [
-            "--no-pager",
-            "-o",
-            "json",
-            "--quiet",
-            "--output-fields=MESSAGE,_SYSTEMD_UNIT",
-        ]
-        .iter()
-        .chain(options)
-        .map(|&option| option.to_owned())
-        .chain(filters.iter().cloned())
-        .collect()
+        ["--no-pager", "-o", "json", "--quiet", source.fields]
+            .iter()
+            .chain(options)
+            .map(|&option| option.to_owned())
+            .chain(source.filters.iter().cloned())
+            .collect()
     };
     let read = |options: &[&str]| {
         let args = command(options);
@@ -81,13 +66,7 @@ pub fn follow(
             (read(&["-n", &limit])?, None)
         }
     };
-    if start.trim().is_empty()
-        && after.is_none()
-        && host
-            .exec(SYSTEMCTL, &["show", "--property=LoadState", "--value", &unit])?
-            .trim()
-            == "not-found"
-    {
+    if start.trim().is_empty() && after.is_none() && source.is_missing(host)? {
         writeln!(out, "{}", words::NOT_FOUND)?;
     }
     write!(out, "{start}")?;
@@ -174,6 +153,7 @@ mod tests {
     use std::io::{BufRead, BufReader};
 
     use super::*;
+    use crate::{SYSTEMCTL, journal_source};
 
     /// A journal in which every entry's cursor is `s=<number>`.
     struct Journal {
@@ -231,11 +211,14 @@ mod tests {
         }
     }
 
+    fn web() -> Source {
+        journal_source(&crate::tests::spec(1).target().unwrap(), 1234, "web").unwrap()
+    }
+
     /// The words and the entries' numbers that it printed, and how `journalctl` follows.
     fn told(host: &Journal, lines: u32, after: Option<&str>) -> (Vec<String>, String) {
-        let site = crate::tests::spec(1).target().unwrap();
         let mut out = Vec::new();
-        follow(host, &mut out, &site, 1234, "web", lines, after).unwrap();
+        follow(host, &mut out, &web(), lines, after).unwrap();
         let said = String::from_utf8(out)
             .unwrap()
             .lines()
@@ -295,9 +278,8 @@ mod tests {
 
     #[test]
     fn a_cursor_is_never_an_option() {
-        let site = crate::tests::spec(1).target().unwrap();
         let host = journal(1..=5);
-        assert!(follow(&host, &mut Vec::new(), &site, 1234, "web", 1, Some("--file=/x")).is_err());
+        assert!(follow(&host, &mut Vec::new(), &web(), 1, Some("--file=/x")).is_err());
         assert!(host.history.borrow().is_empty());
     }
 

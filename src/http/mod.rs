@@ -9,5 +9,6 @@ pub mod middleware;
 pub mod outages;
 pub mod resources;
 pub mod server_contents;
+pub mod server_logs;
 pub mod server_marks;
 pub mod status_page;

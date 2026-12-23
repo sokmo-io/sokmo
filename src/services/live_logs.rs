@@ -11,16 +11,14 @@ use std::time::Duration;
 use laravel::container::singleton;
 use laravel::task;
 use serde::Serialize;
-use sokmo_engine::agent::{self, FOLLOW_AGENT, follow};
-use sokmo_engine::{OutputStream, RunningCommand, SiteTarget};
+use sokmo_engine::agent::follow;
+use sokmo_engine::{OutputStream, RunningCommand};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::actions::site_logs::{Cleaner, Entry, Line, missing_file};
-use crate::models::{DaemonKind, Server, Site};
-use crate::services::commands;
+use crate::actions::log_sources::{Loaded, LogSource};
+use crate::actions::site_logs::{Cleaner, Entry, Line};
 use crate::services::remote::{Connection, Remote};
-use crate::support::redact::Redactor;
 
 /// What someone sees who starts to watch.
 const FIRST_LINES: u32 = 200;
@@ -43,7 +41,7 @@ pub struct Settings {
     pub longest_stream: Duration,
     /// How often an open stream looks whether its reader may still read.
     pub rights: Duration,
-    /// How often the site's workers and secrets are read again, and how old they may be for new lines.
+    /// How often the workers and secrets of the sites are read again, and how old they may be for new lines.
     pub refresh: Duration,
     pub fresh: Duration,
     /// The first pause after a server that did not answer. It doubles up to 30 seconds.
@@ -74,7 +72,7 @@ pub enum Status {
     Silent,
     /// The server answers, but not with a log.
     Unreadable,
-    /// The site has no such process.
+    /// The site or the server has no such process.
     Missing,
     Ended(End),
 }
@@ -128,11 +126,9 @@ pub enum Update {
     End(End),
 }
 
-type Key = (u64, DaemonKind);
-
 pub struct LiveLogs {
     pub settings: Settings,
-    logs: Arc<Mutex<HashMap<Key, Log>>>,
+    logs: Arc<Mutex<HashMap<LogSource, Log>>>,
 }
 
 struct Log {
@@ -146,7 +142,7 @@ struct Seat {
 }
 
 struct Follow {
-    key: Key,
+    key: LogSource,
     ring: Mutex<Ring>,
     changed: watch::Sender<()>,
     seats_changed: watch::Sender<()>,
@@ -181,16 +177,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether the server's agent can follow a log.
-pub fn supported(server: &Server) -> bool {
-    server.ssh_user == agent::USER
-        && server
-            .agent_version
-            .as_deref()
-            .and_then(|version| agent::parse_version(&format!("sokmo-agent {version}")))
-            .is_some_and(|version| version >= FOLLOW_AGENT)
-}
-
 #[singleton]
 async fn live_logs() -> laravel::Result<LiveLogs> {
     Ok(LiveLogs::new(Settings::default()))
@@ -205,8 +191,7 @@ impl LiveLogs {
     }
 
     /// Starts to watch a log: from the entry after `after`, or with the newest lines.
-    pub fn watch(&self, person: u64, site: &Site, kind: DaemonKind, after: Option<String>) -> Result<Watcher, End> {
-        let key = (site.id, kind);
+    pub fn watch(&self, person: u64, key: LogSource, after: Option<String>) -> Result<Watcher, End> {
         let mut logs = lock(&self.logs);
         // A stream is over by then, also one whose browser stopped reading.
         let recent = |seat: &Seat| seat.since.elapsed() < self.settings.longest_stream + Duration::from_secs(60);
@@ -275,7 +260,7 @@ impl LiveLogs {
 /// does not read costs nothing.
 pub struct Watcher {
     follow: Arc<Follow>,
-    logs: Arc<Mutex<HashMap<Key, Log>>>,
+    logs: Arc<Mutex<HashMap<LogSource, Log>>>,
     seat: u64,
     changed: watch::Receiver<()>,
     position: u64,
@@ -481,7 +466,7 @@ impl<E: Into<laravel::Error>> From<E> for CatchUp {
 }
 
 impl Follow {
-    fn new(key: Key, after: Option<String>) -> Self {
+    fn new(key: LogSource, after: Option<String>) -> Self {
         Self {
             key,
             ring: Mutex::new(Ring {
@@ -523,14 +508,13 @@ impl Follow {
 
     /// The newest lines up to where the shared buffer goes on. `None` when the two do not meet.
     async fn newest(&self, lines: u32) -> laravel::Result<Option<(Vec<Entry>, u64)>> {
-        let site = Site::find_or_fail(self.key.0).await?;
-        let target = site.target()?;
-        let server = Server::find_or_fail(site.server_id).await?;
+        let Some(source) = self.key.load().await? else {
+            return Ok(None);
+        };
         let remote = laravel::resolve::<dyn Remote>().await?;
-        let connection = remote.connect_for_poll(&server).await?;
-        let command = commands::journal_entries(&target, self.key.1, lines, None, true);
-        let mut running = connection.runner.run(&command).await?;
-        let mut cleaner = Cleaner::new(&target, self.key.1, Redactor::for_site(&site));
+        let connection = remote.connect_for_poll(&source.server).await?;
+        let mut running = connection.runner.run(&source.read(lines)).await?;
+        let mut cleaner = source.cleaner();
         while let Some(line) = running.next_line().await {
             if line.stream == OutputStream::Stdout {
                 cleaner.push(&line.text);
@@ -550,10 +534,9 @@ impl Follow {
 
     /// Reads what a returning reader missed, up to where the shared buffer goes on.
     async fn catch_up(&self, cursor: &str) -> Result<(Vec<Entry>, u64), CatchUp> {
-        let site = Site::find_or_fail(self.key.0).await?;
-        let target = site.target()?;
-        let (_connection, mut running) = open(&site, &target, self.key.1, 1, Some(cursor)).await?;
-        let mut cleaner = Cleaner::new(&target, self.key.1, Redactor::for_site(&site));
+        let source = self.key.load().await?.ok_or_else(|| laravel::abort(404))?;
+        let (_connection, mut running) = open(&source, 1, Some(cursor)).await?;
+        let mut cleaner = source.cleaner();
         let mut entries = Vec::new();
         let mut last = cursor.to_owned();
         let mut bytes = 0;
@@ -596,25 +579,17 @@ impl Follow {
 }
 
 /// Starts the agent's follow command. It runs for as long as what this returns lives.
-async fn open(
-    site: &Site,
-    target: &SiteTarget,
-    kind: DaemonKind,
-    lines: u32,
-    after: Option<&str>,
-) -> laravel::Result<(Connection, RunningCommand)> {
-    let server = Server::find_or_fail(site.server_id).await?;
+async fn open(source: &Loaded, lines: u32, after: Option<&str>) -> laravel::Result<(Connection, RunningCommand)> {
     let remote = laravel::resolve::<dyn Remote>().await?;
-    let connection = remote.connect_for_poll(&server).await?;
-    let command = commands::follow_journal(target, kind, lines, after);
-    let running = connection.runner.follow(&command).await?;
+    let connection = remote.connect_for_poll(&source.server).await?;
+    let running = connection.runner.follow(&source.follow(lines, after)).await?;
     Ok((connection, running))
 }
 
 /// Keeps one log's buffer filled for as long as someone watches it.
 struct Keeper {
     follow: Arc<Follow>,
-    logs: Arc<Mutex<HashMap<Key, Log>>>,
+    logs: Arc<Mutex<HashMap<LogSource, Log>>>,
     settings: Settings,
 }
 
@@ -730,28 +705,22 @@ impl Keeper {
     }
 
     async fn attempt(&self, progress: &mut Option<Progress>, after: Option<&str>) -> laravel::Result<Stop> {
-        let kind = self.follow.key.1;
-        let Some(site) = Site::find(self.follow.key.0).await? else {
+        let Some(source) = self.follow.key.load().await? else {
             return Ok(Stop::End(End::Removed));
         };
-        if kind == DaemonKind::Worker && site.workers == 0 {
+        if source.is_missing() {
             return Ok(Stop::Failed(Status::Missing));
         }
-        let Some(server) = Server::find(site.server_id).await? else {
-            return Ok(Stop::End(End::Removed));
-        };
-        if !supported(&server) {
+        if !source.is_supported() {
             return Ok(Stop::End(End::Agent));
         }
-        let target = site.target()?;
-        let workers = target.worker_units();
-        let redactor = Redactor::for_site(&site);
+        let workers = source.workers();
         if let Some(progress) = progress.as_mut().filter(|progress| progress.workers == workers) {
-            progress.cleaner.redact_with(redactor);
+            progress.cleaner.redact_with(source.redactor.clone());
             progress.refreshed = Instant::now();
         } else {
             *progress = Some(Progress {
-                cleaner: Cleaner::new(&target, kind, redactor),
+                cleaner: source.cleaner(),
                 workers,
                 last: after.map(str::to_owned),
                 gap: None,
@@ -760,10 +729,10 @@ impl Keeper {
         }
         let progress = progress.as_mut().expect("it was just set");
 
-        let Ok((_connection, mut running)) = open(&site, &target, kind, FIRST_LINES, after).await else {
+        let Ok((_connection, mut running)) = open(&source, FIRST_LINES, after).await else {
             return Ok(Stop::Failed(Status::Silent));
         };
-        let missing_file = missing_file(&target, kind);
+        let missing_file = source.missing_file();
         let (mut missing, mut not_found) = (false, false);
         loop {
             let refresh = progress.refreshed + self.settings.refresh;
@@ -787,7 +756,7 @@ impl Keeper {
             }
             if let Some(line) = line {
                 match line.text.as_str() {
-                    text if line.stream == OutputStream::Stderr => missing |= text == missing_file,
+                    text if line.stream == OutputStream::Stderr => missing |= Some(text) == missing_file.as_deref(),
                     follow::NOT_FOUND => not_found = true,
                     follow::CURSOR_GONE => progress.gap = Some(Gap::Gone),
                     follow::CURSOR_BEHIND => progress.gap = Some(Gap::Behind),
@@ -833,16 +802,16 @@ impl Keeper {
         self.follow.add(entries, &mut progress.gap);
     }
 
-    /// The site's workers and secrets can change while someone watches.
+    /// The workers and secrets of a site can change while someone watches.
     async fn refresh(&self, progress: &mut Progress) -> laravel::Result<Option<Stop>> {
-        let Some(site) = Site::find(self.follow.key.0).await? else {
+        let Some(source) = self.follow.key.load().await? else {
             return Ok(Some(Stop::End(End::Removed)));
         };
         progress.refreshed = Instant::now();
-        if site.target()?.worker_units() != progress.workers && self.follow.key.1 == DaemonKind::Worker {
+        if source.workers() != progress.workers {
             return Ok(Some(Stop::Changed));
         }
-        let redactor = Redactor::for_site(&site);
+        let redactor = source.redactor;
         if progress.cleaner.redactor() != &redactor {
             for numbered in &mut lock(&self.follow.ring).entries {
                 for line in &mut numbered.entry.lines {

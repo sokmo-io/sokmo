@@ -4,6 +4,7 @@ mod follow;
 mod host;
 mod jobs;
 mod listen;
+mod logs;
 mod php;
 mod registry;
 mod release;
@@ -67,7 +68,7 @@ fn main() -> Result<()> {
     };
     let data = match args.as_slice() {
         // Its input stays open for as long as the panel is there.
-        ["journal", _, _, _, "follow", ..] => Vec::new(),
+        ["journal", _, _, _, "follow", ..] | ["log", _, _, "follow", ..] => Vec::new(),
         _ => input(io::stdin().lock(), limit)?,
     };
     // Bootstrap holds the main lock across apt. Its postinst takes only the configure lock.
@@ -118,6 +119,8 @@ fn main() -> Result<()> {
         ["php", "refresh"] => return updates::execute(&["refresh"], &data),
         ["php", rest @ ..] => return php::execute(rest, &data),
         ["updates", rest @ ..] => return updates::execute(rest, &data),
+        // No site has a part in these, so a deploy must not wait for them.
+        ["log", rest @ ..] => return logs::execute(&System, rest, &data),
         ["configure"] if data.is_empty() => return system::configure(),
         ["update"] if data.is_empty() => return system::update(),
         _ => {}
@@ -235,7 +238,8 @@ fn main() -> Result<()> {
             // It goes on for as long as someone watches, and nothing may wait for that.
             drop(locks);
             let cursor = cursor.first().copied();
-            follow::follow(&System, &mut io::stdout(), &site, record.uid, kind, lines, cursor)
+            let source = journal_source(&site, record.uid, kind)?;
+            follow::follow(&System, &mut io::stdout(), &source, lines, cursor)
         }
         ["unit", _, verb, kind] => {
             let run = || unit(&System, &site, verb, kind);
@@ -244,7 +248,10 @@ fn main() -> Result<()> {
             }
             change::with_unit(&System, id, verb, kind, run)
         }
-        ["journal", _, kind, lines, options @ ..] => journal(&System, &site, record.uid, kind, lines.parse()?, options),
+        ["journal", _, kind, lines, options @ ..] => {
+            let source = journal_source(&site, record.uid, kind)?;
+            journal(&System, &source, lines.parse()?, options)
+        }
         _ => bail!("Unknown operation"),
     }
 }
@@ -1240,8 +1247,25 @@ fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<(
     }
 }
 
-/// What to ask `journalctl` for, and the unit that writes it.
-fn journal_source(site: &SiteTarget, uid: u32, kind: &str) -> Result<(Vec<String>, String)> {
+/// What to ask `journalctl` for.
+struct Source {
+    filters: Vec<String>,
+    fields: &'static str,
+    /// Without this unit there is nothing to log.
+    unit: Option<String>,
+}
+
+impl Source {
+    fn is_missing(&self, host: &impl Host) -> Result<bool> {
+        let Some(unit) = &self.unit else {
+            return Ok(false);
+        };
+        let state = host.exec(SYSTEMCTL, &["show", "--property=LoadState", "--value", unit])?;
+        Ok(state.trim() == "not-found")
+    }
+}
+
+fn journal_source(site: &SiteTarget, uid: u32, kind: &str) -> Result<Source> {
     let mut filters = vec![format!("_UID={uid}")];
     let unit = match kind {
         "web" => {
@@ -1259,30 +1283,27 @@ fn journal_source(site: &SiteTarget, uid: u32, kind: &str) -> Result<(Vec<String
         }
         _ => bail!("Unknown journal"),
     };
-    Ok((filters, unit))
+    Ok(Source {
+        filters,
+        fields: "--output-fields=MESSAGE,_SYSTEMD_UNIT",
+        unit: Some(unit),
+    })
 }
 
-fn journal(host: &impl Host, site: &SiteTarget, uid: u32, kind: &str, lines: u32, options: &[&str]) -> Result<()> {
-    let (filters, unit) = journal_source(site, uid, kind)?;
+fn journal(host: &impl Host, source: &Source, lines: u32, options: &[&str]) -> Result<()> {
     let limit = lines.clamp(1, 2000).to_string();
     let format = if options.is_empty() { "short-iso" } else { "json" };
     let mut args = vec!["--no-pager", "-o", format, "-n", &limit];
     if !options.is_empty() {
-        args.extend(["--quiet", "--output-fields=MESSAGE,_SYSTEMD_UNIT"]);
+        args.extend(["--quiet", source.fields]);
         if let Some(cursor) = options.get(1) {
             ensure!(sokmo_engine::agent::valid_journal_cursor(cursor), "Invalid cursor");
             args.extend(["--after-cursor", cursor]);
         }
     }
-    args.extend(filters.iter().map(String::as_str));
+    args.extend(source.filters.iter().map(String::as_str));
     let output = host.exec(JOURNALCTL, &args)?;
-    if options == ["json"]
-        && output.trim().is_empty()
-        && host
-            .exec(SYSTEMCTL, &["show", "--property=LoadState", "--value", &unit])?
-            .trim()
-            == "not-found"
-    {
+    if options == ["json"] && output.trim().is_empty() && source.is_missing(host)? {
         println!("not-found");
     }
     print!("{output}");
