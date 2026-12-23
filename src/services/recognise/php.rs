@@ -64,6 +64,13 @@ fn locked(lock: Option<&Value>) -> &[Value] {
         .unwrap_or_default()
 }
 
+/// Which versions an app accepts, from its `composer.json` and `composer.lock` alone.
+pub fn accepted(composer: &str, lock: Option<&str>, today: Day) -> Option<Php> {
+    let composer: Value = serde_json::from_str(composer).ok()?;
+    let lock: Option<Value> = lock.and_then(|lock| serde_json::from_str(lock).ok());
+    Some(php(&composer, locked(lock.as_ref()), today))
+}
+
 pub fn describe(files: &Files, composer: &Value, today: Day, project: &mut Project) {
     let lock = files.json(COMPOSER_LOCK);
     let packages = locked(lock.as_ref());

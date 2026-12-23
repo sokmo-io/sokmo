@@ -192,6 +192,7 @@ pub fn routes(route: &mut Router) {
         route.post("/sites/{site}/domains", site_domains::store);
         route.put("/sites/{site}/domains/{name}", site_domains::update);
         route.delete("/sites/{site}/domains/{name}", site_domains::destroy);
+        route.get("/sites/{site}/php-version", site_php::index);
         route
             .put("/sites/{site}/php-version", site_php::update)
             .middleware(Throttle::per_minute(10).bucket("site-php"));

@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sokmo_engine::php::Day;
 
-pub use php::Php;
+pub use php::{Php, accepted};
 pub use read::{Entry, Repository, TIME, read};
 
 /// The files of one commit that Sokmo has looked at. Each path starts at the app's folder.
@@ -215,8 +215,8 @@ pub struct Project {
 const CARGO: &str = "Cargo.toml";
 const CARGO_LOCK: &str = "Cargo.lock";
 const GO: &str = "go.mod";
-const COMPOSER: &str = "composer.json";
-const COMPOSER_LOCK: &str = "composer.lock";
+pub const COMPOSER: &str = "composer.json";
+pub const COMPOSER_LOCK: &str = "composer.lock";
 const PACKAGE: &str = "package.json";
 const EXAMPLE: &str = ".env.example";
 const RUST_CRATE: &str = "laravel-rust";

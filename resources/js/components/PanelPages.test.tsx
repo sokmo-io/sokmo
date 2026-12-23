@@ -461,8 +461,10 @@ it('polls during removal and requires fresh confirmation after a failed deletion
     expect(document.body.textContent).toContain('Could not revoke database access.');
     click('Retry deletion');
     const dialog = document.querySelector('dialog[open]')!;
-    expect(dialog.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true);
     expect(dialog.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    act(() => submit.click());
+    expect(submit.disabled).toBe(true);
 });
 
 const listedSite = {
@@ -652,7 +654,7 @@ it('says what stays when a site or its database server does not answer', () => {
     renderSite('local', { server_unreachable: true });
     click('Delete site');
     let dialog = document.querySelector('dialog[open]')!;
-    expect(dialog.textContent).toContain('only the record in Sokmo goes');
+    expect(dialog.textContent).toContain('Left on Its serverThe site and its files, if the server still runs');
     expect(dialog.querySelector('input[type=checkbox]')).toBeNull();
     act(() => root.unmount());
     root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -663,7 +665,7 @@ it('says what stays when a site or its database server does not answer', () => {
     );
     click('Delete site');
     dialog = document.querySelector('dialog[open]')!;
-    expect(dialog.textContent).toContain('db-1 does not answer, so the database and its user stay on that server.');
+    expect(dialog.textContent).toContain('Its database on db-1, which does not answer now');
     expect(dialog.textContent).toContain('/home/app/shop');
     expect(dialog.querySelector('input[type=checkbox]')).toBeNull();
 });
@@ -675,20 +677,26 @@ it.each(['local', 'server', 'none'] as const)('confirms and retries site deletio
     renderSite(database);
     click('Delete site');
     const dialog = document.querySelector('dialog[open]')!;
-    expect(dialog.textContent).toContain('cannot be undone');
     expect(dialog.textContent).toContain('/home/app/shop');
-    expect(dialog.textContent).toContain(database === 'server' ? 'shared with blog.test' : 'Delete the Unix user app');
+    expect(dialog.textContent).toContain(
+        database === 'server' ? 'shared with blog.test' : 'The Linux user app/home/app',
+    );
     const checkbox = dialog.querySelector<HTMLInputElement>('input[type=checkbox]');
     if (database === 'none') {
         expect(checkbox).toBeNull();
     } else {
         expect(checkbox!.checked).toBe(false);
         expect(dialog.textContent).toContain('Also delete the database');
+        expect(dialog.textContent).toContain('with its login switched off');
         act(() => checkbox!.click());
-        expect(dialog.textContent).toContain(database === 'local' ? 'delete the local' : 'delete the remote');
+        expect(dialog.textContent).toContain('Its database and database user');
+        expect(dialog.textContent).not.toContain('with its login switched off');
     }
-    const input = dialog.querySelector<HTMLInputElement>('input:not([type=checkbox])')!;
     const submit = dialog.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    act(() => submit.click());
+    expect(remove).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain('cannot be undone');
+    const input = dialog.querySelector<HTMLInputElement>('input')!;
     function type(value: string) {
         act(() => {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
@@ -711,7 +719,6 @@ it.each(['local', 'server', 'none'] as const)('confirms and retries site deletio
         visit.onStart?.({} as never);
     });
     expect(input.disabled && submit.disabled).toBe(true);
-    if (checkbox) expect(checkbox.disabled).toBe(true);
     expect(dialog.querySelector('[role=status]')?.textContent).toContain('Removing');
     act(() => {
         visit.onError?.({ confirmation: 'Agent unavailable' });

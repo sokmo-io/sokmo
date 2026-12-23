@@ -10,6 +10,7 @@ use app::models::{
     AccessToken, AuditLog, Membership, PHP_PROGRAM, PhpChangeState, Release, Runtime, Server, SetupStatus, Site,
     SitePhpChange, Team, TeamRole, TokenScope, Trigger, User,
 };
+use app::services::github::GitHub;
 use app::services::ssh_keys;
 use laravel::model::{joined, update};
 use laravel::queue;
@@ -18,6 +19,7 @@ use serde_json::Value;
 use sokmo_engine::job::{JobRequest, JobWork};
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::{FakeResponse, FakeRunner};
+use sokmo_github::FakeHttpClient;
 
 const AGENT: &str = "sokmo-agent 0.14.0 protocol 1 configured";
 
@@ -569,6 +571,53 @@ async fn an_agent_creates_and_reads_a_php_site_over_mcp(app: Application) -> lar
     assert!(
         listed.contains(r#"\"php_version\":\"8.5\""#) || listed.contains(r#""php_version":"8.5""#),
         "{listed}"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_panel_reads_which_versions_the_live_release_accepts(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let mut site = live(&team, "0.14.0").await?;
+    update!(site {
+        repository: "acme/shop"
+    })
+    .await?;
+    let release = Release::find_or_fail(site.current_release_id.unwrap()).await?;
+    let url = format!("/sites/{}/php-version", site.public_id);
+    let (stranger, _) = support::owner().await?;
+    app.get(&url).acting_as(&stranger).await.assert_not_found();
+
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    let token = r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#;
+    let shop = json!({
+        "full_name": "acme/shop", "private": true, "default_branch": "main", "pushed_at": null,
+        "owner": { "type": "Organization" }
+    });
+    http.respond(201, token)
+        .respond(200, json!({ "total_count": 1, "repositories": [shop] }).to_string())
+        .respond(201, token)
+        .respond(200, r#"{"require":{"php":"^8.4","laravel/framework":"^13.0"}}"#)
+        .respond(
+            200,
+            r#"{"packages":[{"name":"acme/pdf","version":"2.0.0","require":{"php":"~8.4.0 || ~8.5.0"}}]}"#,
+        );
+    app.get(&url)
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_json(json!({ "refused": [
+            { "version": "8.6", "blocked_by": "acme/pdf" }, { "version": "8.3", "blocked_by": null }
+        ] }));
+    // The code that serves now, not the newest of the branch.
+    let read = http.requests().pop().unwrap();
+    assert!(
+        read.url
+            .ends_with(&format!("/contents/composer.lock?ref={}", release.sha)),
+        "{}",
+        read.url
     );
     Ok(())
 }

@@ -7,6 +7,16 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Change PHP version** knows which versions the app that is live accepts. It reads them from `composer.json` and
+`composer.lock` when the dialog opens, and a version that the app or one of its packages refuses cannot be chosen and says
+which one it is. Before, such a version was installed and tried first, and then refused. The progress of a change comes into
+view when it starts.
+
+Deleting a site takes two steps, as for a server. The first is a picture of what is deleted for good and what stays, and the
+database moves from one side to the other when you choose to delete it too. The second asks for the site's name. Rolling
+back shows the release that serves now beside the one that comes back. Deleting a project shows that its servers and sites
+have to move first.
+
 A server with both IPv4 and IPv6 connects when the panel has no IPv6 of its own. Behind a proxy such a server can call the
 panel over IPv6, and the panel kept that address and then could not sign in. It now tries the address first and uses the
 IPv4 one when nothing answers. While a server is set up, the checks that passed fold into one line, so the live output is on

@@ -33,6 +33,7 @@ export interface Answer extends DnsFacts {
     status: 'matches' | 'elsewhere' | 'missing';
 }
 
+/** Asks the panel for facts from outside. A path without a `/` in front belongs to the create page. */
 export function useLookup<T>(path: string | null, delay = 0) {
     const [attempt, setAttempt] = useState(0);
     const [answer, setAnswer] = useState<{ path: string; attempt: number; data?: T; error?: number }>();
@@ -43,7 +44,7 @@ export function useLookup<T>(path: string | null, delay = 0) {
             try {
                 const data = await panelJson<T>({
                     method: 'get',
-                    url: '/sites/create/' + path,
+                    url: path.startsWith('/') ? path : '/sites/create/' + path,
                     signal: controller.signal,
                 });
                 if (!controller.signal.aborted) setAnswer({ path, attempt, data });

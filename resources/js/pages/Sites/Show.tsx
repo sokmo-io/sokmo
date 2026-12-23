@@ -1,5 +1,4 @@
 import { markDeploys, passed as ok, type ChartCheck } from '@/lib/health';
-import { CheckboxCard } from '@/components/Checkbox';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
@@ -21,6 +20,7 @@ import { Field, TextInput } from '@/components/Field';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
+import { RollbackDialog } from '@/components/deploy/RollbackDialog';
 import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
@@ -31,6 +31,7 @@ import { OutputText } from '@/components/deploy/OutputText';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { SiteDomainsCard } from '@/components/SiteDomains';
 import { OutputLines } from '@/components/OutputLines';
+import { RemoveSite } from '@/components/RemoveSite';
 import { phpMoves } from '@/components/SitePhp';
 import { SiteRunsCard } from '@/components/SiteRuns';
 import { SiteNameField, WorkerFields, type WorkerSettingsValue } from '@/components/SiteSettingsFields';
@@ -1061,32 +1062,14 @@ export default function SitesShow({
                 </ActionBar>
             </Dialog>
 
-            <Dialog
-                open={Boolean(rollback)}
-                locked={busy}
-                onClose={() => setRollback(null)}
-                title={`Roll ${site.name} back?`}
-                description={site.domain}
-            >
-                <div className="grid gap-2 text-ui [overflow-wrap:anywhere]">
-                    <p>
-                        Restore {rollback?.message} on {site.server_name}
-                    </p>
-                    <code className="select-all rounded-md bg-sunken p-2 text-xs">
-                        {rollback?.sha}
-                        {rollback &&
-                            site.repeated_releases?.includes(rollback.release_id) &&
-                            ` #${rollback.release_id}`}
-                    </code>
-                    {rollback?.built_with && <p className="text-fg-muted">Built with {rollback.built_with}</p>}
-                    <p>Processes restart. Database migrations stay in place.</p>
-                </div>
-                <ActionBar cancel={() => setRollback(null)} busy={busy} focusCancel>
-                    <Button variant="destructive" icon="rollback" loading={busy} onClick={restore}>
-                        Roll back
-                    </Button>
-                </ActionBar>
-            </Dialog>
+            <RollbackDialog
+                site={site}
+                target={rollback}
+                live={liveDeploy}
+                busy={busy}
+                close={() => setRollback(null)}
+                restore={restore}
+            />
         </>
     );
 }
@@ -1819,138 +1802,5 @@ function DeployDurations({ deployments }: { deployments: DeploymentRow[] }) {
                 }))}
             />
         </div>
-    );
-}
-
-function RemoveSite({
-    site,
-    database,
-    databaseHost,
-    access,
-}: {
-    site: SiteDetail;
-    database: SiteShowPageProps['database_choice'];
-    databaseHost: SiteShowPageProps['database_host'];
-    access: SiteShowPageProps['ssh_access'];
-}) {
-    const gone = site.server_unreachable;
-    const [open, setOpen] = useState(false);
-    const form = useForm({ confirmation: '', drop_database: false });
-    const confirmed = form.data.confirmation === site.name;
-    const error = form.errors.confirmation ?? form.errors.drop_database;
-    const domains = [site.domain, ...(site.aliases ?? []), ...(site.redirects ?? []), site.www_redirect_from].filter(
-        Boolean,
-    );
-    function close() {
-        setOpen(false);
-        form.reset();
-        form.clearErrors();
-    }
-    function submit(event: FormEvent) {
-        event.preventDefault();
-        if (!confirmed || form.processing) return;
-        form.clearErrors();
-        form.delete('/sites/' + site.id, {
-            onSuccess: close,
-            onNetworkError: () => {
-                form.setError('confirmation', 'Connection lost. Check the site before retrying.');
-                return false;
-            },
-            onHttpException: () => {
-                form.setError('confirmation', 'Could not confirm removal. Reload the site to check its status.');
-                return false;
-            },
-        });
-    }
-    return (
-        <>
-            <Button variant="danger" onClick={() => setOpen(true)}>
-                {site.removal_error ? 'Retry deletion' : 'Delete site'}
-            </Button>
-            <Dialog
-                open={open}
-                locked={form.processing}
-                onClose={close}
-                title={`Delete ${site.name}?`}
-                description="This cannot be undone. Sokmo will not make a backup."
-            >
-                <form className="grid gap-3 [overflow-wrap:anywhere]" onSubmit={submit} aria-busy={form.processing}>
-                    {gone ? (
-                        <p>
-                            {site.server_name ?? 'Its server'} does not answer, so only the record in Sokmo goes, with
-                            its history. If the server still runs, the site, its files and any database on it stay
-                            there.
-                        </p>
-                    ) : (
-                        <ul className="list-disc space-y-1 pl-4">
-                            <li>Stop and remove the web service, workers, scheduler and timer.</li>
-                            <li>Remove Caddy routes for {domains.join(', ')}. DNS records stay unchanged.</li>
-                            <li>
-                                Delete <code className={code}>{site.base_dir}</code>, including releases, shared
-                                storage, .env and any database CA file.
-                            </li>
-                            <li>
-                                Remove this site’s SSH grants, firewall rules, port reservation
-                                {site.port && ` (${site.port})`}, saved configuration, deployment and uptime history.
-                            </li>
-                            {access && (
-                                <li>
-                                    {access.shared_sites.length
-                                        ? `Keep the Unix account ${access.user}, home and SSH access shared with ${access.shared_sites.join(', ')}.`
-                                        : `Delete the Unix user ${access.user}, its group and everything in /home/${access.user}.`}
-                                </li>
-                            )}
-                        </ul>
-                    )}
-                    {databaseHost?.unreachable && (
-                        <p>{databaseHost.name} does not answer, so the database and its user stay on that server.</p>
-                    )}
-                    {gone && databaseHost && !databaseHost.unreachable && (
-                        <p>Sokmo closes this site’s access on {databaseHost.name}. The database stays there.</p>
-                    )}
-                    {!gone && !databaseHost?.unreachable && (database === 'local' || database === 'server') && (
-                        // No safe dump download until the agent supports database exports (#5).
-                        <CheckboxCard
-                            tone="danger"
-                            checked={form.data.drop_database}
-                            disabled={form.processing}
-                            onCheckedChange={(checked) => form.setData('drop_database', checked)}
-                            label="Also delete the database"
-                            description={`${form.data.drop_database ? 'Permanently delete' : 'Revoke access and keep'} the ${
-                                database === 'local' ? 'local' : 'remote'
-                            } PostgreSQL database and role.`}
-                        />
-                    )}
-                    <Field label={`Type ${site.name} to confirm`}>
-                        {({ id }) => (
-                            <TextInput
-                                id={id}
-                                data-autofocus
-                                value={form.data.confirmation}
-                                autoComplete="off"
-                                disabled={form.processing}
-                                onChange={(event) => form.setData('confirmation', event.target.value)}
-                            />
-                        )}
-                    </Field>
-                    {form.processing ? (
-                        <p role="status">Removing site…{!gone && ' This may take several minutes.'}</p>
-                    ) : (
-                        <FormAlert messages={[error]} />
-                    )}
-                    <ActionBar cancel={close} busy={form.processing}>
-                        <Button
-                            type="submit"
-                            variant="destructive"
-                            disabled={!confirmed || form.processing}
-                            loading={form.processing}
-                            loadingText="Removing…"
-                        >
-                            {error ? 'Retry deletion' : 'Delete site'}
-                        </Button>
-                    </ActionBar>
-                </form>
-            </Dialog>
-        </>
     );
 }
