@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Runs the tests that need a real PostgreSQL with each version that Sokmo offers: logins for people, and
+# backups that are restored. It installs all versions and makes and removes clusters on port 5432, so run
+# it only on a throwaway Ubuntu server or in CI, as a user who may use sudo.
+#
+#   scripts/test-postgresql-versions.sh [version...]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[ -n "${CI:-}" ] || [ "${1:-}" = --throwaway ] || {
+    echo "This changes the PostgreSQL of this machine. Say --throwaway first." >&2
+    exit 1
+}
+[ "${1:-}" != --throwaway ] || shift
+versions=("$@")
+[ ${#versions[@]} -gt 0 ] || versions=(15 16 17 18 19)
+
+# The packages would each start a cluster of their own.
+sudo apt-get install -y -q postgresql-common >/dev/null
+sudo mkdir -p /etc/postgresql-common/createcluster.d
+echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.d/sokmo.conf >/dev/null
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
+sudo apt-get install -y -q "${versions[@]/#/postgresql-}" >/dev/null
+while read -r version name _; do
+    sudo pg_dropcluster --stop "$version" "$name"
+done < <(pg_lsclusters --no-header)
+
+# Built once, before the first server is there.
+cargo test --locked -p sokmo-engine --test database_logins --no-run
+cargo test --locked -p sokmo-agent --no-run
+
+me=$(id -un)
+failed=()
+for version in "${versions[@]}"; do
+    echo "== PostgreSQL $version"
+    sudo pg_createcluster "$version" main --port 5432 --start >/dev/null
+    sudo -u postgres psql -qX -d postgres -c "CREATE ROLE \"$me\" SUPERUSER LOGIN PASSWORD 'password'"
+    psql -XAt -d postgres -c 'SELECT version()'
+    DATABASE_URL="postgres://$me:password@127.0.0.1:5432/postgres" \
+        cargo test --locked -p sokmo-engine --test database_logins || failed+=("$version logins")
+    SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
+        cargo test --locked -p sokmo-agent restore -- --ignored || failed+=("$version restore")
+    sudo pg_dropcluster --stop "$version" main
+done
+
+if [ ${#failed[@]} -gt 0 ]; then
+    printf 'Failed with PostgreSQL %s\n' "${failed[@]}" >&2
+    exit 1
+fi
+echo "Every check passed with PostgreSQL ${versions[*]}."
