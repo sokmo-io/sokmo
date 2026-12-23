@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the tests that need a real PostgreSQL with each version that Sokmo offers: logins for people, and
-# backups that are restored. It installs all versions and makes and removes clusters on port 5432, so run
+# backups that are restored, also those of another version. It installs all versions and makes and removes clusters on port 5432, so run
 # it only on a throwaway Ubuntu server or in CI, as a user who may use sudo.
 #
 #   scripts/test-postgresql-versions.sh [version...]
@@ -31,17 +31,32 @@ cargo test --locked -p sokmo-agent --no-run
 
 me=$(id -un)
 failed=()
-for version in "${versions[@]}"; do
-    echo "== PostgreSQL $version"
-    sudo pg_createcluster "$version" main --port 5432 --start >/dev/null
+SOKMO_TEST_DUMPS=$(mktemp -d)
+export SOKMO_TEST_DUMPS
+
+start() {
+    sudo pg_createcluster "$1" main --port 5432 --start >/dev/null
     sudo -u postgres psql -qX -d postgres -c "CREATE ROLE \"$me\" SUPERUSER LOGIN PASSWORD 'password'"
     psql -XAt -d postgres -c 'SELECT version()'
+}
+
+for version in "${versions[@]}"; do
+    echo "== PostgreSQL $version"
+    start "$version"
     DATABASE_URL="postgres://$me:password@127.0.0.1:5432/postgres" \
         cargo test --locked -p sokmo-engine --test database_logins || failed+=("$version logins")
     SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
-        cargo test --locked -p sokmo-agent restore -- --ignored || failed+=("$version restore")
+        cargo test --locked -p sokmo-agent restore -- --ignored --nocapture || failed+=("$version restore")
     sudo pg_dropcluster --stop "$version" main
 done
+
+# Each version had the backups of the ones before it. Now the first one gets those of all others.
+oldest=${versions[0]}
+echo "== PostgreSQL $oldest with the backups of ${versions[*]}"
+start "$oldest"
+SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$oldest/bin \
+    cargo test --locked -p sokmo-agent a_backup_of_an_older_version -- --ignored --nocapture || failed+=("$oldest with other backups")
+sudo pg_dropcluster --stop "$oldest" main
 
 if [ ${#failed[@]} -gt 0 ]; then
     printf 'Failed with PostgreSQL %s\n' "${failed[@]}" >&2

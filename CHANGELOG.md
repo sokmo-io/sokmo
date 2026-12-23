@@ -815,7 +815,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   connection, and gets the key of that one file, never the team's key.
 - It restores through a temporary login that has only the rights of the site's role. The new database counts as ready only
   when the end of the file is confirmed, every table is there and every row is counted.
-- It looks for a newer PostgreSQL, missing extensions and free disk before it begins, and watches the disk while it works.
+- It looks for a newer PostgreSQL, missing extensions and free disk before it begins, and watches the disk while it works. A
+  backup from a newer PostgreSQL is never called damaged.
 - Two more jobs change the names of the site's database and a copy in one transaction, and remove a copy. They touch only
   databases that a restore made for the same site.
 - A restore that is stopped, killed or cut off by a server restart removes what it made.

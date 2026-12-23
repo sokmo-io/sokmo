@@ -525,6 +525,56 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     assert_eq!(fixture.left(), [live]);
 }
 
+/// `SOKMO_TEST_DUMPS` names a folder that is kept while the test runs with one version after the other.
+/// Without it, only a backup of the same version is tried.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_backup_of_an_older_version_comes_back_and_a_newer_one_does_not() {
+    let fixture = Fixture::new("older");
+    let mut dumps = vec![(fixture.version, fixture.dump())];
+    if let Ok(folder) = std::env::var("SOKMO_TEST_DUMPS") {
+        let folder = std::path::Path::new(&folder);
+        std::fs::write(folder.join(fixture.version.to_string()), &dumps[0].1).unwrap();
+        for file in std::fs::read_dir(folder).unwrap() {
+            let file = file.unwrap();
+            let made: u16 = file.file_name().to_str().unwrap().parse().unwrap();
+            if made != fixture.version {
+                dumps.push((made, std::fs::read(file.path()).unwrap()));
+            }
+        }
+    }
+    let live = fixture.database.name.clone();
+    let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+    for (made, dump) in dumps {
+        println!("A backup made with {made} on a server with {}", fixture.version);
+        let (object, key) = seal(&dump);
+        let (problem, status, _) = fixture.pour(&object, &key, Some(&copy));
+        if made > fixture.version {
+            assert_eq!(problem, Some(JobProblem::OlderPostgres), "{made}");
+        } else {
+            assert_eq!((problem, status.postgres), (None, Some(made)));
+            let restored = status.restored.unwrap();
+            assert_eq!((restored.tables, restored.rows), (4, 40_010));
+            assert_eq!(fixture.count(&copy), "20000");
+            assert_eq!(fixture.restore().remove(&copy).unwrap(), None);
+        }
+        assert_eq!(fixture.left(), [live.as_str()]);
+    }
+
+    // A kind of file that no PostgreSQL knows yet, and one that is no backup at all.
+    let mut future = fixture.dump();
+    assert_eq!(&future[..6], b"PGDMP\x01");
+    future[6] = 200;
+    for (dump, expected) in [
+        (future, JobProblem::OlderPostgres),
+        (vec![7; 50_000], JobProblem::BackupDamaged),
+    ] {
+        let (object, key) = seal(&dump);
+        assert_eq!(fixture.pour(&object, &key, Some(&copy)).0, Some(expected));
+        assert_eq!(fixture.left(), [live.as_str()]);
+    }
+}
+
 #[test]
 #[ignore = "needs a local PostgreSQL"]
 fn a_restore_that_fails_leaves_nothing_and_says_why() {
