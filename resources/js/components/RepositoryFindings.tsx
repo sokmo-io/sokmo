@@ -1,14 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
-import { ChoiceBadge } from '@/components/ChoiceBadge';
 import { Alert, Check, CircleDashed, Minus } from '@/components/icons';
 import { PartMark, partName, RuntimeMark } from '@/components/icons/Chips';
 import { Skeleton } from '@/components/Skeleton';
+import { VersionList } from '@/components/VersionList';
 import { cn } from '@/lib/cn';
 import {
     lookedFor,
-    phpBlocked,
     phpReason,
     type AppKind,
     type Finding,
@@ -81,14 +80,9 @@ export function FindingCell({
     );
 }
 
-const states: Partial<Record<PhpFindings['choices'][number]['state'], string>> = {
-    security_only: 'security fixes only',
-    ended: 'no longer supported',
-};
-
 const chip = 'inline-flex min-h-7 items-center gap-1.5 rounded-md border px-2 text-xs leading-4';
 
-/** The PHP version of a new site, the suggested one first chosen, and why. */
+/** The PHP version of a new site. The suggested one is chosen already, with the reason. */
 export function PhpField({
     php,
     value,
@@ -101,77 +95,37 @@ export function PhpField({
     error?: string;
 }) {
     return (
-        <div className="grid gap-1.5">
-            <p id="php-version" className="flex min-h-4 items-center gap-1.5 text-[12.5px] font-medium text-fg">
-                <PartMark part="php" size={16} />
-                PHP version
-            </p>
-            <PhpVersions php={php} value={value} onChange={onChange} />
-            {error ? (
-                <p role="alert" className="text-xs leading-relaxed text-danger-fg">
-                    {error}
-                </p>
-            ) : (
+        <div className="grid gap-2">
+            <VersionList
+                legend={
+                    <span className="flex items-center gap-1.5">
+                        <PartMark part="php" size={16} />
+                        PHP version
+                    </span>
+                }
+                name="php_version"
+                value={value}
+                onChange={onChange}
+                error={error}
+                options={php.choices.map(({ version, state, all_until, until, allowed, blocked_by }) => ({
+                    value: version,
+                    label: version,
+                    until,
+                    allUntil: all_until,
+                    badge: version === php.suggested ? 'suggested' : state === 'new' ? 'new' : undefined,
+                    refused: !allowed
+                        ? `${blocked_by ?? 'Your app'} does not accept it`
+                        : state === 'ended'
+                          ? 'Gets no fixes any more'
+                          : undefined,
+                }))}
+            />
+            {!error && (
                 <p className="prose-width text-xs leading-relaxed text-fg-muted">
                     {php.suggested && value !== php.suggested && `Sokmo suggests ${php.suggested}. `}
-                    {[phpReason(php), ...phpBlocked(php)].join(' ')}
+                    {phpReason(php)}
                 </p>
             )}
-        </div>
-    );
-}
-
-/** The PHP versions of Sokmo in a row. */
-function PhpVersions({
-    php,
-    value,
-    onChange,
-}: {
-    php: PhpFindings;
-    value: string | null;
-    onChange: (version: string) => void;
-}) {
-    return (
-        <div role="radiogroup" aria-labelledby="php-version" className="flex flex-wrap gap-1.5 py-0.5">
-            {php.choices.map(({ version, state, allowed }) => {
-                const usable = allowed && state !== 'ended';
-                const mark = !usable ? null : version === php.suggested ? 'suggested' : state === 'new' ? 'new' : null;
-                const note = !allowed ? 'does not fit' : states[state];
-                const look = cn(
-                    chip,
-                    !usable
-                        ? 'border-transparent text-fg-muted'
-                        : version === value
-                          ? 'border-accent-line bg-accent-muted text-fg'
-                          : 'border-line text-fg-2',
-                );
-                return (
-                    <label
-                        key={version}
-                        className={cn(
-                            look,
-                            'has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) h-7 pointer-coarse:h-9',
-                            usable ? 'cursor-pointer' : 'cursor-not-allowed',
-                        )}
-                    >
-                        <input
-                            type="radio"
-                            name="php_version"
-                            value={version}
-                            checked={version === value}
-                            disabled={!usable}
-                            onChange={() => onChange(version)}
-                            className="sr-only"
-                        />
-                        <span className={cn('font-medium', !usable && 'line-through')}>{version}</span>
-                        {mark ? (
-                            <ChoiceBadge mark={mark} className="-mr-0.5" />
-                        ) : (
-                            note && <span className={cn(!allowed && 'sr-only')}>{note}</span>
-                        )}
-                    </label>
-                );
-            })}
         </div>
     );
 }

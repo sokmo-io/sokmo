@@ -1,25 +1,18 @@
-import { Field } from '@/components/Field';
-import { Picker, type PickOption } from '@/components/Picker';
+import { useState } from 'react';
+
+import { ChoiceBadge } from '@/components/ChoiceBadge';
+import { ChevronDown } from '@/components/icons';
+import { PostgresqlLogo } from '@/components/icons/Logos';
+import { VersionList } from '@/components/VersionList';
+import { formatMonth } from '@/lib/format';
 
 export interface PostgresChoice {
     version: number;
-    /** The month of its last fixes, such as "November 2030". */
+    /** The day of its last fixes, such as "2030-11-14". */
     until: string;
 }
 
-/** The suggested one first, then the newest first. Short months, so that a phone shows the year. */
-function items(versions: PostgresChoice[], suggested: number): PickOption[] {
-    const first = versions.filter((one) => one.version === suggested);
-    const rest = versions.filter((one) => one.version !== suggested);
-    return [...first, ...rest].map(({ version, until }) => ({
-        value: String(version),
-        label: String(version),
-        badge: version === suggested ? 'suggested' : version > suggested ? 'new' : undefined,
-        hint: `Fixes until ${until.replace(/^(\w{3})\w*/, '$1')}`,
-    }));
-}
-
-/** Which PostgreSQL a new server gets, closed until someone wants another one. */
+/** Which PostgreSQL a new server gets: the suggested one in one line, and the others when someone asks. */
 export function PostgresVersion({
     versions,
     suggested,
@@ -33,27 +26,52 @@ export function PostgresVersion({
     onChange: (version: number) => void;
     error?: string;
 }) {
+    const [open, setOpen] = useState(false);
+    const mark = (version: number) => (version === suggested ? 'suggested' : version > suggested ? 'new' : undefined);
+    const badge = mark(value);
+    const until = versions.find((one) => one.version === value)?.until;
     return (
-        <details open={error ? true : undefined}>
-            <summary className="cursor-pointer py-1 text-ui text-fg-2">Advanced</summary>
-            <Field
-                className="mt-3"
-                label="PostgreSQL version"
-                hint={`Sokmo suggests ${suggested}: the newest that has had a year of fixes. Choose an older one only for an app that needs it. A server keeps its version.`}
-                error={error}
+        <div className="flex flex-col gap-1.5">
+            <p className="text-[12.5px] font-medium text-fg">Database</p>
+            <details
+                open={open || Boolean(error)}
+                onToggle={(event) => setOpen(event.currentTarget.open)}
+                className="group rounded-md border border-line"
             >
-                {({ id, invalid, describedBy }) => (
-                    <Picker
-                        label="PostgreSQL version"
-                        id={id}
-                        describedBy={describedBy}
-                        invalid={invalid}
-                        value={String(value)}
-                        options={items(versions, suggested)}
-                        onChange={(version) => onChange(Number(version))}
+                <summary className="flex min-h-13 cursor-pointer list-none items-center gap-3 rounded-md px-3 py-2 transition-colors duration-[120ms] hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-ring) [&::-webkit-details-marker]:hidden">
+                    <PostgresqlLogo size={24} aria-hidden="true" className="shrink-0" />
+                    <span className="grid min-w-0 flex-1">
+                        <span className="text-ui font-medium text-fg">PostgreSQL {value}</span>
+                        {until && <span className="text-xs text-fg-muted">Gets fixes until {formatMonth(until)}</span>}
+                    </span>
+                    {badge && <ChoiceBadge mark={badge} />}
+                    <ChevronDown
+                        size={16}
+                        aria-hidden="true"
+                        className="shrink-0 text-fg-muted transition-transform duration-[160ms] group-open:rotate-180"
                     />
-                )}
-            </Field>
-        </details>
+                </summary>
+                <div className="grid gap-2 border-t border-line-muted p-1 pt-2">
+                    <VersionList
+                        plain
+                        legend="PostgreSQL version"
+                        name="postgres_version"
+                        value={String(value)}
+                        onChange={(version) => onChange(Number(version))}
+                        error={error}
+                        options={versions.map(({ version, until }) => ({
+                            value: String(version),
+                            label: String(version),
+                            until,
+                            badge: mark(version),
+                        }))}
+                    />
+                    <p className="prose-width px-2 pb-2 text-xs leading-relaxed text-fg-muted">
+                        {suggested} is the newest that has had a year of fixes. Choose an older one only for an app that
+                        needs it. A server keeps its version.
+                    </p>
+                </div>
+            </details>
+        </div>
     );
 }

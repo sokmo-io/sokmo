@@ -2,7 +2,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sokmo_engine::php::{PhpState, PhpVersion};
+use sokmo_engine::php::{PhpDates, PhpState, PhpVersion};
 
 use crate::actions::php_leftovers::{self, Leftover};
 use crate::actions::php_versions;
@@ -72,6 +72,8 @@ struct Choice {
     state: PhpState,
     /// Another site on the server runs it. Otherwise it may have to be installed first.
     installed: bool,
+    #[serde(flatten)]
+    dates: PhpDates,
 }
 
 /// The last change, while it goes on and after it failed. A done one is the version itself.
@@ -119,6 +121,7 @@ impl SitePhp {
                 version,
                 state: version.state(today),
                 installed: has(version),
+                dates: version.dates(),
             })
             .filter(|choice| choice.state != PhpState::Ended || choice.version == live)
             .collect();

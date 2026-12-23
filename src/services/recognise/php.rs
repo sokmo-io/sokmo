@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 use serde_json::Value;
-use sokmo_engine::php::{Day, PhpState, PhpVersion};
+use sokmo_engine::php::{Day, PhpDates, PhpState, PhpVersion};
 
 use super::constraint::allows;
 use super::{
@@ -15,6 +15,8 @@ use super::{
 pub struct Choice {
     pub version: PhpVersion,
     pub state: PhpState,
+    #[serde(flatten)]
+    pub dates: PhpDates,
     /// Whether the app and all its packages accept it.
     pub allowed: bool,
     /// The package that does not. `None` when `composer.json` itself does not.
@@ -175,6 +177,7 @@ fn php(composer: &Value, packages: &[Value], today: Day) -> Php {
             Choice {
                 version,
                 state: version.state(today),
+                dates: version.dates(),
                 allowed: accepted && package.is_none(),
                 blocked_by: package.map(|package| {
                     let name = package["name"].as_str().and_then(short);

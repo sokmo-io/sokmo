@@ -48,7 +48,10 @@ pub fn choices() -> serde_json::Value {
     let choices: Vec<_> = PhpVersion::ALL
         .into_iter()
         .rev()
-        .map(|version| json!({ "version": version, "state": version.state(today()) }))
+        .map(|version| {
+            let dates = version.dates();
+            json!({ "version": version, "state": version.state(today()), "all_until": dates.all_until, "until": dates.until })
+        })
         .collect();
     json!({ "suggested": PhpVersion::SUGGESTED, "choices": choices })
 }

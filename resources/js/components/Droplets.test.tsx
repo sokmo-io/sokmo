@@ -42,8 +42,8 @@ const props: CreateDropletPageProps = {
     attempt: 'attempt-1',
     again: null,
     postgres_versions: [
-        { version: 18, until: 'November 2030' },
-        { version: 17, until: 'November 2029' },
+        { version: 18, until: '2030-11-14' },
+        { version: 17, until: '2029-11-08' },
     ],
     postgres_default: 18,
     offer: {

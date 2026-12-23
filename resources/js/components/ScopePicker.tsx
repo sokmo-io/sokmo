@@ -48,7 +48,7 @@ export function ScopePicker({
                             value={option.value}
                             checked={value === option.value}
                             onChange={() => onChange(option.value)}
-                            className="mt-0.5 size-4 shrink-0 accent-accent focus-visible:outline-none"
+                            className="mt-0.5 size-4 shrink-0 accent-accent-fg focus-visible:outline-none"
                         />
                         <span className="flex min-w-0 flex-col gap-0.5">
                             <span className="text-[12.5px] font-medium text-fg">{option.label}</span>

@@ -365,7 +365,14 @@ export interface SitePhp {
     version: string;
     state: PhpState;
     /** The newest first. `installed`: another site on the server runs it. */
-    choices: Array<{ version: string; state: PhpState; installed: boolean }>;
+    choices: Array<{
+        version: string;
+        state: PhpState;
+        installed: boolean;
+        /** The days of its last fixes of all kinds and of its last security fixes, such as "2027-12-31". */
+        all_until: string;
+        until: string;
+    }>;
     /** Why it cannot change now. */
     problem?: string;
     /** The version that built the live release, when it is another one. */
