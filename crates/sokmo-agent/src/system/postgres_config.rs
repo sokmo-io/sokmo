@@ -170,8 +170,24 @@ pub fn configure(host: &impl Host, t: &Tuning) -> Result<()> {
 }
 
 pub fn pending(host: &impl Host) -> Result<bool> {
-    let sql = "SELECT EXISTS (SELECT FROM pg_settings WHERE pending_restart
-        AND name IN ('listen_addresses','shared_buffers','max_connections','shared_preload_libraries'))";
+    ask(
+        host,
+        "SELECT EXISTS (SELECT FROM pg_settings WHERE pending_restart
+        AND name IN ('listen_addresses','shared_buffers','max_connections','shared_preload_libraries'))",
+    )
+}
+
+/// Whether PostgreSQL has no database of an app and nobody is connected.
+pub(super) fn unused(host: &impl Host) -> Result<bool> {
+    ask(
+        host,
+        "SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname NOT IN ('postgres','template0','template1'))
+        AND NOT EXISTS (SELECT FROM pg_stat_activity
+            WHERE backend_type = 'client backend' AND pid <> pg_backend_pid())",
+    )
+}
+
+fn ask(host: &impl Host, sql: &str) -> Result<bool> {
     let result = host.exec(
         "/usr/sbin/runuser",
         &[
@@ -191,7 +207,7 @@ pub fn pending(host: &impl Host) -> Result<bool> {
     match result.trim() {
         "t" => Ok(true),
         "f" => Ok(false),
-        _ => anyhow::bail!("Unexpected PostgreSQL restart status"),
+        _ => anyhow::bail!("Unexpected answer from PostgreSQL"),
     }
 }
 
