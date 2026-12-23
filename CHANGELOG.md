@@ -12,6 +12,10 @@ panel over IPv6, and the panel kept that address and then could not sign in. It 
 IPv4 one when nothing answers. While a server is set up, the checks that passed fold into one line, so the live output is on
 the first screen, and the step that runs grows on the clock beside the others.
 
+Removing a server takes two steps. The first shows what Sokmo forgets and what stays on the machine, and says that the
+provider may still bill you. The second asks for the server's name. A server that nothing is connected to yet has nothing
+to lose and needs only the first.
+
 Sokmo tests your backups by itself. Once a week, at a quiet hour, it restores the newest backup of each site with a schedule
 into a temporary database on the server, checks every table, counts the rows and removes it again. The site is not touched.
 Its **Backups** tab says when a test last passed, what it found, how long it took and how the last 8 weeks went. A backup that does

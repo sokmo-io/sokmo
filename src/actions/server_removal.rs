@@ -5,7 +5,7 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::jobs::RevokeDatabaseAccess;
-use crate::models::{AuditLog, Droplet, ProvisionStep, Server, Site, StepStatus, User};
+use crate::models::{AuditLog, Droplet, ProvisionStep, Server, ServerStatus, Site, StepStatus, User};
 
 const NAMED: usize = 3;
 
@@ -46,6 +46,10 @@ pub async fn remove(user: &User, server: &Server, confirmation: Option<&str>) ->
         if setting_up {
             invalid!(server => "Sokmo is setting this server up right now. Wait for the step to finish, then remove it.");
         }
+        // Nothing is connected to a draft yet.
+        if server.status != ServerStatus::Waiting {
+            check_name(&server, confirmation)?;
+        }
 
         let count = sites.len();
         let revokes = Box::pin(forget(user, sites)).await?;
@@ -68,11 +72,16 @@ async fn check_unreachable(server: &Server, sites: &[Site], confirmation: Option
             domains(hosted.iter().copied(), NAMED)
         ));
     }
-    if confirmation != Some(server.name.as_str()) {
-        invalid!(confirmation => "Enter the server name to confirm.");
-    }
+    check_name(server, confirmation)?;
     if server.switching_agent || super::sites::busy(sites).await? {
         invalid!(server => "Sokmo is still working on this server or its sites. Wait for that to finish, then remove it.");
+    }
+    Ok(())
+}
+
+fn check_name(server: &Server, confirmation: Option<&str>) -> laravel::Result<()> {
+    if confirmation != Some(server.name.as_str()) {
+        invalid!(confirmation => "Enter the server name to confirm.");
     }
     Ok(())
 }
