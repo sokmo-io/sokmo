@@ -4,15 +4,14 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { ActionBar } from '@/components/ActionBar';
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
-import { ChoiceBadge } from '@/components/ChoiceBadge';
 import { Dialog } from '@/components/Dialog';
-import { Choice } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { PartMark } from '@/components/icons/Chips';
 import { OutputLines } from '@/components/OutputLines';
 import { StatusChip } from '@/components/SettingsNav';
 import { useLookup } from '@/components/SiteSource';
+import { VersionList } from '@/components/VersionList';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import type { SiteDetail, SitePhp } from '@/types/models';
@@ -259,9 +258,8 @@ export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp
             description={`Sokmo tries the new version beside the running site. The site moves only when ${site.health_path} answers, and otherwise stays on PHP ${php.version}.`}
         >
             <form noValidate onSubmit={submit} className="flex flex-col gap-4 text-[12.5px]">
-                <Choice
+                <VersionList
                     legend="New version"
-                    narrow
                     autoFocus
                     name="version"
                     value={chosen?.version ?? null}
@@ -269,22 +267,15 @@ export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp
                         setErrors({});
                         form.setData('version', version);
                     }}
-                    options={others.map(({ version, state }) => {
+                    options={others.map(({ version, state, until, all_until }) => {
                         const refused = refusal(version);
                         return {
                             value: version,
-                            label: (
-                                <span className="flex items-center justify-between gap-2">
-                                    PHP {version}
-                                    {(state === 'suggested' || state === 'new') && <ChoiceBadge mark={state} />}
-                                </span>
-                            ),
-                            disabled: Boolean(refused),
-                            description: refused
-                                ? `${refused.blocked_by ?? 'composer.json'} does not accept it`
-                                : state === 'security_only'
-                                  ? 'Security fixes only'
-                                  : 'Gets all fixes',
+                            label: `PHP ${version}`,
+                            until,
+                            allUntil: all_until,
+                            badge: state === 'suggested' || state === 'new' ? state : undefined,
+                            refused: refused && `${refused.blocked_by ?? 'composer.json'} does not accept it`,
                         };
                     })}
                 />

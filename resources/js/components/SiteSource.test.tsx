@@ -53,10 +53,10 @@ const phpApp: Detection = {
         php: {
             asked: said('^8.3', 'composer.json'),
             choices: [
-                { version: '8.6', state: 'new', allowed: false },
-                { version: '8.5', state: 'suggested', allowed: true },
-                { version: '8.4', state: 'supported', allowed: true },
-                { version: '8.3', state: 'ended', allowed: true },
+                { version: '8.6', state: 'new', all_until: '2028-12-31', until: '2030-12-31', allowed: false },
+                { version: '8.5', state: 'suggested', all_until: '2027-12-31', until: '2029-12-31', allowed: true },
+                { version: '8.4', state: 'supported', all_until: '2026-12-31', until: '2028-12-31', allowed: true },
+                { version: '8.3', state: 'ended', all_until: '2025-12-31', until: '2027-12-31', allowed: true },
             ],
             suggested: '8.5',
             reason: 'newest',
@@ -88,10 +88,10 @@ const naming = {
     php: {
         suggested: '8.5',
         choices: [
-            { version: '8.6', state: 'new' as const },
-            { version: '8.5', state: 'suggested' as const },
-            { version: '8.4', state: 'supported' as const },
-            { version: '8.3', state: 'security_only' as const },
+            { version: '8.6', state: 'new' as const, all_until: '2028-12-31', until: '2030-12-31' },
+            { version: '8.5', state: 'suggested' as const, all_until: '2027-12-31', until: '2029-12-31' },
+            { version: '8.4', state: 'supported' as const, all_until: '2026-12-31', until: '2028-12-31' },
+            { version: '8.3', state: 'security_only' as const, all_until: '2025-12-31', until: '2027-12-31' },
         ],
     },
 };
@@ -242,7 +242,7 @@ it('creates a Laravel PHP site with the suggested version, and asks no port or b
     const inputs = [...html.matchAll(/<input[^>]*name="php_version"[^>]*>/g)].map(([input]) => input);
     expect(inputs.map((input) => input.includes('disabled'))).toEqual([true, false, false, true]);
     expect(inputs[1]).toContain('checked');
-    expect(html).toMatch(/8\.6.*does not fit.*8\.5.*Suggested.*8\.3.*no longer supported/s);
+    expect(html).toMatch(/8\.6.*Your app does not accept it.*8\.5.*Suggested.*8\.3.*Gets no fixes any more/s);
     expect(view({ ...server, php_versions: [] })).toContain('The setup installs PHP 8.5 on web first');
     const old = 'The agent on web is too old for Laravel PHP sites.';
     expect(view({ ...server, php_problem: old })).toContain(old);

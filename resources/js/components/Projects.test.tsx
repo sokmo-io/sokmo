@@ -113,11 +113,7 @@ const overview = (
     />
 );
 const add = (
-    <Create
-        missing_address={null}
-        postgres_default={18}
-        postgres_versions={[{ version: 18, until: 'November 2030' }]}
-    />
+    <Create missing_address={null} postgres_default={18} postgres_versions={[{ version: 18, until: '2030-11-14' }]} />
 );
 
 const text = () => document.body.textContent ?? '';

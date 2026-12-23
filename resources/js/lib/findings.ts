@@ -17,6 +17,9 @@ export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 export interface PhpChoice {
     version: string;
     state: 'new' | 'suggested' | 'supported' | 'security_only' | 'ended';
+    /** The days of its last fixes of all kinds and of its last security fixes, such as "2027-12-31". */
+    all_until: string;
+    until: string;
     allowed: boolean;
     /** The package that does not accept it. Empty when the app itself does not. */
     blocked_by?: string | null;
@@ -34,7 +37,7 @@ export interface PhpFindings {
 /** The versions Sokmo installs, for every app. */
 export interface PhpDefaults {
     suggested: string;
-    choices: Pick<PhpChoice, 'version' | 'state'>[];
+    choices: Omit<PhpChoice, 'allowed' | 'blocked_by'>[];
 }
 
 /** What Sokmo read in a repository (`services/recognise`). */
@@ -290,14 +293,6 @@ export function lookedFor(project: Project | null | undefined) {
             text: needs ? `No ${needs} in it` : unread ? 'Could not be read' : 'Not there',
         };
     });
-}
-
-/** Which PHP versions a package holds back, one line for each package. */
-export function phpBlocked(php: PhpFindings): string[] {
-    const held = new Map<string, string[]>();
-    for (const { version, blocked_by } of php.choices)
-        if (blocked_by) held.set(blocked_by, [...(held.get(blocked_by) ?? []), version]);
-    return [...held].map(([name, versions]) => `${name} does not accept ${listed(versions)}.`);
 }
 
 /** "Sokmo cannot run Reverb yet." */

@@ -11,6 +11,10 @@ A new server can have PostgreSQL 15, 16, 17, 18 or 19. Sokmo suggests 18, and th
 fixes. 15 and 16 need sokmo-agent 0.15.0. On the day after its last fixes, a version is no longer offered, also on a panel
 that was not updated. What Sokmo suggests, and what is new, has the same badge everywhere.
 
+Versions of PostgreSQL and PHP now stand under each other, each with a bar for how long it still gets fixes. **Add a server**
+shows the database that the server gets in one line, and opens the list when you want another version. For PHP, the bar also
+shows from when on a version gets security fixes only.
+
 With a single server, its card on the **Overview** is as high as the list of sites beside it: where the server is, how busy and
 how full it is with larger bars, and when that was measured. With two or three servers they share the height.
 

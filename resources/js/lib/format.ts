@@ -388,6 +388,12 @@ export function formatAbsolute(value: string): string {
         : value;
 }
 
+/** "Nov 2030", for a day such as "2030-11-14" that is the same everywhere. */
+export function formatMonth(value: string): string {
+    const date = toDate(value);
+    return date ? day(date, { day: undefined, month: 'short', year: 'numeric', timeZone: 'UTC' }) : value;
+}
+
 /** "17:53" today, "Yesterday 17:53", "16 Dec 17:53", "16 Dec 2025" in another year. */
 export function formatDay(value: string, now: Date = new Date()): string {
     const date = toDate(value);

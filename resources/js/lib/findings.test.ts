@@ -8,7 +8,6 @@ import {
     keysToAdd,
     lookedFor,
     notLaravel,
-    phpBlocked,
     phpNeeds,
     phpReason,
     type Answer,
@@ -25,10 +24,10 @@ const missing = { value: null, certainty: 'not_found' as const, file: null };
 const php: PhpFindings = {
     asked: found('^8.3', 'composer.json'),
     choices: [
-        { version: '8.6', state: 'new', allowed: true },
-        { version: '8.5', state: 'suggested', allowed: true },
-        { version: '8.4', state: 'supported', allowed: true },
-        { version: '8.3', state: 'security_only', allowed: true },
+        { version: '8.6', state: 'new', all_until: '2028-12-31', until: '2030-12-31', allowed: true },
+        { version: '8.5', state: 'suggested', all_until: '2027-12-31', until: '2029-12-31', allowed: true },
+        { version: '8.4', state: 'supported', all_until: '2026-12-31', until: '2028-12-31', allowed: true },
+        { version: '8.3', state: 'security_only', all_until: '2025-12-31', until: '2027-12-31', allowed: true },
     ],
     suggested: '8.5',
     reason: 'newest',
@@ -217,17 +216,4 @@ it('shows what it looked for when it is not a Laravel app', () => {
     expect(notLaravel(unread)).toBe('Sokmo could not tell what this app is');
     expect(states(unread)[2]).toBe('composer.json: Could not be read');
     expect(lookedFor(null).every((one) => one.state === 'unread')).toBe(true);
-});
-
-it('names the packages that hold a PHP version back, one time each', () => {
-    const choices = ['8.6', '8.5'].map((version) => ({
-        version,
-        state: 'supported' as const,
-        allowed: false,
-        blocked_by: 'acme/pdf',
-    }));
-    expect(phpBlocked({ ...php, choices: [...choices, php.choices[2]] })).toEqual([
-        'acme/pdf does not accept 8.6 and 8.5.',
-    ]);
-    expect(phpBlocked(php)).toEqual([]);
 });

@@ -33,10 +33,10 @@ const php: SitePhp = {
     version: '8.4',
     state: 'supported',
     choices: [
-        { version: '8.6', state: 'new', installed: false },
-        { version: '8.5', state: 'suggested', installed: true },
-        { version: '8.4', state: 'supported', installed: true },
-        { version: '8.3', state: 'security_only', installed: false },
+        { version: '8.6', state: 'new', installed: false, all_until: '2028-12-31', until: '2030-12-31' },
+        { version: '8.5', state: 'suggested', installed: true, all_until: '2027-12-31', until: '2029-12-31' },
+        { version: '8.4', state: 'supported', installed: true, all_until: '2026-12-31', until: '2028-12-31' },
+        { version: '8.3', state: 'security_only', installed: false, all_until: '2025-12-31', until: '2027-12-31' },
     ],
 };
 async function open() {

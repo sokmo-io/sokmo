@@ -26,26 +26,11 @@ pub const PROVISION_STEPS: [(&str, &str); 8] = sokmo_engine::PROVISION_STEPS;
 pub use sokmo_engine::database::POSTGRES_VERSIONS;
 use sokmo_engine::database::{postgres_offered, postgres_until};
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
 /// One of them, for a person who adds a server.
 #[derive(Serialize)]
 pub struct PostgresChoice {
     version: i16,
-    /// The month of its last fixes, such as `November 2030`.
+    /// The day of its last fixes, such as `2030-11-14`.
     until: String,
 }
 
@@ -53,11 +38,9 @@ impl PostgresChoice {
     /// Those that still get fixes. A panel that nobody updates stops offering a version by itself.
     pub fn offered() -> Vec<Self> {
         let choice = |version| {
-            let (year, month, _) = postgres_until(version)?;
-            let month = MONTHS.get(usize::from(month).checked_sub(1)?)?;
             Some(Self {
                 version,
-                until: format!("{month} {year}"),
+                until: sokmo_engine::php::iso(postgres_until(version)?),
             })
         };
         postgres_offered(today()).filter_map(choice).collect()

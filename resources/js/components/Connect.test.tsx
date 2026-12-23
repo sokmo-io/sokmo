@@ -126,17 +126,17 @@ it('lets the web server change only while the server waits', () => {
     }
 });
 const postgres = [
-    { version: 19, until: 'November 2031' },
-    { version: 18, until: 'November 2030' },
-    { version: 17, until: 'November 2029' },
+    { version: 19, until: '2031-11-19' },
+    { version: 18, until: '2030-11-14' },
+    { version: 17, until: '2029-11-08' },
 ];
-it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advanced', () => {
+it('offers optional provider logos, an optional name, and PostgreSQL 18 in one line', () => {
     const html = renderToStaticMarkup(
         <Create missing_address={null} postgres_default={18} postgres_versions={postgres} />,
     );
     expect(html.match(/name="provider"/g)).toHaveLength(12);
     expect(html.match(/name="role"/g)).toHaveLength(3);
-    expect(html.match(/checked=""/g)).toHaveLength(2);
+    expect(html.match(/checked=""/g)).toHaveLength(3);
     expect(html).toMatch(/checked="" value="app_database"/);
     expect(html).toMatch(/name="web_server"[^>]*checked="" value="caddy"/);
     expect(html).toMatch(/Database only.*?Web server.*?Caddy.*?Suggested.*?Nginx.*?after setup starts.*?Where/s);
@@ -145,8 +145,8 @@ it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advan
     expect(html).toMatch(/DigitalOcean.*?Hetzner.*?Own server/s);
     expect(html).toMatch(/>Cancel<.*?>Get the install command<.*?<aside.*?Before you start/s);
     expect(html).toContain('Ubuntu 24.04 or 26.04 LTS, x86-64');
-    expect(html).toContain('<details>');
-    expect(html).toMatch(/PostgreSQL version<\/label>.*?role="combobox"[^>]*title="18"/s);
+    expect(html).toMatch(/<details (?!open)[^>]*><summary.*?PostgreSQL 18.*?until Nov 2030.*?Suggested.*?<\/summary>/s);
+    expect(html).toMatch(/>PostgreSQL version<.*?>19<.*?Nov 2031.*?New.*?checked="" value="18".*?Suggested.*?>17</s);
 });
 it('changes the installation summary and PostgreSQL control with the selected role', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

@@ -61,6 +61,15 @@ impl PhpVersion {
         }
     }
 
+    /// Until when it gets fixes.
+    pub fn dates(self) -> PhpDates {
+        let support = self.support();
+        PhpDates {
+            all_until: iso(support.active_until),
+            until: iso(support.security_until),
+        }
+    }
+
     /// What to tell a person about it on `today`, by the UTC calendar.
     pub fn state(self, today: Day) -> PhpState {
         let support = self.support();
@@ -103,6 +112,20 @@ pub struct PhpSupport {
     pub active_until: Day,
     /// Until then it gets security fixes.
     pub security_until: Day,
+}
+
+/// The last days of [`PhpSupport`] for a page, such as `2030-12-31`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PhpDates {
+    /// The last day with fixes of all kinds.
+    pub all_until: String,
+    /// The last day with security fixes.
+    pub until: String,
+}
+
+/// Such as `2030-12-31`.
+pub fn iso((year, month, day): Day) -> String {
+    format!("{year}-{month:02}-{day:02}")
 }
 
 /// Where a PHP version is in its life.
@@ -288,6 +311,8 @@ mod tests {
             assert!(support.released < support.active_until && support.active_until < support.security_until);
         }
         assert!(PhpVersion::ALL.is_sorted_by_key(|version| version.support().released));
+        let dates = PhpVersion::V8_5.dates();
+        assert_eq!((&*dates.all_until, &*dates.until), ("2027-12-31", "2029-12-31"));
     }
 
     #[test]
