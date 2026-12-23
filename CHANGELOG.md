@@ -53,6 +53,9 @@ of disk space, or that could not run because the server was away, is shown as ju
 restores always go first. **Test now** starts one at any time. Channels that hear "Backup failed" hear the new alert too.
 Servers need sokmo-agent 0.15.0, as for a restore.
 
+Sokmo can set up Nginx on a server in place of Caddy, with the same HTTPS, redirects, headers and restarts without lost
+requests. No page offers the choice yet.
+
 Choose a repository and **Create a site** shows what the app is: the logo and version of Laravel for Rust, Laravel for Go
 or Laravel PHP, and a mark for each thing it uses, such as React, npm, PostgreSQL, the queue and the scheduler. A guess has
 a dashed edge and the word "guess". **See details** opens the full list, with the file each answer comes from, the program,
@@ -640,6 +643,9 @@ is older than the version it needs and records each update in the Diary.
 - Deleting a site with its database also deletes its copies.
 - Everything about Caddy is behind one interface, so that other web servers can follow. No file or command changes. A site
   for a web server that the server does not run is refused.
+- It can run sites on a server with Nginx: the site's file, a check of the whole configuration before each reload, and
+  for an app on a port two units where visitors wait while it restarts. Nothing changes on servers with Caddy, and the
+  panel does not offer Nginx yet.
 - `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
   in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
 - `db remote` on a database server reads the queue of a Laravel PHP site too, whose tables have other columns.

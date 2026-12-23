@@ -212,7 +212,10 @@ impl Server {
     }
 
     pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
-        let version = self.required_agent_for_databases().await?;
+        let mut version = self.required_agent_for_databases().await?;
+        if self.role.can_create_site() && self.web_server != WebServer::Caddy {
+            version = version.max(sokmo_engine::agent::WEB_SERVER_AGENT);
+        }
         let php = Site::server_id.eq(self.id) & Site::runtime.eq(Runtime::Php);
         if self.role.can_create_site() && Site::query().filter(php).exists().await? {
             return Ok(version.max(sokmo_engine::agent::PHP_AGENT));
@@ -343,12 +346,15 @@ impl ServerRole {
 pub enum WebServer {
     #[default]
     Caddy,
+    /// No page offers it yet.
+    Nginx,
 }
 
 impl WebServer {
     pub fn engine(self) -> sokmo_engine::WebServer {
         match self {
             Self::Caddy => sokmo_engine::WebServer::Caddy,
+            Self::Nginx => sokmo_engine::WebServer::Nginx,
         }
     }
 }

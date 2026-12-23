@@ -9,7 +9,7 @@ ops/
   provision/01-connect.sh … 08-agent.sh   one script per provision step
   provision/health/*.sh                    read-only checks the panel runs later (disk, memory, reboot)
   sokmo-agent                             Linux x86_64 binary added when packaging the panel
-  templates/                               systemd services, scheduler timer and Caddy site block
+  templates/                               systemd services, scheduler timer and the site files of each web server
   install.sh                               one-line installer for the panel itself
   update.sh                                the root half of "Update now" in the panel
   github-actions/deploy-rust.yml           release build workflow for Laravel for Rust apps
@@ -37,7 +37,7 @@ Before the first SSH login, the panel pins the Ed25519 host key from the connect
 
 The panel runs steps 1–7 as root using `ProvisionPlan`. Step 8 installs the Sokmo agent and then needs a second SSH connection, as `sokmo`, so the provisioning job runs it separately. A retry resumes at the failed step. A switched server cannot run provisioning through the agent.
 
-Choose a role before setup starts. The panel keeps all eight positions and marks unused steps as skipped. The scripts read `SOKMO_SERVER_ROLE`.
+Choose a role before setup starts. The panel keeps all eight positions and marks unused steps as skipped. The scripts read `SOKMO_SERVER_ROLE`. `SOKMO_WEB_SERVER=nginx` picks Nginx in place of Caddy for steps 1, 7 and 8; the panel does not offer it yet.
 
 | Role | Services | Incoming ports added by ufw |
 |---|---|---|
@@ -58,6 +58,7 @@ Step 8 saves the role in `/var/lib/sokmo/role.json` before installing the agent.
 | `05-postgresql.sh` | PostgreSQL | Adds the PGDG apt repository (the key file must hold exactly one key, with the published fingerprint), installs `postgresql-<version>`, checks the `<version>/main` cluster answers on port 5432, checks the role’s listen addresses, stores SCRAM passwords, and `pg_hba.conf` allows only mapped peer login (`map=sokmo`) on the local socket and SCRAM from 127.0.0.1 and ::1, and lets unattended-upgrades install PGDG's minor releases (see [PostgreSQL versions](#postgresql-versions-step-5)). | `SOKMO_POSTGRES_VERSION`: 17, 18 or 19 (18 when unset) |
 | `06-firewall.sh` | firewall | ufw allows SSH and adds 80/tcp, 443/tcp and 443/udp (HTTP/3) on app hosts. Other incoming traffic is denied by default. Then fail2ban's `sshd` jail on the same SSH ports (see [fail2ban](#fail2ban-step-6)). | `SOKMO_PANEL_IP` (optional) |
 | `07-caddy.sh` | Caddy | Installs Caddy from its official apt repository (key fingerprint checked as in step 5, source line written by the script); `/etc/caddy/Caddyfile` imports `/etc/caddy/sites/*.caddy` and moves Caddy's admin API from `localhost:2019`, which every local process could reach, to the Unix socket `/run/caddy/admin.sock` in a directory only the `caddy` user can enter (a systemd drop-in, `RuntimeDirectory=caddy` mode 0700; the first run restarts Caddy once). Sets a 10 s grace period, 10 s header timeout and 2 min idle timeout. Creates `/var/log/caddy` and warns when logrotate also rotates it (see [Caddy logs](#caddy-logs-step-7)). | `SOKMO_ACME_EMAIL` (optional), `SOKMO_TLS_ASK` (optional, only on the panel's server: the URL on `127.0.0.1` that Caddy asks before it gets a certificate for a name without a site file; a rerun without it keeps the one that is there) |
+| `07-nginx.sh` | Nginx | In place of `07-caddy.sh`. Installs Nginx (stable) and its JavaScript module from nginx.org (only the key with the checked fingerprint is kept, and only these two packages may come from there) and certbot from Ubuntu. Writes `/etc/nginx/nginx.conf`, which includes `/etc/nginx/sites/*.conf`, and `sokmo-certificates` with its units (see [Certificates with Nginx](#certificates-with-nginx-step-7)). A reload waits until the new processes run. unattended-upgrades installs new versions. | `SOKMO_ACME_EMAIL` (optional), `SOKMO_ACME_DIRECTORY` (optional: another certificate authority, for tests) |
 | `08-agent.sh` | Agent | Adds https://apt.sokmo.io (its key is installed only if the fingerprint is `8597670E85292A56A2DAFC9F4B466E8DF9B596A7`), pins it to `sokmo-agent` alone, lets unattended-upgrades update it, installs `sokmo-agent`, creates the restricted agent account and key file, runs configure for server tuning and site migration, checks sudoers and validates SSH before reload. | `SOKMO_APT_KEY` (from `ops/provision/sokmo-archive-keyring.asc`), `SOKMO_AGENT_KEY`, optional `SOKMO_IMPORTS` |
 
 Run one of steps 1–7 by streaming it to `bash` on the server, with any input in the environment:
@@ -192,6 +193,15 @@ Minor releases (18.7 to 18.8) keep the data format and carry the security fixes,
 
 Caddy logs to stderr by default, so into the journal that step 2 caps. A site block that logs to a file should write under `/var/log/caddy/` (created by step 7, owned by `caddy`) and leave Caddy's own rolling on: 100 MiB per file, 10 files, 90 days, compressed. logrotate must not rotate the same files: it would rename the file Caddy holds open, and a `*.log` glob also matches Caddy's rolled backups (`access-<time>-size.log`). So step 7 adds no logrotate rule; it warns when a logrotate file mentions `/var/log/caddy`, and when a Caddy file uses `roll_disabled` with nothing else rotating it.
 
+### Certificates with Nginx (step 7)
+
+`/usr/local/sbin/sokmo-certificates` reads the names in `/etc/nginx/sites/*.conf` and asks Let's Encrypt for one certificate per name, with certbot. It starts when that folder changes, and every minute. `certbot.timer` renews. Nginx reads a certificate at the handshake, so no reload is needed, and a name without one has no HTTPS while everything else goes on.
+
+- **What it did:** `journalctl -u sokmo-certificates`.
+- **A name that does not lead to this server** is noticed over HTTP first, without asking Let's Encrypt. It is asked again every minute, and Let's Encrypt only every 6 hours.
+- **A failed order** waits 15 minutes, then 30, and so on up to 6 hours, so that the limits of Let's Encrypt are never reached. To try at once, remove `/var/lib/sokmo-certificates/tried/<name>`.
+- **A name that no site has any more** loses its certificate after an hour.
+
 ### Root access before enrollment
 
 Provisioning uses the panel key in root’s `authorized_keys`. Step 04 verifies key access before tightening authentication. TCP forwarding remains available under the existing SSH policy. The agent key remains restricted. From sokmo-agent 0.7.3, site keys allow local forwarding only to 127.0.0.1:5432 for the Database tab. Package configuration updates existing site grants. Remote forwarding and Unix socket forwarding stay disabled. On older servers still using root, existing cron rows keep their names until the switch reapplies the sites. New site setup via root installs the same timer and service and checks any old cron job before removing it. The shared memory budget and maintenance controls arrive with enrollment.
@@ -292,6 +302,8 @@ See [`templates/README.md`](templates/README.md) for the placeholders, where eac
 | `site-web.service` | `<site>-web.service`: the app's HTTP server on `127.0.0.1:<port>`, restarted always, stopped with `SIGTERM` and 30 s to finish (the framework's own limit is 20 s) |
 | `site-worker.service` | `<site>-worker@.service`: `queue:work`, restarted always (including after `queue:restart`), with a stop timeout above twice the longest job timeout |
 | `Caddyfile.site` | `/etc/caddy/sites/<site>.caddy`: automatic HTTPS, compression, `reverse_proxy` with upstream keep-alive below the app's 75 s idle timeout, HSTS and `Referrer-Policy` |
+| `nginx-site.conf`, `nginx-php.conf` | `/etc/nginx/sites/<site>.conf`: the same for a server with Nginx |
+| `site-hold.socket`, `site-hold.service` | Behind Nginx only: where visitors wait while an app on a port restarts |
 | `site-scheduler.service`, `site-scheduler.timer` | Run `schedule:run` once per minute under the worker sandbox when a current release exists. |
 
 ## Panel installer

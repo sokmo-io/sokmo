@@ -55,6 +55,7 @@ struct Machine {
     calls: RefCell<Vec<String>>,
     reject: Cell<&'static str>,
     timer: Cell<bool>,
+    hold: Cell<bool>,
     shop: Cell<bool>,
     deleted: Cell<bool>,
     private_group: Cell<bool>,
@@ -381,6 +382,7 @@ impl Host for Machine {
                 let on = match args[1] {
                     "sokmo-guard.service" => self.guard_enabled.get(),
                     "app-1-scheduler.timer" => self.timer.get(),
+                    "app-1-hold.socket" => self.hold.get(),
                     name => !name.contains("worker@") || name.ends_with("@1.service") || name.ends_with("@2.service"),
                 };
                 match (args[0], on) {
@@ -394,12 +396,16 @@ impl Host for Machine {
                 self.timer.set(false);
                 ""
             }
+            (SYSTEMCTL, action @ ("enable" | "disable")) if args.last().unwrap().ends_with("-hold.socket") => {
+                self.hold.set(action == "enable");
+                ""
+            }
             (SYSTEMCTL, "enable") => {
                 self.timer.set(true);
                 ""
             }
             ("/usr/sbin/usermod" | "/usr/bin/pkill", _) => "",
-            (SYSTEMCTL, _) | ("/usr/bin/perl", _) | ("/usr/bin/caddy", _) => "",
+            (SYSTEMCTL, _) | ("/usr/bin/perl", _) | ("/usr/bin/caddy" | "/usr/sbin/nginx", _) => "",
             _ => panic!("Unexpected {call}"),
         };
         Ok(output.into())
@@ -816,7 +822,7 @@ fn a_server_with_an_unknown_web_server_keeps_its_files() -> Result<()> {
     assert_eq!(web_server(&host)?, WebServer::Caddy);
     host.install("/var/lib/sokmo/web_server.json", Some("\"caddy\""))?;
     assert_eq!(web_server(&host)?, WebServer::Caddy);
-    for unknown in ["\"nginx\"", "\"Caddy\"", "\"../caddy\"", ""] {
+    for unknown in ["\"Nginx\"", "\"Caddy\"", "\"../caddy\"", ""] {
         host.install("/var/lib/sokmo/web_server.json", Some(unknown))?;
         let kept = |path: &str| path.contains("caddy") || path.contains("app-1");
         let files = || -> std::collections::BTreeMap<_, _> {
@@ -2063,16 +2069,7 @@ fn the_start_of_a_server_repairs_a_change_but_costs_other_servers_nothing() -> R
 #[test]
 fn the_commands_and_files_for_caddy_stay_the_same() -> Result<()> {
     let mut out = String::new();
-    let mut show = |title: &str, host: &Machine| {
-        out.push_str(&format!("=== {title}\n"));
-        for call in host.calls.take() {
-            let of_interest = ["write ", SYSTEMCTL, "/usr/bin/caddy ", "/usr/sbin/runuser -u shop"];
-            if of_interest.iter().any(|start| call.starts_with(start)) && !call.contains("systemctl is-") {
-                out.push_str(&call);
-                out.push('\n');
-            }
-        }
-    };
+    let mut show = |title: &str, host: &Machine| show_calls(&mut out, title, host, WebServer::Caddy);
     let app = |host: &Machine| host.install("/var/lib/sokmo/role.json", Some("\"app\""));
 
     let (host, record) = upgrade();
@@ -2087,13 +2084,87 @@ fn the_commands_and_files_for_caddy_stay_the_same() -> Result<()> {
     let database = Machine::default();
     configure_server(&database, ProvisionRole::Database, Ok((vec![], None)));
     show("a database server", &database);
+    show_sites(&mut out, WebServer::Caddy)?;
+    out.push_str(&format!("=== {CADDY}\n{global}"));
+    golden("caddy-commands.txt", &out)
+}
 
+#[test]
+fn the_commands_and_files_for_nginx_stay_the_same() -> Result<()> {
+    let mut out = String::new();
+    let host = nginx_server()?;
+    let config = host.config(WebServer::Nginx.config())?.unwrap();
+    // As an older script of step 8 wrote it.
+    host.install(WebServer::Nginx.config(), Some("# Managed by Sokmo.\nevents {}\n"))?;
+    host.calls.take();
+    for title in ["the agent on a server with an older main file", "again"] {
+        configure_server(&host, ProvisionRole::App, Ok((vec![], None)));
+        assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+        show_calls(&mut out, title, &host, WebServer::Nginx);
+    }
+    assert_eq!(host.config(WebServer::Nginx.config())?.unwrap(), config);
+    show_sites(&mut out, WebServer::Nginx)?;
+    assert!(!out.contains("/etc/caddy") && !out.contains("reload caddy") && !out.contains("u:caddy"));
+    golden("nginx-commands.txt", &out)
+}
+
+#[test]
+fn a_server_with_nginx_takes_no_site_for_caddy_and_keeps_a_main_file_of_somebody_else() -> Result<()> {
+    let host = nginx_server()?;
+    let error = crate::apply(&host, php_spec(1), &[]).unwrap_err().to_string();
+    assert_eq!(error, "This server runs Nginx");
+    assert!(!host.calls.take().iter().any(|call| call.starts_with("write ")));
+
+    let own = "user www-data;\nevents {}\n";
+    host.install(WebServer::Nginx.config(), Some(own))?;
+    configure_server(&host, ProvisionRole::App, Ok((vec![], None)));
+    assert_eq!(host.config(WebServer::Nginx.config())?.as_deref(), Some(own));
+    assert_eq!(tuning_errors(&host).len(), 1, "{:?}", tuning_errors(&host));
+    Ok(())
+}
+
+fn nginx_server() -> Result<Machine> {
+    let host = Machine::default();
+    host.php.set(true);
+    host.install("/var/lib/sokmo/role.json", Some("\"app\""))?;
+    host.install("/var/lib/sokmo/web_server.json", Some("\"nginx\"\n"))?;
+    let config = WebServer::Nginx.tune("# Managed by Sokmo.").unwrap().config;
+    host.install(WebServer::Nginx.config(), Some(&config))?;
+    host.calls.take();
+    Ok(host)
+}
+
+fn show_calls(out: &mut String, title: &str, host: &Machine, web_server: WebServer) {
+    out.push_str(&format!("=== {title}\n"));
+    let check = format!("{} ", web_server.check().0);
+    for call in host.calls.take() {
+        let of_interest = ["write ", SYSTEMCTL, &check, "/usr/sbin/runuser -u shop"];
+        if of_interest.iter().any(|start| call.starts_with(start)) && !call.contains("systemctl is-") {
+            out.push_str(&call);
+            out.push('\n');
+        }
+    }
+}
+
+fn show_sites(out: &mut String, web_server: WebServer) -> Result<()> {
+    let mut show = |title: &str, host: &Machine| show_calls(out, title, host, web_server);
+    let php_spec = |id| {
+        let mut spec = php_spec(id);
+        spec.web_server = web_server;
+        spec
+    };
     let mut plain = php_spec(1);
     (plain.runtime, plain.php) = (None, None);
     for (name, spec) in [("a site on a port", plain), ("a PHP site", php_spec(1))] {
-        let host = Machine::default();
-        host.php.set(true);
-        app(&host)?;
+        let host = match web_server {
+            WebServer::Caddy => {
+                let host = Machine::default();
+                host.php.set(true);
+                host.install("/var/lib/sokmo/role.json", Some("\"app\""))?;
+                host
+            }
+            WebServer::Nginx => nginx_server()?,
+        };
         host.calls.take();
         let site = || registry::Record::decode(&host.config(&registry::path(1))?.unwrap());
         crate::apply(&host, spec.clone(), &[])?;
@@ -2112,14 +2183,16 @@ fn the_commands_and_files_for_caddy_stay_the_same() -> Result<()> {
         crate::unregister(&host, &[site()?], 1, false)?;
         show(&format!("{name}: removed"), &host);
     }
-    out.push_str(&format!("=== {CADDY}\n{global}"));
+    Ok(())
+}
 
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/system/caddy-commands.txt");
+fn golden(name: &str, out: &str) -> Result<()> {
+    let path = &format!("{}/src/system/{name}", env!("CARGO_MANIFEST_DIR"));
     if std::env::var("SOKMO_GOLDEN").is_ok_and(|mode| mode == "write") {
-        fs::write(path, &out)?;
+        fs::write(path, out)?;
     }
     for (number, (actual, expected)) in out.lines().zip(fs::read_to_string(path)?.lines()).enumerate() {
-        assert_eq!(actual, expected, "line {}", number + 1);
+        assert_eq!(actual, expected, "{name}:{}", number + 1);
     }
     assert!(out == fs::read_to_string(path)?);
     Ok(())

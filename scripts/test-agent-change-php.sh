@@ -29,7 +29,7 @@ helpers=$here/test-agent-php-sites.sh
 [[ -s $helpers ]] || { echo "Copy scripts/test-agent-php-sites.sh beside this file first." >&2; exit 1; }
 # Everything before its own checks: check, same, has, fails, wait_for, spec, apply, deploy, load_start…
 # shellcheck source=/dev/null
-source <(sed '/^all() {$/,$d' "$helpers")
+source <(sed '/^all() {$/,$d' "$helpers") caddy
 
 registry=/var/lib/sokmo/sites
 : "${agent:?}" "${units:?}" "${work:?}" "${artifacts:?}" "${deployer:?}"

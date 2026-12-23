@@ -9,18 +9,19 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{site}}` | all | The site's slug: unit names, the Caddy file name, the timer name, journal tags | `^[a-z0-9][a-z0-9-]{0,62}$` |
 | `{{domain}}` | services and Caddy | The site's domain, such as `app.example.com`. The health check uses it | a lowercase hostname, `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$` |
 | `{{addresses}}` | `Caddyfile.site` | The domain, then its aliases, joined by `, `: `app.example.com, app.example.net` | each a hostname as for `{{domain}}` (no `*` wildcards), at most 20 aliases and redirecting names together, no name twice |
-| `{{redirects}}` | `Caddyfile.site` | Empty, or a second site block that sends the `www` counterpart of the domain (`www.` added, or removed when the domain starts with it) to the domain with a 301, keeping the path and query, and one more for the other names that redirect | the engine builds it from the checked domain; the counterpart must be a valid hostname that is not also an alias |
+| `{{names}}` | `nginx-site.conf`, `nginx-php.conf` | The same names, joined by spaces | as above |
+| `{{redirects}}` | site files of both web servers | Empty, or a second site block that sends the `www` counterpart of the domain (`www.` added, or removed when the domain starts with it) to the domain with a 301, keeping the path and query, and one more for the other names that redirect | the engine builds it from the checked domain; the counterpart must be a valid hostname that is not also an alias |
 | `{{user}}` | services | Managed Unix account, possibly shared | `^[a-z][a-z0-9_-]{2,31}$` with reserved names excluded and legacy `site_<id>` retained |
 | `{{base_dir}}` | services | The site's directory, `/home/{{user}}/{{site}}` | an absolute path of `[A-Za-z0-9/_.-]` characters, no trailing slash |
 | `{{binary}}` | services | The binary's file name inside a release (`sites.binary_name`) | `^[A-Za-z0-9._-]+$`, not `.` or `..` |
-| `{{port}}` | `site-web.service`, `Caddyfile.site` | The port the app listens on, on `127.0.0.1` | an integer from 1024 to 65535, unique on the server |
+| `{{port}}` | `site-web.service`, `Caddyfile.site`, `nginx-site.conf`, `site-hold.service` | The port the app listens on, on `127.0.0.1` | an integer from 1024 to 65535, unique on the server |
 | `{{queue_args}}` | `site-worker.service` | Empty, or ` --queue=high,default`: the queues to work, in priority order | each name `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (no `,`, no `:`, no `%`), at most 10, no name twice |
 | `{{app}}` | worker and scheduler services | What runs the app's commands: `{{base_dir}}/current/{{binary}}`, or for PHP `/usr/bin/php8.5 {{base_dir}}/current/artisan` | built by the engine |
 | `{{php_background}}`, `{{php_limits}}` | services | Empty, except for PHP: `KillMode=process` for the scheduler, and a system call filter without links | built by the engine |
 | `{{php}}` | `site-php-web.service` | The PHP version, such as `8.5` | one of the versions in `crates/sokmo-engine/src/php.rs` |
 | `{{processes}}` | `site-php-web.conf` | How many requests the site answers at once: 4 on 1 GB of memory, 8 on 2 GB, 16 from 4 GB | built by the agent |
-| `{{public}}`, `{{entry}}` | `Caddyfile.php` | Laravel's `public` and `index.php` | `crates/sokmo-engine/src/laravel_php.rs` |
-| `{{web_server}}`, `{{web_server_user}}` | services, `site-php-web.socket`, `site-php-web.conf` | The web server's name and its Unix user: `Caddy` and `caddy` | `crates/sokmo-engine/src/web_server.rs` |
+| `{{public}}`, `{{entry}}` | `Caddyfile.php`, `nginx-php.conf` | Laravel's `public` and `index.php` | `crates/sokmo-engine/src/laravel_php.rs` |
+| `{{web_server}}`, `{{web_server_user}}` | services, `site-php-web.socket`, `site-php-web.conf`, `site-hold.socket` | The web server's name and its Unix user: `Caddy` and `caddy`, or `Nginx` and `nginx` | `crates/sokmo-engine/src/web_server.rs` |
 | `{{worker_stop_timeout}}` | worker and scheduler services | Seconds systemd waits for the worker to finish its jobs before killing it | an integer; `150` unless the app's longest job `timeout` is over 60 s, then more than twice that timeout |
 
 Values are inserted unescaped, so the engine must check each against the pattern above before rendering, and must refuse to write a file that still contains `{{` after rendering.
@@ -36,6 +37,9 @@ Values are inserted unescaped, so the engine must check each against the pattern
 | `site-php-web.socket` | `/etc/systemd/system/{{site}}-web.socket` | root, 644 | `systemctl enable {{site}}-web.socket`. Stop it together with the web unit, or the next visitor starts that again |
 | `site-php-web.conf` | `/etc/systemd/system/{{site}}-web.conf`, which systemd ignores | root, 644 | read by PHP-FPM at a start or reload |
 | `Caddyfile.php` | in place of `Caddyfile.site` | root, 644 | as above |
+| `nginx-site.conf`, `nginx-php.conf` | `/etc/nginx/sites/{{site}}.conf`, on a server with Nginx | root, 644 | `nginx -t && systemctl reload nginx` |
+| `site-hold.socket` | `/etc/systemd/system/{{site}}-hold.socket`, only for an app on a port behind Nginx | root, 644 | `systemctl enable --now {{site}}-hold.socket` |
+| `site-hold.service` | `/etc/systemd/system/{{site}}-hold.service` | root, 644 | the socket starts it |
 | `site-scheduler.service` | `/etc/systemd/system/{{site}}-scheduler.service` | root, 644 | The timer starts this oneshot if `current` exists. Logs use `{{site}}-scheduler`. |
 | `site-scheduler.timer` | `/etc/systemd/system/{{site}}-scheduler.timer` | root, 644 | `systemctl daemon-reload && systemctl enable --now {{site}}-scheduler.timer` |
 
@@ -55,6 +59,8 @@ A deploy switches `current`, then runs `systemctl restart` on the web unit. The 
 - A request that reached the app and then failed (the old process closed the connection mid-request) is retried only for `GET`, Caddy's default `lb_retry_match`, so a `POST` never runs twice.
 - A request still waiting after 10 s gets the 502. An app that needs longer to start than that still shows a gap; so does one that takes the full shutdown timeout to drain.
 
+Nginx cannot wait like that. While it cannot connect, it passes the request to `{{site}}-hold.socket`. There systemd keeps it until `{{site}}-hold.service` sees the port open, for up to 10 s, and `systemd-socket-proxyd` passes it on. The same two rules hold: a failed connection may always go on, and a `POST` that reached the app is never sent again ([decision 0029](../../docs/decisions/0029-nginx.md)).
+
 This is not blue/green: requests wait for the gap instead of failing. Running the new release on a second port and switching Caddy's upstream is planned for later.
 
 Check the file after a change with `caddy adapt --validate --adapter caddyfile --config <file>`; the engine's tests do this with the real template where `caddy` is installed.
@@ -63,9 +69,9 @@ Check the file after a change with `caddy adapt --validate --adapter caddyfile -
 
 The agent renders these; the old root setup refuses them. systemd holds the socket, so a request waits during a restart, and `systemctl reload` replaces the processes after they finish what they have, for up to 10 s. The worker and scheduler are the same templates as for other sites. Trusted hosts and proxies need no setting: PHP sees the visitor's address itself.
 
-Caddy serves files, so its user gets ACLs: pass through the home, the site, `releases` and `shared`, and read `shared/storage/app/public`. A default ACL closes everything else, also files the app makes world-readable. `site apply` sets this up. A deploy then opens each release with `setfacl -m u:caddy:x <release>` and `setfacl -R -m u:caddy:rX,d:u:caddy:rx <release>/public`. It refuses a release with a link that leads out of the site, because Caddy would follow it. Keep `shared/.env` at mode 600: the default ACL replaces the umask.
+Caddy serves files, so its user gets ACLs: pass through the home, the site, `releases` and `shared`, and read `shared/storage/app/public`. A default ACL closes everything else, also files the app makes world-readable. `site apply` sets this up. A deploy then opens each release with `setfacl -m u:caddy:x <release>` and `setfacl -R -m u:caddy:rX,d:u:caddy:rx <release>/public`. It refuses a release with a link that leads out of the site, because Caddy would follow it. Nginx has the user `nginx` in these commands, and follows only links whose target has the same owner. Keep `shared/.env` at mode 600: the default ACL replaces the umask.
 
-`scripts/test-agent-php-sites.sh` checks all of this on a real server. `scripts/test-agent-change-php.sh` does the same for a change of the PHP version, also when it is killed half way or the server restarts. `scripts/test-agent-php-terminal.sh` checks which version `php` is in a terminal.
+`scripts/test-agent-php-sites.sh <caddy|nginx> all` checks all of this on a real server. `scripts/test-agent-change-php.sh` does the same for a change of the PHP version, also when it is killed half way or the server restarts. `scripts/test-agent-php-terminal.sh` checks which version `php` is in a terminal.
 
 ## Aliases and the www redirect
 
@@ -73,7 +79,7 @@ Caddy serves the aliases exactly like the domain and gets a certificate for each
 
 Other names can redirect to the domain too, such as the one the site had before. Their 301 has `Cache-Control: no-cache`: browsers may keep a 301 for good, and would go in circles between the two names once the main domain changes back.
 
-`scripts/test-agent-site-domains.sh` checks a change of the main domain under load on a real server. `scripts/test-web-server.sh caddy all` checks what every web server must do for a site.
+`scripts/test-agent-site-domains.sh` checks a change of the main domain under load on a real server. `scripts/test-web-server.sh <caddy|nginx> all` checks what every web server must do for a site.
 
 ## What the units expect on the server
 

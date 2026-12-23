@@ -1,0 +1,1835 @@
+=== /etc/nginx/sites/plain-example-com.conf
+# Managed by Sokmo: plain.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/plain-example-com.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-plain-example-com {
+    server 127.0.0.1:8011 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/plain-example-com-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name plain.example.com;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-plain-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/systemd/system/plain-example-com-web.service
+# Managed by Sokmo: plain.example.com web server. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-com-web.service
+[Unit]
+Description=plain.example.com web server (Sokmo)
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Keep restarting a crashing app instead of giving up after five tries.
+StartLimitIntervalSec=0
+
+[Service]
+# exec, not simple: `systemctl start` and `restart` fail at once when the binary
+# cannot be run (missing, not executable, wrong architecture).
+Type=exec
+User=site_11
+Group=site_11
+Environment=DB_MAX_CONNECTIONS=10
+# systemd resolves the `current` symlink when the service starts, so each
+# restart runs the release that `current` points to at that moment.
+WorkingDirectory=/home/site_11/plain-example-com/current
+# The app reads its .env itself, from current/.env (a link to shared/.env), as
+# the site's user. No EnvironmentFile=: systemd would read that file as root,
+# and the site owns it, so a link to a root-only file would leak it into the app.
+# Variables set here win over .env.
+Environment=SERVER_SHUTDOWN_TIMEOUT=20
+# Nginx proxies to exactly this address.
+ExecStart=/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT=8011 /home/site_11/plain-example-com/current/shop
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGTERM the server finishes in-flight requests for up to
+# SERVER_SHUTDOWN_TIMEOUT (20 s); systemd waits longer before it kills.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+SyslogIdentifier=plain-example-com-web
+
+# Hardening. Only the site's own home is visible under /home.
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_11
+ProtectHome=tmpfs
+BindPaths=/home/site_11
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+# IPC belongs to the shared site user and must survive other units stopping.
+CPUWeight=100
+IOWeight=100
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/systemd/system/plain-example-com-worker@.service
+# Managed by Sokmo: plain.example.com queue workers. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-com-worker@.service, a template: each worker
+# is an instance, plain-example-com-worker@1.service, plain-example-com-worker@2.service, and so on.
+[Unit]
+Description=plain.example.com queue worker %i (Sokmo)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=site_11
+Group=site_11
+Environment=DB_MAX_CONNECTIONS=2
+WorkingDirectory=/home/site_11/plain-example-com/current
+# The app reads its .env itself, as the site's user (see the web unit).
+ExecStart=/home/site_11/plain-example-com/current/shop queue:work
+# A worker exits after `queue:restart` (and runs the code it started with), so
+# systemd must always start it again.
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGTERM the worker stops claiming jobs and finishes the ones it holds.
+# Keep this above twice the longest job timeout (60 s by default).
+KillSignal=SIGTERM
+TimeoutStopSec=150
+# Every instance logs under one tag: journalctl -t plain-example-com-worker
+SyslogIdentifier=plain-example-com-worker
+
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_11
+ProtectHome=tmpfs
+BindPaths=/home/site_11
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+CPUWeight=50
+IOWeight=50
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/systemd/system/plain-example-com-hold.socket
+# Managed by Sokmo: plain-example-com. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-com-hold.socket
+# Nginx sends a visitor here only while nothing listens on the app's port. The
+# connection waits in this socket, and plain-example-com-hold.service passes it on.
+[Unit]
+Description=plain-example-com waiting visitors (Sokmo)
+
+[Socket]
+ListenStream=/run/plain-example-com-hold.sock
+SocketUser=nginx
+SocketMode=0600
+RemoveOnStop=yes
+# A site that stays away starts the service again and again, and that must not end the wait.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target
+
+=== /etc/systemd/system/plain-example-com-hold.service
+# Managed by Sokmo: plain-example-com. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-com-hold.service
+# Started by plain-example-com-hold.socket. It waits until the app listens again, passes on the
+# visitors that waited, and stops when the last of them is gone.
+[Unit]
+Description=plain-example-com waiting visitors (Sokmo)
+# When the app stops again, so does this: the next visitors wait in the socket.
+PartOf=plain-example-com-web.service
+After=plain-example-com-web.service
+StartLimitIntervalSec=0
+
+[Service]
+User=site_11
+Group=site_11
+# After 10 s it goes on without the app, and the visitors get the 502.
+ExecStartPre=/usr/bin/bash -c 'for i in {1..100}; do (: </dev/tcp/127.0.0.1/8011) 2>/dev/null && exit; sleep 0.1; done'
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=4096 --exit-idle-time=1s 127.0.0.1:8011
+SyslogIdentifier=plain-example-com-hold
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+Slice=sokmo-sites.slice
+IPAddressDeny=any
+IPAddressAllow=localhost
+LimitNOFILE=65536
+TasksMax=64
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+=== /etc/nginx/sites/aliases-example-com.conf
+# Managed by Sokmo: aliases.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/aliases-example-com.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-aliases-example-com {
+    server 127.0.0.1:8012 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/aliases-example-com-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name aliases.example.com acme.test shop.acme.test;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-aliases-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/apex-example-com.conf
+# Managed by Sokmo: apex.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/apex-example-com.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-apex-example-com {
+    server 127.0.0.1:8013 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/apex-example-com-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name apex.example.com;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-apex-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To apex.example.com, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.apex.example.com;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://apex.example.com$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/www-main-example-com.conf
+# Managed by Sokmo: www.main.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/www-main-example-com.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-www-main-example-com {
+    server 127.0.0.1:8014 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/www-main-example-com-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.main.example.com;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-www-main-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To www.main.example.com, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name main.example.com;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://www.main.example.com$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/moved-example-com.conf
+# Managed by Sokmo: moved.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/moved-example-com.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-moved-example-com {
+    server 127.0.0.1:8015 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/moved-example-com-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name moved.example.com;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-moved-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To moved.example.com, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name old.example.info older.example.info;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
+        return 301 https://moved.example.com$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/everything-example-com.conf
+# Managed by Sokmo: everything.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/everything-example-com.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-everything-example-com {
+    server 127.0.0.1:8016 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/everything-example-com-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name everything.example.com everything.example.info;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-everything-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To everything.example.com, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.everything.example.com;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://everything.example.com$request_uri;
+    }
+}
+
+# To everything.example.com, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name before.example.info;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
+        return 301 https://everything.example.com$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/shop10-203-0-113-10-sslip-io.conf
+# Managed by Sokmo: shop10.203-0-113-10.sslip.io. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/shop10-203-0-113-10-sslip-io.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-shop10-203-0-113-10-sslip-io {
+    server 127.0.0.1:8017 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/shop10-203-0-113-10-sslip-io-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name shop10.203-0-113-10.sslip.io;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-shop10-203-0-113-10-sslip-io;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/plain-example-net.conf
+# Managed by Sokmo: plain.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/plain-example-net.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-plain-example-net {
+    server 127.0.0.1:8021 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/plain-example-net-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name plain.example.net;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-plain-example-net;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/aliases-example-net.conf
+# Managed by Sokmo: aliases.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/aliases-example-net.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-aliases-example-net {
+    server 127.0.0.1:8022 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/aliases-example-net-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name aliases.example.net acme.test shop.acme.test;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-aliases-example-net;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/apex-example-net.conf
+# Managed by Sokmo: apex.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/apex-example-net.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-apex-example-net {
+    server 127.0.0.1:8023 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/apex-example-net-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name apex.example.net;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-apex-example-net;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To apex.example.net, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.apex.example.net;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://apex.example.net$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/www-main-example-net.conf
+# Managed by Sokmo: www.main.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/www-main-example-net.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-www-main-example-net {
+    server 127.0.0.1:8024 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/www-main-example-net-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.main.example.net;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-www-main-example-net;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To www.main.example.net, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name main.example.net;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://www.main.example.net$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/moved-example-net.conf
+# Managed by Sokmo: moved.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/moved-example-net.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-moved-example-net {
+    server 127.0.0.1:8025 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/moved-example-net-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name moved.example.net;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-moved-example-net;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To moved.example.net, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name old.example.info older.example.info;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
+        return 301 https://moved.example.net$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/everything-example-net.conf
+# Managed by Sokmo: everything.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/everything-example-net.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-everything-example-net {
+    server 127.0.0.1:8026 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/everything-example-net-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name everything.example.net everything.example.info;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-everything-example-net;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To everything.example.net, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.everything.example.net;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://everything.example.net$request_uri;
+    }
+}
+
+# To everything.example.net, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name before.example.info;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
+        return 301 https://everything.example.net$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/shop20-203-0-113-10-sslip-io.conf
+# Managed by Sokmo: shop20.203-0-113-10.sslip.io. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/shop20-203-0-113-10-sslip-io.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-shop20-203-0-113-10-sslip-io {
+    server 127.0.0.1:8027 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/shop20-203-0-113-10-sslip-io-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name shop20.203-0-113-10.sslip.io;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-shop20-203-0-113-10-sslip-io;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/plain-example-org.conf
+# Managed by Sokmo: plain.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/plain-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name plain.example.org;
+    root /home/site_31/plain-example-org/current/public;
+    # 64 MB, as with Caddy.
+    client_max_body_size 64000000;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/plain-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/systemd/system/plain-example-org-web.service
+# Managed by Sokmo: plain.example.org web server. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-org-web.service
+[Unit]
+Description=plain.example.org web server (Sokmo)
+After=network-online.target postgresql.service plain-example-org-web.socket
+Wants=network-online.target
+Requires=plain-example-org-web.socket
+ConditionPathExists=/home/site_31/plain-example-org/current
+# Keep restarting a crashing server instead of giving up after five tries.
+StartLimitIntervalSec=0
+
+[Service]
+# PHP-FPM tells systemd when it is ready.
+Type=notify
+User=site_31
+Group=site_31
+# Not `current`: a reload keeps the directory, and an old release may be gone.
+WorkingDirectory=/home/site_31/plain-example-org
+# systemd passes the open socket as file descriptor 3.
+Environment=FPM_SOCKETS=/run/plain-example-org-web.sock=3
+RuntimeDirectory=plain-example-org-web
+RuntimeDirectoryMode=0700
+ExecStart=/usr/sbin/php-fpm8.5 --nodaemonize --force-stderr --fpm-config /etc/systemd/system/plain-example-org-web.conf
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGQUIT the processes finish their requests for up to 10 s (process_control_timeout).
+KillSignal=SIGQUIT
+KillMode=mixed
+TimeoutStopSec=30
+SyslogIdentifier=plain-example-org-web
+
+# Hardening. Only the site's own home is visible under /home.
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_31
+ProtectHome=tmpfs
+BindPaths=/home/site_31
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+# IPC belongs to the shared site user and must survive other units stopping.
+CPUWeight=100
+IOWeight=100
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Nginx would follow a link in public/ to files that only Nginx may read.
+SystemCallFilter=~symlink symlinkat io_uring_setup io_uring_enter io_uring_register
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/systemd/system/plain-example-org-worker@.service
+# Managed by Sokmo: plain.example.org queue workers. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-org-worker@.service, a template: each worker
+# is an instance, plain-example-org-worker@1.service, plain-example-org-worker@2.service, and so on.
+[Unit]
+Description=plain.example.org queue worker %i (Sokmo)
+After=network-online.target postgresql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=site_31
+Group=site_31
+Environment=DB_MAX_CONNECTIONS=2
+WorkingDirectory=/home/site_31/plain-example-org/current
+# The app reads its .env itself, as the site's user (see the web unit).
+ExecStart=/usr/bin/php8.5 /home/site_31/plain-example-org/current/artisan queue:work --max-time=3600
+# A worker exits after `queue:restart` (and runs the code it started with), so
+# systemd must always start it again.
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGTERM the worker stops claiming jobs and finishes the ones it holds.
+# Keep this above twice the longest job timeout (60 s by default).
+KillSignal=SIGTERM
+TimeoutStopSec=150
+# Every instance logs under one tag: journalctl -t plain-example-org-worker
+SyslogIdentifier=plain-example-org-worker
+
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_31
+ProtectHome=tmpfs
+BindPaths=/home/site_31
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+CPUWeight=50
+IOWeight=50
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Nginx would follow a link in public/ to files that only Nginx may read.
+SystemCallFilter=~symlink symlinkat io_uring_setup io_uring_enter io_uring_register
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/systemd/system/plain-example-org-web.socket
+# Managed by Sokmo: plain.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/plain-example-org-web.socket
+# systemd holds the socket, so requests wait during a restart instead of failing. A request also
+# starts a stopped web server: to stop the site, stop this unit too.
+[Unit]
+Description=plain.example.org web socket (Sokmo)
+ConditionPathExists=/home/site_31/plain-example-org/current
+
+[Socket]
+ListenStream=/run/plain-example-org-web.sock
+# FastCGI has no login: who can connect can run code as the site.
+SocketUser=nginx
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+
+=== /etc/systemd/system/plain-example-org-web.conf
+; Managed by Sokmo: plain.example.org PHP-FPM. Edits are overwritten when the site changes.
+; Installed as /etc/systemd/system/plain-example-org-web.conf
+[global]
+daemonize = no
+; The service passes --force-stderr, so the log goes to the journal.
+error_log = /dev/null
+process_control_timeout = 10s
+
+[plain-example-org]
+listen = /run/plain-example-org-web.sock
+; With a fixed number, a burst of slow requests never waits for new processes.
+pm = static
+pm.max_children = 8
+; Gives back memory that an app or an extension leaks.
+pm.max_requests = 1000
+; Answers also when every process is busy. Only the site's user can open it.
+pm.status_path = /status
+pm.status_listen = /run/plain-example-org-web/status.sock
+
+catch_workers_output = yes
+decorate_workers_output = no
+env[HOME] = /home/site_31
+env[PATH] = /usr/local/bin:/usr/bin:/bin
+
+security.limit_extensions = .php
+php_admin_flag[expose_php] = off
+php_admin_flag[log_errors] = on
+php_admin_value[error_log] = /dev/stderr
+; Nginx refuses larger requests first.
+php_admin_value[post_max_size] = 64M
+php_admin_value[upload_max_filesize] = 64M
+
+=== /etc/nginx/sites/aliases-example-org.conf
+# Managed by Sokmo: aliases.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/aliases-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name aliases.example.org acme.test shop.acme.test;
+    root /home/site_32/aliases-example-org/current/public;
+    # 64 MB, as with Caddy.
+    client_max_body_size 64000000;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/aliases-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/apex-example-org.conf
+# Managed by Sokmo: apex.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/apex-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name apex.example.org;
+    root /home/site_33/apex-example-org/current/public;
+    # 64 MB, as with Caddy.
+    client_max_body_size 64000000;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/apex-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To apex.example.org, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.apex.example.org;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://apex.example.org$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/www-main-example-org.conf
+# Managed by Sokmo: www.main.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/www-main-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.main.example.org;
+    root /home/site_34/www-main-example-org/current/public;
+    # 64 MB, as with Caddy.
+    client_max_body_size 64000000;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/www-main-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To www.main.example.org, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name main.example.org;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://www.main.example.org$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/moved-example-org.conf
+# Managed by Sokmo: moved.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/moved-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name moved.example.org;
+    root /home/site_35/moved-example-org/current/public;
+    # 64 MB, as with Caddy.
+    client_max_body_size 64000000;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/moved-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To moved.example.org, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name old.example.info older.example.info;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
+        return 301 https://moved.example.org$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/everything-example-org.conf
+# Managed by Sokmo: everything.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/everything-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name everything.example.org everything.example.info;
+    root /home/site_36/everything-example-org/current/public;
+    # 64 MB, as with Caddy.
+    client_max_body_size 64000000;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/everything-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# To everything.example.org, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name www.everything.example.org;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://everything.example.org$request_uri;
+    }
+}
+
+# To everything.example.org, keeping the path and query.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name before.example.info;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
+        return 301 https://everything.example.org$request_uri;
+    }
+}
+
+=== /etc/nginx/sites/shop30-203-0-113-10-sslip-io.conf
+# Managed by Sokmo: shop30.203-0-113-10.sslip.io. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/shop30-203-0-113-10-sslip-io.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name shop30.203-0-113-10.sslip.io;
+    root /home/site_37/shop30-203-0-113-10-sslip-io/current/public;
+    # 64 MB, as with Caddy.
+    client_max_body_size 64000000;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/shop30-203-0-113-10-sslip-io-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::target::SiteTarget;
 
 mod caddy;
+mod nginx;
 
 /// The web servers that a server can run. The panel, the agent and the database use the same names.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +21,8 @@ pub enum WebServer {
     /// What a job, a record or a server that names none has.
     #[default]
     Caddy,
+    /// From nginx.org. See `docs/decisions/0029-nginx.md`.
+    Nginx,
 }
 
 /// The name is not one of [`WebServer::ALL`].
@@ -40,12 +43,13 @@ impl FromStr for WebServer {
 
 impl WebServer {
     /// Every web server.
-    pub const ALL: [Self; 1] = [Self::Caddy];
+    pub const ALL: [Self; 2] = [Self::Caddy, Self::Nginx];
 
     /// The stored name. It is also the key of the steps that set it up.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Caddy => "caddy",
+            Self::Nginx => "nginx",
         }
     }
 
@@ -53,6 +57,7 @@ impl WebServer {
     pub fn name(self) -> &'static str {
         match self {
             Self::Caddy => "Caddy",
+            Self::Nginx => "Nginx",
         }
     }
 
@@ -65,6 +70,7 @@ impl WebServer {
     pub fn user(self) -> &'static str {
         match self {
             Self::Caddy => "caddy",
+            Self::Nginx => "nginx",
         }
     }
 
@@ -72,6 +78,7 @@ impl WebServer {
     pub fn unit(self) -> &'static str {
         match self {
             Self::Caddy => "caddy",
+            Self::Nginx => "nginx",
         }
     }
 
@@ -79,6 +86,7 @@ impl WebServer {
     pub fn install_label(self) -> &'static str {
         match self {
             Self::Caddy => "Install Caddy",
+            Self::Nginx => "Install Nginx",
         }
     }
 
@@ -86,6 +94,7 @@ impl WebServer {
     pub fn site_label(self) -> &'static str {
         match self {
             Self::Caddy => "Add the site to Caddy",
+            Self::Nginx => "Add the site to Nginx",
         }
     }
 
@@ -93,6 +102,7 @@ impl WebServer {
     pub fn script(self) -> &'static str {
         match self {
             Self::Caddy => "07-caddy.sh",
+            Self::Nginx => "07-nginx.sh",
         }
     }
 
@@ -100,6 +110,7 @@ impl WebServer {
     pub fn templates(self) -> [&'static str; 2] {
         match self {
             Self::Caddy => ["Caddyfile.site", "Caddyfile.php"],
+            Self::Nginx => ["nginx-site.conf", "nginx-php.conf"],
         }
     }
 
@@ -107,6 +118,7 @@ impl WebServer {
     pub fn config(self) -> &'static str {
         match self {
             Self::Caddy => caddy::CONFIG,
+            Self::Nginx => nginx::CONFIG,
         }
     }
 
@@ -114,6 +126,7 @@ impl WebServer {
     pub fn folders(self) -> [&'static str; 2] {
         match self {
             Self::Caddy => caddy::FOLDERS,
+            Self::Nginx => nginx::FOLDERS,
         }
     }
 
@@ -121,6 +134,7 @@ impl WebServer {
     pub fn site_path(self, slug: &str) -> String {
         match self {
             Self::Caddy => caddy::site_path(slug),
+            Self::Nginx => nginx::site_path(slug),
         }
     }
 
@@ -128,6 +142,16 @@ impl WebServer {
     pub(crate) fn site_values(self, site: &SiteTarget) -> Vec<(&'static str, String)> {
         match self {
             Self::Caddy => caddy::site_values(site),
+            Self::Nginx => nginx::site_values(site),
+        }
+    }
+
+    /// Whether visitors wait in the web server while an app on a port restarts. If not, such a site gets
+    /// a socket where they do. PHP sites have one with every web server.
+    pub fn holds_visitors(self) -> bool {
+        match self {
+            Self::Caddy => true,
+            Self::Nginx => false,
         }
     }
 
@@ -135,6 +159,7 @@ impl WebServer {
     pub fn check(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::Caddy => caddy::CHECK,
+            Self::Nginx => nginx::CHECK,
         }
     }
 
@@ -142,6 +167,7 @@ impl WebServer {
     pub fn tune(self, config: &str) -> Result<Tuned, &'static str> {
         match self {
             Self::Caddy => caddy::tune(config),
+            Self::Nginx => nginx::tune(config),
         }
     }
 }
@@ -165,7 +191,7 @@ mod tests {
             assert_eq!(server.as_str().parse(), Ok(server));
             assert_eq!(serde_json::to_value(server).unwrap(), server.as_str());
         }
-        for name in ["", "Caddy", "caddy ", "nginx", "apache", "../caddy"] {
+        for name in ["", "Caddy", "caddy ", "Nginx", "apache", "../caddy"] {
             assert_eq!(name.parse::<WebServer>(), Err(UnknownWebServer(name.into())));
             assert!(serde_json::from_value::<WebServer>(name.into()).is_err(), "{name:?}");
         }

@@ -249,6 +249,7 @@ impl ProvisionPlan {
         if role != ProvisionRole::AppDatabase {
             assignments.push_str(&format!(" SOKMO_SERVER_ROLE={}", quote(role.as_str())));
         }
+        assignments.push_str(&web_server_env(role, server.web_server));
         let sudo = if server.needs_sudo() { "sudo -n " } else { "" };
         let mut steps = Vec::with_capacity(PROVISION_STEPS.len());
         let mut commands = Vec::with_capacity(PROVISION_STEPS.len());
@@ -310,6 +311,14 @@ impl ProvisionPlan {
     pub fn commands(&self) -> &[RemoteCommand] {
         &self.commands
     }
+}
+
+/// What the scripts get when the server's web server is not the one they take without it.
+pub(crate) fn web_server_env(role: ProvisionRole, web_server: WebServer) -> String {
+    if web_server.is_default() || !role.has_sites() {
+        return String::new();
+    }
+    format!(" SOKMO_WEB_SERVER={}", quote(web_server.as_str()))
 }
 
 fn validate_env(name: &str, value: &str) -> Result<(), ValidationError> {
@@ -672,11 +681,14 @@ echo "$desired""#
     fn standalone_scripts_share_the_ubuntu_check() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/provision");
         let scripts = ProvisionScripts::from_dir(&dir, WebServer::Caddy).unwrap();
+        let nginx = ProvisionScripts::from_dir(&dir, WebServer::Nginx).unwrap();
+        assert_eq!(nginx.scripts()[6].name, "07-nginx.sh");
         let first = &scripts.scripts()[0].contents;
         let (_, start) = first.split_once("# BEGIN UBUNTU CHECK\n").unwrap();
         let (check, _) = start.split_once("# END UBUNTU CHECK").unwrap();
         let installer = include_str!("../../../ops/install.sh");
-        for script in scripts.scripts().iter().map(|s| s.contents.as_str()).chain([installer]) {
+        let all = scripts.scripts().iter().chain([&nginx.scripts()[6]]);
+        for script in all.map(|s| s.contents.as_str()).chain([installer]) {
             assert!(script.contains(check) && script.contains("check_ubuntu || exit 2"));
         }
         let pg = &scripts.scripts()[4].contents;
@@ -722,6 +734,79 @@ echo "$desired""#
         let env = [("SOKMO_PUBLIC_KEY".to_owned(), "ssh-ed25519 AAAA sokmo".to_owned())];
         let plan = ProvisionPlan::new(&server("root"), scripts, &env).unwrap();
         assert_eq!(plan.steps()[0].command, "bash ops/provision/01-connect.sh");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn step_8_records_another_web_server_and_never_changes_it_under_sites() {
+        let script = include_str!("../../../ops/provision/08-agent.sh");
+        let block = &script[script.find("web_server=${SOKMO_WEB_SERVER").unwrap()
+            ..script.find("printf '\"%s\"\\n' \"$role\"").unwrap()];
+        // The Mac's `mv` has no `-T`.
+        let block = block.replace("mv -fT", "mv -f");
+        let state = std::env::temp_dir().join(format!("sokmo-engine-step-8-{}", std::process::id()));
+        let file = state.join("web_server.json");
+        for (asked, recorded, sites, result) in [
+            (None, None, true, Ok(None)),
+            (None, Some("caddy"), true, Ok(None)),
+            (Some("nginx"), None, false, Ok(Some("\"nginx\"\n"))),
+            (Some("nginx"), Some("nginx"), true, Ok(Some("\"nginx\"\n"))),
+            (Some("nginx"), None, true, Err("sites on caddy")),
+            (None, Some("nginx"), true, Err("sites on nginx")),
+            (None, Some("nginx"), false, Ok(None)),
+            (Some("other"), None, false, Err("Unknown web server.")),
+        ] {
+            let _ = std::fs::remove_dir_all(&state);
+            std::fs::create_dir_all(state.join("sites")).unwrap();
+            if let Some(name) = recorded {
+                std::fs::write(&file, format!("\"{name}\"\n")).unwrap();
+            }
+            if sites {
+                std::fs::write(state.join("sites/1.json"), "{}").unwrap();
+            }
+            let program = format!("set -euo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\nrole=app\n{block}");
+            let mut bash = std::process::Command::new("bash");
+            bash.env_remove("SOKMO_WEB_SERVER").env("state", &state);
+            if let Some(name) = asked {
+                bash.env("SOKMO_WEB_SERVER", name);
+            }
+            let output = bash.args(["-c", &program]).output().unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            match result {
+                Ok(contents) => {
+                    assert!(output.status.success(), "{asked:?} {recorded:?}: {error}");
+                    assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), contents);
+                }
+                Err(reason) => {
+                    assert!(
+                        !output.status.success() && error.contains(reason),
+                        "{asked:?} {recorded:?}: {error}"
+                    );
+                    assert_eq!(file.exists(), recorded.is_some());
+                }
+            }
+        }
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn only_a_server_with_another_web_server_gets_its_name() {
+        let target = ServerTarget {
+            web_server: WebServer::Nginx,
+            ..server("root")
+        };
+        let has_name = |target: &ServerTarget, role| {
+            let plan = ProvisionPlan::for_role(target, scripts(), &[], role).unwrap();
+            plan.commands()[0].script.contains(" SOKMO_WEB_SERVER='nginx' bash -c ")
+        };
+        for role in [ProvisionRole::AppDatabase, ProvisionRole::App, ProvisionRole::Database] {
+            assert_eq!(has_name(&target, role), role.has_sites());
+            assert!(!has_name(&server("root"), role));
+        }
+
+        let agent = |web_server| crate::agent::bootstrap("ssh-ed25519 AAAA", "", ProvisionRole::App, web_server).script;
+        assert!(agent(WebServer::Nginx).contains(" SOKMO_SERVER_ROLE='app' SOKMO_WEB_SERVER='nginx' bash -c "));
+        assert!(agent(WebServer::Caddy).contains(" SOKMO_SERVER_ROLE='app' bash -c "));
     }
 
     #[test]

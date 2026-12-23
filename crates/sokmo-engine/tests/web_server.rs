@@ -15,13 +15,13 @@ use sokmo_engine::{
     WORKER_STOP_SECS, WebServer, Workers,
 };
 
-fn server(user: &str) -> ServerTarget {
+fn server(user: &str, web_server: WebServer) -> ServerTarget {
     ServerTarget {
         host: "203.0.113.10".into(),
         port: 22,
         user: user.into(),
         key_path: "/keys/server".into(),
-        web_server: WebServer::Caddy,
+        web_server,
     }
 }
 
@@ -89,9 +89,9 @@ fn sites() -> Vec<SiteTarget> {
     sites
 }
 
-fn templates() -> SiteTemplates {
+fn templates(web_server: WebServer) -> SiteTemplates {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/templates");
-    SiteTemplates::from_dir(&dir, WebServer::Caddy).unwrap()
+    SiteTemplates::from_dir(&dir, web_server).unwrap()
 }
 
 fn golden(name: &str, actual: &str) {
@@ -115,20 +115,33 @@ fn show(out: &mut String, command: &RemoteCommand) {
 
 #[test]
 fn the_files_of_caddy_stay_the_same() {
+    golden("caddy-files.txt", &files_of(WebServer::Caddy));
+}
+
+#[test]
+fn the_files_of_nginx_stay_the_same() {
+    golden("nginx-files.txt", &files_of(WebServer::Nginx));
+}
+
+fn files_of(web_server: WebServer) -> String {
     let mut out = String::new();
     for site in sites() {
         let processes = site.php.map(|_| 8);
-        let files = templates().render(&site, WORKER_STOP_SECS, processes).unwrap();
+        let files = templates(web_server)
+            .render(&site, WORKER_STOP_SECS, processes)
+            .unwrap();
         writeln!(out, "=== {}\n{}", files.site.path, files.site.contents).unwrap();
         // The other files that name the web server or its user.
         if [11, 31].contains(&site.id) {
             let php = files.php.map(|php| [php.socket, php.pool]);
-            for file in [files.web, files.worker].into_iter().chain(php.into_iter().flatten()) {
+            let hold = files.hold.map(|hold| [hold.socket, hold.service]);
+            let files = [files.web, files.worker].into_iter();
+            for file in files.chain(php.into_iter().flatten()).chain(hold.into_iter().flatten()) {
                 writeln!(out, "=== {}\n{}", file.path, file.contents).unwrap();
             }
         }
     }
-    golden("caddy-files.txt", &out);
+    out
 }
 
 #[test]
@@ -148,19 +161,43 @@ fn the_root_commands_for_caddy_stay_the_same() {
     let sites = sites();
     for user in ["root", "ubuntu"] {
         let site = &sites[5];
-        let files = templates().render(site, WORKER_STOP_SECS, None).unwrap();
-        let plan = SitePlan::new(&server(user), site, &files, None).unwrap();
+        let files = templates(WebServer::Caddy)
+            .render(site, WORKER_STOP_SECS, None)
+            .unwrap();
+        let plan = SitePlan::new(&server(user, WebServer::Caddy), site, &files, None).unwrap();
         writeln!(out, "=== {}", plan.steps()[2].label).unwrap();
         show(&mut out, &plan.commands()[2]);
     }
+    show(&mut out, &link_shared(WebServer::Caddy));
+    golden("caddy-commands.txt", &out);
+}
+
+fn link_shared(web_server: WebServer) -> RemoteCommand {
     let release = Release {
         sha: "4f2a9c1e".into(),
         artifact_url: Some("https://example.net/artifact.zip".into()),
         build_id: Some(7),
         artifact_sha256: None,
     };
-    let php = sites.into_iter().find(|site| site.php.is_some()).unwrap();
-    let plan = DeployPlan::new(&server("sokmo"), php, release, DeployOptions::default()).unwrap();
-    show(&mut out, plan.command("link_shared").unwrap());
-    golden("caddy-commands.txt", &out);
+    let php = sites().into_iter().find(|site| site.php.is_some()).unwrap();
+    let plan = DeployPlan::new(&server("sokmo", web_server), php, release, DeployOptions::default()).unwrap();
+    plan.command("link_shared").unwrap().clone()
+}
+
+#[test]
+fn a_release_on_nginx_differs_only_in_the_user_that_may_read_it() {
+    let script = |web_server| link_shared(web_server).script;
+    let caddy = script(WebServer::Caddy);
+    assert!(caddy.contains("u:caddy:"));
+    assert_eq!(script(WebServer::Nginx), caddy.replace("u:caddy:", "u:nginx:"));
+}
+
+#[test]
+fn only_the_agent_sets_up_a_site_on_nginx() {
+    let site = &sites()[0];
+    let files = templates(WebServer::Nginx)
+        .render(site, WORKER_STOP_SECS, None)
+        .unwrap();
+    let error = SitePlan::new(&server("root", WebServer::Nginx), site, &files, None).unwrap_err();
+    assert_eq!(error.to_string(), "Sites on Nginx need the Sokmo agent on their server");
 }

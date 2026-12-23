@@ -62,9 +62,26 @@ case "$role" in
     app_database|app|database) ;;
     *) fail "Unknown server role." ;;
 esac
+web_server=${SOKMO_WEB_SERVER:-caddy}
+case "$web_server" in
+    caddy|nginx) ;;
+    *) fail "Unknown web server." ;;
+esac
 # The package invokes configure in postinst, including on unattended upgrades.
 if [[ -e $state/role.json && $(<"$state/role.json") != "\"$role\"" ]]; then
     fail "This server was provisioned for a different role."
+fi
+# Without the file it is Caddy, as on every server from before there was a choice.
+current=caddy
+if [[ -e $state/web_server.json ]]; then current=$(tr -d '"' <"$state/web_server.json"); fi
+if [[ $current != "$web_server" ]] && compgen -G "$state/sites/*.json" >/dev/null; then
+    fail "This server has sites on $current, so its web server cannot change."
+fi
+if [[ $web_server == caddy ]]; then
+    rm -f "$state/web_server.json"
+else
+    printf '"%s"\n' "$web_server" >"$state/.web_server"
+    mv -fT "$state/.web_server" "$state/web_server.json"
 fi
 printf '"%s"\n' "$role" >"$state/.role"
 mv -fT "$state/.role" "$state/role.json"
@@ -140,6 +157,10 @@ apt-get install -y -q nftables sokmo-agent >/dev/null || fail "Cannot install nf
 if [[ $role != app_database ]]; then
     version=$(dpkg-query -W -f='${Version}' sokmo-agent)
     dpkg --compare-versions "$version" ge 0.7.5 || fail "This role needs sokmo-agent 0.7.5 or later."
+fi
+if [[ $web_server != caddy ]]; then
+    version=$(dpkg-query -W -f='${Version}' sokmo-agent)
+    dpkg --compare-versions "$version" ge 0.15.0 || fail "Another web server than Caddy needs sokmo-agent 0.15.0 or later."
 fi
 helper=/usr/sbin/sokmo-agent
 [[ -x $helper && $(stat -c '%u:%a' "$helper") == 0:755 ]] || fail "Unexpected $helper."

@@ -358,7 +358,7 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
             check_web_server(host, web_server)?;
         }
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        enable_site(host, &site, legacy.as_deref())?;
+        enable_site(host, &site, &files, legacy.as_deref())?;
         // Last, right before the restart: an app answers only the domain in the `.env` it started
         // with, so until then it refuses visitors of a new main domain.
         if visible {
@@ -491,7 +491,7 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
     Ok(record)
 }
 
-fn enable_site(host: &impl Host, site: &SiteTarget, legacy: Option<&str>) -> Result<()> {
+fn enable_site(host: &impl Host, site: &SiteTarget, files: &SiteFiles, legacy: Option<&str>) -> Result<()> {
     stop_excess(host, site)?;
     let units = site.socket_unit().into_iter().chain(site.app_units());
     let mut disabled = Vec::new();
@@ -503,15 +503,18 @@ fn enable_site(host: &impl Host, site: &SiteTarget, legacy: Option<&str>) -> Res
     if !disabled.is_empty() {
         systemctl(host, &["enable"], &disabled)?;
     }
-    let timer = site.scheduler_timer();
-    let start_timer = || {
-        if host.run(SYSTEMCTL, &["is-enabled", &timer], &[], &[0, 1, 4])?.trim() != "enabled"
-            || host.run(SYSTEMCTL, &["is-active", &timer], &[], &[0, 3, 4])?.trim() != "active"
+    let start = |unit: &str| {
+        if host.run(SYSTEMCTL, &["is-enabled", unit], &[], &[0, 1, 4])?.trim() != "enabled"
+            || host.run(SYSTEMCTL, &["is-active", unit], &[], &[0, 3, 4])?.trim() != "active"
         {
-            host.exec(SYSTEMCTL, &["enable", "--now", &timer])?;
+            host.exec(SYSTEMCTL, &["enable", "--now", unit])?;
         }
         Ok(())
     };
+    if files.hold.is_some() {
+        start(&site.hold_socket())?;
+    }
+    let start_timer = || start(&site.scheduler_timer());
     match legacy {
         Some(path) => system::change(host, [(path, None)], start_timer),
         None => start_timer(),
@@ -1046,6 +1049,12 @@ fn remove_services(
     {
         host.exec(SYSTEMCTL, &["disable", "--now", &socket])?;
     }
+    // Its service stops with the web unit.
+    if let Some(hold) = &files.hold
+        && host.exists(&hold.socket.path)?
+    {
+        host.exec(SYSTEMCTL, &["disable", "--now", &site.hold_socket()])?;
+    }
     if host.exists(&files.web.path)? {
         host.exec(SYSTEMCTL, &["disable", "--now", &site.web_unit()])?;
     }
@@ -1069,6 +1078,9 @@ fn remove_services(
         if host.exists(&file.path)? {
             units.extend(names);
         }
+    }
+    if files.hold.is_some() {
+        units.push(site.hold_unit());
     }
     for file in registry::units(files) {
         host.install(&file.path, None)?;

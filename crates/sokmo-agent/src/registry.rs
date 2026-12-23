@@ -216,6 +216,10 @@ fn templates(web_server: WebServer) -> SiteTemplates {
             include_str!("../../../ops/templates/Caddyfile.site"),
             include_str!("../../../ops/templates/Caddyfile.php"),
         ],
+        WebServer::Nginx => [
+            include_str!("../../../ops/templates/nginx-site.conf"),
+            include_str!("../../../ops/templates/nginx-php.conf"),
+        ],
     };
     SiteTemplates {
         web_server,
@@ -228,6 +232,8 @@ fn templates(web_server: WebServer) -> SiteTemplates {
         php_socket: include_str!("../../../ops/templates/site-php-web.socket").into(),
         php_pool: include_str!("../../../ops/templates/site-php-web.conf").into(),
         php_site: php_site.into(),
+        hold_socket: include_str!("../../../ops/templates/site-hold.socket").into(),
+        hold_service: include_str!("../../../ops/templates/site-hold.service").into(),
     }
 }
 
@@ -258,6 +264,9 @@ pub fn units(files: &SiteFiles) -> Vec<&SiteFile> {
     let mut units = vec![&files.web, &files.worker, &files.scheduler, &files.timer];
     if let Some(php) = &files.php {
         units.extend([&php.socket, &php.pool]);
+    }
+    if let Some(hold) = &files.hold {
+        units.extend([&hold.socket, &hold.service]);
     }
     units
 }
@@ -345,6 +354,9 @@ pub fn check_files(
         format!("{slug}-worker.service"),
     ];
     names.extend(site.socket_unit());
+    if files.hold.is_some() {
+        names.extend([site.hold_socket(), site.hold_unit()]);
+    }
     names.extend((1..=sokmo_engine::MAX_WORKERS).map(|i| format!("{slug}-worker@{i}.service")));
     for name in names {
         for dir in [

@@ -81,10 +81,13 @@ pub async fn keep_current_now(
 /// command runs for them.
 pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site) -> Result<(), String> {
     // A server still on root renders the files with the panel's own templates.
-    let (what, minimum) = if !site.redirects.is_empty() && connection.agent() {
-        ("Domains that redirect", agent::REDIRECTS_AGENT)
+    let web_server = connection.target.web_server;
+    let (what, minimum) = if !web_server.is_default() {
+        (format!("Servers with {}", web_server.name()), agent::WEB_SERVER_AGENT)
+    } else if !site.redirects.is_empty() && connection.agent() {
+        ("Domains that redirect".into(), agent::REDIRECTS_AGENT)
     } else if site.runtime == Runtime::Php {
-        ("Laravel PHP sites", agent::PHP_AGENT)
+        ("Laravel PHP sites".into(), agent::PHP_AGENT)
     } else {
         return Ok(());
     };

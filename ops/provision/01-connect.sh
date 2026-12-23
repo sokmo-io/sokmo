@@ -150,8 +150,15 @@ if [[ ${SOKMO_SERVER_ROLE:-app_database} != app ]]; then
     urls+=(https://apt.postgresql.org/pub/repos/apt/)
 fi
 if [[ ${SOKMO_SERVER_ROLE:-app_database} != database ]]; then
-    hosts+=(dl.cloudsmith.io)
-    urls+=(https://dl.cloudsmith.io/public/caddy/stable/gpg.key)
+    case ${SOKMO_WEB_SERVER:-caddy} in
+        caddy)
+            hosts+=(dl.cloudsmith.io)
+            urls+=(https://dl.cloudsmith.io/public/caddy/stable/gpg.key) ;;
+        nginx)
+            hosts+=(nginx.org)
+            urls+=(https://nginx.org/keys/nginx_signing.key) ;;
+        *) fail 2 "Unknown web server: $SOKMO_WEB_SERVER" ;;
+    esac
 fi
 for host in "${hosts[@]}"; do
     getent hosts "$host" >/dev/null || fail 75 "Cannot resolve $host. Check the server's DNS and network."

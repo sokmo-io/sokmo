@@ -88,6 +88,10 @@ pub struct SiteTemplates {
     pub php_pool: String,
     /// The web server's file for a PHP site, such as `Caddyfile.php`.
     pub php_site: String,
+    /// `site-hold.socket`.
+    pub hold_socket: String,
+    /// `site-hold.service`.
+    pub hold_service: String,
 }
 
 /// One rendered file and where it goes.
@@ -116,6 +120,17 @@ pub struct SiteFiles {
     pub timer: SiteFile,
     /// Only a PHP site has these.
     pub php: Option<PhpFiles>,
+    /// Only an app on a port has these, behind a web server that does not hold visitors itself.
+    pub hold: Option<HoldFiles>,
+}
+
+/// Where visitors wait while the app restarts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldFiles {
+    /// `/etc/systemd/system/<slug>-hold.socket`.
+    pub socket: SiteFile,
+    /// `/etc/systemd/system/<slug>-hold.service`, which passes them on.
+    pub service: SiteFile,
 }
 
 /// What only a PHP site has.
@@ -173,6 +188,8 @@ impl SiteTemplates {
             php_socket: read("site-php-web.socket")?,
             php_pool: read("site-php-web.conf")?,
             php_site: read(php_site)?,
+            hold_socket: read("site-hold.socket")?,
+            hold_service: read("site-hold.service")?,
         })
     }
 
@@ -269,6 +286,22 @@ impl SiteTemplates {
                     })
                 })
                 .transpose()?,
+            hold: (site.php.is_none() && !self.web_server.holds_visitors())
+                .then(|| {
+                    Ok::<_, TemplateError>(HoldFiles {
+                        socket: file(
+                            "site-hold.socket",
+                            &self.hold_socket,
+                            format!("/etc/systemd/system/{}", site.hold_socket()),
+                        )?,
+                        service: file(
+                            "site-hold.service",
+                            &self.hold_service,
+                            format!("/etc/systemd/system/{}", site.hold_unit()),
+                        )?,
+                    })
+                })
+                .transpose()?,
         })
     }
 }
@@ -352,6 +385,9 @@ impl SitePlan {
         }
         if site.runtime == Runtime::Php {
             return Err(PlanError::NeedsAgent(Runtime::Php));
+        }
+        if !files.web_server.is_default() {
+            return Err(PlanError::WebServerNeedsAgent(files.web_server));
         }
         let root = !server.needs_sudo();
         let timeout = UNIT_RESTART_TIMEOUT;
@@ -708,6 +744,8 @@ mod tests {
             php_socket: String::new(),
             php_pool: "pm.max_children = {{processes}}\n".into(),
             php_site: String::new(),
+            hold_socket: String::new(),
+            hold_service: String::new(),
         }
     }
 
