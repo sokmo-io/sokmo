@@ -197,7 +197,7 @@ it('gives each failure its next step', () => {
     expect(button('Change settings')?.getAttribute('href')).toBe('/servers/create/digitalocean?replaces=one');
     expect(text()).toContain('DigitalOcean bills nothing');
     act(() => button('Remove server')!.click());
-    expect(text()).toContain('There is no droplet, so nothing is left to pay for.');
+    expect(text()).toContain('There is no droplet, so nothing is left to pay for');
 
     show({ state: 'failed', problem: 'token', message: 'Bad token.', may_still_run: false, scopes: props.scopes });
     expect(button('Replace token')).toBeDefined();

@@ -2,8 +2,8 @@ mod support;
 
 use app::jobs::{RemoveSite, RevokeDatabaseAccess};
 use app::models::{
-    AuditLog, Deployment, DeploymentStatus, ProvisionStep, Release, Server, ServerMetric, ServerRole, SetupStatus,
-    Site, StepStatus, Team, TeamRole,
+    AuditLog, Deployment, DeploymentStatus, ProvisionStep, Release, Server, ServerMetric, ServerRole, ServerStatus,
+    SetupStatus, Site, StepStatus, Team, TeamRole,
 };
 use laravel::model::update;
 use laravel::queue;
@@ -17,8 +17,17 @@ async fn owners_take_a_server_without_sites_off_the_panel(app: Application) -> l
     let (user, team) = support::owner().await?;
     let server = Server::factory().recycle(&team).create().name("sg-old").await?;
 
+    for wrong in [json!({}), json!({"confirmation": "SG-old"})] {
+        app.delete(format!("/servers/{}", server.public_id))
+            .signed_in_as(&user)
+            .json(wrong)
+            .await
+            .assert_invalid(&["confirmation"]);
+    }
+    assert!(Server::find(server.id).await?.is_some());
     app.delete(format!("/servers/{}", server.public_id))
         .signed_in_as(&user)
+        .json(json!({"confirmation": "sg-old"}))
         .await
         .assert_redirect_to("/servers");
 
@@ -44,6 +53,22 @@ async fn owners_take_a_server_without_sites_off_the_panel(app: Application) -> l
         0
     );
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_draft_goes_without_its_name(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let mut draft = Server::factory().recycle(&team).create().await?;
+    update!(draft {
+        status: ServerStatus::Waiting
+    })
+    .await?;
+    app.delete(format!("/servers/{}", draft.public_id))
+        .signed_in_as(&user)
+        .await
+        .assert_redirect_to("/servers");
+    app.assert_model_missing(&draft).await;
     Ok(())
 }
 
