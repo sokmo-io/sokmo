@@ -78,7 +78,8 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
                                   : `Moving the site from PHP ${change.from} to ${change.to}`}
                         </p>
                         <p className="text-[11.5px] leading-normal text-fg-muted">
-                            {change.error ?? 'The site keeps answering. You can leave this page.'}
+                            {change.error ??
+                                `${site.status === 'down' ? '' : 'The site keeps answering. '}You can leave this page.`}
                         </p>
                     </div>
                     {!change.settings && !change.extensions && (

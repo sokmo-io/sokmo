@@ -4,6 +4,7 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Icon } from '@/components/Icon';
 import { Clock, Release, Trash } from '@/components/icons';
+import { Spinner } from '@/components/Spinner';
 import { StatusMark } from '@/components/StatusLed';
 import { Tip } from '@/components/Tip';
 import { useNow } from '@/hooks/useNow';
@@ -12,7 +13,7 @@ import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatList, formatNear, plural } from '@/lib/format';
 import { called, canChoose, failing, longerTimes, neededBy, toAdd } from '@/lib/phpExtensions';
-import type { MissingExtension, PhpExtension, PhpExtensions, SiteDetail } from '@/types/models';
+import type { MissingExtension, PhpExtension, PhpExtensions, SiteDetail, SitePhp } from '@/types/models';
 
 import { ChangeExtensions, type Change } from './ChangeExtensions';
 import { ExtensionMark, MarkTile } from './ExtensionMark';
@@ -36,6 +37,7 @@ export function Extensions({
     version,
     all,
     neighbours,
+    changing,
     locked,
 }: {
     site: SiteDetail;
@@ -43,6 +45,8 @@ export function Extensions({
     all: PhpExtensions;
     /** The other sites on the server. */
     neighbours: number;
+    /** What the running change does. */
+    changing?: NonNullable<SitePhp['change']>['extensions'];
     locked: boolean;
 }) {
     const roomy = useRoomy();
@@ -108,6 +112,7 @@ export function Extensions({
                                 one.failing ? failing(all).length === 1 : add.length === 1 && failing(all).length === 0
                             }
                             retry={() => retry([one.id])}
+                            working={[...(changing?.again ?? []), ...(changing?.added ?? [])].includes(one.called)}
                             sending={sending.includes(one.id)}
                             refused={refused?.ids.includes(one.id) ? refused.why : undefined}
                         />
@@ -215,6 +220,7 @@ function Problem({
     alone,
     retry,
     sending,
+    working,
     refused,
 }: {
     one: PhpExtension;
@@ -225,6 +231,8 @@ function Problem({
     alone: boolean;
     retry: () => void;
     sending: boolean;
+    /** The running change adds or repairs it. Its steps stand at the top of the page. */
+    working: boolean;
     /** Why the last press started nothing. */
     refused?: string;
 }) {
@@ -242,11 +250,13 @@ function Problem({
             <div className="grid min-w-0 gap-0.5">
                 <Name one={one} />
                 <p className="text-[12px] leading-4 text-pretty [overflow-wrap:anywhere] text-fg-2">
-                    {one.failing
-                        ? 'It is on for this site, but PHP starts without it. Sokmo can install its newest package and test it beside the running site.'
-                        : one.available
-                          ? one.about
-                          : `The server does not have it for PHP ${version}. Another version can have it.`}
+                    {working
+                        ? 'Sokmo installs its newest package now and tests it beside the running site.'
+                        : one.failing
+                          ? 'It is on for this site, but PHP starts without it. Sokmo can install its newest package and test it beside the running site.'
+                          : one.available
+                            ? one.about
+                            : `The server does not have it for PHP ${version}. Another version can have it.`}
                     {by && (
                         <span className="text-fg-muted">
                             {' '}
@@ -258,7 +268,13 @@ function Problem({
                     {refused}
                 </p>
             </div>
-            {choose && (one.on || one.available) && (
+            {working && (
+                <p className="flex items-center gap-2 text-[12px] leading-4 text-fg-2 max-sm:col-start-2">
+                    <Spinner size={14} />
+                    {adds ? 'Adding…' : 'Trying again…'}
+                </p>
+            )}
+            {!working && choose && (one.on || one.available) && (
                 <div className="flex gap-2 max-sm:col-span-2 max-sm:*:flex-1">
                     <Button
                         variant={adds && alone ? 'primary' : 'default'}

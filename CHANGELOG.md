@@ -100,8 +100,8 @@ sokmo-agent 0.15.0.
 
 When PHP does not load an extension of a site, **Try again** installs its newest package and tests it beside the running site.
 This also works while the site is down because of it, and the site never ends worse than before. When the app needs the
-extension, the page of the site says it too, with the same button. Xdebug and PCOV can get more time while they are on, and the
-Diary says when they turned off by themselves.
+extension, the page of the site says it too, with the same button. Sokmo notices a broken extension within about
+15 minutes. Xdebug and PCOV can get more time while they are on, and the Diary says when they turned off by themselves.
 
 On a phone the PHP values are a short list, and each opens a sheet with large buttons and the picture of the memory. The other
 pages of a site start higher on the screen, and the deploy buttons no longer stand over the forms.
