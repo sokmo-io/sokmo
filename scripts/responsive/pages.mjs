@@ -1242,6 +1242,7 @@ export const views = [
     { name: '844x390', width: 844, height: 390, touch: true },
     { name: '1024 touch', width: 1024, height: 768, touch: true },
     { name: '1024', width: 1024, height: 768 },
+    { name: '1200', width: 1200, height: 800 },
     { name: '1280', width: 1280, height: 800 },
     { name: '1440', width: 1440, height: 900 },
     { name: '200%', width: 640, height: 400, ratio: 2 },
