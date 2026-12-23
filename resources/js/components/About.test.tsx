@@ -57,4 +57,8 @@ it('links to what the panel sends out and what it keeps', () => {
     const links = [...document.querySelectorAll('a')].map((link) => link.getAttribute('href'));
     expect(links).toContain('https://github.com/sokmo-io/sokmo/blob/main/docs/connections.md');
     expect(links).toContain('https://github.com/sokmo-io/sokmo/blob/main/docs/data.md');
+    expect(links).not.toContain('/licences.txt');
+
+    act(() => root.render(<About updates={updates} licences />));
+    expect(document.querySelector('a[href="/licences.txt"]')!.textContent).toContain('Licences of all parts');
 });
