@@ -20,7 +20,9 @@ WorkingDirectory={{base_dir}}
 Environment=FPM_SOCKETS=/run/{{site}}-web.sock=3
 RuntimeDirectory={{site}}-web
 RuntimeDirectoryMode=0700
-ExecStart=/usr/sbin/php-fpm{{php}} --nodaemonize --force-stderr --fpm-config /etc/systemd/system/{{site}}-web.conf
+# The pool file cannot set the size of the OPcache. An app whose code does not fit is 2 to 4 times slower,
+# and memory that it does not use is not taken.
+ExecStart=/usr/sbin/php-fpm{{php}} -d opcache.memory_consumption=256 -d opcache.max_accelerated_files=20000 --nodaemonize --force-stderr --fpm-config /etc/systemd/system/{{site}}-web.conf
 ExecReload=/bin/kill -USR2 $MAINPID
 Restart=always
 RestartSec=5

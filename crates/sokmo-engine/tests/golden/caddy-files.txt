@@ -22,11 +22,12 @@ plain.example.com {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -208,11 +209,12 @@ aliases.example.com, acme.test, shop.acme.test {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -248,11 +250,12 @@ apex.example.com {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -293,11 +296,12 @@ www.main.example.com {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -338,11 +342,12 @@ moved.example.com {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -384,11 +389,12 @@ everything.example.com, everything.example.info {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -435,11 +441,12 @@ shop10.203-0-113-10.sslip.io {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -475,11 +482,12 @@ plain.example.net {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -515,11 +523,12 @@ aliases.example.net, acme.test, shop.acme.test {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -555,11 +564,12 @@ apex.example.net {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -600,11 +610,12 @@ www.main.example.net {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -645,11 +656,12 @@ moved.example.net {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -691,11 +703,12 @@ everything.example.net, everything.example.info {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -742,11 +755,12 @@ shop20.203-0-113-10.sslip.io {
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so
@@ -809,6 +823,9 @@ plain.example.org {
 			# the site starts for the first time.
 			lb_try_duration 10s
 			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
 		}
 	}
 }
@@ -836,7 +853,9 @@ WorkingDirectory=/home/site_31/plain-example-org
 Environment=FPM_SOCKETS=/run/plain-example-org-web.sock=3
 RuntimeDirectory=plain-example-org-web
 RuntimeDirectoryMode=0700
-ExecStart=/usr/sbin/php-fpm8.5 --nodaemonize --force-stderr --fpm-config /etc/systemd/system/plain-example-org-web.conf
+# The pool file cannot set the size of the OPcache. An app whose code does not fit is 2 to 4 times slower,
+# and memory that it does not use is not taken.
+ExecStart=/usr/sbin/php-fpm8.5 -d opcache.memory_consumption=256 -d opcache.max_accelerated_files=20000 --nodaemonize --force-stderr --fpm-config /etc/systemd/system/plain-example-org-web.conf
 ExecReload=/bin/kill -USR2 $MAINPID
 Restart=always
 RestartSec=5
@@ -991,9 +1010,11 @@ process_control_timeout = 10s
 
 [plain-example-org]
 listen = /run/plain-example-org-web.sock
-; With a fixed number, a burst of slow requests never waits for new processes.
-pm = static
+; This server has many PHP sites. Processes start with a visitor and end after a quiet
+; minute, because those of all sites together would not fit in its memory.
+pm = ondemand
 pm.max_children = 8
+pm.process_idle_timeout = 60s
 ; Gives back memory that an app or an extension leaks.
 pm.max_requests = 1000
 ; Answers also when every process is busy. Only the site's user can open it.
@@ -1009,6 +1030,8 @@ security.limit_extensions = .php
 php_admin_flag[expose_php] = off
 php_admin_flag[log_errors] = on
 php_admin_value[error_log] = /dev/stderr
+; A release never changes, and each deploy reloads PHP-FPM. So no visit looks for changed files.
+php_admin_value[opcache.validate_timestamps] = 0
 ; Caddy refuses larger requests first.
 php_admin_value[post_max_size] = 64M
 php_admin_value[upload_max_filesize] = 64M
@@ -1064,6 +1087,9 @@ aliases.example.org, acme.test, shop.acme.test {
 			# the site starts for the first time.
 			lb_try_duration 10s
 			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
 		}
 	}
 }
@@ -1119,6 +1145,9 @@ apex.example.org {
 			# the site starts for the first time.
 			lb_try_duration 10s
 			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
 		}
 	}
 }
@@ -1179,6 +1208,9 @@ www.main.example.org {
 			# the site starts for the first time.
 			lb_try_duration 10s
 			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
 		}
 	}
 }
@@ -1239,6 +1271,9 @@ moved.example.org {
 			# the site starts for the first time.
 			lb_try_duration 10s
 			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
 		}
 	}
 }
@@ -1300,6 +1335,9 @@ everything.example.org, everything.example.info {
 			# the site starts for the first time.
 			lb_try_duration 10s
 			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
 		}
 	}
 }
@@ -1366,6 +1404,9 @@ shop30.203-0-113-10.sslip.io {
 			# the site starts for the first time.
 			lb_try_duration 10s
 			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
 		}
 	}
 }

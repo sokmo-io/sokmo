@@ -19,7 +19,7 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{app}}` | worker and scheduler services | What runs the app's commands: `{{base_dir}}/current/{{binary}}`, or for PHP `/usr/bin/php8.5 {{base_dir}}/current/artisan` | built by the engine |
 | `{{php_background}}`, `{{php_limits}}` | services | Empty, except for PHP: `KillMode=process` for the scheduler, and a system call filter without links | built by the engine |
 | `{{php}}` | `site-php-web.service` | The PHP version, such as `8.5` | one of the versions in `crates/sokmo-engine/src/php.rs` |
-| `{{processes}}` | `site-php-web.conf` | How many requests the site answers at once: 4 on 1 GB of memory, 8 on 2 GB, 16 from 4 GB | built by the agent |
+| `{{processes}}` | `site-php-web.conf` | How many requests the site answers at once: 4 on 1 GB of memory, 8 on 2 GB, 16 from 4 GB. They always run, or start with a visitor when the server has many PHP sites (`php/room.rs` in the engine) | built by the agent |
 | `{{public}}`, `{{entry}}` | `Caddyfile.php`, `nginx-php.conf` | Laravel's `public` and `index.php` | `crates/sokmo-engine/src/laravel_php.rs` |
 | `{{web_server}}`, `{{web_server_user}}` | services, `site-php-web.socket`, `site-php-web.conf`, `site-hold.socket` | The web server's name and its Unix user: `Caddy` and `caddy`, or `Nginx` and `nginx` | `crates/sokmo-engine/src/web_server.rs` |
 | `{{worker_stop_timeout}}` | worker and scheduler services | Seconds systemd waits for the worker to finish its jobs before killing it | an integer; `150` unless the app's longest job `timeout` is over 60 s, then more than twice that timeout |
@@ -56,10 +56,10 @@ Each site runs 1 to 8 queue workers, all instances of the one template unit: `{{
 A deploy switches `current`, then runs `systemctl restart` on the web unit. The old process finishes its requests for up to `SERVER_SHUTDOWN_TIMEOUT` (20 s) and exits, then the new one starts and binds the port. While nothing listens, Caddy cannot connect. `lb_try_duration 10s` and `lb_try_interval 250ms` make Caddy hold each such request and try again every 250 ms for up to 10 s instead of answering 502 at once:
 
 - A request whose connection failed never reached the app, so Caddy always retries it, whatever its method.
-- A request that reached the app and then failed (the old process closed the connection mid-request) is retried only for `GET`, Caddy's default `lb_retry_match`, so a `POST` never runs twice.
+- A request that reached the app and then failed (the old process closed the connection mid-request) is not sent again: `lb_retry_match expression false`. With Caddy's default, a `GET` that the app cuts off runs again and again for 10 s, 24 times in our measurement. Caddy's own connection pool may still send a `GET` once more when the app closes a kept connection, and never a `POST`.
 - A request still waiting after 10 s gets the 502. An app that needs longer to start than that still shows a gap; so does one that takes the full shutdown timeout to drain.
 
-Nginx cannot wait like that. While it cannot connect, it passes the request to `{{site}}-hold.socket`. There systemd keeps it until `{{site}}-hold.service` sees the port open, for up to 10 s, and `systemd-socket-proxyd` passes it on. The same two rules hold: a failed connection may always go on, and a `POST` that reached the app is never sent again ([decision 0029](../../docs/decisions/0029-nginx.md)).
+Nginx cannot wait like that. While it cannot connect, it passes the request to `{{site}}-hold.socket`. There systemd keeps it until `{{site}}-hold.service` sees the port open, for up to 10 s, and `systemd-socket-proxyd` passes it on. A failed connection may always go on. A request that reached the app may go on once, and a `POST` never ([decision 0029](../../docs/decisions/0029-nginx.md)).
 
 This is not blue/green: requests wait for the gap instead of failing. Running the new release on a second port and switching Caddy's upstream is planned for later.
 

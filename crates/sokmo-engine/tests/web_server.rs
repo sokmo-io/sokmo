@@ -9,6 +9,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use sokmo_engine::php::PhpVersion;
+use sokmo_engine::php::room::PhpPool;
 use sokmo_engine::provision::ProvisionRole;
 use sokmo_engine::{
     DeployOptions, DeployPlan, Release, RemoteCommand, Runtime, ServerTarget, SitePlan, SiteTarget, SiteTemplates,
@@ -126,10 +127,11 @@ fn the_files_of_nginx_stay_the_same() {
 fn files_of(web_server: WebServer) -> String {
     let mut out = String::new();
     for site in sites() {
-        let processes = site.php.map(|_| 8);
-        let files = templates(web_server)
-            .render(&site, WORKER_STOP_SECS, processes)
-            .unwrap();
+        let pool = site.php.map(|_| PhpPool {
+            processes: 8,
+            ready: site.id != 31,
+        });
+        let files = templates(web_server).render(&site, WORKER_STOP_SECS, pool).unwrap();
         writeln!(out, "=== {}\n{}", files.site.path, files.site.contents).unwrap();
         // The other files that name the web server or its user.
         if [11, 31].contains(&site.id) {

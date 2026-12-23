@@ -374,6 +374,9 @@ fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
     installed?;
     record.remember(&files);
     record.save(host)?;
+    if old.is_none() && site.php.is_some() {
+        share_memory(host);
+    }
     let units = site.app_units();
     systemctl(host, &["try-restart"], &units)?;
     // Only the site user may resolve paths below its home.
@@ -971,7 +974,18 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
     host.install(&registry::keys_version_path(id), None)?;
     host.install(&registry::creating(id), None)?;
     host.install(&registry::path(id), None)?;
-    host.install(&marker, None)
+    host.install(&marker, None)?;
+    if site.php.is_some() {
+        share_memory(host);
+    }
+    Ok(())
+}
+
+/// The command itself is done, whatever happens to the other sites.
+fn share_memory(host: &impl Host) {
+    if let Err(error) = change::share_memory(host) {
+        eprintln!("Cannot share the memory between the PHP sites: {error:#}");
+    }
 }
 
 // A pending account has no grants, files or database yet. Only the matching root-owned

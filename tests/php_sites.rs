@@ -8,7 +8,7 @@ use app::actions::{deployments, environments, php_versions};
 use app::jobs::SetUpSite;
 use app::models::{
     AccessToken, AuditLog, LineTone, Membership, PHP_PROGRAM, PhpChangeState, PhpLeftover, Release, Runtime, Server,
-    SetupStatus, Site, SitePhpChange, Team, TeamRole, TokenScope, Trigger, User,
+    ServerMetric, SetupStatus, Site, SitePhpChange, Team, TeamRole, TokenScope, Trigger, User,
 };
 use app::services::github::GitHub;
 use app::services::ssh_keys;
@@ -170,6 +170,50 @@ async fn a_server_that_cannot_run_php_says_why(app: Application) -> laravel::Res
         .equals("servers.0.php_problem", text.as_str())
         .equals("servers.0.php_versions", json!([]));
     assert_eq!(Site::query().count().await?, 0);
+    Ok(())
+}
+
+async fn php_sites(team: &Team, server: &Server, count: usize) -> laravel::Result<()> {
+    for _ in 0..count {
+        let mut site = Site::factory().recycle(team).recycle(server).create().await?;
+        update!(site {
+            runtime: Runtime::Php,
+            php_version: "8.4"
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_without_room_for_more_php_says_so_and_still_takes_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let server = on_agent(server.id, "0.14.0").await?;
+    // What a server of 1 GB reports. It holds 6 sites.
+    create!(ServerMetric {
+        server_id: server.id,
+        mem_total_bytes: Some(957 * 1024 * 1024_i64),
+        captured_at: laravel::now(),
+    })
+    .await?;
+    let shown = async || {
+        let page = app.get("/sites/create").acting_as(&user).await;
+        page.assert_inertia().page().props["servers"][0]["php_full"].clone()
+    };
+    php_sites(&team, &server, 5).await?;
+    // Sites of another kind do not count.
+    Site::factory().recycle(&team).recycle(&server).create().await?;
+    assert_eq!(shown().await, json!(null));
+    php_sites(&team, &server, 1).await?;
+    let text = shown().await;
+    let text = text.as_str().unwrap_or_default();
+    assert!(
+        text.contains("has 6 Laravel PHP sites, and its memory holds about 6."),
+        "{text}"
+    );
+    create(&app, &user, &form(&server)).await.assert_redirect();
     Ok(())
 }
 

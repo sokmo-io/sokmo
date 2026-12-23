@@ -645,7 +645,7 @@ fn sites_without_php_keep_their_exact_files() {
             "7053d199075cebe8c12fb44dcf44b274",
             "7832ce8bb64d3358aeb889e8308b5831",
             "8c358c4d24b5d7e7952f3323acfb341c",
-            "11c5d5b672ff616c37bb7934da1ca2cf",
+            "c9da9a03cb124d23427b5b2a838b5a2e",
         ]
     );
     assert_eq!(
@@ -655,17 +655,9 @@ fn sites_without_php_keep_their_exact_files() {
             "b25807f02fe237d27f0c09720f73068a",
             "22ad6c6549951d763dfb234135b8ab17",
             "8efe5aeb3f7c0d99e63eb08dfc1aead9",
-            "1f094f66312b919c4057a3302e6075ec",
+            "76a1d9ed9d493f9c0b194b9cf4c96db9",
         ]
     );
-}
-
-#[test]
-fn php_processes_follow_the_memory() {
-    // What /proc/meminfo reports on servers of 1, 2, 4 and 8 GB.
-    for (memory, processes) in [(957, 4), (1963, 8), (3915, 16), (7937, 16)] {
-        assert_eq!(registry::php_processes(memory), processes, "{memory}");
-    }
 }
 
 fn php_site() -> (SiteTarget, SiteFiles) {

@@ -1,5 +1,6 @@
 use crate::host::Host;
 use anyhow::{Context, Result, ensure};
+use sokmo_engine::php::room::{postgres_buffers, sites_memory};
 
 pub struct Tuning {
     ram: u64,
@@ -43,12 +44,7 @@ impl Tuning {
             4..=7 => 150,
             _ => 200,
         };
-        let percent = match gb {
-            0..=2 => 15,
-            3..=4 => 20,
-            _ => 25,
-        };
-        let buffers = (ram * percent / 100 / 128 * 128).max(128);
+        let buffers = postgres_buffers(ram);
         let work_floor = match gb {
             0..=3 => 4,
             4..=7 => 8,
@@ -67,8 +63,8 @@ impl Tuning {
     }
 
     pub fn slice(&self) -> String {
-        let max = self.ram.saturating_sub(self.buffers + 384).max(256);
-        format!("[Slice]\nMemoryHigh={}M\nMemoryMax={max}M\n", max * 9 / 10)
+        let (high, max) = sites_memory(self.ram);
+        format!("[Slice]\nMemoryHigh={high}M\nMemoryMax={max}M\n")
     }
 
     pub fn sysctl(host: &impl Host) -> Result<()> {

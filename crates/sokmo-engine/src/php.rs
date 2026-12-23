@@ -1,5 +1,7 @@
 //! The PHP versions a server can have, and the agent's report about them.
 
+pub mod room;
+
 use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;

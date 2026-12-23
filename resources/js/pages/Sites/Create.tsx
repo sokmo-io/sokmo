@@ -176,13 +176,14 @@ const runtimeLabels: Record<Runtime, string> = {
     php: 'Laravel PHP',
 };
 
-/** What a new PHP site means for the server: nothing, an installation first, or that it cannot go there. */
+/** What a new PHP site means for the server: nothing, an installation first, no room, or that it cannot go there. */
 function PhpOnServer({ server, version }: { server: ServerOption; version: string | null }) {
-    if (server.php_problem)
+    const warning = server.php_problem ?? server.php_full;
+    if (warning)
         return (
             <p role="status" className="flex items-start gap-2 text-xs leading-5 text-fg-2">
                 <Alert size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-attention-fg" />
-                <span className="min-w-0 [overflow-wrap:anywhere]">{server.php_problem}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{warning}</span>
             </p>
         );
     if (!version || server.php_versions?.includes(version)) return null;
@@ -371,7 +372,7 @@ export default function SitesCreate({
     const keys = project ? keysToAdd(project) : 0;
     const database = databaseNotes(project);
     // A chosen project keeps the suggestion inside it.
-    const suitable = ready.filter((one) => !(php && one.php_problem));
+    const suitable = ready.filter((one) => !(php && (one.php_problem ?? one.php_full)));
     const suggested = roomiest(
         form.data.project_id ? suitable.filter((one) => one.project_id === form.data.project_id) : suitable,
     );
@@ -953,8 +954,10 @@ export default function SitesCreate({
                                                                 isReady(server)
                                                                     ? php && server.php_problem
                                                                         ? 'Not ready for PHP'
-                                                                        : server.sites !== undefined &&
-                                                                          plural(server.sites, 'site')
+                                                                        : php && server.php_full
+                                                                          ? 'No room for more PHP sites'
+                                                                          : server.sites !== undefined &&
+                                                                            plural(server.sites, 'site')
                                                                     : (serverState[server.status ?? ''] ??
                                                                       server.status),
                                                                 mixed &&

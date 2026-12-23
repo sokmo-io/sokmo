@@ -26,6 +26,7 @@ use std::time::Duration;
 use crate::deploy::as_user_prefix;
 use crate::error::{PlanError, ValidationError};
 use crate::laravel_php;
+use crate::php::room::PhpPool;
 use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep};
@@ -195,12 +196,12 @@ impl SiteTemplates {
 
     /// Fills the templates for `site`. `worker_stop_timeout` is the seconds systemd gives the
     /// worker to finish its jobs: 150, or more than twice the app's longest job timeout.
-    /// `php_processes` is how many requests a PHP site answers at once; other sites need none.
+    /// `php_pool` is how a PHP site keeps its processes; other sites need none.
     pub fn render(
         &self,
         site: &SiteTarget,
         worker_stop_timeout: u32,
-        php_processes: Option<u8>,
+        php_pool: Option<PhpPool>,
     ) -> Result<SiteFiles, TemplateError> {
         site.validate()?;
         let slug = site.slug();
@@ -216,7 +217,7 @@ impl SiteTemplates {
         }
         let when_php = |text| if site.php.is_some() { text } else { "" };
         let version = site.php.map_or("", |version| version.as_str());
-        let processes = php_processes.map(|count| count.to_string());
+        let processes = php_pool.map(PhpPool::directives);
         let mut values = vec![
             ("site", slug),
             ("domain", site.domain.as_str()),
@@ -236,7 +237,7 @@ impl SiteTemplates {
             ("web_server_user", self.web_server.user()),
         ];
         values.extend(site_values.iter().map(|(name, value)| (*name, value.as_str())));
-        values.extend(processes.as_deref().map(|count| ("processes", count)));
+        values.extend(processes.as_deref().map(|lines| ("processes", lines)));
         let [app_name, php_name] = self.web_server.templates();
         let (web, front) = if site.php.is_some() {
             (("site-php-web.service", &self.php_web), (php_name, &self.php_site))
@@ -742,7 +743,7 @@ mod tests {
             timer: "OnCalendar=*:*:00".into(),
             php_web: "ExecStart=/usr/sbin/php-fpm{{php}}\n".into(),
             php_socket: String::new(),
-            php_pool: "pm.max_children = {{processes}}\n".into(),
+            php_pool: "{{processes}}\n".into(),
             php_site: String::new(),
             hold_socket: String::new(),
             hold_service: String::new(),
@@ -1040,7 +1041,11 @@ mod tests {
             ..site()
         };
         assert!(templates.render(&site, 150, None).is_err());
-        let files = templates.render(&site, 150, Some(8)).unwrap();
+        let pool = PhpPool {
+            processes: 8,
+            ready: true,
+        };
+        let files = templates.render(&site, 150, Some(pool)).unwrap();
         for (php, other) in [
             (&files.web, &other.web),
             (&files.worker, &other.worker),

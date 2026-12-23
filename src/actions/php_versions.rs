@@ -13,6 +13,7 @@ use laravel::validation::invalid;
 use serde_json::json;
 use sokmo_engine::agent::{PHP_AGENT, parse_version};
 use sokmo_engine::job::{CHANGE_PHP_AGENT, JobAnswer, JobProblem, JobState, JobStatus, JobStep, OldPhp};
+use sokmo_engine::php::room::PhpRoom;
 use sokmo_engine::php::{self, Day, PhpState, PhpStatus, PhpVersion};
 
 use super::{agent_updates, backups, deployments, php_leftovers, restore_tests, restores, sites};
@@ -79,6 +80,26 @@ fn agent_refusal(server: &Server, what: &str, minimum: AgentVersion) -> Option<S
 /// Why a Laravel PHP site cannot be created on this server now.
 pub fn cannot_host(server: &Server) -> Option<String> {
     agent_refusal(server, "Laravel PHP sites need", PHP_AGENT)
+}
+
+/// What to say before one more Laravel PHP site, when the memory of the server holds no more of them.
+/// `memory` comes from its newest reading.
+pub fn full(server: &Server, sites: &[Site], memory: Option<i64>) -> Option<String> {
+    const MIB: u64 = 1024 * 1024;
+    let memory = u64::try_from(memory?).ok()? / MIB;
+    let sites = sites
+        .iter()
+        .filter(|site| site.runtime == Runtime::Php && !site.removing())
+        .count() as u64;
+    let room = PhpRoom::new(memory).sites;
+    (sites >= room).then(|| {
+        format!(
+            "{} has {}, and its memory holds about {room}. One more can slow all of them down. Choose another server, or \
+             give this one more memory first.",
+            server.name,
+            counted(sites, "Laravel PHP site"),
+        )
+    })
 }
 
 /// Why the version of this site cannot change now, apart from work that is running.
