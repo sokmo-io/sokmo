@@ -117,7 +117,7 @@ The same server and method, both with Sokmo's own configuration. Each was measur
 ## Tested on
 
 - **Ubuntu 26.04**, a real server: everything in `scripts/test-web-server.sh nginx all` and `scripts/test-agent-php-sites.sh nginx all`. In the last PHP run one of 658 requests got a 500, from the app and not from Nginx: the release that was live was deployed again, and `artisan optimize` replaced its route cache while a visitor read it. That is [#323](https://github.com/sokmo-io/sokmo/issues/323) and is fixed; it had nothing to do with the web server.
-- **Ubuntu 24.04**, only in a container on that server: a clean install and `test-web-server.sh nginx all`. The PHP script still has to run on a real server with 24.04 before a page offers Nginx.
+- **Ubuntu 24.04**, a real server, with Nginx 1.30.9: a clean install, and both scripts with nothing failed. The PHP script lost no request in its deploys, rollbacks and refused releases.
 - Certificates came from Pebble, the test authority of Let's Encrypt. No order went to a public one.
 
 ## Not solved
