@@ -172,6 +172,18 @@ fn a_rust_app_without_a_toolchain_file_is_built_with_stable() {
 }
 
 #[test]
+fn a_rust_release_has_the_translations_of_the_app() {
+    let Some(runner) = rust_runner("lang") else { return };
+
+    runner.build(RUST);
+    assert!(!runner.tar(&["-tzf", "dist/release.tar.gz"]).contains("./lang"));
+
+    runner.write("lang/ms.json", r#"{"Welcome":"Selamat datang"}"#);
+    runner.build(RUST);
+    assert_eq!(runner.released("lang/ms.json"), r#"{"Welcome":"Selamat datang"}"#);
+}
+
+#[test]
 fn a_go_release_names_the_version_inside_its_binary() {
     let runner = Runner::new("go");
     for (inside, expected) in [

@@ -12,6 +12,9 @@ starting goes on, an alert is not lost or sent twice, and saving a form once mak
 agent updates and key repairs had stopped for that reason gets them again. Sign-in limits count one IPv6 network as one
 visitor. The panel now runs on Laravel for Rust 0.5.
 
+The build workflow for Laravel for Rust puts the app's translations (`lang/`) in the release. An app that already has the
+workflow and adds translations needs one more line, which is in the [guide](ops/README.md#app-build-workflows).
+
 **Change PHP version** knows which versions the app that is live accepts. It reads them from `composer.json` and
 `composer.lock` when the dialog opens, and a version that the app or one of its packages refuses cannot be chosen and says
 which one it is. Before, such a version was installed and tried first, and then refused. The progress of a change comes into

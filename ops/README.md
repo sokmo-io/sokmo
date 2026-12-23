@@ -450,12 +450,14 @@ You can also verify build provenance with `gh attestation verify sokmo-linux-x86
 
 `deploy-php.yml` is for Laravel PHP: set `PHP_VERSION` to the version of the site. See [below](#laravel-php).
 
+Checked on 23 December 2026 with apps on Laravel for Rust 0.5 and Laravel for Go 0.5, on Ubuntu 24.04 and 26.04.
+
 On each push to `main` (or a manual run), on `ubuntu-24.04` to keep the older glibc baseline, they:
 
 1. build the frontend first (`npm ci`, `npm run build`, or `build:ssr`);
 2. build the binary: `cargo build --release --locked`, or `GOOS=linux GOARCH=amd64 go build -trimpath`;
 3. check the binary and the Vite manifest exist;
-4. package `release.tar.gz` with the binary, `public/` (without `public/hot`), `resources/views/` for Rust, and `bootstrap/ssr/` if present, plus `.sokmo-built-with`, one line such as `Go 1.27.1`;
+4. package `release.tar.gz` with the binary, `public/` (without `public/hot`), `resources/views/` and, when the app has translations, `lang/` for Rust, and `bootstrap/ssr/` if present, plus `.sokmo-built-with`, one line such as `Go 1.27.1`;
 5. upload it as the artifact **`sokmo-<sha>`**, where `<sha>` is the pushed commit.
 
 The artifact is a zip that holds `release.tar.gz`; the tarball inside keeps the binary's executable bit, which artifact zips lose. The deploy engine downloads the artifact, unzips it, and extracts the tarball into `releases/<sha>-<artifact-id>/`. The `.sokmo-release` marker holds the folder name. Older releases use the commit alone for both. Leave them in place.
@@ -463,6 +465,14 @@ The artifact is a zip that holds `release.tar.gz`; the tarball inside keeps the 
 The panel checks the complete folders after deploys and rollbacks and during server polls. The first poll after an upgrade replaces the initial estimate from deployment history. A failed read leaves the last list in place. The engine normally keeps the five most recently used folders and always protects the current and previous releases.
 
 The version comes from the repository: `rust-toolchain.toml` wins over the stable Rust the workflow installs, and `go.mod` names the Go version. The download step reads `.sokmo-built-with` and the panel shows it when it is a plain Rust, Go or PHP version. A release without the file deploys as before. How to pin and raise a version is in [Rust, Go and PHP versions](../docs/build-versions.md). `cargo test --test build_workflows` runs the workflows' own steps with stand-in compilers.
+
+A Laravel for Rust app reads its translations from `lang/` while it runs. A workflow copied before 23 December 2026 leaves that folder out, and the app then answers in English without an error. Add this line below the one that copies `resources/views`:
+
+```sh
+if [ -d lang ]; then cp -a lang "$release/lang"; fi
+```
+
+A Laravel for Go app has its translations inside the binary and needs nothing.
 
 ### Laravel PHP
 
