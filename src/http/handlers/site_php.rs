@@ -5,13 +5,38 @@ use serde_json::{Value, json};
 use sokmo_engine::php::{PhpState, PhpVersion};
 
 use crate::actions::php_versions;
-use crate::models::{PhpChangeState, PhpLine, Runtime, Site, SitePhpChange, SitePolicy, User};
+use crate::models::{PhpChangeState, PhpLine, Release, Runtime, Site, SitePhpChange, SitePolicy, User};
+use crate::services::github::GitHub;
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
 pub struct NewPhpVersion {
     #[validate(required, max_length(8))]
     pub version: String,
+}
+
+/// Which versions the code of the live release accepts, from the repository.
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    site: Site,
+    github: Inject<GitHub>,
+) -> laravel::Result<Json<Value>> {
+    user.authorize(SitePolicy::update, &site).await?;
+    let release = site.current_release_id.or_abort(404)?;
+    let sha: Option<String> = Release::query()
+        .filter(Release::id.eq(release))
+        .value(Release::sha)
+        .await?;
+    let php = github
+        .accepted_php(site.team_id, &site.repository, &sha.or_abort(404)?)
+        .await?;
+    let refused: Vec<_> = php
+        .iter()
+        .flat_map(|php| &php.choices)
+        .filter(|choice| !choice.allowed)
+        .map(|choice| json!({ "version": choice.version, "blocked_by": choice.blocked_by }))
+        .collect();
+    Ok(Json(json!({ "refused": refused })))
 }
 
 pub async fn update(

@@ -6,7 +6,9 @@ use sokmo_github::{AccessibleRepository, AppAuth, RepoName, Secret, TokenRequest
 use super::{GitHub, GitHubApp};
 use crate::actions::failed_builds::FailedRun;
 use crate::models::Runtime;
-use crate::services::recognise::{self, Answer, Entry, Files, Kind, Project, Repository, recognise};
+use crate::services::recognise::{
+    self, Answer, COMPOSER, COMPOSER_LOCK, Entry, Files, Kind, Php, Project, Repository, accepted, recognise,
+};
 
 #[derive(Serialize, Deserialize)]
 pub struct Catalog {
@@ -200,6 +202,17 @@ impl GitHub {
         let (repo, token) = self.source(team, name).await?;
         let workflow = self.workflow_in_time(&token, &repo, branch).await;
         Ok(Detection::default().with(workflow))
+    }
+
+    /// Which PHP versions the code of one commit accepts. `None` without a `composer.json` to read.
+    pub async fn accepted_php(&self, team: u64, name: &str, sha: &str) -> laravel::Result<Option<Php>> {
+        let (repo, token) = self.source(team, name).await?;
+        let file = async |path: &str| {
+            let read = self.client.text_file(&token, &repo, sha, &[path]).await;
+            read.map_err(unavailable)
+        };
+        let (composer, lock) = laravel::task::try_join!(file(COMPOSER), file(COMPOSER_LOCK))?;
+        Ok(composer.and_then(|composer| accepted(&composer, lock.as_deref(), crate::actions::php_versions::today())))
     }
 
     /// `None` when GitHub did not answer, `Some(None)` when the branch has no such workflow.

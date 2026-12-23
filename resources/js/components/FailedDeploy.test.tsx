@@ -120,6 +120,8 @@ it('has one banner and one primary button on the page of a site that is down', (
 
     act(() => named('Roll back to b7e21d0')!.click());
     expect(openDialog()).toContain('Roll shop back?');
+    expect(openDialog()).toContain('Comes back');
+    expect(openDialog()).toContain('The database keeps its migrations');
     expect(mock.post).not.toHaveBeenCalled();
 });
 

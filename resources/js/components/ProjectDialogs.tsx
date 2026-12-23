@@ -5,6 +5,7 @@ import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
+import { Cut, Line, Side } from '@/components/RemovalPicture';
 import type { Project } from '@/types/shared';
 
 /** Names a new project, or renames one. */
@@ -50,13 +51,14 @@ function ProjectForm({ project, close }: { project?: Project; close: () => void 
     );
 }
 
-/** Asks before an empty project goes. */
+/** Shows what goes with an empty project. It holds nothing, so one step is enough. */
 export function DeleteProject({ project, close }: { project: Project | null; close: () => void }) {
     return (
         <Dialog
             open={!!project}
             title={<span className="[overflow-wrap:anywhere]">Delete {project?.name}?</span>}
             onClose={close}
+            className="w-[min(560px,calc(100vw-2rem))]"
         >
             {project && <DeleteForm project={project} close={close} />}
         </Dialog>
@@ -66,7 +68,16 @@ export function DeleteProject({ project, close }: { project: Project | null; clo
 function DeleteForm({ project, close }: { project: Project; close: () => void }) {
     const form = useForm({ project: '' });
     return (
-        <>
+        <div className="grid gap-4 text-ui">
+            <div className="grid sm:grid-cols-[minmax(0,1fr)_2.75rem_minmax(0,1fr)]">
+                <Side title="Deleted" icon="folder" going>
+                    <Line icon="folder">{project.name} and its page</Line>
+                </Side>
+                <Cut />
+                <Side title="Stays" icon="grid">
+                    <Line icon="site">All your sites and servers. None is in this project</Line>
+                </Side>
+            </div>
             <FormAlert messages={[form.errors.project]} />
             <ActionBar cancel={close} busy={form.processing} focusCancel>
                 <Button
@@ -77,6 +88,6 @@ function DeleteForm({ project, close }: { project: Project; close: () => void })
                     Delete project
                 </Button>
             </ActionBar>
-        </>
+        </div>
     );
 }

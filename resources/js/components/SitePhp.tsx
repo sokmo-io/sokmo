@@ -1,5 +1,5 @@
 import { useForm } from '@inertiajs/react';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { CopyButton } from '@/components/Actions';
@@ -11,6 +11,7 @@ import { Icon } from '@/components/Icon';
 import { PartMark } from '@/components/icons/Chips';
 import { OutputLines } from '@/components/OutputLines';
 import { StatusChip } from '@/components/SettingsNav';
+import { useLookup } from '@/components/SiteSource';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import type { SiteDetail, SitePhp } from '@/types/models';
@@ -42,10 +43,14 @@ export function PhpNews({ php, site }: { php: SitePhp; site: SiteDetail }) {
     const now = useNow(60_000);
     const { change, built_for: built, version } = php;
     const moving = phpMoves(php);
+    const progress = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (moving) progress.current?.scrollIntoView({ block: 'nearest' });
+    }, [moving]);
     const failed = change?.state === 'failed' && now - Date.parse(change.finished_at ?? change.started_at) < FAILED_FOR;
     if (!moving && !failed && !built) return null;
     return (
-        <div className="flex flex-col gap-3 border-t border-line-muted px-4 py-3">
+        <div ref={progress} className="flex scroll-mb-24 flex-col gap-3 border-t border-line-muted px-4 py-3">
             {change && moving && (
                 <>
                     <div role="status" className="flex flex-col gap-0.5">
@@ -154,11 +159,20 @@ export function PhpPicture({ site, from, to, tag }: { site: string; from: string
     );
 }
 
+/** What `GET /sites/{site}/php-version` answers. */
+interface Refused {
+    refused: Array<{ version: string; /** Null: `composer.json` itself. */ blocked_by: string | null }>;
+}
+
 export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp; close: () => void }) {
     const others = php.choices.filter((choice) => choice.version !== php.version && choice.state !== 'ended');
     const form = useForm({ version: others.find((choice) => choice.state === 'suggested')?.version ?? '' });
     const [errors, setErrors] = useState<Record<string, string | undefined>>({});
-    const chosen = others.find((choice) => choice.version === form.data.version);
+    // Without an answer every version stays, and the server decides.
+    const accepted = useLookup<Refused>(`/sites/${site.id}/php-version`);
+    const refusal = (version: string) => accepted.data?.refused.find((one) => one.version === version);
+    const chosen = others.find((choice) => choice.version === form.data.version && !refusal(choice.version));
+    const none = others.every((choice) => refusal(choice.version));
 
     function submit(event: FormEvent) {
         event.preventDefault();
@@ -181,17 +195,32 @@ export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp
                     narrow
                     autoFocus
                     name="version"
-                    value={form.data.version}
+                    value={chosen?.version ?? null}
                     onChange={(version) => {
                         setErrors({});
                         form.setData('version', version);
                     }}
-                    options={others.map(({ version, state }) => ({
-                        value: version,
-                        label: `PHP ${version}`,
-                        description: words[state],
-                    }))}
+                    options={others.map(({ version, state }) => {
+                        const refused = refusal(version);
+                        return {
+                            value: version,
+                            label: `PHP ${version}`,
+                            disabled: Boolean(refused),
+                            description: refused
+                                ? `${refused.blocked_by ?? 'composer.json'} does not accept it`
+                                : words[state],
+                        };
+                    })}
                 />
+                <p role="status" className="-mt-2 min-h-4 text-[11.5px] leading-4 text-fg-muted">
+                    {accepted.loading
+                        ? 'Reading which versions your app accepts…'
+                        : accepted.error
+                          ? 'Sokmo could not read which versions your app accepts. The trial tells.'
+                          : none
+                            ? 'Your app accepts no other version yet. Change composer.json or update the package, then deploy.'
+                            : 'Read from composer.json and composer.lock of the live release.'}
+                </p>
                 <PhpPicture site={site.name} from={php.version} to={chosen?.version ?? null} tag="tried first" />
                 <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
                     <li>
