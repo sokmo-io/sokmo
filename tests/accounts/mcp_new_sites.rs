@@ -1,0 +1,372 @@
+//! What an agent learns about a repository, and a site from only a repository and a domain.
+
+use crate::support;
+
+use std::sync::Arc;
+
+use app::models::{AccessToken, Runtime, Server, ServerRole, ServerStatus, Site, Team, TeamRole, TokenScope, User};
+use app::services::github::GitHub;
+use app::services::ssh_keys;
+use laravel::model::update;
+use laravel::queue;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+use sokmo_github::FakeHttpClient;
+
+const TOKEN: &str = r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#;
+const LARAVEL: &str =
+    r#"{"require":{"php":"^8.3 <8.5","laravel/framework":"^13.0","laravel/horizon":"^5.0","ext-swoole":"*"}}"#;
+
+struct Agent {
+    app: Application,
+    token: String,
+    http: Arc<FakeHttpClient>,
+}
+
+impl Agent {
+    /// An agent of a team that has GitHub, whose list of repositories is read once.
+    async fn new(app: Application, user: &User, team: &Team, scope: TokenScope) -> laravel::Result<Self> {
+        support::github_app(team).await?;
+        let http = Arc::new(FakeHttpClient::new());
+        app.swap(GitHub::fake(http.clone()));
+        let token = AccessToken::issue(user, "agent", scope).await?.plain_text;
+        let catalog = json!({"total_count":1,"repositories":[{
+            "full_name":"acme/shop","private":true,"default_branch":"trunk",
+            "pushed_at":"2026-12-19T00:00:00Z","owner":{"type":"Organization"}
+        }]});
+        http.respond(201, TOKEN).respond(200, catalog.to_string());
+        Ok(Self { app, token, http })
+    }
+
+    async fn call(&self, tool: &str, arguments: Value) -> Value {
+        let call = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments }
+        });
+        self.app
+            .post("/mcp")
+            .token(&self.token)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-06-18")
+            .body(call.to_string())
+            .await
+            .json()
+    }
+
+    async fn answer(&self, tool: &str, arguments: Value) -> Value {
+        let body = self.call(tool, arguments).await;
+        assert_ne!(body["result"]["isError"], true, "{body}");
+        body["result"]["structuredContent"].clone()
+    }
+
+    async fn refusal(&self, tool: &str, arguments: Value) -> String {
+        let body = self.call(tool, arguments).await;
+        assert_eq!(body["result"]["isError"], true, "{body}");
+        body["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// A repository with one file at its top and no workflow.
+    fn holds(&self, name: &str, text: &str) {
+        self.http
+            .respond(201, TOKEN)
+            .respond(200, json!([{"type":"file","name":name,"size":90}]).to_string())
+            .respond(200, text)
+            .respond(404, "");
+    }
+
+    /// Two Laravel apps and one that Sokmo cannot run, in folders.
+    fn holds_folders(&self, folders: &[(&str, &str, &str)]) {
+        let entries: Vec<_> = folders
+            .iter()
+            .map(|(folder, file, _)| {
+                json!({"name":folder,"type":"tree","object":{"entries":[{"name":file,"type":"blob"}]}})
+            })
+            .collect();
+        let texts: serde_json::Map<_, _> = folders
+            .iter()
+            .enumerate()
+            .map(|(n, (_, _, text))| {
+                (
+                    format!("p{n}"),
+                    json!({"__typename":"Blob","text":text,"isTruncated":false}),
+                )
+            })
+            .collect();
+        self.http
+            .respond(201, TOKEN)
+            .respond(200, json!([{"type":"dir","name":"apps","size":0}]).to_string())
+            .respond(
+                200,
+                json!({"data":{"repository":{"p0":{"__typename":"Tree","entries":entries}}}}).to_string(),
+            )
+            .respond(200, json!({"data":{"repository":texts}}).to_string())
+            .respond(404, "");
+    }
+}
+
+/// A server that can run Laravel PHP.
+async fn server(team: &Team, name: &str) -> laravel::Result<Server> {
+    let mut server = Server::factory().recycle(team).create().await?;
+    update!(server {
+        name: name,
+        ssh_user: "sokmo",
+        agent_private_key: ssh_keys::generate("sokmo@test")?.private_key,
+        agent_version: "0.14.0",
+    })
+    .await?;
+    Ok(server)
+}
+
+#[laravel::test]
+async fn an_agent_reads_what_the_app_in_a_repository_is(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let agent = Agent::new(app.clone(), &user, &team, TokenScope::Read).await?;
+    agent.holds("composer.json", LARAVEL);
+    let found = agent
+        .answer("inspect_repository", json!({"repository":"acme/shop"}))
+        .await;
+    for (key, value) in [
+        ("branch", json!("trunk")),
+        ("folder", Value::Null),
+        ("app", json!("Laravel PHP")),
+        ("runtime", json!("php")),
+        ("laravel_version", json!("^13.0")),
+        ("binary_name", Value::Null),
+        ("health_path", json!("/up")),
+        ("questions", json!([])),
+        ("folders", json!([])),
+    ] {
+        assert_eq!(found[key], value, "{key}: {found}");
+    }
+    assert_eq!(found["php"]["suggested"], "8.4");
+    assert_eq!(found["php"]["accepted"], json!(["8.4", "8.3"]));
+    assert_eq!(
+        found["php"]["reason"],
+        "The newest that the app accepts. It asks for ^8.3 <8.5."
+    );
+    assert_eq!(found["queue"]["name"], "Horizon");
+    assert_eq!(found["build"]["state"], "missing");
+    assert_eq!(found["build"]["path"], ".github/workflows/sokmo.yml");
+    let text = found["build"]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("branches: ['trunk']") && text.contains("8.4"), "{text}");
+    let missing = found["missing"].to_string();
+    for part in ["no build workflow", "swoole", "Sokmo cannot run Horizon yet"] {
+        assert!(missing.contains(part), "{part}: {missing}");
+    }
+    app.assert_database_has(
+        "audit_logs",
+        json!({ "team_id": team.id, "action": "inspect_repository", "result": "succeeded" }),
+    )
+    .await;
+
+    let asked = agent.http.requests().len();
+    let refused = agent
+        .refusal("inspect_repository", json!({"repository":"other/shop"}))
+        .await;
+    assert!(refused.contains("not available"), "{refused}");
+    for folder in ["../other", "/etc"] {
+        agent
+            .refusal("inspect_repository", json!({"repository":"acme/shop","folder":folder}))
+            .await;
+    }
+    assert_eq!(agent.http.requests().len(), asked);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_repository_and_a_domain_are_enough_for_a_site(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let server = server(&team, "alpha").await?;
+    // Servers that cannot take a site are no choice.
+    Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    Server::factory()
+        .recycle(&team)
+        .create()
+        .status(ServerStatus::Waiting)
+        .await?;
+    Server::factory().create().await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+
+    agent.holds(
+        "composer.json",
+        r#"{"require":{"php":"^8.2 <8.5","laravel/framework":"^10.0"}}"#,
+    );
+    let made = agent
+        .answer(
+            "create_site",
+            json!({"repository":"acme/shop","domain":"shop.example.com"}),
+        )
+        .await;
+    let site = Site::first_where(Site::domain.eq("shop.example.com"))
+        .await?
+        .or_abort(500)?;
+    assert_eq!((site.server_id, site.runtime), (server.id, Runtime::Php));
+    assert_eq!((site.name.as_str(), site.branch.as_str()), ("shop", "trunk"));
+    assert_eq!(site.php_version.as_deref(), Some("8.4"));
+    // Laravel answers on /up from version 11.
+    assert_eq!(site.health_path, "/");
+    assert_eq!(made["site_id"], site.id);
+    assert_eq!(made["name"], "shop");
+    assert_eq!(made["php_version"], "8.4");
+    assert!(made["to_do"].to_string().contains("no build workflow"), "{made}");
+
+    // The name is taken now, and what the caller says wins.
+    agent.holds(
+        "go.mod",
+        "module example.com/shop\n\ngo 1.27\n\nrequire go.laravel.com v0.1.0\n",
+    );
+    let found = agent
+        .answer("inspect_repository", json!({"repository":"acme/shop"}))
+        .await;
+    assert_eq!(found["app"], "Laravel for Go", "{found}");
+    agent.holds(
+        "go.mod",
+        "module example.com/shop\n\ngo 1.27\n\nrequire go.laravel.com v0.1.0\n",
+    );
+    agent
+        .answer(
+            "create_site",
+            json!({"repository":"acme/shop","domain":"api.example.com","branch":"next","health_path":"/ready"}),
+        )
+        .await;
+    let site = Site::first_where(Site::domain.eq("api.example.com"))
+        .await?
+        .or_abort(500)?;
+    assert_eq!((site.name.as_str(), site.runtime), ("shop-2", Runtime::Go));
+    assert_eq!((site.branch.as_str(), site.health_path.as_str()), ("next", "/ready"));
+    assert_eq!(site.binary_name, "shop");
+    queue.assert_pushed_times::<app::jobs::SetUpSite>(2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_a_person_has_to_choose_comes_back_as_a_question(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    let site = json!({"repository":"acme/shop","domain":"shop.example.com"});
+
+    agent.holds("composer.json", LARAVEL);
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(refused.contains("No server is ready"), "{refused}");
+
+    let (alpha, beta) = (server(&team, "alpha").await?, server(&team, "beta").await?);
+    let laravel = r#"{"require":{"php":"^8.4","laravel/framework":"^13.0"}}"#;
+    let next = r#"{"dependencies":{"next":"^16.0"}}"#;
+    let folders = [
+        ("admin", "composer.json", laravel),
+        ("shop", "composer.json", laravel),
+        ("web", "package.json", next),
+    ];
+    agent.holds_folders(&folders);
+    let refused = agent.refusal("create_site", site.clone()).await;
+    for part in [
+        "A person has to choose first",
+        "apps/admin (Laravel PHP), apps/shop (Laravel PHP)",
+        &format!("alpha (id {}), beta (id {})", alpha.id, beta.id),
+    ] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    assert!(!refused.contains("apps/web"), "{refused}");
+
+    agent.holds_folders(&folders);
+    let found = agent
+        .answer("inspect_repository", json!({"repository":"acme/shop"}))
+        .await;
+    assert_eq!(found["app"], Value::Null);
+    assert_eq!(
+        found["folders"][2],
+        json!({"folder":"apps/web","app":"nextjs","supported":false})
+    );
+    assert_eq!(found["questions"].as_array().map(Vec::len), Some(1), "{found}");
+
+    // Sokmo cannot build from a folder yet, so the one it is told about needs a workflow of its own.
+    agent.holds("composer.json", laravel);
+    let mut chosen = site.clone();
+    chosen["folder"] = json!("apps/shop");
+    chosen["server_id"] = json!(beta.id);
+    let refused = agent.refusal("create_site", chosen).await;
+    assert!(refused.contains("cannot build an app from a folder yet"), "{refused}");
+
+    // An app server also needs to know where its data goes.
+    let mut app_server = server(&team, "gamma").await?;
+    update!(app_server { role: ServerRole::App }).await?;
+    for name in ["data-1", "data-2"] {
+        let mut host = Server::factory()
+            .recycle(&team)
+            .create()
+            .role(ServerRole::Database)
+            .project_id(app_server.project_id)
+            .await?;
+        update!(host { name: name }).await?;
+    }
+    agent.holds("composer.json", laravel);
+    let mut chosen = site.clone();
+    chosen["server_id"] = json!(app_server.id);
+    let refused = agent.refusal("create_site", chosen).await;
+    assert!(
+        refused.contains("On which database server?") && refused.contains("data-2"),
+        "{refused}"
+    );
+
+    assert_eq!(Site::query().count().await?, 0);
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_repository_without_a_laravel_app_makes_no_site(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    server(&team, "alpha").await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    let site = json!({"repository":"acme/shop","domain":"shop.example.com"});
+    agent.holds("package.json", r#"{"dependencies":{"next":"^16.0"}}"#);
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(refused.contains("not Laravel but nextjs"), "{refused}");
+    // The app is another one than the caller thinks.
+    agent.holds("composer.json", r#"{"require":{"laravel/framework":"^13.0"}}"#);
+    let mut wrong = site.clone();
+    wrong["runtime"] = json!("rust");
+    let refused = agent.refusal("create_site", wrong).await;
+    assert!(refused.contains("has a Laravel PHP app"), "{refused}");
+    // GitHub does not answer: Sokmo does not guess.
+    agent.http.respond(201, TOKEN).respond(500, "").respond(500, "");
+    let refused = agent.refusal("create_site", site).await;
+    assert!(refused.contains("What is the app in acme/shop?"), "{refused}");
+    assert_eq!(Site::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn who_may_not_create_a_site_asks_github_nothing(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let site = json!({"repository":"acme/shop","domain":"shop.example.com"});
+    server(&team, "alpha").await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    for scope in [TokenScope::Read, TokenScope::Deploy] {
+        let (user, _) = support::member(TeamRole::Owner).await?;
+        let agent = Agent {
+            app: app.clone(),
+            token: AccessToken::issue(&user, "agent", scope).await?.plain_text,
+            http: http.clone(),
+        };
+        let body = agent.call("create_site", site.clone()).await;
+        assert_eq!(body["error"]["data"]["required_scope"], "admin", "{body}");
+        // This team has no GitHub.
+        agent
+            .refusal("inspect_repository", json!({"repository":"acme/shop"}))
+            .await;
+    }
+    assert!(http.requests().is_empty());
+    Ok(())
+}

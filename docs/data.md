@@ -66,7 +66,7 @@ What stays:
 
 ## How we keep it fast
 
-- **A page reads what it shows.** `tests/large_history.rs` adds a year of history to the example team with 400 sites,
+- **A page reads what it shows.** `tests/history/large_history.rs` adds a year of history to the example team with 400 sites,
   opens every page eight times and counts the rows that PostgreSQL really read. A page that reads more than a few rows
   for each site fails the test, on every pull request. The count does not depend on how fast the machine is.
 - **The newest row is found by time, through an index.** `ORDER BY id DESC LIMIT 1` looks harmless, but for a site
@@ -84,5 +84,5 @@ cargo run -- db:seed old_fleet
 The list of pages, with their questions, time and rows:
 
 ```sh
-cargo test --test large_history -- --nocapture --test-threads 1
+cargo test --test history large_history -- --nocapture --test-threads 1
 ```

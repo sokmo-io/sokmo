@@ -43,8 +43,8 @@ jobs:
         env:
             CARGO_TERM_COLOR: always
             CARGO_INCREMENTAL: 0
-            # Every tests/*.rs links its own copy of the panel; without debug info they fit on the
-            # runner's disk (the linker died with a bus error when the disk filled up).
+            # Every folder in tests/ links its own copy of the panel. Without debug info they are smaller
+            # and link faster.
             CARGO_PROFILE_DEV_DEBUG: 0
             # Keep Cargo's build-dir in target/ (a local config may point it elsewhere) so rust-cache finds it.
             CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'

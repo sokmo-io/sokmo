@@ -1,0 +1,526 @@
+use crate::support;
+
+use app::models::{PHP_PROGRAM, Runtime, Server, Site, TeamRole};
+use app::services::{dns::Resolver, github::GitHub};
+use laravel::model::update;
+use laravel::testing::prelude::*;
+use sokmo_github::FakeHttpClient;
+use std::{net::IpAddr, sync::Arc};
+
+const TOKEN: &str = r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#;
+const REPOS: &str = "/sites/create/repositories";
+const BRANCHES: &str = "/sites/create/branches?repository=acme%2Fshop";
+
+fn repo(name: &str) -> serde_json::Value {
+    json!({"full_name":name,"private":true,"default_branch":"trunk","pushed_at":"2026-12-19T00:00:00Z","owner":{"type":"Organization"}})
+}
+
+#[laravel::test]
+async fn github_discovery_is_manager_only_and_requires_the_current_teams_installation(
+    app: Application,
+) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let (other, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (viewer, _) = support::member(TeamRole::Viewer).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    for url in [
+        REPOS,
+        BRANCHES,
+        "/sites/create/source?repository=acme%2Fshop&branch=trunk",
+    ] {
+        app.get(url)
+            .header("accept", "application/json")
+            .await
+            .assert_status(401);
+        app.get(url).acting_as(&viewer).await.assert_forbidden();
+        app.get(url).acting_as(&user).await.assert_status(409);
+    }
+    assert!(http.requests().is_empty());
+    http.respond(201, TOKEN).respond(
+        200,
+        json!({"total_count":1,"repositories":[repo("other/shop")]}).to_string(),
+    );
+    app.get(BRANCHES).acting_as(&other).await.assert_not_found();
+    assert_eq!(http.requests().len(), 2);
+    app.get("/sites/create")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("github_connected", false);
+    app.get("/sites/create")
+        .acting_as(&other)
+        .await
+        .assert_inertia()
+        .equals("github_connected", true);
+    Ok(())
+}
+
+#[laravel::test]
+async fn repository_and_branch_pages_are_scoped_cached_and_refreshable(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    http.respond(201, TOKEN)
+        .respond(
+            200,
+            json!({"total_count":2,"repositories":[repo("acme/blog")]}).to_string(),
+        )
+        .respond(
+            200,
+            json!({"total_count":2,"repositories":[repo("acme/shop")]}).to_string(),
+        );
+    app.get(REPOS)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("repositories", 2)
+        .assert_json_path(
+            "settings_url",
+            "https://github.com/organizations/acme/settings/installations/77",
+        );
+    app.get(format!("{REPOS}?search=SHOP"))
+        .acting_as(&user)
+        .await
+        .assert_json_count_at("repositories", 1)
+        .assert_json_path("repositories.0.default_branch", "trunk");
+    assert_eq!(http.requests().len(), 3);
+    assert!(http.requests()[0].url.ends_with("/app/installations/77/access_tokens"));
+    assert!(
+        http.requests()[2]
+            .url
+            .ends_with("/installation/repositories?per_page=100&page=2")
+    );
+    let branches: Vec<_> = (0..100).map(|n| json!({"name":format!("feature/{n}")})).collect();
+    http.respond(201, TOKEN)
+        .respond(200, json!(branches).to_string())
+        .respond(200, r#"[{"name":"trunk"}]"#);
+    app.get(BRANCHES)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_count_at("branches", 101)
+        .assert_json_path("branches.100", "trunk");
+    assert!(
+        http.requests()[5]
+            .url
+            .ends_with("/repos/acme/shop/branches?per_page=100&page=2")
+    );
+
+    http.respond(201, TOKEN)
+        .respond(200, r#"[{"type":"file","name":"Cargo.toml","size":60}]"#)
+        .respond(200, "[package]\nname='shop'\n[[bin]]\nname='release'")
+        .respond(200, r#"[{"type":"file","name":"build.yml"}]"#)
+        .respond(200, include_str!("../../ops/github-actions/deploy-rust.yml"));
+    let source = app
+        .get("/sites/create/source?repository=acme%2Fshop&branch=feature%2Fone")
+        .acting_as(&user)
+        .await;
+    source
+        .assert_ok()
+        .assert_json(json!({"runtime":"rust","binary":"release","workflow":true,"build_files":[]}));
+    assert!(
+        http.requests()[10]
+            .url
+            .ends_with("/contents/.github/workflows/build.yml?ref=feature%2Fone")
+    );
+    http.respond(201, TOKEN)
+        .respond(200, r#"{"total_count":0,"repositories":[]}"#)
+        .respond(
+            200,
+            json!({
+                "id":77,"account":{"login":"acme","id":3,"type":"Organization"},
+                "repository_selection":"selected","app_id":4242
+            })
+            .to_string(),
+        );
+    app.get(format!("{REPOS}?refresh=true"))
+        .acting_as(&user)
+        .await
+        .assert_json_count_at("repositories", 0)
+        .assert_json_path(
+            "settings_url",
+            "https://github.com/organizations/acme/settings/installations/77",
+        );
+    app.get(BRANCHES).acting_as(&user).await.assert_not_found();
+    Ok(())
+}
+
+const SOURCE: &str = "/sites/create/source?repository=acme%2Fshop&branch=trunk";
+
+#[laravel::test]
+async fn a_repository_says_what_the_app_is(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    let composer = r#"{"require":{"php":"^8.3 <8.5","laravel/framework":"^13.0","livewire/livewire":"^4.0"}}"#;
+    http.respond(201, TOKEN)
+        .respond(
+            200,
+            json!({"total_count":1,"repositories":[repo("acme/shop")]}).to_string(),
+        )
+        .respond(201, TOKEN)
+        .respond(
+            200,
+            json!([
+                {"type":"file","name":"composer.json","size":90},
+                {"type":"file","name":"composer.lock","size":9_000_000},
+                {"type":"file","name":".env","size":90},
+                {"type":"symlink","name":"go.mod","size":9},
+                {"type":"dir","name":"vendor","size":0},
+            ])
+            .to_string(),
+        )
+        .respond(200, composer)
+        .respond(404, "");
+    app.get(SOURCE).acting_as(&user).await.assert_ok().assert_json(json!({
+        "runtime": "php",
+        "binary": null,
+        "workflow": false,
+        "project": {
+            "kind": {"value": "laravel_php", "certainty": "found", "file": "composer.json"},
+            "laravel": {"value": "^13.0", "certainty": "guessed", "file": "composer.json"},
+            "frontend": {"value": {"pages": "livewire", "library": null}, "certainty": "found"},
+            "php": {"suggested": "8.4", "reason": "app"},
+            "unread": ["composer.lock"],
+        },
+    }));
+    let source: serde_json::Value = {
+        http.respond(201, TOKEN)
+            .respond(200, names(&[("file", "composer.json")]))
+            .respond(200, composer)
+            .respond(404, "");
+        app.get(SOURCE).acting_as(&user).await.json()
+    };
+    // The file to add is written for this app and this branch.
+    let files = source["build_files"].as_array().cloned().unwrap_or_default();
+    assert_eq!(files.len(), 1, "{source}");
+    assert_eq!(files[0]["runtime"], "php");
+    let text = files[0]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains("branches: ['trunk']") && text.contains("8.4") && !text.contains("setup-node"),
+        "{text}"
+    );
+    // The names at the top, the one file that matters, and the workflows.
+    let asked: Vec<_> = http.requests()[3..6]
+        .iter()
+        .map(|request| request.url.clone())
+        .collect();
+    assert_eq!(asked.len(), 3);
+    assert!(asked[0].ends_with("/repos/acme/shop/contents?ref=trunk"));
+    assert!(asked[1].ends_with("/contents/composer.json?ref=trunk"));
+
+    // Without an answer, the page still gets one, and a person fills in the form.
+    http.respond(201, TOKEN).respond(500, "").respond(500, "");
+    app.get(SOURCE)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("runtime", serde_json::Value::Null)
+        .assert_json_path("project", serde_json::Value::Null)
+        .assert_json_path("workflow", serde_json::Value::Null);
+    Ok(())
+}
+
+/// The token and the list of repositories, which is kept for the later questions.
+fn connected(http: &FakeHttpClient) {
+    let catalog = json!({"total_count":1,"repositories":[repo("acme/shop")]});
+    http.respond(201, TOKEN).respond(200, catalog.to_string());
+}
+
+fn names(entries: &[(&str, &str)]) -> String {
+    let entries = entries
+        .iter()
+        .map(|(kind, name)| json!({"type":kind,"name":name,"size":90}));
+    json!(entries.collect::<Vec<_>>()).to_string()
+}
+
+fn objects(objects: &[serde_json::Value]) -> String {
+    let named = objects
+        .iter()
+        .enumerate()
+        .map(|(n, object)| (format!("p{n}"), object.clone()));
+    json!({"data":{"repository": named.collect::<serde_json::Map<_, _>>()}}).to_string()
+}
+
+fn file(text: &str) -> serde_json::Value {
+    json!({"__typename":"Blob","text":text,"isTruncated":false})
+}
+
+#[laravel::test]
+async fn an_app_that_sokmo_cannot_run_is_named(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    connected(&http);
+    for (name, text, other) in [
+        ("package.json", r#"{"dependencies":{"next":"^16.0"}}"#, "nextjs"),
+        ("requirements.txt", "Django==5.2", "django"),
+        (
+            "composer.json",
+            r#"{"require":{"symfony/framework-bundle":"^8.0"}}"#,
+            "symfony",
+        ),
+    ] {
+        let before = http.requests().len();
+        http.respond(201, TOKEN)
+            .respond(200, names(&[("file", name)]))
+            .respond(200, text)
+            .respond(404, "");
+        let answer = app.get(SOURCE).acting_as(&user).await;
+        answer
+            .assert_ok()
+            .assert_json_path("runtime", serde_json::Value::Null)
+            .assert_json_path("project.kind.value", serde_json::Value::Null)
+            .assert_json_path("project.other", other)
+            .assert_json_path("apps", json!({"list":[],"more":0,"unread":false}));
+        // The first answer also needed the list of repositories.
+        let asked = http.requests().len() - before;
+        assert!(asked == 4 || (before == 0 && asked == 6), "{asked}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_in_a_folder_is_found_and_read(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    let composer = r#"{"require":{"php":"^8.4","laravel/framework":"^13.0"}}"#;
+    let folder = |names: &[&str]| {
+        let entries: Vec<_> = names.iter().map(|name| json!({"name":name,"type":"blob"})).collect();
+        json!({"entries":entries})
+    };
+    let apps = json!({"__typename":"Tree","entries":[
+        {"name":"shop","type":"tree","object":folder(&["artisan", "composer.json"])},
+        {"name":"web","type":"tree","object":folder(&["package.json"])},
+    ]});
+    let top = names(&[("dir", "apps"), ("dir", ".github"), ("file", "README.md")]);
+    connected(&http);
+    http.respond(201, TOKEN)
+        .respond(200, top.clone())
+        .respond(200, objects(&[apps]))
+        .respond(
+            200,
+            objects(&[file(composer), file(r#"{"dependencies":{"next":"^16.0"}}"#)]),
+        )
+        .respond(404, "");
+    app.get(SOURCE).acting_as(&user).await.assert_ok().assert_json_path(
+        "apps",
+        json!({
+            "list": [
+                {"folder": "apps/shop", "kind": "laravel_php", "other": null},
+                {"folder": "apps/web", "kind": null, "other": "nextjs"},
+            ],
+            "more": 0,
+            "unread": false,
+        }),
+    );
+    let asked = http.requests();
+    assert_eq!(asked.len(), 7);
+    assert!(asked[4].url.ends_with("/graphql") && asked[5].url.ends_with("/graphql"));
+
+    http.respond(201, TOKEN)
+        .respond(200, names(&[("file", "composer.json")]))
+        .respond(200, composer)
+        .respond(404, "");
+    app.get(format!("{SOURCE}&folder=apps%2Fshop"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("project.kind.value", "laravel_php")
+        .assert_json_path("project.php.asked.value", "^8.4")
+        .assert_json_path("build_files", json!([]))
+        .assert_json_path("apps", serde_json::Value::Null);
+    let asked = http.requests();
+    assert!(asked[8].url.ends_with("/repos/acme/shop/contents/apps/shop?ref=trunk"));
+    assert!(asked[9].url.ends_with("/contents/apps/shop/composer.json?ref=trunk"));
+
+    // A path that leaves the repository asks GitHub nothing.
+    for folder in ["..%2Fother", "apps%2F..%2F..", "%2Fetc", "main%3Aapps"] {
+        let answer = app.get(format!("{SOURCE}&folder={folder}")).acting_as(&user).await;
+        answer.assert_status(422);
+    }
+    assert_eq!(http.requests().len(), asked.len());
+
+    // GitHub can fail for the folders alone, or say it in a body with status 200.
+    let refused = r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"No"}]}"#;
+    for (status, body) in [(502, ""), (200, refused)] {
+        http.respond(201, TOKEN)
+            .respond(200, top.clone())
+            .respond(status, body)
+            .respond(404, "");
+        app.get(SOURCE)
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_json_path("apps", json!({"list":[],"more":0,"unread":true}));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_branch_without_a_workflow_gets_the_file_for_its_site(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    connected(&http);
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        repository: "acme/shop",
+        runtime: Runtime::Php,
+        php_version: "8.4",
+        binary_name: PHP_PROGRAM
+    })
+    .await?;
+    let url = format!("/sites/{}/branch?branch=next", site.public_id);
+    http.respond(201, TOKEN)
+        .respond(404, "")
+        .respond(200, names(&[("file", "composer.json")]))
+        .respond(200, r#"{"require":{"laravel/framework":"^13.0"}}"#);
+    let answer = app.get(&url).acting_as(&user).await;
+    answer.assert_ok().assert_json_path("workflow", false);
+    // The version of the site, not the one Sokmo would suggest for a new one.
+    let file = answer.json()["build_file"].as_str().unwrap_or_default().to_owned();
+    assert!(file.contains("branches: ['next']") && file.contains("8.4"), "{file}");
+
+    http.respond(201, TOKEN)
+        .respond(200, r#"[{"type":"file","name":"build.yml"}]"#)
+        .respond(200, include_str!("../../ops/github-actions/deploy-php.yml"));
+    app.get(&url)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("workflow", true)
+        .assert_json_path("build_file", serde_json::Value::Null);
+    Ok(())
+}
+
+#[laravel::test]
+async fn very_many_workflows_are_not_all_read(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    connected(&http);
+    let files: Vec<String> = (0..30)
+        .map(|n| format!("check-{n}.yml"))
+        .chain(["release.yml".into()])
+        .collect();
+    let files: Vec<_> = files.iter().map(|name| ("file", name.as_str())).collect();
+    http.respond(201, TOKEN).respond(200, "[]").respond(200, names(&files));
+    for _ in 0..10 {
+        http.respond(200, "on: push");
+    }
+    // Sokmo does not say that there is no workflow when it did not read them all.
+    app.get(SOURCE)
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json_path("workflow", serde_json::Value::Null);
+    let asked = http.requests();
+    assert_eq!(asked.len(), 2 + 1 + 1 + 1 + 10);
+    assert!(asked[5].url.ends_with("/workflows/release.yml?ref=trunk"));
+    Ok(())
+}
+
+struct FakeDns;
+#[async_trait::async_trait]
+impl Resolver for FakeDns {
+    async fn addresses(&self, domain: &str) -> laravel::Result<Vec<IpAddr>> {
+        Ok(match domain {
+            "shop.test" => vec!["2001:db8::1".parse()?],
+            "mixed.test" => vec!["2001:db8::1".parse()?, "192.0.2.1".parse()?],
+            "missing.test" => vec![],
+            _ => return Err(laravel::Error::msg("lookup failed")),
+        })
+    }
+}
+
+#[laravel::test]
+async fn dns_compares_all_answers_with_a_team_server(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    app.swap_as(Arc::new(FakeDns) as Arc<dyn Resolver>);
+    let ip = IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1]);
+    let server = Server::factory()
+        .recycle(&team)
+        .state(move |s, _| s.ip_address(ip))
+        .create()
+        .await?;
+    let url = format!("/sites/create/dns?server_id={}&domain=", server.public_id);
+    for (name, status) in [
+        ("shop.test", "matches"),
+        ("missing.test", "missing"),
+        ("mixed.test", "elsewhere"),
+    ] {
+        app.get(format!("{url}{name}"))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_json(json!({
+                "name":name,"status":status,"record_type":"AAAA","value":"2001:db8::1"
+            }))
+            .assert_json_path("records.0.record_type", "AAAA")
+            .assert_json_path("records.0.optional", false)
+            .assert_json_count_at("records", 1);
+    }
+
+    // With an IPv4 address too, that is the record that every visitor needs.
+    let mut server = server;
+    update!(server {
+        second_ip_address: Some(IpAddr::from([192, 0, 2, 1]))
+    })
+    .await?;
+    app.get(format!("{url}mixed.test"))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_json(json!({"status":"matches","record_type":"A","value":"192.0.2.1","advice":null}))
+        .assert_json_path("records.1.record_type", "AAAA")
+        .assert_json_path("records.1.optional", true);
+    app.get(format!("{url}error.test"))
+        .acting_as(&user)
+        .await
+        .assert_status(502);
+    let (other, _) = support::owner().await?;
+    app.get(format!("{url}shop.test"))
+        .acting_as(&other)
+        .await
+        .assert_not_found();
+    Ok(())
+}
+
+#[laravel::test]
+async fn connecting_github_returns_to_the_original_server_and_domain(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let params = format!("server={}&domain=shop.test", server.public_id);
+    let first = app
+        .get(format!("/github?new_site=true&{params}"))
+        .acting_as(&user)
+        .await;
+    first.assert_ok().assert_session_present("github.new_site");
+    let api = laravel::http::client::fake()
+        .with("api.github.com/app/installations/77", json!({"id":77,"app_id":4242}))
+        .with("*", 404);
+    let link = first.assert_inertia().page().props["app"]["install_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state = link.split_once("?state=").unwrap().1;
+    app.get(format!("/settings/github/installed?installation_id=77&state={state}"))
+        .acting_as(&user)
+        .with_cookies_from(&first)
+        .await
+        .assert_redirect_to(format!("/sites/create?{params}"))
+        .assert_session_missing("github.new_site");
+    api.assert_sent_count(1);
+    Ok(())
+}

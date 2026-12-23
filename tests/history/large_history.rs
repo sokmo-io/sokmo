@@ -1,0 +1,332 @@
+//! Pages stay fast when the history is long: a page may read what it shows, never a whole table.
+//! PostgreSQL counts the rows that were really read, so the result does not depend on the machine.
+//!
+//! `cargo test --test history large_history -- --nocapture` lists each page with its questions, time and rows.
+
+use crate::support;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+use app::models::{AccessToken, Project, Server, Site, StatusPage, TokenScope, User};
+use app::{console, notifications, seeders};
+use laravel::db;
+use laravel::queue;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+
+/// Tables that grow with every deploy, backup and message.
+const HISTORY: [&str; 8] = [
+    "audit_logs",
+    "backup_restores",
+    "backups",
+    "deployment_steps",
+    "deployments",
+    "github_deliveries",
+    "notification_deliveries",
+    "releases",
+];
+/// A few rows for each of the 400 sites.
+const HISTORY_ROWS: i64 = 6_000;
+/// These keep the same number of rows for each site and server, whatever the age of the account.
+const BOUNDED_ROWS: [(&str, i64); 2] = [("health_checks", 50_000), ("server_metrics", 16_000)];
+const QUESTIONS: usize = 65;
+/// PostgreSQL plans a question for its values five times. After that it may use one plan for any values,
+/// and that plan can be much worse.
+const VISITS: usize = 8;
+
+type RowsRead = BTreeMap<String, i64>;
+
+struct Watch {
+    asked: Arc<AtomicUsize>,
+    quiet: bool,
+    problems: Vec<String>,
+}
+
+impl Watch {
+    fn start() -> Self {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        db::listen(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        Self {
+            asked,
+            quiet: false,
+            problems: Vec::new(),
+        }
+    }
+
+    /// `whole` names a table that this page adds up, so it may read each row once.
+    async fn check<T>(
+        &mut self,
+        name: &str,
+        whole: Option<&str>,
+        work: impl Future<Output = laravel::Result<T>>,
+    ) -> laravel::Result<T> {
+        let before = rows_read().await?;
+        self.asked.store(0, Ordering::Relaxed);
+        let started = Instant::now();
+        let done = work.await?;
+        let took = started.elapsed().as_millis();
+        let questions = self.asked.load(Ordering::Relaxed);
+        let mut read = rows_read().await?;
+        for (table, rows) in &mut read {
+            *rows -= before.get(table).copied().unwrap_or_default();
+        }
+        read.retain(|_, rows| *rows > 1_000);
+        if self.quiet {
+            return Ok(done);
+        }
+        println!("{questions:>3} questions {took:>5} ms  {name} {read:?}");
+
+        if questions > QUESTIONS {
+            self.problems.push(format!("{name} asks {questions} questions"));
+        }
+        for (table, rows) in read {
+            let bounded = BOUNDED_ROWS.iter().find(|(bounded, _)| *bounded == table);
+            let limit = match bounded {
+                Some((_, limit)) => *limit,
+                None if !HISTORY.contains(&table.as_str()) => continue,
+                None if whole == Some(table.as_str()) => HISTORY_ROWS + size_of(&table).await?,
+                None => HISTORY_ROWS,
+            };
+            if rows > limit {
+                self.problems
+                    .push(format!("{name} reads {rows} rows of {table}, more than {limit}"));
+            }
+        }
+        Ok(done)
+    }
+}
+
+async fn rows_read() -> laravel::Result<RowsRead> {
+    let rows = db::query!(
+        "SELECT relname::text, (coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0))::bigint
+         FROM pg_stat_xact_user_tables"
+    )
+    .select_as::<(String, i64)>()
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+async fn size_of(table: &str) -> laravel::Result<i64> {
+    Ok(db::table(table.to_owned()).count().await?.cast_signed())
+}
+
+async fn add_history(each: usize) -> laravel::Result<()> {
+    seeders::fleet::add_history(each).await?;
+    // A plan with several workers would count its rows elsewhere.
+    db::query!("SET LOCAL max_parallel_workers_per_gather = 0")
+        .statement()
+        .await?;
+    Ok(())
+}
+
+async fn call(app: &Application, token: &str, tool: &str, arguments: serde_json::Value) -> TestResponse {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments },
+    });
+    app.post("/mcp")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .token(token)
+        .body(body.to_string())
+        .await
+}
+
+#[laravel::test]
+async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, _) = support::owner().await?;
+    seeders::fleet::load().await?;
+    add_history(250).await?;
+    let owner = User::find_or_fail(owner.id).await?;
+    let token = AccessToken::issue(&owner, "claude", TokenScope::Read).await?.plain_text;
+    let server = Server::query()
+        .filter(Server::name.eq("clients-web-1"))
+        .first_or_fail()
+        .await?;
+    let site = Site::query()
+        .filter(Site::server_id.eq(server.id))
+        .first_or_fail()
+        .await?;
+    let project = Project::query().order_by(Project::id.desc()).first_or_fail().await?;
+    let public = StatusPage::query()
+        .filter(StatusPage::published.eq(true))
+        .first_or_fail()
+        .await?;
+    let mut watch = Watch::start();
+
+    let mut pages: Vec<String> = [
+        "/",
+        "/agents",
+        "/audit",
+        "/audit?actor=agent",
+        "/audit?q=nothing",
+        "/audit?q=shop",
+        "/audit?result=failed",
+        "/backups",
+        "/backups?view=history",
+        "/connections",
+        "/deployments",
+        "/deployments?result=failed",
+        "/deployments?result=rolled_back",
+        "/deployments?result=running",
+        "/deployments?result=succeeded",
+        "/github",
+        "/notifications",
+        "/projects",
+        "/search",
+        "/search?q=shop",
+        "/servers",
+        "/servers/create",
+        "/settings/about",
+        "/settings/profile",
+        "/settings/security",
+        "/settings/ssh-keys",
+        "/settings/team",
+        "/sites",
+        "/sites/create",
+        "/status-pages",
+        "/status-pages/create",
+        "/storage",
+    ]
+    .map(String::from)
+    .to_vec();
+    for tab in [
+        "",
+        "/sites",
+        "/databases",
+        "/backups",
+        "/access",
+        "/updates",
+        "/settings",
+    ] {
+        pages.push(format!("/servers/{}{tab}", server.public_id));
+    }
+    for tab in ["", "/deployments", "/backups", "/deploy", "/domains"] {
+        pages.push(format!("/sites/{}{tab}", site.public_id));
+    }
+    pages.push(format!("/projects/{}", project.public_id));
+    pages.push(format!("/status-pages/{}", public.public_id));
+    pages.push(format!("/deployments?site={}&result=failed", site.public_id));
+    pages.push(format!("/deployments?project={}&result=failed", project.public_id));
+    for visit in 1..=VISITS {
+        watch.quiet = visit != 1 && visit != VISITS;
+        for page in &pages {
+            let whole = matches!(page.as_str(), "/backups" | "/storage").then_some("backups");
+            let answer = watch
+                .check(page, whole, async { Ok(app.get(page).acting_as(&owner).await) })
+                .await?;
+            assert_eq!(answer.status(), 200, "{page}");
+        }
+        for page in ["", "/history", "/badge.svg"].map(|rest| format!("/status/{}{rest}", public.slug)) {
+            let answer = watch.check(&page, None, async { Ok(app.get(&page).await) }).await?;
+            assert_eq!(answer.status(), 200, "{page}");
+        }
+        // What a page asks for later: another range of a chart.
+        for (page, parts) in [
+            (format!("/servers/{}", server.public_id), &["metrics_week"][..]),
+            (format!("/sites/{}", site.public_id), &["answers_week", "answers_month"]),
+            (format!("/sites/{}", site.public_id), &["backups"]),
+        ] {
+            let first = app.get(&page).acting_as(&owner).await;
+            watch
+                .check(&format!("{page} {parts:?}"), None, async {
+                    Ok(first.assert_inertia().reload_only(parts).await)
+                })
+                .await?;
+        }
+        for (tool, arguments) in [
+            ("list_servers", json!({})),
+            ("list_sites", json!({})),
+            ("site_status", json!({ "site_id": site.id })),
+            ("deploy_log", json!({ "site_id": site.id })),
+        ] {
+            let answer = watch
+                .check(tool, None, async { Ok(call(&app, &token, tool, arguments).await) })
+                .await?;
+            assert_eq!(answer.json()["result"]["isError"], json!(false), "{}", answer.json());
+        }
+    }
+
+    // What runs every minute, whether somebody looks or not.
+    watch.check("check sites", None, console::check_sites()).await?;
+    watch
+        .check("measure servers", None, console::collect_server_metrics())
+        .await?;
+    watch
+        .check("recover lost runs", None, console::recover_lost_runs())
+        .await?;
+    watch
+        .check("finish builds", None, app::actions::builds::finish_pending())
+        .await?;
+    watch
+        .check("tell about backups", None, app::actions::backup_plans::tell())
+        .await?;
+    watch
+        .check("start restore tests", None, app::actions::restore_tests::start_due())
+        .await?;
+    watch
+        .check("tell about restore tests", None, app::actions::restore_tests::tell())
+        .await?;
+    watch
+        .check("move restores along", None, app::actions::restores::move_along())
+        .await?;
+    watch.check("release held", None, notifications::release_held()).await?;
+    watch
+        .check("daily summaries", None, notifications::send_digests())
+        .await?;
+    watch.check("escalate", None, notifications::escalate_outages()).await?;
+    watch
+        .check("follow droplets", None, app::actions::droplets::follow_up())
+        .await?;
+
+    assert!(watch.problems.is_empty(), "{:#?}", watch.problems);
+    Ok(())
+}
+
+/// With few sites PostgreSQL is tempted to look for the last deploy of a new site from the end of the table.
+#[laravel::test]
+async fn a_new_site_beside_old_ones_does_not_read_their_history(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    for _ in 0..3 {
+        support::site_with_releases(&team, 1).await?;
+    }
+    add_history(10_000).await?;
+    let (new, _) = support::site_with_releases(&team, 0).await?;
+    let mut watch = Watch::start();
+
+    let pages = [
+        "/".to_owned(),
+        "/sites".to_owned(),
+        "/servers".to_owned(),
+        "/search".to_owned(),
+        "/deployments".to_owned(),
+        "/deployments?result=rolled_back".to_owned(),
+        "/backups".to_owned(),
+        "/audit?q=nothing".to_owned(),
+        format!("/sites/{}", new.public_id),
+        format!("/servers/{}", new.server().first_or_fail().await?.public_id),
+    ];
+    for visit in 1..=VISITS {
+        watch.quiet = visit != 1 && visit != VISITS;
+        for page in &pages {
+            let answer = watch
+                .check(page, None, async { Ok(app.get(page).acting_as(&owner).await) })
+                .await?;
+            assert_eq!(answer.status(), 200, "{page}");
+        }
+    }
+
+    assert!(watch.problems.is_empty(), "{:#?}", watch.problems);
+    Ok(())
+}

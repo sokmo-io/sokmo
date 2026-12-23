@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
 use laravel::db::{Builder, Json};
@@ -413,6 +415,9 @@ impl SitePolicy {
     }
 }
 
+/// Two sites of a server cannot have the same port, so the factory gives each the next one.
+static NEXT_PORT: AtomicI32 = AtomicI32::new(0);
+
 #[factory(Site)]
 pub struct SiteFactory;
 
@@ -429,7 +434,7 @@ impl SiteFactory {
             repository: format!("acme/{name}"),
             runtime: Runtime::Rust,
             binary_name: "app",
-            port: fake.number(8001..=8999),
+            port: 8001 + NEXT_PORT.fetch_add(1, Ordering::Relaxed) % 999,
             status: SiteStatus::Up,
             setup_status: SetupStatus::Ok,
         })

@@ -1,0 +1,467 @@
+//! Sending one delivery: each channel's format, the webhook signature, retries with backoff, and
+//! the guard against webhooks into the panel's own network.
+
+use crate::support;
+
+use std::net::IpAddr;
+
+use app::notifications::{
+    AlertEmail, Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, DeliveryStatus, EventType, Fact,
+    Message, NO_MAIL_SERVER, Severity, is_public_ip,
+};
+use laravel::http::client;
+use laravel::mail;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use laravel::time::civil::Time;
+
+const WEBHOOK_URL: &str = "https://203.0.113.50/hooks/sokmo";
+const SIGNING_SECRET: &str = "whsec_test_signing_secret";
+const DISCORD_URL: &str = "https://discord.com/api/webhooks/123/discord-token-abc";
+const TELEGRAM_TOKEN: &str = "123456789:AAH-telegram_token_with_enough_chars_00";
+
+async fn channel(kind: ChannelKind, secrets: ChannelSecrets) -> laravel::Result<Channel> {
+    let (_, team) = support::owner().await?;
+
+    create!(Channel {
+        team_id: team.id,
+        kind,
+        name: "Alerts",
+        target: "",
+        secrets,
+        events: vec![EventType::SiteDown],
+    })
+    .await
+}
+
+async fn webhook_channel(url: &str) -> laravel::Result<Channel> {
+    let secrets = ChannelSecrets::Webhook {
+        url: url.to_owned(),
+        signing_secret: SIGNING_SECRET.to_owned(),
+    };
+    channel(ChannelKind::Webhook, secrets).await
+}
+
+fn message() -> Message {
+    Message {
+        title: "shop.example.com is down".to_owned(),
+        text: "GET /up failed 3 checks in a row <script> & @everyone".to_owned(),
+        severity: Severity::Danger,
+        url: Some("http://localhost/sites/7".to_owned()),
+        facts: vec![Fact::new("Site", "shop.example.com")],
+    }
+}
+
+/// A delivery waiting for its job, which the test runs itself.
+async fn pending(channel: &Channel) -> laravel::Result<Delivery> {
+    create!(Delivery {
+        team_id: channel.team_id,
+        channel,
+        event: EventType::SiteDown,
+        title: "shop.example.com is down",
+        message: message(),
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_webhook_gets_signed_json(app: Application) -> laravel::Result<()> {
+    let channel = webhook_channel(WEBHOOK_URL).await?;
+    let delivery = pending(&channel).await?;
+    let http = client::fake().with(WEBHOOK_URL, 204).with("*", 500);
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    http.assert_sent_count(1);
+    let [request] = http.sent().try_into().map_err(|_| laravel::Error::msg("one request"))?;
+    assert_eq!(request.method(), "POST");
+    assert_eq!(request.url(), WEBHOOK_URL);
+    assert_eq!(request.header("content-type"), Some("application/json"));
+    assert_eq!(request.header("x-sokmo-event"), Some("site_down"));
+    assert_eq!(
+        request.header("x-sokmo-delivery"),
+        Some(delivery.id.to_string().as_str())
+    );
+    sokmo_github::webhook::verify_signature(
+        SIGNING_SECRET.as_bytes(),
+        request.body(),
+        request.header("x-sokmo-signature-256"),
+    )
+    .map_err(|error| laravel::Error::msg(error.to_string()))?;
+
+    let body = request.data();
+    assert_eq!(body["id"], delivery.id);
+    assert_eq!(body["event"], "site_down");
+    assert_eq!(body["team_id"], channel.team_id);
+    assert_eq!(body["title"], "shop.example.com is down");
+    assert_eq!(body["severity"], "danger");
+    assert_eq!(body["url"], "http://localhost/sites/7");
+    assert_eq!(body["facts"], json!([{ "label": "Site", "value": "shop.example.com" }]));
+    let raw = String::from_utf8_lossy(request.body()).into_owned();
+    assert!(!raw.contains(SIGNING_SECRET));
+
+    let delivery = Delivery::find_or_fail(delivery.id).await?;
+    assert_eq!(delivery.status, DeliveryStatus::Sent);
+    assert_eq!(delivery.attempts, 1);
+    assert_eq!(delivery.response_code, Some(204));
+    assert_eq!(delivery.error, None);
+    assert!(delivery.sent_at.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn slack_discord_and_telegram_get_their_own_formats(app: Application) -> laravel::Result<()> {
+    let slack_url = "https://hooks.slack.com/services/T0/B0/slack-token";
+    let telegram_url = format!("https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage");
+    let http = client::fake()
+        .with(slack_url, "ok")
+        .with(DISCORD_URL, 204)
+        .with(telegram_url.as_str(), json!({ "ok": true }))
+        .with("*", 500);
+
+    let slack = channel(
+        ChannelKind::Slack,
+        ChannelSecrets::Slack {
+            url: slack_url.to_owned(),
+        },
+    )
+    .await?;
+    let discord = channel(
+        ChannelKind::Discord,
+        ChannelSecrets::Discord {
+            url: DISCORD_URL.to_owned(),
+        },
+    )
+    .await?;
+    let telegram_secrets = ChannelSecrets::Telegram {
+        bot_token: TELEGRAM_TOKEN.to_owned(),
+        chat_id: "-100123".to_owned(),
+    };
+    let telegram = channel(ChannelKind::Telegram, telegram_secrets).await?;
+    for channel in [&slack, &discord, &telegram] {
+        let delivery = pending(channel).await?;
+        app.job(DeliverNotification { delivery }).await.assert_succeeded();
+    }
+
+    http.assert_sent_count(3);
+    http.assert_sent(|request| {
+        request.url() == slack_url
+            && request.data()["text"]
+                == "*shop.example.com is down*\nGET /up failed 3 checks in a row &lt;script&gt; &amp; @everyone\n• Site: shop.example.com\n<http://localhost/sites/7|Open in Sokmo>"
+    });
+    http.assert_sent(|request| {
+        let body = request.data();
+        request.url() == DISCORD_URL
+            && body["username"] == "Sokmo"
+            && body["allowed_mentions"] == json!({ "parse": [] })
+            && body["embeds"][0]["title"] == "shop.example.com is down"
+            && body["embeds"][0]["color"] == 0xda3633
+            && body["embeds"][0]["fields"][0]["name"] == "Site"
+    });
+    http.assert_sent(|request| {
+        let body = request.data();
+        request.url() == telegram_url
+            && body["chat_id"] == "-100123"
+            && body["text"].as_str().is_some_and(|text| {
+                text.starts_with("shop.example.com is down") && text.contains("Site: shop.example.com")
+            })
+    });
+    let statuses = Delivery::query().order_by(Delivery::id).pluck(Delivery::status).await?;
+    assert_eq!(statuses, [DeliveryStatus::Sent; 3]);
+
+    Ok(())
+}
+
+fn with_mailer() -> Application {
+    app::testing::configure()
+        .with_envs([("MAIL_MAILER", "resend"), ("RESEND_API_KEY", "re_test")])
+        .create()
+}
+
+async fn email_channel() -> laravel::Result<Channel> {
+    let address = "ops@example.com".to_owned();
+    channel(ChannelKind::Email, ChannelSecrets::Email { address }).await
+}
+
+#[laravel::test]
+async fn email_without_a_mail_server_fails_at_once_and_is_never_held_or_sent(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let mut channel = email_channel().await?;
+    app.travel_to("2026-12-22T23:00:00Z".parse::<Timestamp>()?);
+    update!(channel {
+        quiet_from: Some(Time::strptime("%H:%M", "22:00")?),
+        quiet_until: Some(Time::strptime("%H:%M", "07:00")?),
+        quiet_holds_down: true,
+    })
+    .await?;
+    let delivery = pending(&channel).await?;
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    mail.assert_nothing_sent();
+    let delivery = Delivery::find_or_fail(delivery.id).await?;
+    assert_eq!(delivery.status, DeliveryStatus::Failed);
+    assert_eq!(delivery.error.as_deref(), Some(NO_MAIL_SERVER));
+    assert_eq!(delivery.sent_at, None);
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn an_email_channel_sends_plain_text_mail(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let _http = client::fake().with("*", 500);
+    let channel = email_channel().await?;
+    let delivery = pending(&channel).await?;
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    mail.assert_sent_times::<AlertEmail>(1);
+    mail.assert_sent_where::<AlertEmail>(|sent| {
+        sent.has_to("ops@example.com")
+            && sent.to().len() == 1
+            && sent.subject() == "shop.example.com is down"
+            && sent.text().is_some_and(|text| {
+                text.contains("Site: shop.example.com") && text.contains("http://localhost/sites/7")
+            })
+    });
+    let delivery = Delivery::find_or_fail(delivery.id).await?;
+    assert_eq!(delivery.status, DeliveryStatus::Sent);
+    assert_eq!(delivery.response_code, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_error_is_retried_with_backoff(app: Application) -> laravel::Result<()> {
+    let channel = webhook_channel(WEBHOOK_URL).await?;
+    let delivery = pending(&channel).await?;
+    let http = client::fake().with(WEBHOOK_URL, 503).with("*", 500);
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .await
+    .assert_released_after(30.seconds());
+    let after_first = Delivery::find_or_fail(delivery.id).await?;
+    assert_eq!(after_first.status, DeliveryStatus::Retrying);
+    assert_eq!(after_first.attempts, 1);
+    assert_eq!(after_first.response_code, Some(503));
+    assert_eq!(after_first.error.as_deref(), Some("The channel answered 503."));
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .attempt(3)
+    .await
+    .assert_released_after(10.minutes());
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .attempt(5)
+    .await
+    .assert_succeeded();
+    let last = Delivery::find_or_fail(delivery.id).await?;
+    assert_eq!(last.status, DeliveryStatus::Failed);
+    assert_eq!(last.attempts, 5);
+    http.assert_sent_count(3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_message_that_is_queued_twice_is_sent_once(app: Application) -> laravel::Result<()> {
+    let channel = webhook_channel(WEBHOOK_URL).await?;
+    let delivery = pending(&channel).await?;
+    let http = client::fake().with(WEBHOOK_URL, 503).with("*", 500);
+    let job = || DeliverNotification {
+        delivery: delivery.clone(),
+    };
+
+    app.job(job()).await.assert_released_after(30.seconds());
+    app.job(job()).await.assert_succeeded();
+    http.assert_sent_count(1);
+    // Its own next attempt still counts.
+    app.job(job()).attempt(2).await.assert_released_after(2.minutes());
+    http.assert_sent_count(2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_request_is_not_retried(app: Application) -> laravel::Result<()> {
+    let channel = webhook_channel(WEBHOOK_URL).await?;
+    let delivery = pending(&channel).await?;
+    let http = client::fake().with(WEBHOOK_URL, 404).with("*", 500);
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let delivery = Delivery::find_or_fail(delivery.id).await?;
+    assert_eq!(delivery.status, DeliveryStatus::Failed);
+    assert_eq!(delivery.attempts, 1);
+    assert_eq!(delivery.response_code, Some(404));
+    http.assert_sent_count(1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_connection_failure_is_retried_without_leaking_the_url(app: Application) -> laravel::Result<()> {
+    let channel = channel(
+        ChannelKind::Discord,
+        ChannelSecrets::Discord {
+            url: DISCORD_URL.to_owned(),
+        },
+    )
+    .await?;
+    let delivery = pending(&channel).await?;
+    let _http = client::fake()
+        .with(DISCORD_URL, client::failed_connection())
+        .with("*", 500);
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .await
+    .assert_released_after(30.seconds());
+
+    let delivery = Delivery::find_or_fail(delivery.id).await?;
+    assert_eq!(delivery.status, DeliveryStatus::Retrying);
+    assert_eq!(delivery.response_code, None);
+    let error = delivery.error.unwrap_or_default();
+    assert!(!error.is_empty());
+    assert!(!error.contains("discord-token-abc"), "{error}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_sent_delivery_is_not_sent_again(app: Application) -> laravel::Result<()> {
+    let channel = webhook_channel(WEBHOOK_URL).await?;
+    let delivery = pending(&channel).await?;
+    let http = client::fake().with(WEBHOOK_URL, 200).with("*", 500);
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .await
+    .assert_succeeded();
+    app.job(DeliverNotification { delivery })
+        .attempt(2)
+        .await
+        .assert_succeeded();
+
+    http.assert_sent_count(1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_webhook_into_the_panels_network_is_never_sent(app: Application) -> laravel::Result<()> {
+    let http = client::fake().with("*", 200);
+
+    for url in [
+        "http://127.0.0.1:6379/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[fd00::1]/hook",
+        "http://localhost:8000/hook",
+    ] {
+        let channel = webhook_channel(url).await?;
+        let delivery = pending(&channel).await?;
+
+        app.job(DeliverNotification {
+            delivery: delivery.clone(),
+        })
+        .await
+        .assert_succeeded();
+
+        let delivery = Delivery::find_or_fail(delivery.id).await?;
+        assert_eq!(delivery.status, DeliveryStatus::Failed, "{url}");
+        assert_eq!(
+            delivery.error.as_deref(),
+            Some("Sokmo doesn't send webhooks to private or local addresses.")
+        );
+    }
+
+    http.assert_nothing_sent();
+
+    Ok(())
+}
+
+fn private_urls_allowed() -> Application {
+    app::testing::configure()
+        .with_env("SOKMO_NOTIFY_ALLOW_PRIVATE_URLS", "true")
+        .create()
+}
+
+#[laravel::test(app = private_urls_allowed)]
+async fn the_config_flag_lets_webhooks_reach_private_addresses(app: Application) -> laravel::Result<()> {
+    let url = "http://10.0.0.5:9000/hook";
+    let http = client::fake().with(url, 200).with("*", 500);
+    let channel = webhook_channel(url).await?;
+    let delivery = pending(&channel).await?;
+
+    app.job(DeliverNotification {
+        delivery: delivery.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    http.assert_sent(|request| request.url() == url);
+    assert_eq!(Delivery::find_or_fail(delivery.id).await?.status, DeliveryStatus::Sent);
+
+    Ok(())
+}
+
+#[test]
+fn only_public_addresses_count_as_public() {
+    let public = ["203.0.113.50", "8.8.8.8", "2606:4700:4700::1111"];
+    let private = [
+        "127.0.0.1",
+        "10.1.2.3",
+        "172.16.0.1",
+        "192.168.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "255.255.255.255",
+        "224.0.0.1",
+        "::1",
+        "::",
+        "fd12:3456::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+        "64:ff9b::a00:1",
+        "2002:c0a8:0101::1",
+    ];
+
+    for ip in public {
+        assert!(
+            is_public_ip(ip.parse::<IpAddr>().unwrap_or(IpAddr::from([0, 0, 0, 0]))),
+            "{ip}"
+        );
+    }
+    for ip in private {
+        assert!(
+            !is_public_ip(ip.parse::<IpAddr>().unwrap_or(IpAddr::from([8, 8, 8, 8]))),
+            "{ip}"
+        );
+    }
+}
