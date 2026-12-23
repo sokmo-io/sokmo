@@ -144,6 +144,10 @@ visit() { # as `code`, for a visitor under load
     if [[ $web_server == Nginx && $status == 55 ]] && grep -q 'received GOAWAY, error=0, last_stream=0' "$said"; then
         echo "$*" >>"$work/again"
         answer=$(code "$@")
+    # A reload of Caddy can refuse a new connection (sokmo#387).
+    elif [[ $web_server == Caddy && ($status == 7 || $status == 52) ]]; then
+        echo "$*" >>"$work/again"
+        answer=$(code "$@")
     fi
     echo "$answer"
 }
@@ -450,9 +454,11 @@ load_stop() { # sets $lost: how many requests did not end well
     wait
     cat "$work"/load.* >"$work/answers"
     echo "       $(wc -l <"$work/answers") requests"
-    [[ ! -e $work/again ]] || echo "       $(wc -l <"$work/again") of them asked again after a reload of Nginx"
+    [[ ! -e $work/again ]] || echo "       $(wc -l <"$work/again") of them asked again after a reload of $web_server"
     lost=$(grep -vcx 200 "$work/answers" || true)
     [[ $(wc -l <"$work/answers") -gt 50 ]] || lost="too few requests"
+    # A web server that is gone for longer is no reload.
+    [[ ! -e $work/again || $(wc -l <"$work/again") -le 10 ]] || lost="too many asked again"
     same "blog answered all the time" "$(sort -u "$work/neighbour")" 200
 }
 
