@@ -87,6 +87,9 @@ pub trait Remote: Send + Sync {
     /// Whether a server's address answers from here, on the ports a site uses. `None` when the panel
     /// cannot tell, because its own network does not carry that kind of address.
     async fn answers_outside(&self, address: IpAddr) -> Option<bool>;
+
+    /// Whether a machine answers from here on this port.
+    async fn reaches(&self, address: SocketAddr) -> bool;
 }
 
 /// The production remote: the system `ssh` binary and HTTPS health checks.
@@ -229,6 +232,10 @@ impl Remote for SshRemote {
         family_works(&config.section::<Sokmo>().network_check, address.is_ipv6())
             .await
             .then_some(false)
+    }
+
+    async fn reaches(&self, address: SocketAddr) -> bool {
+        reaches(address).await
     }
 }
 

@@ -1,6 +1,8 @@
 use crate::actions::connect::{self, Report};
 use crate::models::{AccessToken, ConnectToken, Provider, Server, ServerPolicy, ServerRole, ServerStatus, User};
+use crate::services::remote::Remote;
 use crate::services::ssh_keys;
+use laravel::container::Inject;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use std::net::IpAddr;
@@ -158,7 +160,7 @@ pub mod confirmations {
             }
             let source = serde_json::from_value(confirmation["source"].clone())?;
             let facts = serde_json::from_value(report["facts"].clone())?;
-            connect::record(facts, token, current, &user, source, true).await?;
+            connect::record(facts, token, current, &user, source, source, true).await?;
             Ok(())
         })
         .await?;
@@ -168,24 +170,30 @@ pub mod confirmations {
 
 pub mod reports {
     use super::*;
-    pub async fn store(Params(secret): Params<String>, request: Request) -> laravel::Result<Response> {
-        if !request.is_secure() || !valid_secret(&secret) {
+    pub async fn store(
+        Params(secret): Params<String>,
+        remote: Inject<dyn Remote>,
+        request: Request,
+    ) -> laravel::Result<Response> {
+        if !request.is_secure() || !valid_secret(&secret) || lookup(&secret, false).await?.is_none() {
             return Ok(missing());
         }
+        if request.content().is_none_or(|body| body.len() > 32768) {
+            return Err(laravel::abort(422));
+        }
+        if request.header("content-type").and_then(|v| v.split(';').next()) != Some("application/json") {
+            return Err(laravel::abort(415));
+        }
+        let report: Report =
+            serde_json::from_slice(request.content().or_abort(422)?).map_err(|_| laravel::abort(422))?;
+        let source = request.ip();
+        let main = connect::main_address(&report, source, &*remote).await;
         laravel::db::transaction(async |_| {
             let Some((token, server, user)) = lookup(&secret, true).await? else {
                 return Ok(missing());
             };
-            if request.content().is_none_or(|body| body.len() > 32768) {
-                return Err(laravel::abort(422));
-            }
-            if request.header("content-type").and_then(|v| v.split(';').next()) != Some("application/json") {
-                return Err(laravel::abort(415));
-            }
-            let report: Report =
-                serde_json::from_slice(request.content().or_abort(422)?).map_err(|_| laravel::abort(422))?;
             Ok(
-                Json(connect::record(report, token, server, &user, request.ip(), false).await?)
+                Json(connect::record(report, token, server, &user, source, main, false).await?)
                     .with_header("cache-control", "no-store"),
             )
         })

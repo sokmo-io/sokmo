@@ -5,6 +5,7 @@ use crate::models::{
     ServerRole, ServerStatus, SshKey, Team, TeamRole, User, parse_public_key,
 };
 use crate::notifications::is_public_ip;
+use crate::services::remote::Remote;
 use crate::services::{health_report, ssh_keys};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -13,7 +14,7 @@ use laravel::stream::TryStreamExt;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 #[derive(Serialize)]
 pub struct Command {
@@ -569,6 +570,23 @@ impl Report {
     }
 }
 
+/// The address that the panel uses from now on for a server that called from `source`. A server prefers
+/// IPv6, and behind a proxy it can call a panel that has no IPv6 itself. Not called in a transaction.
+pub(crate) async fn main_address(report: &Report, source: IpAddr, remote: &dyn Remote) -> IpAddr {
+    let Some(v4) = report
+        .ipv4
+        .filter(|_| report.ipv6.map(IpAddr::V6) == Some(source) && report.validate().is_ok())
+    else {
+        return source;
+    };
+    let port = report.ports.first().copied().unwrap_or(22);
+    if remote.reaches(SocketAddr::new(source, port)).await {
+        source
+    } else {
+        v4.into()
+    }
+}
+
 /// Called with the draft locked so only one successful report can consume its token.
 pub(crate) async fn record(
     mut report: Report,
@@ -576,6 +594,7 @@ pub(crate) async fn record(
     mut server: Server,
     user: &User,
     source: IpAddr,
+    main: IpAddr,
     confirmed: bool,
 ) -> laravel::Result<Value> {
     if server.adding_root_key() {
@@ -603,7 +622,7 @@ pub(crate) async fn record(
     let v6 = report.ipv6.map(IpAddr::V6);
     let matched = v4 == Some(source) || v6 == Some(source);
     let ip = if matched {
-        source
+        main
     } else {
         v4.or(v6).unwrap_or(server.ip_address)
     };

@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import { StepChecklist, type ChecklistItem } from './Steps';
+import { StepChecklist, type ChecklistItem, type StepState } from './Steps';
 
 let root: Root;
 beforeEach(() => {
@@ -13,6 +13,8 @@ beforeEach(() => {
 });
 afterEach(() => {
     act(() => root.unmount());
+    // The shared clock stops its timer a moment after its last reader left.
+    vi.runOnlyPendingTimers();
     document.body.replaceChildren();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -94,4 +96,51 @@ it('colours the output, and copies as what the server printed', () => {
     show({ output: '[info] Installing\nSetting up curl (8.5.0) ...\n' });
     expect(box().textContent).toBe('[info] Installing\nSetting up curl (8.5.0) ...');
     expect(box().querySelector('.text-info-fg')?.textContent).toBe('[info]');
+});
+
+it('folds checks that passed once the setup has begun, and opens them again', () => {
+    const names = ['Ubuntu', 'systemd', 'Disk space', 'Memory'];
+    const list = (step: StepState, check: StepState = 'ok') =>
+        act(() =>
+            root.render(
+                <StepChecklist
+                    waterfall
+                    items={[
+                        ...names.map((label): ChecklistItem => ({ key: label, label, check: true, state: check })),
+                        { key: 1, label: 'Connect', state: step },
+                    ]}
+                />,
+            ),
+        );
+    const text = () => document.body.textContent;
+    list('pending');
+    expect(text()).toContain('Disk space');
+    list('running');
+    expect(text()).not.toContain('Disk space');
+    expect(text()).toContain('4 checks passed before the setup');
+    act(() => document.querySelector<HTMLButtonElement>('button[aria-expanded=false]')?.click());
+    expect(text()).toContain('Disk space');
+    list('failed', 'failed');
+    expect(text()).toContain('Disk space');
+    expect(document.querySelector('button')).toBeNull();
+});
+
+it('gives the running step its place on the clock', () => {
+    act(() =>
+        root.render(
+            <StepChecklist
+                waterfall
+                items={[
+                    { key: 1, label: 'Connect', state: 'ok', duration_ms: 15000 },
+                    { key: 2, label: 'Packages', state: 'running', started_at: '2026-12-23T10:00:20Z' },
+                ]}
+            />,
+        ),
+    );
+    const widths = () => [...document.querySelectorAll<HTMLElement>('span[style]')].map((bar) => bar.style.width);
+    expect(widths()).toEqual(['25%', '75%']);
+    act(() => {
+        vi.advanceTimersByTime(15000);
+    });
+    expect(widths()).toEqual(['20%', '80%']);
 });

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import { useNow } from '@/hooks/useNow';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
@@ -117,6 +117,9 @@ export interface ChecklistItem {
     output?: string | null;
 }
 
+/** Fewer checks than this take no more room than the line that would replace them. */
+const FOLD_FROM = 4;
+
 const textTone: Partial<Record<StepState, string>> = {
     failed: 'text-danger-fg',
     running: 'text-info-fg',
@@ -137,6 +140,7 @@ const barTone: Record<StepState, string> = {
  * A step list. With `waterfall`, every step also gets a bar on one common
  * clock: where it started (the sum of the steps before it) and how long it
  * took, so the slow step is plain to see. Steps that never ran get no bar.
+ * Checks that all passed fold into one line once the work after them has begun.
  */
 export function StepChecklist({
     items,
@@ -150,14 +154,37 @@ export function StepChecklist({
     reveal?: number;
 }) {
     const reduced = useReducedMotion();
-    const durations = items.map((item) =>
-        item.state === 'skipped' || item.state === 'pending' ? 0 : Math.max(0, item.duration_ms ?? 0),
-    );
+    const [unfolded, setUnfolded] = useState(false);
+    const now = useNow(1000, waterfall && items.some((item) => item.state === 'running' && item.started_at));
+    const durations = items.map((item) => {
+        if (item.state === 'skipped' || item.state === 'pending') return 0;
+        const running = item.state === 'running' && item.started_at ? now - Date.parse(item.started_at) : 0;
+        return Math.max(0, item.duration_ms ?? running);
+    });
+    const checks = items.filter((item) => item.check);
+    const foldable =
+        checks.length >= FOLD_FROM &&
+        checks.every((item) => item.state === 'ok') &&
+        items.some((item) => !item.check && item.state !== 'pending');
     const total = durations.reduce((sum, value) => sum + value, 0);
     let elapsed = 0;
 
     return (
         <ol className={cn('flex flex-col', className)}>
+            {foldable && (
+                <li className="row-rule flex [--rule-inset:16px] px-4 py-1">
+                    <button
+                        type="button"
+                        aria-expanded={unfolded}
+                        onClick={() => setUnfolded(!unfolded)}
+                        className="grid min-h-8 w-full grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-md text-left text-[12.5px] font-medium text-fg"
+                    >
+                        <StepIcon state="ok" />
+                        <span>{checks.length} checks passed before the setup</span>
+                        <Chevron className={cn('text-fg-muted', unfolded && 'rotate-90')} />
+                    </button>
+                </li>
+            )}
             {items.map((item, index) => {
                 const start = elapsed;
                 elapsed += durations[index];
@@ -166,6 +193,7 @@ export function StepChecklist({
                 const left = total > 0 ? (start / total) * 100 : 0;
                 const width = total > 0 ? (durations[index] / total) * 100 : 0;
                 const ran = item.state !== 'skipped' && item.state !== 'pending';
+                if (foldable && item.check && !unfolded) return null;
                 return (
                     <li
                         key={item.key}
@@ -271,6 +299,21 @@ export function StepChecklist({
     );
 }
 
+function Chevron({ className }: { className?: string }) {
+    return (
+        <svg
+            width="12"
+            height="12"
+            viewBox="0 0 12 12"
+            aria-hidden="true"
+            focusable="false"
+            className={cn('ui-chevron shrink-0', className)}
+        >
+            <path d="m4 2 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+    );
+}
+
 /** Within this many px of the end counts as being at the end. */
 const NEAR_END = 24;
 
@@ -278,7 +321,7 @@ const NEAR_END = 24;
  * A step's output. It is open while the step runs, at its newest line, and folds away when the step
  * is done, unless someone scrolled up to read. A failed step stays open.
  */
-function StepOutput({ output, state }: { output: string; state: StepState }) {
+const StepOutput = memo(function StepOutput({ output, state }: { output: string; state: StepState }) {
     const text = output.replace(/\s+$/, '');
     const lines = text.split('\n').length;
     const live = state === 'running';
@@ -304,16 +347,7 @@ function StepOutput({ output, state }: { output: string; state: StepState }) {
             className="group mt-1 md:ml-[26px]"
         >
             <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-fg-muted hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
-                <svg
-                    width="12"
-                    height="12"
-                    viewBox="0 0 12 12"
-                    aria-hidden="true"
-                    focusable="false"
-                    className="ui-chevron shrink-0 group-open:rotate-90"
-                >
-                    <path d="m4 2 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                </svg>
+                <Chevron className="group-open:rotate-90" />
                 <span className="group-open:hidden">Show output</span>
                 <span className="hidden group-open:inline">Hide output</span>
                 <span className="nums font-normal text-fg-subtle">({plural(lines, 'line')})</span>
@@ -345,7 +379,7 @@ function StepOutput({ output, state }: { output: string; state: StepState }) {
             </div>
         </details>
     );
-}
+});
 
 /** How long the running step has worked, so a quiet minute still shows that something happens. */
 function Running({ since }: { since: string }) {

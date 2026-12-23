@@ -92,6 +92,10 @@ impl Remote for FakeServer {
     async fn answers_outside(&self, _: std::net::IpAddr) -> Option<bool> {
         None
     }
+
+    async fn reaches(&self, _: std::net::SocketAddr) -> bool {
+        true
+    }
 }
 
 impl FakeServer {
