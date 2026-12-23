@@ -219,6 +219,7 @@ const phpApp = {
         suggested: '8.5',
         reason: 'newest',
         package: null,
+        addable_extensions: [],
         missing_extensions: [],
     },
 };
@@ -343,7 +344,8 @@ const repositories = [
                 suggested: '8.4',
                 reason: 'package',
                 package: 'acme-logistics-europe/warehouse-stock-synchronisation',
-                missing_extensions: ['imagick', 'rdkafka'],
+                addable_extensions: ['imagick', 'rdkafka'],
+                missing_extensions: ['acme'],
             },
         },
         {

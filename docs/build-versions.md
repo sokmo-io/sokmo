@@ -52,7 +52,7 @@ PHP_VERSION: '8.5'
 
 To move a live site:
 
-1. In the panel, open **Settings**, **What it runs**, **PHP version** and choose **Change**. Sokmo tries the new version beside the running site and moves only when the health page answers.
+1. In the panel, open the **PHP** page of the site and choose **Change version**. Sokmo tries the new version beside the running site and moves only when the health page answers.
 2. Put the new version in `PHP_VERSION`, commit and push. Until then the settings show which version the build uses.
 
 When you go to an older version, do step 2 first: packages chosen for a newer PHP may refuse to start on an older one, and the site then stays where it is.

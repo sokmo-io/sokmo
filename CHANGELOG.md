@@ -12,7 +12,8 @@ package manager and Node.js version, the name of its program, and without a fron
 file in the editor of GitHub, where you commit it or start a pull request. Sokmo itself still only reads your repositories. The
 same file is offered when you change a site to a branch without a workflow.
 
-The build workflows for Rust and Go no longer need a `public` folder in the app.
+The build workflows for Rust and Go no longer need a `public` folder in the app. The one for PHP no longer asks you to add
+the web server as a trusted proxy: a PHP site gets the address of the visitor and HTTPS without it.
 
 On a phone and a tablet the filters of a list open in a sheet from the bottom: the states are equal tiles with their counts,
 and the other filters are rows. The button at the end says how many are left. Below the search stands which filters are on, and

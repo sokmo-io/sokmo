@@ -1,8 +1,7 @@
 # Builds this Laravel PHP app for Sokmo, which deploys each build that is ready.
 #
-# Before the first deploy, make the app trust the web server in front of it, so
-# it keeps https:// in links and sees visitors' IPs:
-#   bootstrap/app.php: $middleware->trustProxies(at: ['127.0.0.1', '::1']);
+# The release never holds .env, auth.json, storage/ or public/hot. Sokmo keeps
+# .env and storage/ on the server and links them into each release.
 name: Sokmo build
 
 on:

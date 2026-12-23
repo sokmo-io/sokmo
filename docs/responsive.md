@@ -54,7 +54,7 @@ Use a second database for it: the check without `--fleet` counts on the small te
 | `outside` | Text or a mark ends outside the card it belongs to. **Fails the run.** |
 | `collide` | Two pieces of text lie on each other. **Fails the run.** |
 | `squeezed` | A few words, such as "3 down", have no room and break into two lines, or a button is under 22 px tall. **Fails the run.** |
-| `broken` | The page did not open. **Fails the run.** |
+| `broken` | The page did not open, or an error took it away. **Fails the run.** |
 | `cut-tails` | A box cuts the lower part off letters such as g, j and p. **Fails the run.** |
 | `clipped`, `short` | Text is cut off, or ends in an ellipsis with no title to read the rest |
 | `long-line` | Running text has more than about 90 characters on a line |
