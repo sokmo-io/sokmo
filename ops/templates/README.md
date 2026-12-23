@@ -20,6 +20,7 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{php_background}}`, `{{php_limits}}` | services | Empty, except for PHP: `KillMode=process` for the scheduler, and a system call filter without links | built by the engine |
 | `{{php}}` | `site-php-web.service` | The PHP version, such as `8.5` | one of the versions in `crates/sokmo-engine/src/php.rs` |
 | `{{processes}}` | `site-php-web.conf` | How many requests the site answers at once: 4 on 1 GB of memory, 8 on 2 GB, 16 from 4 GB. They always run, or start with a visitor when the server has many PHP sites (`php/room.rs` in the engine) | built by the agent |
+| `{{max_requests}}` | `site-php-web.conf` | After how many requests a process starts fresh: 1000, or what somebody chose | `crates/sokmo-engine/src/php/more.rs` |
 | `{{public}}`, `{{entry}}` | `Caddyfile.php`, `nginx-php.conf` | Laravel's `public` and `index.php` | `crates/sokmo-engine/src/laravel_php.rs` |
 | `{{web_server}}`, `{{web_server_user}}` | services, `site-php-web.socket`, `site-php-web.conf`, `site-hold.socket` | The web server's name and its Unix user: `Caddy` and `caddy`, or `Nginx` and `nginx` | `crates/sokmo-engine/src/web_server.rs` |
 | `{{worker_stop_timeout}}` | worker and scheduler services | Seconds systemd waits for the worker to finish its jobs before killing it | an integer; `150` unless the app's longest job `timeout` is over 60 s, then more than twice that timeout |

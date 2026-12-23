@@ -21,6 +21,11 @@ one form. Beside them stands the memory of the server, with what this site can t
 that fits. Sokmo tries new values beside the running site first, as it does for a new version: visitors get them only when the
 health page answers, and no request is lost. The old values are one press away. This needs sokmo-agent 0.15.0.
 
+Three more things stand on that page. **Block system commands** keeps web pages from starting programs on the server; workers,
+the scheduler and the terminal go on as before. **Most memory a request may ask for** stops an app that gives its own pages
+more and more memory, with PHP 8.5 or later. And **More PHP settings** is a list with a search for the values that few apps
+need, such as the number of files in one upload.
+
 The page also shows what the site really used in the last 7 days: the largest page, the most processes that were busy at once,
 the largest upload and the slowest request, each inside the line of its limit. When visitors ran into a limit, it says how
 often and when, and suggests values that help and still fit the server.
@@ -748,6 +753,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - The job that changes the PHP version also changes six values of a site: memory, processes, when they run, uploads, time and
   form fields. A second PHP-FPM with the new values must answer the health page first. Then PHP restarts
   behind its socket, which loses no request, and the old values come back when the site does not answer.
+- The same job keeps web pages from starting programs, sets the most memory that a request may ask for (PHP 8.5 or later), and
+  changes eight more values from a fixed list. Each has a range, and nothing else gets into a file.
 - PHP keeps up to 256 MB of an app's code ready, and does not look for changed files at each visit. The size counts from
   the next restart of the site.
 - Caddy no longer sends a request again when the app broke off its answer in the middle. It still waits up to 10 seconds

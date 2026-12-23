@@ -323,9 +323,10 @@ async function checkPage(tab, page, view, found) {
     }
     for (const text of page.press ?? [])
         await tab.evaluate(`(async () => {
-            ['main button', 'main summary', 'dialog[open] :is(button, summary, label)']
-                .flatMap((where) => [...document.querySelectorAll(where)])
-                .find((button) => button.textContent.includes(${JSON.stringify(text)}))?.click();
+            const all = ['main button', 'main summary', 'dialog[open] :is(button, summary, label)']
+                .flatMap((where) => [...document.querySelectorAll(where)]);
+            const has = (words) => words?.includes(${JSON.stringify(text)});
+            (all.find((button) => has(button.textContent)) ?? all.find((button) => has(button.ariaLabel)))?.click();
             await new Promise((r) => setTimeout(r, 800));
         })()`);
     if (page.seen && view.height >= 800)

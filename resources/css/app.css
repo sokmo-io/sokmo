@@ -774,6 +774,11 @@
     }
 
     /* A disclosure chevron turns on the in-out curve: it moves on screen, it doesn't enter. (Tailwind's rotate-90 sets `rotate`.) */
+    .ui-switch {
+        transition:
+            translate 150ms var(--ease-out),
+            background-color 150ms var(--ease-out);
+    }
     .ui-chevron {
         transition:
             rotate 200ms var(--ease-in-out),
@@ -1587,6 +1592,7 @@
         }
         .ui-meter,
         .ui-chevron,
+        .ui-switch,
         .ui-cell {
             transition: none;
         }
@@ -1624,6 +1630,7 @@ html .ui-palette.ui-dialog,
 html .ui-palette.ui-dialog::backdrop,
 html[data-input='keyboard'] .ui-enter,
 html[data-input='keyboard'] .ui-chevron,
+html[data-input='keyboard'] .ui-switch,
 html[data-input='keyboard'] .ui-lift,
 html[data-input='keyboard'] .kbd-row,
 html[data-input='keyboard'] .kbd-row * {

@@ -7,12 +7,17 @@ import { ChevronRight, Minus, Plus } from '@/components/icons';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
-import { nextPhp, phpNumbers, sayPhp, type PhpNumber } from '@/lib/phpValues';
+import { isOff, nextPhp, sayValue, type About } from '@/lib/phpValues';
 
 import { UsedPart } from './Used';
 
 export const quietLink =
     'tap-compact rounded-sm text-accent-fg underline-offset-4 hover:underline disabled:text-fg-muted disabled:no-underline pointer-coarse:-my-2.5 pointer-coarse:py-2.5';
+
+/** The mark of a value that somebody chose. */
+export const Custom = () => (
+    <span className="rounded-full bg-raised px-1.5 text-[10.5px] leading-4 font-medium text-fg-2">Custom</span>
+);
 
 /** One value on two lines: its name, what it does, and the control. */
 export function PhpRow({
@@ -38,11 +43,7 @@ export function PhpRow({
             <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 @min-[38rem]:grid-cols-[168px_minmax(0,1fr)_176px] @min-[38rem]:gap-x-5">
                 <h3 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-5 font-medium text-fg">
                     {name}
-                    {custom && (
-                        <span className="rounded-full bg-raised px-1.5 text-[10.5px] leading-4 font-medium text-fg-2">
-                            Custom
-                        </span>
-                    )}
+                    {custom && <Custom />}
                 </h3>
                 <div className="flex justify-end @min-[38rem]:order-3">{field}</div>
                 <code className="self-start text-[11px] leading-4 text-fg-muted [overflow-wrap:anywhere] max-sm:hidden @min-[38rem]:order-4">
@@ -66,11 +67,13 @@ export function PhpRow({
 }
 
 interface NumberRow {
-    of: PhpNumber;
+    about: About;
     value: number;
     saved: number;
     usual: number;
     limits: [number, number];
+    /** False for a number without a line that shows it. */
+    track?: boolean;
     /** The most that fits the server beside the other value. */
     fits?: number;
     tooMuch?: boolean;
@@ -91,17 +94,30 @@ export function PhpNumberRow(props: NumberRow) {
 }
 
 /** What fits, on the steps of the value. */
-const fitting = ({ of, fits, limits }: NumberRow) => {
-    if (fits === undefined || fits < limits[0]) return null;
-    const { step } = phpNumbers[of];
-    return sayPhp(of, Math.min(limits[1], Math.floor(fits / step) * step || fits));
+const fitting = ({ about, value, fits, limits }: NumberRow) => {
+    if (fits === undefined || fits < limits[0] || isOff(about, value)) return null;
+    const { step } = about;
+    return sayValue(about, Math.min(limits[1], Math.floor(fits / step) * step || fits));
 };
 
 /** On a phone the values are a short list, and each opens a sheet with room for the thumb. */
-function PhoneRow(row: NumberRow) {
-    const { of, value, saved, usual, limits, fits, tooMuch = false, used, stopped, happened, onChange, picture } = row;
-    const { children } = row;
-    const { name, ini } = phpNumbers[of];
+export function PhoneRow(row: NumberRow) {
+    const {
+        about,
+        value,
+        saved,
+        usual,
+        limits,
+        fits,
+        tooMuch = false,
+        used,
+        stopped,
+        happened,
+        onChange,
+        picture,
+    } = row;
+    const { children, track = true } = row;
+    const { name, ini } = about;
     const [open, setOpen] = useState(false);
     const room = fitting(row);
     const close = () => setOpen(false);
@@ -121,11 +137,11 @@ function PhoneRow(row: NumberRow) {
                 </span>
                 <span className="shrink-0 text-right">
                     <span className={cn('num block text-[15px] leading-5 text-fg', tooMuch && 'text-attention-fg')}>
-                        {sayPhp(of, value)}
+                        {sayValue(about, value)}
                     </span>
                     {(value !== saved || value !== usual) && (
                         <span className="block text-[11.5px] leading-4 text-fg-muted">
-                            {value !== saved ? `was ${sayPhp(of, saved)}` : 'Custom'}
+                            {value !== saved ? `was ${sayValue(about, saved)}` : 'Custom'}
                         </span>
                     )}
                 </span>
@@ -133,9 +149,11 @@ function PhoneRow(row: NumberRow) {
             </button>
             <Dialog open={open} onClose={close} title={name} description={children}>
                 <div className="flex flex-col gap-4">
-                    <Amount of={of} value={value} limits={limits} onChange={onChange} large />
+                    <Amount about={about} value={value} limits={limits} onChange={onChange} large />
                     <div>
-                        <Track {...{ of, value, saved, limits, fits, tooMuch, used, stopped, onChange }} />
+                        {track && !isOff(about, value) && (
+                            <Track {...{ about, value, saved, limits, fits, tooMuch, used, stopped, onChange }} />
+                        )}
                         {happened && <p className="mb-1 text-[12.5px] leading-[18px] text-fg-2">{happened}</p>}
                         <p className="flex flex-wrap justify-between gap-x-3 text-[12px] leading-4 text-fg-muted">
                             <code className="[overflow-wrap:anywhere]">{ini}</code>
@@ -150,11 +168,11 @@ function PhoneRow(row: NumberRow) {
                     <div className="flex items-center justify-between gap-2">
                         {value !== saved ? (
                             <Button variant="default" onClick={() => onChange(saved)}>
-                                Back to {sayPhp(of, saved)}
+                                Back to {sayValue(about, saved)}
                             </Button>
                         ) : value !== usual ? (
                             <Button variant="default" onClick={() => onChange(usual)}>
-                                Default {sayPhp(of, usual)}
+                                Default {sayValue(about, usual)}
                             </Button>
                         ) : (
                             <span />
@@ -170,43 +188,41 @@ function PhoneRow(row: NumberRow) {
 }
 
 function WideRow(row: NumberRow) {
-    const { of, value, saved, usual, limits, fits, tooMuch = false, used, stopped, happened, onChange, children } = row;
-    const { name, ini } = phpNumbers[of];
+    const {
+        about,
+        value,
+        saved,
+        usual,
+        limits,
+        fits,
+        tooMuch = false,
+        used,
+        stopped,
+        happened,
+        onChange,
+        children,
+    } = row;
+    const { name, ini } = about;
     const room = fitting(row);
     return (
         <PhpRow
             name={name}
             ini={ini}
             custom={value !== usual && value === saved}
-            field={<Amount of={of} value={value} limits={limits} onChange={onChange} />}
+            field={<Amount about={about} value={value} limits={limits} onChange={onChange} />}
             below={
-                value !== saved ? (
-                    <>
-                        was {sayPhp(of, saved)} ·{' '}
-                        <button type="button" className={quietLink} onClick={() => onChange(saved)}>
-                            Undo<span className="sr-only"> {name}</span>
-                        </button>
-                    </>
-                ) : (
-                    value !== usual && (
-                        <button type="button" className={quietLink} onClick={() => onChange(usual)}>
-                            Back to {sayPhp(of, usual)}
-                        </button>
-                    )
-                )
+                <Back
+                    name={name}
+                    was={value !== saved && sayValue(about, saved)}
+                    usual={value !== usual && sayValue(about, usual)}
+                    onUndo={() => onChange(saved)}
+                    onDefault={() => onChange(usual)}
+                />
             }
             track={
-                <Track
-                    of={of}
-                    value={value}
-                    saved={saved}
-                    limits={limits}
-                    fits={fits}
-                    tooMuch={tooMuch}
-                    used={used}
-                    stopped={stopped}
-                    onChange={onChange}
-                />
+                !isOff(about, value) && (
+                    <Track {...{ about, value, saved, limits, fits, tooMuch, used, stopped, onChange }} />
+                )
             }
         >
             <span className="flex flex-wrap justify-between gap-x-3">
@@ -221,12 +237,45 @@ function WideRow(row: NumberRow) {
     );
 }
 
+/** The way back from a value that is not saved yet, or from one that somebody chose. */
+export function Back({
+    name,
+    was,
+    usual,
+    onUndo,
+    onDefault,
+}: {
+    name: string;
+    was: string | false;
+    usual: string | false;
+    onUndo: () => void;
+    onDefault: () => void;
+}) {
+    if (was) {
+        return (
+            <>
+                was {was} ·{' '}
+                <button type="button" className={quietLink} onClick={onUndo}>
+                    Undo<span className="sr-only"> {name}</span>
+                </button>
+            </>
+        );
+    }
+    return (
+        usual && (
+            <button type="button" className={quietLink} onClick={onDefault}>
+                Back to {usual}
+            </button>
+        )
+    );
+}
+
 /**
  * What is allowed and what cannot fit, on one line. The handle is the value. Each line is three times the running
  * value long, so the handles of all rows stand below each other.
  */
 function Track({
-    of,
+    about,
     value,
     saved,
     limits: [least, most],
@@ -236,7 +285,7 @@ function Track({
     stopped = false,
     onChange,
 }: {
-    of: PhpNumber;
+    about: About;
     value: number;
     saved: number;
     limits: [number, number];
@@ -246,8 +295,9 @@ function Track({
     stopped?: boolean;
     onChange: (value: number) => void;
 }) {
-    const { name, step } = phpNumbers[of];
-    const top = Math.min(most, value > saved * 3 ? value * 1.25 : saved * 3);
+    const { name, step } = about;
+    const base = saved || (about.fromOff ?? least);
+    const top = Math.min(most, value > base * 3 ? value * 1.25 : base * 3);
     const at = (amount: number) => `${Math.min(100, (amount / top) * 100)}%`;
     const over = fits !== undefined && value > fits;
     return (
@@ -278,33 +328,35 @@ function Track({
                 step={step}
                 value={value}
                 aria-label={name}
-                aria-valuetext={sayPhp(of, value)}
+                aria-valuetext={sayValue(about, value)}
                 onChange={(event) => onChange(Math.max(least, Number(event.target.value)))}
             />
         </div>
     );
 }
 
-function Amount({
-    of,
+export function Amount({
+    about,
     value,
     limits,
     onChange,
     large = false,
 }: {
-    of: PhpNumber;
+    about: About;
     value: number;
     limits: [number, number];
     onChange: (value: number) => void;
     /** As wide as the sheet, for the thumb. */
     large?: boolean;
 }) {
-    const { name, unit } = phpNumbers[of];
+    const { name, unit } = about;
     const [least, most] = limits;
     const [text, setText] = useState<string | null>(null);
-    const shown = text ?? formatNumber(value);
+    const off = isOff(about, value);
+    const shown = text ?? (off ? 'Off' : formatNumber(value));
     const typed = text === null ? value : Number(text.replaceAll(/\D/g, ''));
-    const wrong = typed < least || typed > most;
+    const fine = (number: number) => (number >= least && number <= most) || isOff(about, number);
+    const wrong = !fine(typed);
     const button = cn(
         'focus-inset grid shrink-0 place-items-center text-fg-2 transition-colors duration-[120ms] hover:bg-hover hover:text-fg disabled:opacity-40',
         large ? 'w-18 active:bg-hover' : 'w-8 pointer-coarse:w-11',
@@ -315,6 +367,7 @@ function Amount({
                 control,
                 'flex items-stretch overflow-hidden p-0! has-[input:focus-visible]:border-accent-line',
                 large ? 'h-14 w-full!' : 'w-44!',
+                !large && most >= 1_000_000 && 'pointer-coarse:w-52!',
                 wrong && 'border-danger-line!',
             )}
         >
@@ -322,8 +375,8 @@ function Amount({
                 type="button"
                 className={button}
                 aria-label={`Less: ${name}`}
-                disabled={value <= least}
-                onClick={() => onChange(nextPhp(of, value, false, limits))}
+                disabled={off || (value <= least && about.fromOff === undefined)}
+                onClick={() => onChange(nextPhp(about, value, false, limits))}
             >
                 <Minus size={large ? 20 : 14} />
             </button>
@@ -332,31 +385,35 @@ function Amount({
                     inputMode="numeric"
                     aria-label={unit ? `${name}, ${unit}` : name}
                     aria-invalid={wrong || undefined}
-                    title={`${sayPhp(of, least)} to ${sayPhp(of, most)}`}
+                    title={`${about.fromOff === undefined ? '' : 'Off, or '}${sayValue(about, least)} to ${sayValue(about, most)}`}
                     value={shown}
                     onChange={({ target }) => {
                         setText(target.value);
                         const number = Number(target.value.replaceAll(/\D/g, ''));
-                        if (number >= least && number <= most) onChange(number);
+                        if (fine(number)) onChange(number);
                     }}
+                    // The word goes away, so a number can be typed at once.
+                    onFocus={() => off && setText('')}
                     onBlur={() => {
                         if (wrong && typed > 0) onChange(Math.max(least, Math.min(most, typed)));
                         setText(null);
                     }}
-                    style={{ width: `${shown.length + 0.5}ch` }}
+                    style={{ width: `${Math.max(shown.length, 1) + 0.5}ch` }}
                     className={cn(
                         'num bg-transparent text-right text-fg outline-none',
                         large ? 'text-[24px]!' : 'text-[13px]',
                     )}
                 />
-                {unit && <span className={cn('text-fg-muted', large ? 'text-[15px]' : 'text-[11.5px]')}>{unit}</span>}
+                {unit && !(off && text === null) && (
+                    <span className={cn('text-fg-muted', large ? 'text-[15px]' : 'text-[11.5px]')}>{unit}</span>
+                )}
             </span>
             <button
                 type="button"
                 className={button}
                 aria-label={`More: ${name}`}
                 disabled={value >= most}
-                onClick={() => onChange(nextPhp(of, value, true, limits))}
+                onClick={() => onChange(nextPhp(about, value, true, limits))}
             >
                 <Plus size={large ? 20 : 14} />
             </button>

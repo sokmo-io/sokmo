@@ -36,7 +36,35 @@ const values: PhpValues = {
         upload: [1, 2048],
         seconds: [5, 3600],
         fields: [100, 100_000],
+        max_memory: [32, 4096],
     },
+    commands: ['exec', 'proc_open'],
+    more: [
+        {
+            ini: 'max_file_uploads',
+            name: 'Files in one upload',
+            about: 'PHP drops the files above this number.',
+            unit: '',
+            switch: false,
+            least: 1,
+            most: 500,
+            step: 10,
+            usual: 20,
+            from_off: null,
+        },
+        {
+            ini: 'allow_url_fopen',
+            name: 'Open web addresses like files',
+            about: 'Some older packages need it.',
+            unit: '',
+            switch: true,
+            least: 0,
+            most: 1,
+            step: 1,
+            usual: 1,
+            from_off: null,
+        },
+    ],
     memory: { total: 3891, kept: 1152 },
     neighbours: 2,
 };
@@ -129,6 +157,60 @@ it('opens each value in a sheet on a phone', () => {
     expect(document.querySelector('dialog[open]')).toBeNull();
     expect(text()).toContain('was 128 MB');
     expect(button('Review and save')).toBeDefined();
+});
+
+const type = (field: HTMLInputElement, value: string) =>
+    act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+const flip = (at: number) => act(() => document.querySelectorAll<HTMLInputElement>('input[role=switch]')[at]!.click());
+
+it('blocks system commands only after it said what stops', () => {
+    show();
+    expect(text()).toContain('Laravel’s Process and mail through sendmail stop working there.');
+    flip(0);
+    expect(text()).toContain('was off');
+    press('Review and save');
+    expect(text()).toContain('Web pages lose exec, proc_open.');
+    press('Try and save');
+    expect(put.mock.calls[0]![1]).toEqual({ block_commands: true });
+});
+
+it('keeps the other settings closed, and finds them by both names', () => {
+    show({ chosen: { more: { allow_url_fopen: 0 } } });
+    expect(text()).toContain('1 of 2 changed');
+    expect(text()).not.toContain('Files in one upload');
+    press('More PHP settings');
+    // What somebody chose comes first.
+    expect(text().indexOf('Open web addresses')).toBeLessThan(text().indexOf('Files in one upload'));
+    const search = document.querySelector<HTMLInputElement>('input[type=search]')!;
+    type(search, 'FILE_UP');
+    expect(text()).toContain('Files in one upload');
+    expect(text()).not.toContain('Open web addresses');
+    type(search, 'opcache');
+    expect(text()).toContain('Sokmo has no PHP setting with “opcache”.');
+    type(search, '');
+    press('More: Files in one upload');
+    flip(1);
+    press('Review and save');
+    press('Try and save');
+    expect(put.mock.calls[0]![1]).toEqual({ more: { max_file_uploads: 30 } });
+});
+
+it('has the most memory a request may ask for only where PHP has it', () => {
+    show({ max_memory_since: '8.5' });
+    expect(text()).toContain('From PHP 8.5');
+    expect(button('More: Most memory')).toBeUndefined();
+    show();
+    expect(text()).toContain('An app can give one of its pages more memory, without any limit.');
+    press('More: Most memory');
+    expect(text()).toContain('1.3 GB too much for web-1.');
+    press('Use 10');
+    press('Review and save');
+    expect(text()).toContain('No page gets more than 256 MB. Laravel can show an error when the app asks for more.');
+    press('Try and save');
+    expect(put.mock.calls[0]![1]).toEqual({ max_memory: 256, processes: 10 });
 });
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();

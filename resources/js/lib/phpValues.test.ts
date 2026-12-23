@@ -1,8 +1,20 @@
 import { expect, it } from 'vite-plus/test';
 
-import type { PhpValues } from '@/types/models';
+import type { PhpMore, PhpValues } from '@/types/models';
 
-import { nextPhp, phpChanged, phpHelp, phpHit, phpMost, phpUse, withPhp } from './phpValues';
+import {
+    aboutMore,
+    maxMemory,
+    nextPhp,
+    phpChanges,
+    phpHelp,
+    phpHit,
+    phpMost,
+    phpNumbers,
+    phpUse,
+    withMore,
+    withPhp,
+} from './phpValues';
 
 const usual: PhpValues['usual'] = {
     memory: 128,
@@ -12,24 +24,83 @@ const usual: PhpValues['usual'] = {
     seconds: 30,
     fields: 1000,
 };
-const values = { usual, chosen: {}, memory: { total: 3891, kept: 1152 }, neighbours: 2 } as unknown as PhpValues;
+const uploads: PhpMore = {
+    ini: 'max_file_uploads',
+    name: 'Files in one upload',
+    about: '',
+    unit: '',
+    switch: false,
+    least: 1,
+    most: 500,
+    step: 10,
+    usual: 20,
+    from_off: null,
+};
+const timeout: PhpMore = {
+    ...uploads,
+    ini: 'request_terminate_timeout',
+    name: 'End a request after',
+    unit: 's',
+    least: 30,
+    most: 3600,
+    step: 30,
+    usual: 0,
+    from_off: 300,
+};
+const values = {
+    usual,
+    more: [uploads, timeout],
+    chosen: {},
+    memory: { total: 3891, kept: 1152 },
+    neighbours: 2,
+} as unknown as PhpValues;
 
 it('stores only what differs from the default', () => {
     const more = withPhp({}, 'memory', 256, usual);
     expect(more).toEqual({ memory: 256 });
     expect(withPhp(more, 'start', 'needed', usual)).toEqual({ memory: 256, start: 'needed' });
     expect(withPhp(more, 'memory', 128, usual)).toEqual({});
-    expect(phpChanged({}, more)).toEqual(['memory']);
-    expect(phpChanged(more, more)).toEqual([]);
+    expect(phpChanges(values, {}, more)).toEqual([
+        { key: 'memory', name: 'Memory for one request', was: '128\u00A0MB', now: '256\u00A0MB' },
+    ]);
+    expect(phpChanges(values, more, more)).toEqual([]);
 });
 
 it('goes from step to step and stops at the ends', () => {
     const ends: [number, number] = [32, 2048];
-    expect(nextPhp('memory', 128, true, ends)).toBe(160);
-    expect(nextPhp('memory', 130, true, ends)).toBe(160);
-    expect(nextPhp('memory', 130, false, ends)).toBe(128);
-    expect(nextPhp('memory', 2048, true, ends)).toBe(2048);
-    expect(nextPhp('memory', 32, false, ends)).toBe(32);
+    expect(nextPhp(phpNumbers.memory, 128, true, ends)).toBe(160);
+    expect(nextPhp(phpNumbers.memory, 130, true, ends)).toBe(160);
+    expect(nextPhp(phpNumbers.memory, 130, false, ends)).toBe(128);
+    expect(nextPhp(phpNumbers.memory, 2048, true, ends)).toBe(2048);
+    expect(nextPhp(phpNumbers.memory, 32, false, ends)).toBe(32);
+});
+
+it('stores the values that few apps need in the same way', () => {
+    const more = withMore({ memory: 256 }, uploads, 50);
+    expect(more).toEqual({ memory: 256, more: { max_file_uploads: 50 } });
+    expect(withMore(withMore(more, timeout, 300), uploads, 20).more).toEqual({ request_terminate_timeout: 300 });
+    expect(withMore(more, uploads, 20)).toEqual({ memory: 256 });
+    const all = withMore({ ...more, block_commands: true }, timeout, 300);
+    expect(phpChanges(values, { memory: 256 }, all).map(({ was, now }) => [was, now])).toEqual([
+        ['Off', 'On'],
+        ['20', '50'],
+        ['Off', '300\u00A0s'],
+    ]);
+});
+
+it('goes from off to a sensible number, and back to off', () => {
+    const about = aboutMore(timeout);
+    expect(nextPhp(about, 0, true, [30, 3600])).toBe(300);
+    expect(nextPhp(about, 60, false, [30, 3600])).toBe(30);
+    expect(nextPhp(about, 30, false, [30, 3600])).toBe(0);
+    expect(nextPhp(maxMemory(256, 4096), 0, true, [256, 4096])).toBe(512);
+});
+
+it('counts the most memory that a request may ask for', () => {
+    expect(phpUse(values, { max_memory: 512, processes: 4 })).toMatchObject({ memory: 512, most: 2048 });
+    expect(phpUse({ ...values, max_memory_since: '8.5' }, { max_memory: 512 })).toMatchObject({ memory: 128 });
+    // It is never less than what each request has anyway.
+    expect(withPhp({ max_memory: 256 }, 'memory', 512, usual)).toEqual({ memory: 512, max_memory: 512 });
 });
 
 it('warns about memory only when somebody chose too much', () => {

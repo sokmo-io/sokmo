@@ -4,6 +4,7 @@ use std::fs;
 
 use anyhow::bail;
 use sokmo_engine::Runtime;
+use sokmo_engine::php::more::PhpMore;
 
 use super::*;
 use crate::registry::Access;
@@ -206,6 +207,9 @@ const CHOSEN: PhpSettings = PhpSettings {
     start: None,
     seconds: None,
     fields: None,
+    max_memory: Some(512),
+    block_commands: true,
+    more: PhpMore::empty(),
 };
 
 /// The same version with other settings.
@@ -469,6 +473,10 @@ fn settings_change_like_a_version_and_stay_with_the_next_one() {
         ] {
             assert!(pool.contains(line), "{line} in {pool}");
         }
+        assert!(pool.contains("php_admin_value[disable_functions] = exec,"));
+        // PHP 8.4 has no such limit, and 8.5 does.
+        let hard = server.record().site.php >= Some(NEW);
+        assert_eq!(pool.contains("php_value[max_memory_limit] = 512M\n"), hard);
         assert!(server.front.borrow().contains("max_size 200MB"));
     };
     has_all(&server);

@@ -6,6 +6,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { MoreSettings } from '@/components/php/More';
 import { PhpNumberRow, PhpRow, quietLink } from '@/components/php/Rows';
 import { MemoryBar, MemoryPicture, ServerMemory } from '@/components/php/ServerMemory';
 import { LimitNews, UsedLegend, UsedWords } from '@/components/php/Used';
@@ -19,13 +20,14 @@ import { notify } from '@/components/Toast';
 import { cn } from '@/lib/cn';
 import { formatMonth, plural } from '@/lib/format';
 import {
+    maxMemory,
     megabytes,
-    phpChanged,
+    phpChanges,
     phpHit,
     phpMost,
     phpNumbers,
     phpUse,
-    sayPhp,
+    sayValue,
     START,
     startWords,
     withPhp,
@@ -148,7 +150,7 @@ function Values({
     const saved = JSON.stringify(chosen);
     // After a failed change the values that somebody wanted are still here. After a good one they are the saved ones.
     useEffect(() => setDraft(chosen), [saved]);
-    const changed = phpChanged(chosen, draft);
+    const changed = phpChanges(values, chosen, draft);
     const dirty = changed.length > 0 && !moving;
     useEffect(() => onDirty(dirty), [dirty]);
     useEffect(() => () => onDirty(false), []);
@@ -167,7 +169,7 @@ function Values({
                     : values.used && phpMost(values.used, of)?.value,
             stopped: of !== 'processes' && phpHit(values, of) !== null,
             happened: known ? <UsedWords of={of} value={draft[of] ?? standard} values={values} /> : undefined,
-            of,
+            about: phpNumbers[of],
             value: draft[of] ?? standard,
             saved: chosen[of] ?? standard,
             usual: standard,
@@ -175,8 +177,16 @@ function Values({
             onChange: (value: number) => set(of, value),
         };
     };
+    // A PHP without this limit takes no new one.
+    const old = ({ max_memory, ...others }: PhpSettings): PhpSettings =>
+        max_memory && (!values.max_memory_since || chosen.max_memory) ? { ...others, max_memory } : others;
     const start = draft.start ?? usual.start;
     const savedStart = chosen.start ?? usual.start;
+    const memory = draft.memory ?? usual.memory;
+    const hard = maxMemory(memory, limits.max_memory[1]);
+    // The number that decides what the site can take is the one that shows whether it fits.
+    const byHard = !values.max_memory_since && Boolean(draft.max_memory);
+    const fits = use ? Math.floor(use.room / use.processes) : undefined;
 
     return (
         <>
@@ -221,12 +231,42 @@ function Values({
                             <div className="divide-y divide-line-muted border-t border-line-muted">
                                 <PhpNumberRow
                                     {...row('memory')}
-                                    fits={use ? Math.floor(use.room / use.processes) : undefined}
-                                    tooMuch={use?.tooMuch}
+                                    fits={byHard ? undefined : fits}
+                                    tooMuch={!byHard && use?.tooMuch}
                                     picture={picture}
                                 >
                                     What one page may take before PHP stops it.
                                 </PhpNumberRow>
+                                {values.max_memory_since ? (
+                                    <PhpRow
+                                        name={hard.name}
+                                        ini={hard.ini}
+                                        field={
+                                            <span className="text-[12.5px] leading-8 text-fg-muted">
+                                                {chosen.max_memory && `${sayValue(hard, chosen.max_memory)} `}
+                                                {chosen.max_memory ? 'from' : 'From'} PHP {values.max_memory_since}
+                                            </span>
+                                        }
+                                    >
+                                        An app can give one of its pages more memory. Older PHP has no limit for that.
+                                    </PhpRow>
+                                ) : (
+                                    <PhpNumberRow
+                                        about={hard}
+                                        value={draft.max_memory ?? 0}
+                                        saved={chosen.max_memory ?? 0}
+                                        usual={0}
+                                        limits={[Math.max(memory, limits.max_memory[0]), limits.max_memory[1]]}
+                                        fits={fits}
+                                        tooMuch={byHard && use?.tooMuch}
+                                        picture={picture}
+                                        onChange={(value) => set('max_memory', value || undefined)}
+                                    >
+                                        {draft.max_memory
+                                            ? 'No page gets more than this, also when the app asks for it.'
+                                            : 'An app can give one of its pages more memory, without any limit.'}
+                                    </PhpNumberRow>
+                                )}
                                 {use && (
                                     <PhpNumberRow
                                         {...row('processes')}
@@ -293,6 +333,7 @@ function Values({
                     </fieldset>
                     {use && <ServerMemory site={site} values={values} use={use} className="max-xl:order-1" />}
                 </div>
+                <MoreSettings values={values} draft={draft} locked={locked} change={setDraft} />
 
                 {!dirty && !locked && (before || Object.keys(chosen).length > 0) && (
                     <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 text-[12px] leading-5 text-fg-muted">
@@ -306,7 +347,11 @@ function Values({
                                     </>
                                 )}
                                 .{' '}
-                                <button type="button" className={quietLink} onClick={() => setDraft(before.settings)}>
+                                <button
+                                    type="button"
+                                    className={quietLink}
+                                    onClick={() => setDraft(old(before.settings))}
+                                >
                                     Bring back the old ones
                                 </button>
                             </p>
@@ -357,7 +402,7 @@ function SaveBar({
         <div
             role="region"
             aria-label="Values that are not saved"
-            className="php-save sticky bottom-[calc(var(--tabs-height)+8px)] z-20 flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg border border-line-strong bg-overlay px-4 py-3 shadow-popover lg:bottom-4"
+            className="php-save sticky [@media(max-height:240px)]:static bottom-[calc(var(--tabs-height)+8px)] z-20 flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-lg border border-line-strong bg-overlay px-4 py-3 shadow-popover lg:bottom-4"
         >
             <p className="flex min-w-0 flex-[1_1_180px] max-sm:flex-[1_1_7rem] items-start gap-2 text-[12.5px] leading-[18px] text-fg-2">
                 <span className="grid h-[18px] place-items-center">
@@ -369,8 +414,11 @@ function SaveBar({
                             <b className="font-semibold text-fg">
                                 {megabytes(-use.free)} too much for {site.server_name}.
                             </b>{' '}
-                            {fewer > 0 &&
-                                `With ${megabytes(use.memory)} each, ${plural(fewer, 'process', 'processes')} fit.`}
+                            {fewer > 0 && (
+                                <span className="[@media(max-height:480px)]:hidden">
+                                    With {megabytes(use.memory)} each, {plural(fewer, 'process', 'processes')} fit.
+                                </span>
+                            )}
                         </>
                     ) : (
                         <b className="font-semibold text-fg">{plural(count, 'value')} not saved</b>
@@ -379,7 +427,11 @@ function SaveBar({
             </p>
             {/* Below this width the picture is not beside the values. */}
             {use && (
-                <MemoryBar values={values} use={use} className="order-first h-2.5 w-full max-sm:hidden xl:hidden" />
+                <MemoryBar
+                    values={values}
+                    use={use}
+                    className="order-first h-2.5 w-full max-sm:hidden xl:hidden [@media(max-height:480px)]:hidden"
+                />
             )}
             <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                 <Button variant="invisible" onClick={discard}>
@@ -408,16 +460,11 @@ function Review({
     draft: PhpSettings;
     close: () => void;
 }) {
-    const { chosen, usual, neighbours } = values;
+    const { chosen, neighbours, commands } = values;
     const [saving, setSaving] = useState(false);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [now, next] = [phpUse(values, chosen), phpUse(values, draft)];
-    const changed = phpChanged(chosen, draft);
-    const say = (key: keyof PhpSettings, settings: PhpSettings) => {
-        const value = settings[key] ?? usual[key];
-        if (key === 'start') return value ? startWords[value as 'ready' | 'needed'] : 'Automatic';
-        return value === null ? 'Automatic' : sayPhp(key, Number(value));
-    };
+    const changed = phpChanges(values, chosen, draft);
     const cell = 'min-w-0 px-3 max-sm:px-2 py-2 [overflow-wrap:anywhere]';
 
     function save() {
@@ -455,13 +502,11 @@ function Review({
                     <span className={cn(cell, 'ml-2 rounded-t-md border border-b-0 border-dashed border-line-strong')}>
                         <Column title="New" tone="info" chip="tried first" />
                     </span>
-                    {changed.map((key, index) => {
+                    {changed.map(({ key, name, was, now: wanted }, index) => {
                         const last = index === changed.length - 1 && !(now && next && now.most !== next.most);
                         return (
                             <div key={key} className="contents">
-                                <span className="border-t border-line-muted py-2 pr-2 text-fg-2">
-                                    {key === 'start' ? START.name : phpNumbers[key].name}
-                                </span>
+                                <span className="border-t border-line-muted py-2 pr-2 text-fg-2">{name}</span>
                                 <span
                                     className={cn(
                                         cell,
@@ -469,7 +514,7 @@ function Review({
                                         last && 'rounded-b-md border-b',
                                     )}
                                 >
-                                    {say(key, chosen)}
+                                    {was}
                                 </span>
                                 <b
                                     className={cn(
@@ -479,7 +524,7 @@ function Review({
                                             'rounded-b-md border-b border-b-line-strong [border-bottom-style:dashed]',
                                     )}
                                 >
-                                    {say(key, draft)}
+                                    {wanted}
                                 </b>
                             </div>
                         );
@@ -515,6 +560,18 @@ function Review({
                     </Banner>
                 )}
                 <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
+                    {draft.block_commands && !chosen.block_commands && (
+                        <li>
+                            Web pages lose {commands.join(', ')}. A page that needs one of them shows an error. Workers,
+                            the scheduler and the terminal keep them.
+                        </li>
+                    )}
+                    {draft.max_memory && draft.max_memory !== chosen.max_memory && (
+                        <li>
+                            No page gets more than {sayValue(maxMemory(0, 0), draft.max_memory)}. Laravel can show an
+                            error when the app asks for more.
+                        </li>
+                    )}
                     <li>No request is lost. Deploys wait until it is done, a few seconds.</li>
                     <li>The old values stay one press away on this page, and in the Diary.</li>
                 </ul>

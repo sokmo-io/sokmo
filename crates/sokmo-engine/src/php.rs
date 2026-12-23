@@ -1,5 +1,6 @@
 //! The PHP versions a server can have, and the agent's report about them.
 
+pub mod more;
 pub mod room;
 pub mod settings;
 pub mod usage;
