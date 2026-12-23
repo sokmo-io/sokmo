@@ -3,12 +3,13 @@
 //! Only a job adds or removes packages (see [`crate::jobs`]). Updates come through
 //! unattended-upgrades, and [`crate::updates`] then gives them to the running sites.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::SiteTarget;
@@ -81,6 +82,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
         }
         ["terminal", version] => php.choose(version.parse()?),
         ["repair"] => crate::change::repair_all(&System),
+        ["extensions"] => extensions::look_after(&System, SystemTime::now().duration_since(UNIX_EPOCH)?),
         _ => bail!("Unknown operation"),
     }
 }
@@ -343,11 +345,13 @@ impl<'a, H: Host> Php<'a, H> {
     fn status(&self, records: &[Record]) -> Result<PhpStatus> {
         let processes = self.processes()?;
         let mut versions = Vec::new();
+        let mut packages = BTreeMap::new();
         for version in PhpVersion::ALL {
             let installed = self.installed(version)?;
             if installed.is_empty() {
                 continue;
             }
+            packages.insert(version, installed.iter().map(|package| package.name.clone()).collect());
             let units = self.units(version)?;
             let ready = self.has_all(version, &installed)?;
             versions.push(InstalledPhp {
@@ -381,6 +385,8 @@ impl<'a, H: Host> Php<'a, H> {
                 })
                 .collect::<Vec<_>>()
                 .into(),
+            extensions: self.version_extensions(&packages)?.into(),
+            site_extensions: self.site_extensions(records)?.into(),
         })
     }
 
@@ -755,6 +761,7 @@ pub fn wait_for_dpkg(lock: &str) -> Result<()> {
     Ok(())
 }
 
+pub mod extensions;
 mod said;
 
 #[cfg(test)]

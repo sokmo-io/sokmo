@@ -1,5 +1,6 @@
 //! The PHP versions a server can have, and the agent's report about them.
 
+pub mod extensions;
 pub mod more;
 pub mod room;
 pub mod settings;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::RemoteCommand;
 use crate::agent::HELPER;
 use crate::known::{self, Known};
+use extensions::PhpExtensions;
 use settings::PhpSettings;
 
 /// A PHP version Sokmo installs. It becomes part of package, unit and file names, so nothing else
@@ -192,6 +194,42 @@ pub struct PhpStatus {
     /// The sites whose values somebody chose. Nothing from agents before 0.15.0.
     #[serde(default)]
     pub settings: Known<ChosenPhp>,
+    /// What each version of the package source has, also a version that is not installed. Empty without
+    /// the source, and from agents that cannot add extensions.
+    #[serde(default)]
+    pub extensions: Known<VersionExtensions>,
+    /// The sites that have extensions of their own.
+    #[serde(default)]
+    pub site_extensions: Known<SiteExtensions>,
+}
+
+/// The extensions of a PHP version on a server, by [`extensions::Extension::id`]. The ones that every
+/// site needs are not here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionExtensions {
+    /// Such as `8.5`.
+    pub version: PhpVersion,
+    /// The packages that the server has.
+    pub installed: Vec<String>,
+    /// The packages that the server has or can install.
+    pub available: Vec<String>,
+    /// Those that somebody turned on for the whole server. Every site has them, and Sokmo leaves them.
+    pub everywhere: Vec<String>,
+}
+
+/// The extensions of a registered site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteExtensions {
+    /// The site's ID.
+    pub site: u64,
+    /// What somebody added.
+    pub on: PhpExtensions,
+    /// When the temporary ones among them end, in seconds since 1970.
+    #[serde(default)]
+    pub until: Option<u64>,
+    /// Those of `on` that PHP does not load.
+    #[serde(default)]
+    pub failing: Vec<String>,
 }
 
 /// The chosen PHP values of a registered site.
@@ -313,6 +351,12 @@ mod tests {
         // An agent before 0.14.0 says nothing about the terminal.
         let older = PhpStatus::parse(r#"{"versions":[]}"#).unwrap();
         assert_eq!((older.terminal, older.suggested, older.other_php), (None, None, None));
+        assert!(older.extensions.is_empty() && older.site_extensions.is_empty());
+        // A newer agent can offer an extension that this Sokmo does not know.
+        let newer =
+            PhpStatus::parse(r#"{"versions":[],"site_extensions":[{"site":7,"on":["acme"]},{"site":8,"on":["gmp"]}]}"#)
+                .unwrap();
+        assert_eq!((newer.site_extensions.len(), newer.site_extensions.skipped()), (1, 1));
     }
 
     #[test]
@@ -358,6 +402,20 @@ mod tests {
                     memory: Some(256),
                     ..PhpSettings::default()
                 },
+            }]
+            .into(),
+            extensions: vec![VersionExtensions {
+                version: PhpVersion::V8_5,
+                installed: vec!["imagick".into()],
+                available: vec!["gmp".into(), "imagick".into()],
+                everywhere: vec![],
+            }]
+            .into(),
+            site_extensions: vec![SiteExtensions {
+                site: 7,
+                on: PhpExtensions::of(["imagick"]).unwrap(),
+                until: None,
+                failing: vec![],
             }]
             .into(),
         };

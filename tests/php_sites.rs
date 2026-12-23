@@ -630,7 +630,14 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
     let runner = support::backups::server("0.15.0");
     runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
     let (version, _) = step(&version, &runner).await?;
-    assert!(matches!(sent(&runner).work, JobWork::ChangePhp { settings: None, .. }));
+    assert!(matches!(
+        sent(&runner).work,
+        JobWork::ChangePhp {
+            settings: None,
+            extensions: None,
+            ..
+        }
+    ));
     let runner = FakeRunner::new();
     runner.on_key("job.status", job("change_php", "succeeded", "changing", json!({})));
     step(&version, &runner).await?;

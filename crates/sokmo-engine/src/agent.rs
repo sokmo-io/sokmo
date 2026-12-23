@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::laravel_php::ReleaseTask;
 use crate::php::PhpVersion;
+use crate::php::extensions::PhpExtensions;
 use crate::php::settings::PhpSettings;
 use crate::{RemoteCommand, Runtime, SiteTarget, UNIT_RESTART_TIMEOUT, ValidationError, WebServer, Workers};
 
@@ -120,6 +121,13 @@ pub struct SiteSpec {
     /// job changes it. Agents before 0.15 refuse this field.
     #[serde(default, skip_serializing_if = "PhpSettings::is_default")]
     pub php_settings: PhpSettings,
+    /// What somebody added to its PHP. Only a job changes it, which also has the packages. Agents that
+    /// cannot add extensions refuse this field.
+    #[serde(default, skip_serializing_if = "PhpExtensions::is_empty")]
+    pub php_extensions: PhpExtensions,
+    /// When the temporary ones among them end, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php_extensions_until: Option<u64>,
     /// Other hostnames that redirect to the primary one. Agents before 0.14 refuse this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<String>,
@@ -150,6 +158,7 @@ impl SiteSpec {
             runtime: self.runtime.unwrap_or(Runtime::Rust),
             php: self.php,
             php_settings: self.php_settings,
+            php_extensions: self.php_extensions,
             health_path: "/up".into(),
             domain: self.domain.clone(),
             aliases: self.aliases.clone(),
@@ -208,6 +217,8 @@ pub fn apply(
         runtime: (site.runtime == Runtime::Php).then_some(Runtime::Php),
         php: site.php,
         php_settings: site.php_settings,
+        php_extensions: site.php_extensions,
+        php_extensions_until: None,
         redirects: site.redirects.clone(),
         web_server,
     };
@@ -426,6 +437,7 @@ mod version_tests {
             runtime: Runtime::Go,
             php: None,
             php_settings: Default::default(),
+            php_extensions: Default::default(),
             binary_name: "shop".into(),
             user: "shop".into(),
             base_dir: "/home/shop/shop".into(),

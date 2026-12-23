@@ -18,7 +18,7 @@ Group={{user}}
 WorkingDirectory={{base_dir}}
 # systemd passes the open socket as file descriptor 3.
 Environment=FPM_SOCKETS=/run/{{site}}-web.sock=3
-RuntimeDirectory={{site}}-web
+{{php_extensions}}RuntimeDirectory={{site}}-web
 RuntimeDirectoryMode=0700
 # The pool file cannot set the size of the OPcache. An app whose code does not fit is 2 to 4 times slower,
 # and memory that it does not use is not taken.

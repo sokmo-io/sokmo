@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ValidationError;
 use crate::php::PhpVersion;
+use crate::php::extensions::{self, PhpExtensions};
 use crate::php::settings::PhpSettings;
 use crate::web_server::WebServer;
 
@@ -118,6 +119,8 @@ pub struct SiteTarget {
     pub php: Option<PhpVersion>,
     /// What somebody chose for the PHP of its web pages.
     pub php_settings: PhpSettings,
+    /// What somebody added to its PHP, for web pages, workers, scheduler and terminal.
+    pub php_extensions: PhpExtensions,
     /// The binary's file name inside a release, such as `example-app`.
     pub binary_name: String,
     /// The managed Unix account, optionally shared with another site.
@@ -232,6 +235,10 @@ impl SiteTarget {
         if self.php.is_none() && !self.php_settings.is_default() {
             return Err(ValidationError::PhpSettings);
         }
+        self.php_extensions.validate()?;
+        if self.php.is_none() && !self.php_extensions.is_empty() {
+            return Err(ValidationError::PhpExtension);
+        }
         if self.id == 0
             || !crate::database::is_identifier(&self.database)
             || !(is_friendly_name(&self.database) || self.database == crate::database::database_name(self.id))
@@ -301,6 +308,11 @@ impl SiteTarget {
     /// The web server's systemd unit, `<slug>-web.service`.
     pub fn web_unit(&self) -> String {
         format!("{}-web.service", self.slug())
+    }
+
+    /// Where PHP finds the ini files of the site's own extensions. `None` without any.
+    pub fn php_ini_folder(&self) -> Option<String> {
+        extensions::folder(self.slug(), self.php?, self.php_extensions)
     }
 
     /// The socket of a PHP site, `<slug>-web.socket`. It starts the web unit at the next visit, so
@@ -697,6 +709,7 @@ mod tests {
             runtime: Runtime::Rust,
             php: None,
             php_settings: Default::default(),
+            php_extensions: Default::default(),
             binary_name: "example-app".into(),
             id: 1,
             database: "site_1".into(),

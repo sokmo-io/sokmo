@@ -79,7 +79,7 @@ A change takes 1 to 2 seconds, after a trial of about 2. OPcache starts empty. T
 - **Cut off in the middle.** Before the first unit file changes, a marker beside the site's record names the new version. Whoever comes next puts the old units back: systemd's call at the end of the job, the next command for the site, a new agent, or `sokmo-php-repair.service` at the next start of the server. If only the end was cut off, after the record was saved, the site stays on the new version.
 - **Nothing overlaps.** A change holds a lock of its own for the site. Deploy, rollback, restart, settings and removal refuse meanwhile and say why; other sites do not wait. The other way round, a change refuses while a deploy or rollback of the site runs. Those are many commands, so each one leaves a time until which the next may come: 2 minutes, and 40 seconds after the last one.
 - **A rollback after a change** stays on the new version. The kept release is checked and cached again with it before the switch. If it cannot run there, the rollback stops and says what is missing, and the live release keeps serving. To go back to such a release, change the version back first.
-- **A site without a live release** cannot change its version, because there is nothing to try.
+- **A site without a live release** cannot change its version, because there is nothing to try. Only its extensions can change (section 13).
 
 ### In the terminal
 
@@ -130,7 +130,8 @@ The create page already recognises such an app (`src/services/recognise`). The v
 7. **Diagnosis:** every process busy, wrong PHP version, missing extension.
 8. **Values per site** (section 11).
 9. **What was really used** (section 12).
-10. Later: **Octane,** and **Horizon** after #49.
+10. **Extensions per site** (section 13).
+11. Later: **Octane,** and **Horizon** after #49.
 
 The first release is slices 1 to 7. Slices 1 to 5 are done, and the create page offers PHP. [Pitu](https://github.com/sokmo-io/pitu/issues/39) can serve Octane sites first, over HTTP. For FPM it needs a FastCGI client and the rules of section 7.
 
@@ -169,3 +170,25 @@ A limit is only a good one beside the number that the app needs. So the page sho
 - **The panel keeps one row for each site,** the newest answer. It does not grow. It asks with the check that runs every 5 minutes.
 - **The folder belongs to the site,** so the agent follows no link there and reads only a file of the site's user. A site can falsify its own numbers, and nobody else's.
 - **Not counted:** uploads that the web server refuses, and up to 5 minutes when the server restarts.
+
+## 13. Extensions per site
+
+Every site has the extensions of section 2. More can be added for one site ([#361](https://github.com/sokmo-io/sokmo/issues/361)). A package of Debian turns its extension on for every site of that PHP version, and that is what has to change.
+
+| Way | Why not, or why |
+|---|---|
+| Turn it on for the whole version | Every site pays the memory, and a broken one stops all of them |
+| `php_admin_value[extension]` in the pool file | Loads too late for many, and not in workers or the terminal |
+| An own `php.ini` for each site | A copy that has to follow every update |
+| **A folder for each site, added with `PHP_INI_SCAN_DIR=:<folder>`** (chosen) | PHP reads the usual files first and then this folder. The same line works in every unit and in a terminal |
+
+- **One list in the engine** (`php/extensions.rs`) has the package, the name, the group and what each is for. The panel sends names from it, and nothing else reaches apt or a file. Whether a version has a package is asked from apt on the server.
+- **A choice has its own folder:** `/etc/sokmo-php.d/<site>/<version>-<sum of the names>`, with links to Debian's own ini files. The units name the folder. So the trial reads the new one while the site reads the old one, and going back is only the old units again.
+- **After an install the package is turned off for every site** with `phpdismod`, which Debian remembers through updates. Between the two, for a second or two, a PHP that starts just then has it too.
+- **Tried like a version** (section 5), with one more question: PHP starts without an extension that does not load, and the health page can still answer. So PHP-FPM and the PHP of the workers say in the site's sandbox what they loaded (`php -m`), and all of the choice must be there. Workers restart too, because they have the extensions as well.
+- **Before the first deploy** a site can have extensions, because its first migration may need one. PHP still has to load them.
+- **Another version brings them along.** When the server cannot install one of them for it, the job is refused at its start, with the names.
+- **Packages go when no site uses them,** within a minute or two, and only those that Sokmo installed. The list is in `/var/lib/sokmo/php-extensions.json`. What a person installed or turned on for the whole server stays as it is.
+- **Xdebug and PCOV end by themselves,** after 5 minutes to 24 hours. The time is in the agent's record, and a timer on the server looks every minute, also after a restart and without the panel. There is no trial at the end: the site ran without them before, and a broken page must not keep them on. While a deploy runs, the end waits.
+- **Removing** one that another choice needs is refused, such as `msgpack` for `memcached`. Whether the app's own packages need it is a question for the page: the agent does it when asked.
+- **Not offered:** Swoole, because it belongs to Octane. SQL Server's extension, because it needs a driver of Microsoft with a licence to accept.

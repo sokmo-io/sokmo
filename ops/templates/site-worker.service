@@ -12,7 +12,7 @@ Type=exec
 User={{user}}
 Group={{user}}
 Environment=DB_MAX_CONNECTIONS=2
-WorkingDirectory={{base_dir}}/current
+{{php_extensions}}WorkingDirectory={{base_dir}}/current
 # The app reads its .env itself, as the site's user (see the web unit).
 ExecStart={{app}} queue:work{{queue_args}}
 # A worker exits after `queue:restart` (and runs the code it started with), so

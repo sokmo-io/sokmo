@@ -21,6 +21,7 @@
 #        ./test-agent-change-php.sh all      every check but the restart of the server, about 25 minutes
 #        ./test-agent-change-php.sh values   memory, processes, uploads and the other values, about 8 minutes
 #        ./test-agent-change-php.sh more     system commands, the hard memory limit and the other settings, about 6 minutes
+#        ./test-agent-change-php.sh extensions   extensions for one site and not for the other, about 15 minutes
 #        ./test-agent-change-php.sh usage    the numbers of what PHP used, about 5 minutes
 #        ./test-agent-change-php.sh crash    leaves a site in the middle of a change and restarts the server
 #        ./test-agent-change-php.sh after    once it is back: the site must be whole again. Then it cleans up.
@@ -40,6 +41,7 @@ source <(sed '/^all() {$/,$d' "$helpers") "${2:-caddy}"
 here=$(cd "$(dirname "$0")" && pwd)
 
 registry=/var/lib/sokmo/sites
+no_soap=/etc/apt/preferences.d/sokmo-check
 : "${agent:?}" "${units:?}" "${work:?}" "${artifacts:?}" "${deployer:?}"
 failures=0
 lost=''
@@ -53,10 +55,13 @@ version_of() {
 
 # Changes
 
-settings='' # what a change gives the site beside its version, as JSON
+# What a change gives the site beside its version, as JSON.
+settings=''
+extensions=''
 request() { # <id> <site> <version> [owner]
-    printf '{"id":"%s","work":{"kind":"change_php","site":%s,"owner":"%s","version":"%s"%s,"health_path":"/up"},"limits":{"seconds":1800,"memory_mib":1024,"file_mib":1024}}' \
-        "$1" "$2" "${4:-owner-$2}" "$3" "${settings:+,\"settings\":$settings}"
+    printf '{"id":"%s","work":{"kind":"change_php","site":%s,"owner":"%s","version":"%s"%s%s,"health_path":"/up"},"limits":{"seconds":1800,"memory_mib":1024,"file_mib":1024}}' \
+        "$1" "$2" "${4:-owner-$2}" "$3" "${settings:+,\"settings\":$settings}" \
+        "${extensions:+,\"extensions\":$extensions}"
 }
 status() { "$agent" job status "$1" </dev/null; }
 running() { [[ $(status "$1" | field state) == running ]]; }
@@ -656,6 +661,208 @@ more() {
     result
 }
 
+# Extensions
+
+installed() { [[ $(dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null) == installed ]]; }
+gone() { ! installed "$1"; }
+apt_get() { DEBIAN_FRONTEND=noninteractive apt-get -y -o DPkg::Lock::Timeout=120 "$@"; }
+gets() { # <site> <names, with commas> [minutes] [version]: sets $answer
+    local names=${2//,/'","'}
+    extensions="{\"on\":[${2:+\"$names\"}]${3:+,\"minutes\":$3}}"
+    change "$1" "${4:-$(version_of "$1")}"
+    extensions=''
+}
+gets_well() { gets "$@" && [[ $(field state <<<"$answer") == succeeded ]]; }
+loads() { # <unit> <extension>: its main process has it
+    local pid
+    pid=$(main_pid "$1")
+    [[ $pid != 0 ]] && grep -q "/$2\.so" "/proc/$pid/maps"
+}
+modules_of() { as "$1" sh -c "cd '$(base "$1")' && php -m"; }
+# The last command of a deploy keeps the site for it a little longer.
+deploy_over() { [[ ! -s "$registry/$1.deploying" || $(<"$registry/$1.deploying") -le $(date +%s) ]]; }
+in_terminal() { grep -qix "$2" <<<"$(modules_of "$1")"; }
+has_extension() { # <site> <extension>
+    local site
+    site=$(name "$1")
+    check "the web pages of $site have $2" wait_for 40 loads "$site-web.service" "$2"
+    check "its worker too" wait_for 60 loads "$site-worker@1.service" "$2"
+    check "its terminal too" in_terminal "$1" "$2"
+    same "its three units name the folder" \
+        "$(grep -l 'PHP_INI_SCAN_DIR=:/etc/sokmo-php.d/' "$units/$site"-{web,worker@,scheduler}.service | wc -l)" 3
+}
+lacks_extension() { # <site> <extension>
+    local site
+    site=$(name "$1")
+    check "the web pages of $site have no $2" wait_for 40 fails loads "$site-web.service" "$2"
+    check "nor its worker" wait_for 60 fails loads "$site-worker@1.service" "$2"
+    check "nor its terminal" fails in_terminal "$1" "$2"
+}
+# No command of a deploy works without it.
+needs_imagick() {
+    sed -i "0,/^<?php/s//<?php if (! extension_loaded('imagick')) { fwrite(STDERR, 'no imagick'); exit(1); }/" artisan
+}
+
+extensions() {
+    local id='' answer='' before='' pid step module state=/var/lib/sokmo/php-extensions.json
+    exec 3>&1
+    trap clean EXIT
+    set_up
+
+    echo "== What is refused at once"
+    for extensions in '{"on":["acme"]}' '{"on":["swoole"]}' '{"on":["imagick -o x"]}'; do
+        refuses_at_once "$extensions" "nvalid" 1 8.4
+    done
+    extensions='{"on":["memcached"]}'
+    refuses_at_once "one without what it needs" "memcached needs msgpack" 1 8.4
+    extensions='{"on":["xdebug"],"minutes":1}'
+    refuses_at_once "Xdebug for a minute" "5 minutes to 24 hours" 1 8.4
+    extensions='{"on":["xdebug"]}'
+    refuses_at_once "Xdebug without a time" "need a time" 1 8.4
+    extensions='{"on":[]}'
+    refuses_at_once "nothing new" "already runs PHP 8.4" 1 8.4
+    extensions=''
+    check "no package was installed" gone php8.4-imagick
+
+    echo "== One site gets imagick, under load"
+    pid=$(main_pid blog-web.service)
+    loaded
+    check "acme gets it" gets_well 1 imagick
+    unloaded
+    same "no request was lost" "$lost" 0
+    has_extension 1 imagick
+    lacks_extension 2 imagick
+    same "the PHP of blog was not touched" "$(main_pid blog-web.service)" "$pid"
+    check "it is off for the rest of the server" fails compgen -G '/etc/php/8.4/*/conf.d/*imagick.ini'
+    check "the agent tells the panel" has "$("$agent" php status </dev/null)" '"site_extensions":[{"site":1,"on":["imagick"]'
+    whole 1 8.4
+    pack abcabca needs_imagick
+    check "the commands of a deploy have it" deploy 1 abcabca
+    check "and those of blog do not" fails deploy 2 abcabca
+    has_extension 1 imagick
+    sleep 41
+
+    echo "== On and off, six times under load"
+    loaded
+    for _ in 1 2 3; do
+        check "with soap" gets_well 1 imagick,soap
+        check "without soap" gets_well 1 imagick
+    done
+    unloaded
+    same "no request was lost" "$lost" 0
+    lacks_extension 1 soap
+    whole 1 8.4
+
+    echo "== One that does not load"
+    apt_get install php8.4-gmp >/dev/null
+    phpdismod -v 8.4 -s ALL gmp
+    module=$(php8.4 -r 'echo ini_get("extension_dir");')/gmp.so
+    mv "$module" "$module.away"
+    pid=$(main_pid acme-web.service)
+    loaded
+    gets 1 imagick,gmp
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "the trial finds it" "$(field problem <<<"$answer")" extensions_not_loaded
+    check "and names it" has "$answer" '"missing":["gmp"]'
+    same "PHP was not touched" "$(main_pid acme-web.service)" "$pid"
+    has_extension 1 imagick
+    whole 1 8.4
+    mv "$module.away" "$module"
+    check "once it is whole, acme gets it" gets_well 1 imagick,gmp
+    has_extension 1 gmp
+
+    echo "== Killed in the middle, under load"
+    for step in checking trying changing restarting_workers 0.3 1.1 2.3 4; do
+        if in_record '"gmp"'; then extensions='{"on":["imagick"]}'; else extensions='{"on":["imagick","gmp"]}'; fi
+        echo "-- at $step, to $extensions"
+        loaded
+        begin 1 8.4
+        extensions=''
+        if [[ $step =~ ^[0-9] ]]; then sleep "$step"; else until_step "$step" || echo "       it was faster"; fi
+        systemctl kill --kill-whom=all --signal=KILL "sokmo-job-$id.service" 2>/dev/null || true
+        check "the job ends" wait_for 120 ended "$id"
+        echo "       $(status "$id")"
+        unloaded
+        same "no request was lost" "$lost" 0
+        whole 1 8.4
+        if in_record '"gmp"'; then has_extension 1 gmp; else lacks_extension 1 gmp; fi
+    done
+
+    echo "== A version that lacks one"
+    check "acme has imagick and soap" gets_well 1 imagick,soap
+    same "8.5 is installed" "$(job install 8.5 | field state)" succeeded
+    # Not by changing apt's lists: the agent refreshes them when it misses a package. apt still knows the
+    # name, so the job itself finds out, before it touches the site.
+    printf 'Package: php8.5-soap\nPin: version *\nPin-Priority: -1\n' >"$no_soap"
+    loaded
+    change 1 8.5
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "the change to 8.5 is refused" "$(field problem <<<"$answer")" extensions_unavailable
+    check "and names what is missing" has "$answer" '"missing":["soap"]'
+    whole 1 8.4
+    rm "$no_soap"
+    loaded
+    check "with both there, acme changes" changes_well 1 8.5
+    unloaded
+    same "no request was lost" "$lost" 0
+    has_extension 1 imagick
+    has_extension 1 soap
+    whole 1 8.5
+
+    echo "== Packages go with the last site"
+    check "blog gets soap on 8.4" gets_well 2 soap
+    check "imagick for 8.4 goes" wait_for 150 gone php8.4-imagick
+    check "soap for 8.4 stays for blog" installed php8.4-soap
+    check "what a person installed stays" installed php8.4-gmp
+    pack abcabcb
+    check "a release that does without imagick" deploy 1 abcabcb
+    check "that deploy is over" wait_for 180 deploy_over 1
+    check "acme goes back to 8.4 with soap only" gets_well 1 soap '' 8.4
+    check "both go for 8.5" wait_for 150 gone php8.5-soap
+    check "imagick too" gone php8.5-imagick
+    check "blog gives soap back" gets_well 2 ''
+    sleep 75
+    check "it stays for acme" installed php8.4-soap
+    has_extension 1 soap
+
+    echo "== Xdebug ends by itself, under load"
+    check "acme gets it for 5 minutes" gets_well 1 soap,xdebug 5
+    has_extension 1 xdebug
+    check "the timer is on after a restart of the server" systemctl is-enabled --quiet sokmo-php-extensions.timer
+    loaded
+    sed -i 's/"php_extensions_until":[0-9]*/"php_extensions_until":1/' "$registry/1.json"
+    check "it goes" wait_for 120 fails loads acme-web.service xdebug
+    unloaded
+    same "no request was lost" "$lost" 0
+    lacks_extension 1 xdebug
+    has_extension 1 soap
+    whole 1 8.4
+
+    echo "== Before the first deploy"
+    check "blog is removed" remove 2
+    check "and comes back" apply 2 8.4
+    check "it gets imagick" gets_well 2 imagick
+    environment 2 Proof >"$work/env"
+    check "its environment is saved" engine write-env 2 <"$work/env"
+    check "a release that needs it is deployed" deploy 2 abcabca
+    has_extension 2 imagick
+
+    echo "== All away"
+    check "acme is removed" remove 1
+    check "blog is removed" remove 2
+    stop_artifacts
+    check "the agent has nothing to look after" wait_for 150 test ! -e "$state"
+    for module in imagick soap xdebug; do check "$module is gone" gone "php8.4-$module"; done
+    check "no folder is left" test ! -e /etc/sokmo-php.d
+    check "the timer rests" fails systemctl is-active --quiet sokmo-php-extensions.timer
+    apt_get purge php8.4-gmp >/dev/null
+    job remove 8.5 >/dev/null
+    same "nothing is left" "$(left_behind)" "$before"
+    result
+}
+
 result() {
     echo
     if ((failures)); then
@@ -788,6 +995,7 @@ crash() {
     check "the repair waits for the next start" systemctl is-enabled --quiet sokmo-php-repair.service
     check "acme changes to 8.5" changes_well 1 8.5
     check "and back" changes_well 1 8.4
+    check "blog gets Xdebug for 5 minutes" gets_well 2 xdebug 5
     get 1 /job >/dev/null
     check "a change is abandoned" abandoned restarting_workers 8.5
     result
@@ -805,6 +1013,9 @@ after() {
         "journalctl -b -u sokmo-php-repair.service --no-pager | grep -q 'Finished\|Deactivated'"
     whole 1 8.4
     whole 2 8.4
+    check "the time of Xdebug ends" wait_for 480 fails loads blog-web.service xdebug
+    lacks_extension 2 xdebug
+    check "and its package goes" wait_for 150 test ! -e /var/lib/sokmo/php-extensions.json
     check "acme can change again" changes_well 1 8.5
     whole 1 8.5
     remove 1
@@ -821,10 +1032,14 @@ case "${1:-}" in
 all) all ;;
 values) values ;;
 more) more ;;
+extensions) extensions ;;
 usage) usage ;;
 crash) crash ;;
 after) after ;;
-clean) clean ;;
+clean)
+    rm -f "$no_soap"
+    clean
+    ;;
 *)
     sed -n '2,/^set/{/^#/s/^# \{0,1\}//p;}' "$0"
     exit 1

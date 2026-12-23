@@ -1,4 +1,4 @@
-//! Moves a live PHP site to another PHP version or gives it other settings, as a job.
+//! Moves a live PHP site to another PHP version or gives it other settings or extensions, as a job.
 //!
 //! A second PHP-FPM shows first that the live release works like that. Then the files are written, and
 //! the old ones come back if anything fails. The site's record changes last. Until then a marker beside
@@ -15,12 +15,13 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::job::{JobProblem, JobStep, OldPhp};
 use sokmo_engine::laravel_php::{self, ReleaseTask};
 use sokmo_engine::php::PhpVersion;
+use sokmo_engine::php::extensions::PhpExtensions;
 use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::{SiteFiles, SiteTarget};
 
 use crate::fastcgi::Page;
 use crate::host::{self, Host, Lock, site_locks};
-use crate::php::{self, Php};
+use crate::php::{self, Php, extensions};
 use crate::registry::{self, Record};
 use crate::{SYSTEMCTL, release, systemctl};
 
@@ -64,6 +65,17 @@ struct Marker {
     /// Absent, the settings stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings: Option<PhpSettings>,
+    /// Absent, the extensions stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extensions: Option<Chosen>,
+}
+
+/// Extensions, and when the temporary ones among them end, in seconds since 1970.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chosen {
+    pub on: PhpExtensions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 impl Marker {
@@ -72,6 +84,24 @@ impl Marker {
             && self
                 .settings
                 .is_none_or(|settings| settings == record.site.php_settings)
+            && self.extensions.is_none_or(|chosen| chosen == Chosen::of(record))
+    }
+
+    /// Whether workers have to start again. The settings are only for web pages.
+    fn moves_workers(&self, record: &Record) -> bool {
+        record.site.php != Some(self.php)
+            || self
+                .extensions
+                .is_some_and(|chosen| chosen.on != record.site.php_extensions)
+    }
+}
+
+impl Chosen {
+    fn of(record: &Record) -> Self {
+        Self {
+            on: record.site.php_extensions,
+            until: record.site.php_extensions_until,
+        }
     }
 }
 
@@ -81,14 +111,24 @@ pub struct Wanted<'a> {
     pub version: PhpVersion,
     /// `None` keeps the ones the site has.
     pub settings: Option<PhpSettings>,
+    /// `None` keeps the ones the site has. Without a time, the time that the site has stays too.
+    pub extensions: Option<Chosen>,
     pub health_path: &'a str,
 }
 
 impl Wanted<'_> {
-    fn marker(&self) -> Marker {
+    fn marker(&self, record: &Record) -> Marker {
+        let until = |chosen: Chosen| {
+            let until = chosen.until.or(record.site.php_extensions_until);
+            until.filter(|_| chosen.on.temporary())
+        };
         Marker {
             php: self.version,
             settings: self.settings,
+            extensions: self.extensions.map(|chosen| Chosen {
+                on: chosen.on,
+                until: until(chosen),
+            }),
         }
     }
 }
@@ -114,10 +154,28 @@ pub fn configure(host: &impl Host) -> Result<()> {
 
 /// What can be refused at once. It changes nothing and waits for nothing.
 pub fn check(host: &impl Host, wanted: &Wanted) -> Result<()> {
-    find(host, wanted).map(|_| ())
+    find(host, wanted)?;
+    let missing = extensions::unavailable(host, wanted.version, wanted_extensions(host, wanted)?)?;
+    ensure!(
+        missing.is_empty(),
+        "The server cannot install {} for PHP {}. Nothing was changed",
+        missing.join(", "),
+        wanted.version
+    );
+    Ok(())
 }
 
-fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, String)> {
+/// The extensions that the site has after the change.
+pub fn wanted_extensions(host: &impl Host, wanted: &Wanted) -> Result<PhpExtensions> {
+    if let Some(chosen) = wanted.extensions {
+        return Ok(chosen.on);
+    }
+    let records = host.records()?;
+    let record = records.iter().find(|record| record.site.id == wanted.site);
+    Ok(record.map(|record| record.site.php_extensions).unwrap_or_default())
+}
+
+fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, Option<String>)> {
     let id = wanted.site;
     php::supported(host)?;
     let records = host.records()?;
@@ -126,13 +184,25 @@ fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, String
         .find(|r| r.site.id == id && r.site.owner == wanted.owner)
         .context("This server has no such site")?;
     let now = record.site.php.context("Only a Laravel PHP site has a PHP version")?;
+    let marker = wanted.marker(record);
     ensure!(
-        !wanted.marker().done(record),
+        !marker.done(record),
         "This site already runs PHP {now} with these settings"
+    );
+    ensure!(
+        !marker
+            .extensions
+            .is_some_and(|chosen| chosen.on.temporary() && chosen.until.is_none()),
+        "Xdebug and PCOV need a time after which they end"
     );
     let (_, site, _, _) = crate::registered(host, &records, id)?;
     ensure!(!busy(host, &site)?, JobProblem::SiteBusy);
-    let folder = release::live(host, &site)?.context("This site has no live release yet. Deploy it first")?;
+    let folder = release::live(host, &site)?;
+    // The first deploy can need an extension, and there is nothing yet that a change could break.
+    ensure!(
+        folder.is_some() || (wanted.version == now && wanted.settings.is_none()),
+        "This site has no live release yet. Deploy it first"
+    );
     Ok((record.clone(), site, folder))
 }
 
@@ -185,6 +255,15 @@ pub fn pending(host: &impl Host, record: &Record) -> Result<Option<SiteFiles>> {
         .transpose()
 }
 
+/// The site as its record says, and as it is after a change that has begun.
+pub fn possible(host: &impl Host, record: &Record) -> Result<Vec<SiteTarget>> {
+    let mut sites = vec![record.site.target()?];
+    if let Some(marker) = marker(host, record.site.id)? {
+        sites.push(after(record, marker).site.target()?);
+    }
+    Ok(sites)
+}
+
 fn marker(host: &impl Host, id: u64) -> Result<Option<Marker>> {
     host.config(&registry::changing(id))?
         .map(|text| serde_json::from_str(&text).context("Damaged marker of a PHP change"))
@@ -193,14 +272,23 @@ fn marker(host: &impl Host, id: u64) -> Result<Option<Marker>> {
 
 /// The site as it is after the change.
 fn on(host: &impl Host, record: &Record, marker: Marker) -> Result<(Record, SiteFiles)> {
+    let mut next = after(record, marker);
+    let files = registry::render(host, &next.site.target()?)?;
+    next.remember(&files);
+    Ok((next, files))
+}
+
+fn after(record: &Record, marker: Marker) -> Record {
     let mut next = record.clone();
     next.site.php = Some(marker.php);
     if let Some(settings) = marker.settings {
         next.site.php_settings = settings;
     }
-    let files = registry::render(host, &next.site.target()?)?;
-    next.remember(&files);
-    Ok((next, files))
+    if let Some(chosen) = marker.extensions {
+        next.site.php_extensions = chosen.on;
+        next.site.php_extensions_until = chosen.until;
+    }
+    next
 }
 
 /// No change of this site can begin or go on while the caller keeps the lock.
@@ -322,16 +410,76 @@ fn undo(host: &impl Host, record: &Record, site: &SiteTarget) -> Result<()> {
             }
         }
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        restarted = systemctl(host, &["restart"], &[site.web_unit()]);
-        if record.site.php != Some(marker.php) {
+        let verb = restart(release::live(host, site).is_ok_and(|folder| folder.is_none()));
+        restarted = systemctl(host, &[verb], &[site.web_unit()]);
+        if marker.moves_workers(record) {
             // They finish their jobs first, and nobody has to wait for that.
-            restarted = restarted.and(systemctl(host, &["--no-block", "restart"], &site.worker_units()));
+            restarted = restarted.and(systemctl(host, &["--no-block", verb], &site.worker_units()));
         }
     }
     // Also after a failed restart, which systemd tries again. The files are back, and a marker that
     // stays would block every later command of the site.
     host.install(&registry::changing(site.id), None)?;
     restarted
+}
+
+/// Without a release, a unit that does not run has nothing to start.
+fn restart(empty: bool) -> &'static str {
+    if empty { "try-restart" } else { "restart" }
+}
+
+/// Takes the temporary extensions away from a site when their time is over. There is no trial: the site
+/// ran without them before, and nothing may keep them on.
+pub fn end_temporary(host: &impl Host, id: u64) -> Result<()> {
+    let _locks = site_locks(host)?;
+    let Some(_hold) = try_hold(host, id)? else {
+        return Ok(());
+    };
+    let records = host.records()?;
+    let Some(record) = records.iter().find(|record| record.site.id == id) else {
+        return Ok(());
+    };
+    if host.exists(&registry::removing(id))? {
+        return Ok(());
+    }
+    repair(host, record)?;
+    let (record, site, _, _) = crate::registered(host, &records, id)?;
+    // A deploy checks its release soon. The next minute tries again.
+    if busy(host, &site)? {
+        return Ok(());
+    }
+    let marker = Marker {
+        php: record.site.php.context("Not a PHP site")?,
+        settings: None,
+        extensions: Some(Chosen {
+            on: record.site.php_extensions.lasting(),
+            until: None,
+        }),
+    };
+    let (next, files) = on(host, record, marker)?;
+    extensions::link(host, &next.site.target()?)?;
+    write(host, id, marker, &files)?;
+    // PHP-FPM ends its requests first, and visitors wait on the socket.
+    let restarted = systemctl(host, &["try-restart"], &[site.web_unit()]).and(systemctl(
+        host,
+        &["--no-block", "try-restart"],
+        &site.worker_units(),
+    ));
+    next.save(host)?;
+    let _ = host.install(&registry::changing(id), None);
+    restarted
+}
+
+/// The marker, then every unit that differs.
+fn write(host: &impl Host, id: u64, marker: Marker, files: &SiteFiles) -> Result<()> {
+    host.save(&registry::changing(id), &serde_json::to_vec(&marker)?)?;
+    for file in registry::units(files) {
+        if host.config(&file.path)?.as_ref() != Some(&file.contents) {
+            host.install(&file.path, Some(&file.contents))?;
+        }
+    }
+    host.exec(SYSTEMCTL, &["daemon-reload"])?;
+    Ok(())
 }
 
 /// Whether the server is shutting down. Then nothing starts any more, which says nothing about a site.
@@ -343,6 +491,7 @@ pub fn server_stops(host: &impl Host) -> bool {
 
 /// Takes away what a change and a deploy keep, when the site itself goes away.
 pub fn forget(host: &impl Host, site: &SiteTarget) -> Result<()> {
+    extensions::forget(host, site)?;
     host.install(&trial_pool_path(site), None)?;
     host.install(&registry::changing(site.id), None)?;
     host.install(&registry::deploying(site.id), None)
@@ -392,20 +541,32 @@ fn trial_pool(site: &SiteTarget, pool: &str) -> Result<String> {
     Ok(trial.replace(&count, "pm.max_children = 1"))
 }
 
-/// In the sandbox of the web unit. It ends with the job, whatever ends that.
 fn trial_args(site: &SiteTarget, version: PhpVersion, web: &str, job: &str) -> Result<Vec<String>> {
+    // `notify` waits until PHP-FPM says that it is ready.
+    let mut args = sandbox_args(site, version, web, job, &trial_unit(site), &["--service-type=notify"])?;
+    args.push(format!("/usr/sbin/php-fpm{version}"));
+    args.extend(["--nodaemonize", "--force-stderr", "--fpm-config"].map(String::from));
+    args.push(trial_pool_path(site));
+    Ok(args)
+}
+
+/// Like the web unit, up to the program. It ends with the job, whatever ends that.
+fn sandbox_args(
+    site: &SiteTarget,
+    version: PhpVersion,
+    web: &str,
+    job: &str,
+    unit: &str,
+    kind: &[&str],
+) -> Result<Vec<String>> {
     let name = format!("{}-trial", site.slug());
-    let mut args: Vec<String> = [
-        "--quiet",
-        "--collect",
-        // Waits until PHP-FPM says that it is ready.
-        "--service-type=notify",
-        "--expand-environment=no",
-    ]
-    .map(String::from)
-    .to_vec();
+    let mut args: Vec<String> = ["--quiet", "--collect", "--expand-environment=no"]
+        .iter()
+        .chain(kind)
+        .map(|arg| arg.to_string())
+        .collect();
     args.extend([
-        format!("--unit={}", trial_unit(site)),
+        format!("--unit={unit}"),
         format!("--description={} trial of PHP {version} (Sokmo)", site.domain),
         format!("--uid={}", site.user),
         format!("--gid={}", site.user),
@@ -425,9 +586,8 @@ fn trial_args(site: &SiteTarget, version: PhpVersion, web: &str, job: &str) -> R
     ];
     args.extend(own.iter().map(|line| format!("--property={line}")));
     args.extend(release::protections(web)?.map(|line| format!("--property={line}")));
-    args.extend(["--".into(), format!("/usr/sbin/php-fpm{version}")]);
-    args.extend(["--nodaemonize", "--force-stderr", "--fpm-config"].map(String::from));
-    args.push(trial_pool_path(site));
+    args.extend(release::extensions(web));
+    args.push("--".into());
     Ok(args)
 }
 
@@ -443,16 +603,17 @@ pub struct Change<'a, H> {
 struct Begun {
     record: Record,
     site: SiteTarget,
-    /// The live release's folder name.
-    folder: String,
+    /// The live release's folder name. `None` before the first deploy.
+    folder: Option<String>,
     next: Record,
     files: SiteFiles,
     _hold: Lock,
 }
 
 impl Begun {
-    fn release(&self) -> String {
-        format!("{}/releases/{}", self.site.base_dir, self.folder)
+    fn release(&self) -> Option<String> {
+        let folder = self.folder.as_ref()?;
+        Some(format!("{}/releases/{folder}", self.site.base_dir))
     }
 }
 
@@ -507,7 +668,8 @@ impl<'a, H: Host> Change<'a, H> {
         }
         let (record, site, folder) = find(self.host, wanted)?;
         let _installed = Php::new(self.host, Duration::ZERO).reserve(wanted.version)?;
-        let (next, files) = on(self.host, &record, wanted.marker())?;
+        let (next, files) = on(self.host, &record, wanted.marker(&record))?;
+        extensions::link(self.host, &next.site.target()?).context(JobProblem::ExtensionsNotLoaded)?;
         Ok(Begun {
             record,
             site,
@@ -522,7 +684,8 @@ impl<'a, H: Host> Change<'a, H> {
     fn check_release(&self, begun: &Begun, version: PhpVersion, tell: Tell) -> Result<()> {
         let site = begun.next.site.target()?;
         let task = ReleaseTask::Check.as_str();
-        let args = release::prepare(self.host, &site, &begun.files, &begun.folder, task)?.context("No release")?;
+        let folder = begun.folder.as_ref().context("No release")?;
+        let args = release::prepare(self.host, &site, &begun.files, folder, task)?.context("No release")?;
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let (passed, errors) = self.host.outcome(SYSTEMD_RUN, &args)?;
         if passed {
@@ -540,7 +703,40 @@ impl<'a, H: Host> Change<'a, H> {
         Err(anyhow::anyhow!("The release cannot run on PHP {version}").context(problem))
     }
 
+    /// PHP starts without an extension that does not load, and the health page can still answer. So the
+    /// extensions are asked for by name, from the PHP of the web pages and from that of the workers and
+    /// the terminal.
+    fn check_extensions(&self, begun: &Begun, version: PhpVersion, tell: Tell) -> Result<()> {
+        let on = begun.next.site.php_extensions;
+        if on.is_empty() {
+            return Ok(());
+        }
+        let mut failing = Vec::new();
+        // Each has a unit of its own, because systemd can need a moment to forget one.
+        for (program, name) in [("/usr/sbin/php-fpm", "web"), ("/usr/bin/php", "terminal")] {
+            let unit = format!("{}-trial-{name}.service", begun.site.slug());
+            let kind = ["--pipe", "--wait", "--service-type=exec"];
+            let mut args = sandbox_args(&begun.site, version, &begun.files.web.contents, &self.job, &unit, &kind)?;
+            args.extend([format!("{program}{version}"), "-m".into()]);
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            // One that crashes PHP leaves no answer.
+            let modules = self.host.exec(SYSTEMD_RUN, &args).unwrap_or_default();
+            failing.extend(extensions::not_loaded(on, &modules));
+        }
+        failing.sort();
+        failing.dedup();
+        if failing.is_empty() {
+            return Ok(());
+        }
+        tell(Told::Missing(failing))?;
+        Err(JobProblem::ExtensionsNotLoaded.into())
+    }
+
     fn try_out(&self, begun: &Begun, wanted: &Wanted, tell: Tell) -> Result<()> {
+        self.check_extensions(begun, wanted.version, tell)?;
+        if begun.folder.is_none() {
+            return Ok(());
+        }
         let Begun { site, files, .. } = begun;
         let result = (|| {
             let pool = &files.php.as_ref().context("Not a PHP site")?.pool;
@@ -566,21 +762,15 @@ impl<'a, H: Host> Change<'a, H> {
                 folder == begun.folder && serde_json::to_string(&record)? == serde_json::to_string(&begun.record)?,
                 JobProblem::SiteChanged
             );
-            let marker = serde_json::to_vec(&wanted.marker())?;
-            self.host.save(&registry::changing(site.id), &marker)?;
-            for file in registry::units(files) {
-                if self.host.config(&file.path)?.as_ref() != Some(&file.contents) {
-                    self.host.install(&file.path, Some(&file.contents))?;
-                }
-            }
-            self.host.exec(SYSTEMCTL, &["daemon-reload"])?;
+            write(self.host, site.id, wanted.marker(&record), files)?;
         }
         // systemd holds the socket meanwhile, so visitors wait.
-        systemctl(self.host, &["restart"], &[site.web_unit()])?;
+        let verb = restart(begun.folder.is_none());
+        systemctl(self.host, &[verb], &[site.web_unit()])?;
         self.healthy(begun, wanted, None, PASSES, tell, JobProblem::PhpUndone)?;
-        if begun.record.site.php != Some(wanted.version) {
+        if wanted.marker(&begun.record).moves_workers(&begun.record) {
             tell(Told::Step(JobStep::RestartingWorkers))?;
-            systemctl(self.host, &["restart"], &site.worker_units())?;
+            systemctl(self.host, &[verb], &site.worker_units())?;
             // The scheduler's next run reads the new unit by itself.
         }
 
@@ -620,7 +810,10 @@ impl<'a, H: Host> Change<'a, H> {
             // Only root can write where this one is.
             None => (format!("/run/{}-web.sock", begun.site.slug()), None),
         };
-        let release = begun.release();
+        // Before the first deploy there is no page to ask for.
+        let Some(release) = begun.release() else {
+            return Ok(());
+        };
         let page = Page {
             domain: &begun.site.domain,
             path: wanted.health_path,

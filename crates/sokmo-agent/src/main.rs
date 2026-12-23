@@ -325,6 +325,13 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     if let Some(old) = records.iter().find(|r| r.site.id == spec.id) {
         // Only a job changes them, which tries the new ones first.
         spec.php_settings = old.site.php_settings;
+        spec.php_extensions = old.site.php_extensions;
+        spec.php_extensions_until = old.site.php_extensions_until;
+    } else {
+        ensure!(
+            spec.php_extensions.is_empty() && spec.php_extensions_until.is_none(),
+            "PHP extensions come with a job, after the site is there"
+        );
     }
     let _php = match spec.php {
         Some(version) => Some(Php::new(host, Duration::ZERO).reserve(version)?),

@@ -17,6 +17,7 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{port}}` | `site-web.service`, `Caddyfile.site`, `nginx-site.conf`, `site-hold.service` | The port the app listens on, on `127.0.0.1` | an integer from 1024 to 65535, unique on the server |
 | `{{queue_args}}` | `site-worker.service` | Empty, or ` --queue=high,default`: the queues to work, in priority order | each name `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (no `,`, no `:`, no `%`), at most 10, no name twice |
 | `{{app}}` | worker and scheduler services | What runs the app's commands: `{{base_dir}}/current/{{binary}}`, or for PHP `/usr/bin/php8.5 {{base_dir}}/current/artisan` | built by the engine |
+| `{{php_extensions}}` | services | Empty, except for a PHP site with extensions of its own: the folder where PHP finds them | built by the engine |
 | `{{php_background}}`, `{{php_limits}}` | services | Empty, except for PHP: `KillMode=process` for the scheduler, and a system call filter without links | built by the engine |
 | `{{php}}` | `site-php-web.service` | The PHP version, such as `8.5` | one of the versions in `crates/sokmo-engine/src/php.rs` |
 | `{{processes}}` | `site-php-web.conf` | How many requests the site answers at once: 4 on 1 GB of memory, 8 on 2 GB, 16 from 4 GB. They always run, or start with a visitor when the server has many PHP sites (`php/room.rs` in the engine) | built by the agent |
@@ -72,7 +73,7 @@ The agent renders these; the old root setup refuses them. systemd holds the sock
 
 Caddy serves files, so its user gets ACLs: pass through the home, the site, `releases` and `shared`, and read `shared/storage/app/public`. A default ACL closes everything else, also files the app makes world-readable. `site apply` sets this up. A deploy then opens each release with `setfacl -m u:caddy:x <release>` and `setfacl -R -m u:caddy:rX,d:u:caddy:rx <release>/public`. It refuses a release with a link that leads out of the site, because Caddy would follow it. Nginx has the user `nginx` in these commands, and follows only links whose target has the same owner. Keep `shared/.env` at mode 600: the default ACL replaces the umask.
 
-`scripts/test-agent-php-sites.sh <caddy|nginx> all` checks all of this on a real server. `scripts/test-agent-change-php.sh` does the same for a change of the PHP version, also when it is killed half way or the server restarts. `scripts/test-agent-php-terminal.sh` checks which version `php` is in a terminal.
+`scripts/test-agent-php-sites.sh <caddy|nginx> all` checks all of this on a real server. `scripts/test-agent-change-php.sh` does the same for a change of the PHP version, values and extensions, also when it is killed half way or the server restarts. `scripts/test-agent-php-terminal.sh` checks which version `php` is in a terminal.
 
 ## Aliases and the www redirect
 

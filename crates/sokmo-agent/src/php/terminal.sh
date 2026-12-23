@@ -3,6 +3,7 @@
 # elsewhere the one in /etc/sokmo-php. Only shell builtins: this comes before every `php`.
 # The names start with sokmo_ because PHP would get a changed value of a variable it was given.
 sokmo_version=
+sokmo_ini=
 sokmo_here=$(pwd -P 2>/dev/null)
 case $sokmo_here in
     /home/*/*)
@@ -15,6 +16,10 @@ case $sokmo_here in
             while read -r sokmo_line; do
                 case $sokmo_line in
                     "WorkingDirectory=$sokmo_site") sokmo_own=yes ;;
+                    # The site's own extensions.
+                    "Environment=PHP_INI_SCAN_DIR=:/etc/sokmo-php.d/"*)
+                        if [ -n "$sokmo_own" ]; then sokmo_ini=${sokmo_line#Environment=PHP_INI_SCAN_DIR=}; fi
+                        ;;
                     # The unit of a site is the one place that names its version, also during a change.
                     "ExecStart=/usr/sbin/php-fpm"[0-9].[0-9]" "*)
                         sokmo_line=${sokmo_line#*php-fpm}
@@ -40,4 +45,11 @@ if [ ! -x "/usr/bin/php$sokmo_version" ]; then
     echo "php: PHP $sokmo_version is not installed on this server." >&2
     exit 127
 fi
+# Someone's own value stays. One of Sokmo can come from another site or from before a change.
+case ${PHP_INI_SCAN_DIR-:/etc/sokmo-php.d/} in
+    :/etc/sokmo-php.d/*)
+        unset PHP_INI_SCAN_DIR
+        if [ -n "$sokmo_ini" ]; then export PHP_INI_SCAN_DIR="$sokmo_ini"; fi
+        ;;
+esac
 exec "/usr/bin/php$sokmo_version" "$@"
