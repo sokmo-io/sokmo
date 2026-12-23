@@ -87,12 +87,12 @@ const app = {
 };
 
 /** The create page after a repository was chosen, with what Sokmo read in it. */
-const chosen = (name, project, rest, { press = [], seen } = {}) => ({
+const chosen = (name, project, rest, { press = [], seen, servers } = {}) => ({
     name: `site-create-${name}`,
     path: '/sites/create',
     press: [repository, ...press],
     seen,
-    props: { github_connected: true },
+    props: { github_connected: true, ...(servers && { servers }) },
     answers: {
         'create/repositories': {
             repositories: [{ full_name: repository, private: true, pushed_at: before, default_branch: 'main' }],
@@ -110,6 +110,42 @@ const rust = {
 };
 const program = 'customer-support-and-warehouse-synchronisation-service-europe';
 const unsure = { runtime: 'rust', binary: program, program: guessed(program, 'Cargo.toml') };
+const phpApp = {
+    ...app,
+    kind: found('laravel_php', 'composer.json'),
+    laravel: found('10.48.22', 'composer.lock'),
+    language: missing,
+    package_manager: missing,
+    node: missing,
+    frontend: found({ pages: 'livewire', library: null }, 'composer.lock'),
+    database: found('postgresql', '.env.example'),
+    running: app.running.slice(0, 2),
+    unread: [],
+    php: {
+        asked: found('^8.1', 'composer.json'),
+        choices: [
+            { version: '8.6', state: 'new', allowed: true },
+            { version: '8.5', state: 'suggested', allowed: true },
+            { version: '8.4', state: 'supported', allowed: true },
+            { version: '8.3', state: 'security_only', allowed: true },
+        ],
+        suggested: '8.5',
+        reason: 'newest',
+        package: null,
+        missing_extensions: [],
+    },
+};
+const oldServer = {
+    id: 'a',
+    name: 'production-frankfurt-web-server-1',
+    ip_address: '203.0.113.10',
+    status: 'ready',
+    role: 'app_database',
+    sites: 3,
+    php_versions: [],
+    php_problem:
+        'Laravel PHP sites need sokmo-agent 0.13.0 or later, and production-frankfurt-web-server-1 has 0.12.0. Servers install a new agent by themselves within a day of its release.',
+};
 const repositories = [
     chosen(
         'ordinary',
@@ -148,9 +184,16 @@ const repositories = [
                 missing_extensions: ['imagick', 'rdkafka'],
             },
         },
-        { runtime: 'php' },
+        {
+            runtime: 'php',
+            workflow: true,
+            workflow_file: '.github/workflows/deploy-production.yml',
+            workflow_php: '8.3',
+        },
         { press: ['See details'] },
     ),
+    chosen('php-refused', phpApp, { runtime: 'php' }, { servers: [oldServer], press: ['See workflow'] }),
+    chosen('php-by-hand', null, { runtime: 'php' }, { press: ['Advanced'] }),
     chosen(
         'other',
         {
@@ -166,6 +209,44 @@ const repositories = [
         { runtime: null },
     ),
 ];
+
+/** The site of the demo data as a Laravel PHP site. */
+const line = (tone, text) => ({ at: before, tone, text });
+const phpLog = [
+    line('step', 'Trying PHP 8.5 beside the running site'),
+    line('step', 'Installing PHP 8.5 on production-frankfurt-web-server-1. This takes about a minute'),
+];
+const phpSite = (site, version = '8.4', more = {}) => ({
+    site: {
+        runtime: 'php',
+        php_version: version,
+        port: undefined,
+        binary_name: undefined,
+        built_with: `PHP ${version}.29`,
+        ...site,
+    },
+    php: {
+        version,
+        state: version === '8.3' ? 'security_only' : 'supported',
+        choices: [
+            { version: '8.6', state: 'new', installed: false },
+            { version: '8.5', state: 'suggested', installed: false },
+            { version: '8.4', state: 'supported', installed: true },
+            { version: '8.3', state: 'security_only', installed: true },
+        ],
+        ...more,
+    },
+});
+const phpChange = (state, more) => ({
+    from: '8.4',
+    to: '8.5',
+    state,
+    log: phpLog,
+    error: null,
+    started_at: before,
+    finished_at: null,
+    ...more,
+});
 
 const restore = (more) => ({
     id: 'a',
@@ -415,6 +496,54 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         ...repositories,
         ...tabs.map((tab) => ({ name: `site-${tab}`, path: `/sites/${longSite}?tab=${tab}`, open: ['Delete site'] })),
         { name: 'shop-overview', path: `/sites/${shop}` },
+        {
+            name: 'site-php-setup',
+            path: `/sites/${longSite}`,
+            props: {
+                ...phpSite({ setup_status: 'running' }, '8.5'),
+                setup_stage: 'php',
+                setup_php: phpLog.slice(1),
+            },
+        },
+        {
+            name: 'site-php-setup-failed',
+            path: `/sites/${longSite}`,
+            props: {
+                ...phpSite({ setup_status: 'failed', setup_error: longText }, '8.5'),
+                setup_stage: 'php',
+                setup_php: phpLog.slice(1),
+            },
+        },
+        {
+            name: 'site-php-settings',
+            path: `/sites/${longSite}?tab=settings`,
+            props: phpSite({}),
+        },
+        {
+            name: 'site-php-changing',
+            path: `/sites/${longSite}?tab=settings`,
+            props: phpSite({}, '8.4', { change: phpChange('running') }),
+        },
+        {
+            name: 'site-php-failed',
+            path: `/sites/${longSite}?tab=settings`,
+            props: phpSite({}, '8.4', {
+                built_for: '8.3',
+                change: phpChange('failed', {
+                    finished_at: new Date().toISOString(),
+                    error: 'The new version did not answer /up with 200. The site stays on PHP 8.4.',
+                    log: [...phpLog, line('bad', longText)],
+                }),
+            }),
+        },
+        {
+            name: 'site-php-old-agent',
+            path: `/sites/${longSite}?tab=settings`,
+            props: phpSite({}, '8.3', {
+                problem:
+                    'Changing the PHP version needs sokmo-agent 0.14.0 or later, and production-frankfurt-web-server-1 has 0.12.0. Servers install a new agent by themselves within a day of its release.',
+            }),
+        },
         { name: 'environment', path: `/sites/${longSite}/environment`, open: ['Add key', 'Add variable'] },
         { name: 'deployments', path: '/deployments' },
         { name: 'deployment-long', path: `/deployments/${longDeploy}` },

@@ -601,7 +601,7 @@ async fn an_agent_switch_cannot_overtake_an_environment_write(app: Application) 
     Ok(())
 }
 
-/// The panel does not offer PHP yet. Should such a site exist, an older agent must get nothing of it.
+/// A server can lose its new agent, and then the old one must get nothing of a PHP site.
 #[laravel::test]
 async fn php_sites_need_agent_0_13(app: Application) -> laravel::Result<()> {
     use app::jobs::RunDeployment;
@@ -613,7 +613,11 @@ async fn php_sites_need_agent_0_13(app: Application) -> laravel::Result<()> {
     let mut server = Server::find_or_fail(site.server_id).await?;
     install_agent(&mut server).await?;
     assert!(server.required_agent().await? < (0, 13, 0));
-    update!(site { runtime: Runtime::Php }).await?;
+    update!(site {
+        runtime: Runtime::Php,
+        php_version: "8.5"
+    })
+    .await?;
     assert_eq!(server.required_agent().await?, (0, 13, 0));
 
     runner.on_key(

@@ -30,6 +30,7 @@ mod site_database;
 mod site_domain_change;
 mod site_favicon;
 mod site_incident;
+mod site_php_change;
 mod ssh_key;
 mod status_page;
 mod storage_connection;
@@ -67,11 +68,12 @@ pub use server::{
 pub(crate) use server_metric::MetricAlert;
 pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMetric};
 pub use server_update::ServerUpdate;
-pub use site::{Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};
+pub use site::{PHP_PROGRAM, Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key};
 pub use site_database::SiteDatabase;
 pub use site_domain_change::{DomainChangeState, DomainRole, SiteDomainChange};
 pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentPolicy};
+pub use site_php_change::{PhpChangeState, PhpLine, SitePhpChange};
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};
 pub use status_page::{
     DomainState, ImageKind, ImageVersion, PageLayout, PageLink, PageTheme, StatusPage, StatusPageImage,

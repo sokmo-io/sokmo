@@ -59,6 +59,7 @@ pub mod site_health_paths;
 pub mod site_log_streams;
 pub mod site_logs;
 pub mod site_main_domain;
+pub mod site_php;
 pub mod site_projects;
 pub mod site_queue;
 pub mod site_restarts;

@@ -31,6 +31,8 @@ pub enum Reason {
     App,
     /// A package accepts nothing newer.
     Package,
+    /// `composer.json` says which one the app is built for, in `config.platform.php`.
+    Platform,
     /// The app needs a version so new that some extensions may not support it.
     Only,
     /// The app does not say which versions it accepts.
@@ -140,7 +142,17 @@ fn php(composer: &Value, packages: &[Value], today: Day) -> Php {
         let (major, minor) = version.as_str().split_once('.')?;
         allows(constraint, major.parse().ok()?, minor.parse().ok()?)
     };
-    let app = |version| asked.and_then(|asked| accepts(asked, version));
+    // Composer chose the packages for this version, so an older PHP refuses to start the app.
+    let pinned = composer["config"]["platform"]["php"].as_str().and_then(|pin| {
+        let mut parts = pin.trim().split('.');
+        format!("{}.{}", parts.next()?, parts.next()?)
+            .parse::<PhpVersion>()
+            .ok()
+    });
+    let app = |version: PhpVersion| match asked.and_then(|asked| accepts(asked, version)) {
+        _ if pinned.is_some_and(|pinned| version < pinned) => Some(false),
+        accepted => accepted,
+    };
     let blocking = |version| {
         packages.iter().find(|package| {
             let asked = package["require"]["php"].as_str();
@@ -169,12 +181,18 @@ fn php(composer: &Value, packages: &[Value], today: Day) -> Php {
         .iter()
         .filter(usable)
         .find(|choice| choice.version <= PhpVersion::SUGGESTED);
+    let platform = choices
+        .iter()
+        .filter(usable)
+        .find(|choice| Some(choice.version) == pinned);
     // Above the suggested one, the oldest is the best supported.
-    let suggested = up_to
+    let suggested = platform
+        .or(up_to)
         .or_else(|| choices.iter().rfind(usable))
         .map(|choice| choice.version);
     let mut package = None;
     let reason = match suggested {
+        Some(_) if platform.is_some() => Reason::Platform,
         Some(version) if version > PhpVersion::SUGGESTED => Reason::Only,
         Some(PhpVersion::SUGGESTED) if app(PhpVersion::SUGGESTED).is_none() => Reason::Unknown,
         Some(PhpVersion::SUGGESTED) => Reason::Newest,

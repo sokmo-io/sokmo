@@ -88,10 +88,23 @@ interface ChoiceProps<T extends string> {
     }>;
     onChange: (value: T) => void;
     error?: string;
+    /** Short options, three in a row of a dialog. */
+    narrow?: boolean;
+    /** The dialog opens with the chosen option focused. */
+    autoFocus?: boolean;
 }
 
 /** A row of radio cards. */
-export function Choice<T extends string>({ legend, name, value, options, onChange, error }: ChoiceProps<T>) {
+export function Choice<T extends string>({
+    legend,
+    name,
+    value,
+    options,
+    onChange,
+    error,
+    narrow = false,
+    autoFocus = false,
+}: ChoiceProps<T>) {
     const id = useId();
     return (
         <fieldset
@@ -101,7 +114,14 @@ export function Choice<T extends string>({ legend, name, value, options, onChang
             aria-describedby={error ? `${id}-error` : undefined}
         >
             <legend className="mb-1.5 text-[12.5px] font-medium text-fg">{legend}</legend>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(190px,1fr))]">
+            <div
+                className={cn(
+                    'grid grid-cols-1 gap-2',
+                    narrow
+                        ? 'sm:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]'
+                        : 'sm:grid-cols-[repeat(auto-fit,minmax(190px,1fr))]',
+                )}
+            >
                 {options.map((option) => (
                     <label
                         key={option.value}
@@ -115,6 +135,7 @@ export function Choice<T extends string>({ legend, name, value, options, onChang
                             value={option.value}
                             checked={value === option.value}
                             disabled={option.disabled}
+                            data-autofocus={(autoFocus && value === option.value) || undefined}
                             onChange={() => onChange(option.value)}
                             className="mt-0.5 size-4 shrink-0 accent-accent focus-visible:outline-none"
                         />

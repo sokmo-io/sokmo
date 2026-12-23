@@ -36,6 +36,7 @@ export function SitePlan({
     build,
     server,
     domain,
+    php,
     database,
     workers,
 }: {
@@ -47,6 +48,8 @@ export function SitePlan({
     build: boolean | null;
     server?: string;
     domain: string;
+    /** The version of a Laravel PHP site. */
+    php?: string | null;
     /** Null: the site gets no database. `on` names another server. */
     database: { on?: string } | null;
     workers: number;
@@ -74,6 +77,11 @@ export function SitePlan({
             value: server,
             below: known && (
                 <ul className="flex flex-wrap gap-1.5 pt-0.5">
+                    {php && (
+                        <Chip on={!!server} icon={<PartMark part="php" size={14} />}>
+                            PHP {php}
+                        </Chip>
+                    )}
                     {database && (
                         <Chip
                             on={!!server}

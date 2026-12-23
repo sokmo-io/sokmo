@@ -49,11 +49,19 @@ impl JobId {
     }
 }
 
+/// The app's own command line, for a shell that is in its release.
+fn program(site: &SiteTarget) -> String {
+    match site.php {
+        Some(version) => format!("/usr/bin/php{version} artisan"),
+        None => format!("./{}", quote(&site.binary_name)),
+    }
+}
+
 pub fn app_command(site: &SiteTarget, agent: bool, command: sokmo_mcp::AppCommand) -> RemoteCommand {
     let body = format!(
-        "set -eu\ncd {}/current\nexec ./{} {} </dev/null",
+        "set -eu\ncd {}/current\nexec {} {} </dev/null",
         quote(&site.base_dir),
-        quote(&site.binary_name),
+        program(site),
         command.as_str()
     );
     RemoteCommand {
@@ -97,9 +105,9 @@ impl QueueAction {
         };
         let read = if self.id().is_some() { "IFS= read -r id\n" } else { "" };
         let body = format!(
-            "set -eu\ncd {}/current\n{read}exec ./{} {args} </dev/null >/dev/null 2>&1",
+            "set -eu\ncd {}/current\n{read}exec {} {args} </dev/null >/dev/null 2>&1",
             quote(&site.base_dir),
-            quote(&site.binary_name)
+            program(site)
         );
         RemoteCommand {
             key: self.key().into(),
@@ -150,6 +158,27 @@ mod tests {
             assert!(command.stdin.is_none());
             assert_eq!(command.timeout.as_secs(), 20);
         }
+    }
+
+    #[test]
+    fn a_php_site_runs_artisan_with_its_own_php() {
+        let mut site = target();
+        site.runtime = sokmo_engine::Runtime::Php;
+        site.php = Some(sokmo_engine::php::PhpVersion::V8_4);
+        site.binary_name = "artisan".into();
+        site.validate().unwrap();
+        let command = app_command(&site, true, sokmo_mcp::AppCommand::MigrateStatus);
+        let body = "set -eu\ncd '/home/store/shop-example-com'/current\nexec /usr/bin/php8.4 artisan migrate:status </dev/null";
+        assert_eq!(
+            command.script,
+            format!("exec sudo -n -u store /usr/bin/dash -c {}", quote(body))
+        );
+        let retry = QueueAction::Retry(JobId::parse("42").unwrap()).command(&site, true);
+        assert!(
+            retry
+                .script
+                .contains("exec /usr/bin/php8.4 artisan queue:retry \"$id\" </dev/null")
+        );
     }
 
     #[test]

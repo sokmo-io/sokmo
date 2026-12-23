@@ -14,6 +14,7 @@ ops/
   update.sh                                the root half of "Update now" in the panel
   github-actions/deploy-rust.yml           release build workflow for Laravel for Rust apps
   github-actions/deploy-go.yml             release build workflow for Laravel for Go apps
+  github-actions/deploy-php.yml            release build workflow for Laravel PHP apps
 ```
 
 ## Provision scripts
@@ -435,6 +436,8 @@ You can also verify build provenance with `gh attestation verify sokmo-linux-x86
 
 `github-actions/deploy-rust.yml` and `deploy-go.yml` are for the **apps** Sokmo deploys, not for Sokmo. Copy one to `.github/workflows/sokmo.yml` in the app's repository and set `BINARY_NAME`.
 
+`deploy-php.yml` is for Laravel PHP: set `PHP_VERSION` to the version of the site. See [below](#laravel-php).
+
 On each push to `main` (or a manual run), on `ubuntu-24.04` to keep the older glibc baseline, they:
 
 1. build the frontend first (`npm ci`, `npm run build`, or `build:ssr`);
@@ -448,6 +451,12 @@ The artifact is a zip that holds `release.tar.gz`; the tarball inside keeps the 
 The panel checks the complete folders after deploys and rollbacks and during server polls. The first poll after an upgrade replaces the initial estimate from deployment history. A failed read leaves the last list in place. The engine normally keeps the five most recently used folders and always protects the current and previous releases.
 
 The version comes from the repository: `rust-toolchain.toml` wins over the stable Rust the workflow installs, and `go.mod` names the Go version. The download step reads `.sokmo-built-with` and the panel shows it when it is a plain Rust, Go or PHP version. A release without the file deploys as before. How to pin and raise a version is in [Rust, Go and PHP versions](../docs/build-versions.md). `cargo test --test build_workflows` runs the workflows' own steps with stand-in compilers.
+
+### Laravel PHP
+
+`deploy-php.yml` runs `composer install --no-dev`, then `npm ci` and `npm run build`. An app without a `package.json` needs no Node: leave out the `setup-node` and **Build frontend** steps, as the create page does. The step that can read the optional `COMPOSER_AUTH` secret for private packages runs without scripts and plugins, so no code of the app or of a package can see it. The build stops when an app with a Vite config has no manifest in `public/build/`.
+
+The archive holds the app with `vendor/`, and leaves out `.git`, `.github`, `node_modules`, `storage`, every `.env`, `auth.json` and `public/hot`. The server has its own `storage` and `.env`.
 
 v0.1 does not run an Inertia SSR process; the workflows package `bootstrap/ssr/` so a later unit can.
 

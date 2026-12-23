@@ -86,6 +86,7 @@ const draw = (...names: string[]) =>
                 site_names={[]}
                 reserved_slugs={[]}
                 reserved_names={[]}
+                php={{ suggested: '8.5', choices: [{ version: '8.5', state: 'suggested' }] }}
             />,
         ),
     );

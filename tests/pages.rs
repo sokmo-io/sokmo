@@ -252,7 +252,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .assert_ok()
         .assert_inertia()
         .component("Sites/Create")
-        .equals("php_sites", false)
+        .missing("php_sites")
         .has_count("servers", 2)
         .first("servers", |server| {
             server
@@ -267,6 +267,9 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("unreachable", false)
                 .equals("read_at", serde_json::Value::Null)
                 .equals("room", serde_json::Value::Null)
+                .equals("php_versions", json!([]))
+                // The demo server still works over root.
+                .has("php_problem")
                 .has("taken_names")
                 .has("taken_slugs")
                 .has("site_users")

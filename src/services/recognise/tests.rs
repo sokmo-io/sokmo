@@ -178,6 +178,38 @@ fn one_php_version_is_suggested_with_a_reason() {
 }
 
 #[test]
+fn the_platform_of_composer_json_decides_the_php_version() {
+    for (require, pin, suggested, reason, allowed) in [
+        (
+            "^8.2",
+            r#""8.4.12""#,
+            "8.4",
+            Reason::Platform,
+            [true, true, true, false],
+        ),
+        ("^8.2", r#""8.5""#, "8.5", Reason::Platform, [true, true, false, false]),
+        // Sokmo has no such version, so it goes by the packages.
+        ("^8.2", r#""8.2.0""#, "8.5", Reason::Newest, [true; 4]),
+        ("^8.2", "false", "8.5", Reason::Newest, [true; 4]),
+        // The app refuses its own platform.
+        ("<8.4", r#""8.4""#, "", Reason::App, [false; 4]),
+    ] {
+        let composer = format!(
+            r#"{{"require":{{"laravel/framework":"^13.0","php":"{require}"}},"config":{{"platform":{{"php":{pin}}}}}}}"#
+        );
+        let php = seen(&[("composer.json", &composer)]).php.unwrap();
+        assert_eq!(
+            php.suggested.map_or("", PhpVersion::as_str),
+            suggested,
+            "{require} {pin}"
+        );
+        assert_eq!(php.reason, reason, "{require} {pin}");
+        let choices: Vec<_> = php.choices.iter().map(|choice| choice.allowed).collect();
+        assert_eq!(choices, allowed, "{require} {pin}");
+    }
+}
+
+#[test]
 fn a_blocked_php_version_names_what_blocks_it() {
     let blocked = |php: &str, name: &str| {
         let composer = format!(r#"{{"require":{{"laravel/framework":"^13.0","php":"{php}"}}}}"#);

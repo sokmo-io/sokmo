@@ -2,6 +2,7 @@
  * Props of each Inertia page, one interface per page in
  * docs/build/CONTRACT.md. Shared props come from ./shared.
  */
+import type { PhpDefaults } from '@/lib/findings';
 import type { StatusPageFields } from '@/lib/statusPages';
 import type {
     AccessToken,
@@ -40,7 +41,9 @@ import type {
     ServerOption,
     ServerSummary,
     ServerUpdates,
+    OutputLine,
     SiteDetail,
+    SitePhp,
     SiteDomains,
     SiteRow,
     SiteStatus,
@@ -459,8 +462,8 @@ export interface SiteCreatePageProps {
     reserved_slugs: string[];
     reserved_names: string[];
     github_connected: boolean;
-    /** Whether the panel can create Laravel PHP sites. */
-    php_sites?: boolean;
+    /** The PHP versions of Sokmo. */
+    php: PhpDefaults;
     servers: ServerOption[];
 }
 
@@ -501,6 +504,10 @@ export interface SiteShowPageProps {
     /** The latest deploy's steps, for the step timeline on the site page; empty before the first deploy. */
     latest_steps: DeploymentStep[];
     setup_stage?: string | null;
+    /** What the installation of PHP says during the setup; empty for other sites. */
+    setup_php?: OutputLine[];
+    /** The PHP version of a Laravel PHP site; null for others. */
+    php?: SitePhp | null;
     /** Developer SSH access to the site’s Unix user. */
     ssh_access?: SshAccess;
     database?: SiteDatabase | null;

@@ -16,7 +16,7 @@ use tokio::sync::OnceCell;
 use crate::actions::environments::PlainSettings;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
-use crate::actions::{failed_builds, projects, site_data, sites, status_pages};
+use crate::actions::{failed_builds, php_versions, projects, site_data, sites, status_pages};
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
 use crate::http::checks::{self, PulseStrip};
@@ -26,6 +26,7 @@ use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::handlers::site_backups::SiteBackups;
 use crate::http::handlers::site_domains::SiteDomains;
+use crate::http::handlers::site_php::SitePhp;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::resources::{METRICS_FRESH_SECONDS, ProjectRef, PulseCheck, SiteDetail};
@@ -148,6 +149,11 @@ struct ServerOption {
     read_at: Option<Timestamp>,
     /// Only from a fresh reading: an old one says nothing about the room there is now.
     room: Option<Room>,
+    /// Why it cannot run Laravel PHP sites now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    php_problem: Option<String>,
+    /// The PHP versions that its sites run already.
+    php_versions: BTreeSet<String>,
 }
 
 #[derive(Serialize)]
@@ -440,6 +446,12 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             unreachable,
             read_at: reading.map(|metric| metric.captured_at),
             room: fresh.map(Room::of),
+            php_problem: php_versions::cannot_host(&server),
+            php_versions: sites
+                .iter()
+                .filter(|site| site.setup_status == SetupStatus::Ok)
+                .filter_map(|site| site.php_version.clone())
+                .collect(),
             project_id: server.project.public_id,
             role: server.role,
             private_ip_address: server.private_ip_address,
@@ -460,7 +472,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         "Sites/Create",
         props! {
             servers, has_database_servers, database_servers, github_connected, site_names,
-            php_sites => crate::actions::sites::PHP_SITES,
+            php => php_versions::choices(),
             reserved_slugs => crate::support::site_name::RESERVED,
             reserved_names => sokmo_engine::target::RESERVED_NAMES
         },
@@ -480,7 +492,10 @@ pub async fn store(
         "site.create",
         &site.domain,
         "succeeded",
-        Some(json!({ "runtime": site.runtime })),
+        Some(match &site.php_version {
+            Some(version) => json!({ "runtime": site.runtime, "php": version }),
+            None => json!({ "runtime": site.runtime }),
+        }),
     )
     .await?;
 
@@ -588,6 +603,8 @@ pub async fn show(
                 status_pages::public_page_of_site(page.site.id).await
             })),
             setup_stage => inertia::lazy(page.callback(async |page| SetUpSite::stage(&page.site).await)),
+            setup_php => inertia::lazy(page.callback(async |page| php_versions::install_output(&page.site).await)),
+            php => inertia::lazy(page.callback(async |page| SitePhp::load(page.with_server().await?).await)),
             ssh_access => inertia::lazy(page.callback(async |page| {
                 let (site, can_manage) = laravel::task::try_join!(page.with_server(), page.can_manage())?;
                 SshAccess::load(site, &page.user, can_manage).await
@@ -747,7 +764,8 @@ pub async fn update(
         site = Site::query().lock_for_update().find_or_fail(site.id).await?;
         Team::lock(site.team_id).await?;
 
-        let port = input.port.unwrap_or(site.port);
+        // A Laravel PHP site listens on a socket.
+        let port = input.port.filter(|_| site.runtime != Runtime::Php).unwrap_or(site.port);
         let aliases = input.aliases.present().unwrap_or(&site.aliases.0);
         let www_redirect = input.www_redirect.present().copied().unwrap_or(site.www_redirect);
         let reconfigure = port != site.port
@@ -781,6 +799,9 @@ pub async fn update(
                 .is_some_and(|change| change.unfinished())
             {
                 invalid!(domain => "Wait for the change of the main domain to finish.");
+            }
+            if php_versions::changing(site.id).await? {
+                invalid!(domain => "Wait for the change of the PHP version to finish.");
             }
             if Site::query()
                 .filter(Site::server_id.eq(server.id) & Site::id.ne(site.id) & Site::port.eq(port))

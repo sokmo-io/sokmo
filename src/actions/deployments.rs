@@ -341,7 +341,7 @@ async fn enqueue(
             || locked.environment_pending_at.is_some()
             || locked.removing()
             || locked.setup_status == SetupStatus::Running
-            || active(&locked).await?;
+            || super::php_versions::site_busy(&locked).await?;
 
         if busy {
             return Err(SiteBusy.into());

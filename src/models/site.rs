@@ -6,12 +6,16 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use sokmo_engine::php::PhpVersion;
 use sokmo_engine::{SiteTarget, ValidationError, Workers};
 
 use crate::models::{
     Daemon, Deployment, FaviconVersion, HealthCheck, Project, Release, Server, SiteDatabase, SiteFavicon, Team,
     TeamRole, User, team_access,
 };
+
+/// What stands in for a program's name where the app has none to build.
+pub const PHP_PROGRAM: &str = "artisan";
 
 #[model(hooks, route_key = "public_id")]
 pub struct Site {
@@ -53,7 +57,10 @@ pub struct Site {
     #[default]
     pub branch: String,
     pub runtime: Runtime,
+    /// The program in the release. A Laravel PHP site has [`PHP_PROGRAM`].
     pub binary_name: String,
+    /// Such as `8.5`, and only for Laravel PHP. Web, workers, scheduler and terminal all use it.
+    pub php_version: Option<String>,
     pub port: i32,
     pub current_release_id: Option<u64>,
     #[default]
@@ -253,6 +260,11 @@ impl Site {
         self.user_name.clone().unwrap_or_else(|| format!("site_{}", self.id))
     }
 
+    /// The PHP version of a Laravel PHP site.
+    pub fn php(&self) -> Option<PhpVersion> {
+        self.php_version.as_deref()?.parse().ok()
+    }
+
     pub fn database_identity(&self) -> sokmo_engine::agent::DatabaseIdentity {
         sokmo_engine::agent::DatabaseIdentity {
             name: self.database_name(),
@@ -278,7 +290,7 @@ impl Site {
                 Runtime::Go => sokmo_engine::Runtime::Go,
                 Runtime::Php => sokmo_engine::Runtime::Php,
             },
-            php: None,
+            php: self.php().filter(|_| self.runtime == Runtime::Php),
             binary_name: self.binary_name.clone(),
             user: self.unix_user(),
             base_dir: self.base_dir(),

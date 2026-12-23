@@ -5,13 +5,21 @@ import { Alert, Check, CircleDashed, Minus } from '@/components/icons';
 import { PartMark, partName, RuntimeMark } from '@/components/icons/Chips';
 import { Skeleton } from '@/components/Skeleton';
 import { cn } from '@/lib/cn';
-import { lookedFor, type AppKind, type Finding, type Part, type PhpFindings, type Project } from '@/lib/findings';
+import {
+    lookedFor,
+    phpBlocked,
+    phpReason,
+    type AppKind,
+    type Finding,
+    type Part,
+    type PhpFindings,
+    type Project,
+} from '@/lib/findings';
 import type { Runtime } from '@/types/models';
 
 const marks = {
     found: { icon: Check, word: 'Found', tint: 'text-success-fg' },
     guessed: { icon: CircleDashed, word: 'Guess', tint: 'text-attention-fg' },
-    suggested: { icon: Check, word: 'Suggested', tint: 'text-accent-fg' },
     not_found: { icon: Minus, word: 'Not found', tint: 'text-fg-muted' },
     yours: { icon: Check, word: 'You chose this', tint: 'text-accent-fg' },
 };
@@ -80,27 +88,54 @@ const states: Partial<Record<PhpFindings['choices'][number]['state'], string>> =
 
 const chip = 'inline-flex min-h-7 items-center gap-1.5 rounded-md border px-2 text-xs leading-4';
 
-/** The PHP versions of Sokmo in a row. With `onChange` a person chooses one. */
-export function PhpVersions({
+/** The PHP version of a new site, the suggested one first chosen, and why. */
+export function PhpField({
+    php,
+    value,
+    onChange,
+    error,
+}: {
+    php: PhpFindings;
+    value: string | null;
+    onChange: (version: string) => void;
+    error?: string;
+}) {
+    return (
+        <div className="grid gap-1.5">
+            <p id="php-version" className="flex min-h-4 items-center gap-1.5 text-[12.5px] font-medium text-fg">
+                <PartMark part="php" size={16} />
+                PHP version
+            </p>
+            <PhpVersions php={php} value={value} onChange={onChange} />
+            {error ? (
+                <p role="alert" className="text-xs leading-relaxed text-danger-fg">
+                    {error}
+                </p>
+            ) : (
+                <p className="prose-width text-xs leading-relaxed text-fg-muted">
+                    {php.suggested && value !== php.suggested && `Sokmo suggests ${php.suggested}. `}
+                    {[phpReason(php), ...phpBlocked(php)].join(' ')}
+                </p>
+            )}
+        </div>
+    );
+}
+
+/** The PHP versions of Sokmo in a row. */
+function PhpVersions({
     php,
     value,
     onChange,
 }: {
     php: PhpFindings;
     value: string | null;
-    onChange?: (version: string) => void;
+    onChange: (version: string) => void;
 }) {
     return (
-        <div role={onChange ? 'radiogroup' : 'list'} aria-label="PHP version" className="flex flex-wrap gap-1.5 py-0.5">
+        <div role="radiogroup" aria-labelledby="php-version" className="flex flex-wrap gap-1.5 py-0.5">
             {php.choices.map(({ version, state, allowed }) => {
                 const usable = allowed && state !== 'ended';
                 const note = !allowed ? 'does not fit' : version === php.suggested ? 'suggested' : states[state];
-                const text = (
-                    <>
-                        <span className={cn('font-medium', !usable && 'line-through')}>{version}</span>
-                        {note && <span className={cn(!allowed && 'sr-only')}>{note}</span>}
-                    </>
-                );
                 const look = cn(
                     chip,
                     !usable
@@ -109,12 +144,12 @@ export function PhpVersions({
                           ? 'border-accent-line bg-accent-muted text-fg'
                           : 'border-line text-fg-2',
                 );
-                return onChange ? (
+                return (
                     <label
                         key={version}
                         className={cn(
                             look,
-                            'has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) pointer-coarse:min-h-11',
+                            'has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) h-7 pointer-coarse:h-9',
                             usable ? 'cursor-pointer' : 'cursor-not-allowed',
                         )}
                     >
@@ -127,12 +162,9 @@ export function PhpVersions({
                             onChange={() => onChange(version)}
                             className="sr-only"
                         />
-                        {text}
+                        <span className={cn('font-medium', !usable && 'line-through')}>{version}</span>
+                        {note && <span className={cn(!allowed && 'sr-only')}>{note}</span>}
                     </label>
-                ) : (
-                    <span key={version} role="listitem" className={look}>
-                        {text}
-                    </span>
                 );
             })}
         </div>

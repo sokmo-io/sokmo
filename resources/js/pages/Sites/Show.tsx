@@ -30,6 +30,8 @@ import { PageHeader } from '@/components/PageHeader';
 import { OutputText } from '@/components/deploy/OutputText';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { SiteDomainsCard } from '@/components/SiteDomains';
+import { OutputLines } from '@/components/OutputLines';
+import { phpMoves } from '@/components/SitePhp';
 import { SiteRunsCard } from '@/components/SiteRuns';
 import { SiteNameField, WorkerFields, type WorkerSettingsValue } from '@/components/SiteSettingsFields';
 import { SiteStoryBanner } from '@/components/SiteStoryBanner';
@@ -65,7 +67,15 @@ import { releaseLook } from '@/components/Release';
 import { SshAccessCard } from '@/components/SshAccessCard';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
-import type { Daemon, DeploymentRow, HealthCheck, PublicId, RestartableDaemon, SiteDetail } from '@/types/models';
+import type {
+    Daemon,
+    DeploymentRow,
+    HealthCheck,
+    OutputLine,
+    PublicId,
+    RestartableDaemon,
+    SiteDetail,
+} from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 import { named, Picker } from '@/components/Picker';
 
@@ -161,6 +171,8 @@ export default function SitesShow({
     incident_page,
     latest_steps,
     setup_stage,
+    setup_php = [],
+    php,
     ssh_access,
     database,
     database_choice,
@@ -201,7 +213,8 @@ export default function SitesShow({
     // Everything a deploy changes: the step list and the kept releases too, and the top bar's
     // fleet summary, so nothing on the page is left showing the deploy as running.
     const movingDomain = domains?.change?.state === 'queued' || domains?.change?.state === 'running';
-    const working = Boolean(site.removing) || deploying || setupBusy || environmentPending || movingDomain;
+    const working =
+        Boolean(site.removing) || deploying || setupBusy || environmentPending || movingDomain || phpMoves(php);
     useLivePoll(working, 3000, [
         'env_keys',
         'domains',
@@ -212,6 +225,8 @@ export default function SitesShow({
         'pulse',
         'latest_steps',
         'setup_stage',
+        'setup_php',
+        'php',
         'database_host',
         'database_choice',
         'releases_kept',
@@ -607,6 +622,8 @@ export default function SitesShow({
             {setupStatus !== 'ok' && (
                 <SetupBanner
                     stage={setup_stage}
+                    php={site.php_version}
+                    output={setup_php}
                     hasDatabase={database_choice !== 'none'}
                     status={setupStatus}
                     error={site.setup_error}
@@ -698,12 +715,15 @@ export default function SitesShow({
                                 <p>
                                     {site.repository} · {site.branch}
                                 </p>
-                                <p>A new domain, port or number of workers updates the server right away.</p>
+                                <p>
+                                    A new domain{site.port ? ', port' : ''} or number of workers updates the server
+                                    right away.
+                                </p>
                             </Context>
                         }
                     >
                         <SiteDomainsCard site={site} domains={domains} canManage={canManage} />
-                        <SiteRunsCard site={site} canManage={canManage} />
+                        <SiteRunsCard site={site} php={php} canManage={canManage} />
                         <SiteSettingsCard
                             onDirty={setDirty}
                             site={site}
@@ -1304,7 +1324,7 @@ function SiteSettingsCard({
                 id="site-settings-title"
                 title="Site settings"
                 icon="settings"
-                description="Name, port, queue workers and their queues."
+                description={`Name, ${site.port ? 'port, ' : ''}queue workers and their queues.`}
             />
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col">
                 <fieldset disabled={!canManage} className="flex min-w-0 flex-col gap-6 p-4">
@@ -1345,24 +1365,26 @@ function SiteSettingsCard({
                             )}
                         </Field>
                     )}
-                    <Field label="Port" error={form.errors.port}>
-                        {({ id, describedBy, invalid }) => (
-                            <TextInput
-                                id={id}
-                                mono
-                                type="number"
-                                min={1024}
-                                max={65535}
-                                aria-describedby={describedBy}
-                                aria-invalid={invalid}
-                                value={form.data.port}
-                                onChange={({ target }) => {
-                                    form.clearErrors('port');
-                                    form.setData('port', target.value === '' ? '' : Number(target.value));
-                                }}
-                            />
-                        )}
-                    </Field>
+                    {site.port !== undefined && (
+                        <Field label="Port" error={form.errors.port}>
+                            {({ id, describedBy, invalid }) => (
+                                <TextInput
+                                    id={id}
+                                    mono
+                                    type="number"
+                                    min={1024}
+                                    max={65535}
+                                    aria-describedby={describedBy}
+                                    aria-invalid={invalid}
+                                    value={form.data.port}
+                                    onChange={({ target }) => {
+                                        form.clearErrors('port');
+                                        form.setData('port', target.value === '' ? '' : Number(target.value));
+                                    }}
+                                />
+                            )}
+                        </Field>
+                    )}
                     <WorkerFields
                         value={form.data}
                         onChange={change}
@@ -1403,6 +1425,9 @@ function SiteSettingsCard({
 
 interface SetupBannerProps {
     hasDatabase: boolean;
+    /** The version of a Laravel PHP site, and what its installation says. */
+    php?: string;
+    output: OutputLine[];
     stage?: string | null;
     status: 'pending' | 'running' | 'failed';
     error?: string | null;
@@ -1421,6 +1446,8 @@ interface SetupBannerProps {
 /** Where the site's units, Caddy block, timer and database are, until they are all on the server. */
 function SetupBanner({
     hasDatabase,
+    php,
+    output,
     stage,
     status,
     error,
@@ -1437,6 +1464,7 @@ function SetupBanner({
     const failed = status === 'failed';
     const stages = [
         ['connect', 'Connect to the server'],
+        ...(php ? [['php', `Install PHP ${php}`]] : []),
         ['account', 'Prepare the site account'],
         ...(hasDatabase ? [['database', 'Prepare the database']] : []),
         ['files', 'Configure site files and services'],
@@ -1503,6 +1531,9 @@ function SetupBanner({
                     </Button>
                 )}
                 {status !== 'pending' && <StepChecklist className="-mx-4" items={items} />}
+                {status !== 'pending' && output.length > 0 && (
+                    <OutputLines lines={output} live={stage === 'php' && !failed} open={stage === 'php'} />
+                )}
                 {failed && error && (
                     <pre
                         tabIndex={0}

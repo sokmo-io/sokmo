@@ -3,12 +3,13 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use sokmo_engine::target::parse_built_with;
 
 const RUST: &str = include_str!("../ops/github-actions/deploy-rust.yml");
 const GO: &str = include_str!("../ops/github-actions/deploy-go.yml");
+const PHP: &str = include_str!("../ops/github-actions/deploy-php.yml");
 
 /// An app's repository and the machine that builds it, in a folder of their own.
 struct Runner {
@@ -38,6 +39,8 @@ impl Runner {
             .current_dir(self.root.join("app"))
             .env("PATH", &self.path)
             .env("BINARY_NAME", "shop")
+            .env("RUNNER_TEMP", &self.root)
+            .env("NPM_BUILD_SCRIPT", "build")
             .env("RUSTUP_HOME", self.root.join("rustup"))
             // An answer from the network would hide a wrong choice.
             .env("RUSTUP_AUTO_INSTALL", "0")
@@ -49,23 +52,32 @@ impl Runner {
     /// Runs the steps that build, check and package, as GitHub does: each in `bash -e`.
     fn build(&self, workflow: &str) {
         for step in ["Build binary", "Check the build", "Package"] {
-            let output = self
-                .command("bash")
-                .args(["-e", "-c", &script(workflow, step)])
-                .output()
-                .unwrap();
+            let output = self.step(workflow, step);
             assert!(output.status.success(), "{step}: {output:?}");
         }
     }
 
-    fn released(&self, file: &str) -> String {
-        let output = self
-            .command("tar")
-            .args(["-xzOf", "dist/release.tar.gz", &format!("./{file}")])
+    fn step(&self, workflow: &str, step: &str) -> Output {
+        self.command("bash")
+            .args(["-e", "-c", &script(workflow, step)])
             .output()
-            .unwrap();
-        assert!(output.status.success(), "{file}: {output:?}");
+            .unwrap()
+    }
+
+    fn released(&self, file: &str) -> String {
+        self.tar(&["-xzOf", "dist/release.tar.gz", &format!("./{file}")])
+    }
+
+    fn tar(&self, args: &[&str]) -> String {
+        let output = self.command("tar").args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn write(&self, file: &str, contents: &str) {
+        let file = self.root.join("app").join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, contents).unwrap();
     }
 }
 
@@ -184,4 +196,137 @@ fn a_go_release_names_the_version_inside_its_binary() {
         assert_eq!(built_with, format!("{expected}\n"));
         assert_eq!(parse_built_with(built_with.trim_end()), Some(expected));
     }
+}
+
+/// A Laravel PHP app whose Composer and npm write what the real ones do, and what they were given.
+fn php_runner(name: &str) -> Runner {
+    let runner = Runner::new(name);
+    program(
+        &runner.root.join("bin/composer"),
+        "[ \"$1\" = config ] && { echo \"$RUNNER_TEMP/home\"; exit; }\n\
+         echo \"$* auth=${COMPOSER_AUTH-none} saved=$(cat \"$RUNNER_TEMP/home/auth.json\" 2>/dev/null)\" >> \"$RUNNER_TEMP/composer.log\"\n\
+         mkdir -p vendor && echo '<?php' > vendor/autoload.php",
+    );
+    program(&runner.root.join("bin/php"), "echo 'PHP 8.5.14'");
+    fs::create_dir_all(runner.root.join("home")).unwrap();
+    fs::write(runner.root.join("home/auth.json"), "token").unwrap();
+    for file in [
+        "artisan",
+        "app/Models/User.php",
+        "public/index.php",
+        "routes/web.php",
+        "storage/logs/laravel.log",
+        ".git/config",
+        ".github/workflows/sokmo.yml",
+        "node_modules/vite/index.js",
+        "vendor/acme/pdf/storage/font.ttf",
+        ".env",
+        ".env.production",
+        "auth.json",
+        "public/hot",
+        "bootstrap/app.php",
+        "bootstrap/cache/config.php",
+        "bootstrap/cache/routes-v7.php",
+        "bootstrap/cache/packages.php",
+    ] {
+        runner.write(file, file);
+    }
+    std::os::unix::fs::symlink(
+        runner.root.join("app/storage/app/public"),
+        runner.root.join("app/public/storage"),
+    )
+    .unwrap();
+    runner
+}
+
+#[test]
+fn a_php_release_holds_the_app_and_nothing_private() {
+    let runner = php_runner("php");
+    runner.write("vite.config.js", "export default {}");
+
+    for step in [
+        "Install PHP packages",
+        "Prepare PHP packages",
+        "Check the build",
+        "Package",
+    ] {
+        let output = runner.step(PHP, step);
+        assert!(output.status.success(), "{step}: {output:?}");
+    }
+
+    let archive = runner.root.join("release.tar.gz").display().to_string();
+    let list = runner.tar(&["-tzf", &archive]);
+    let held = |file: &str| list.lines().any(|line| line == format!("./{file}"));
+    for file in [
+        "artisan",
+        "app/Models/User.php",
+        "public/index.php",
+        "public/build/manifest.json",
+        "vendor/autoload.php",
+        "vendor/acme/pdf/storage/font.ttf",
+        "bootstrap/cache/packages.php",
+        ".sokmo-built-with",
+    ] {
+        assert!(held(file), "{file} is missing:\n{list}");
+    }
+    for file in [
+        ".env",
+        ".env.production",
+        "auth.json",
+        "public/hot",
+        "public/storage",
+        "storage/logs/laravel.log",
+        ".git/config",
+        ".github/workflows/sokmo.yml",
+        "node_modules/vite/index.js",
+        "bootstrap/cache/config.php",
+        "bootstrap/cache/routes-v7.php",
+    ] {
+        assert!(!held(file), "{file} is in the release:\n{list}");
+    }
+    let built_with = runner.tar(&["-xzOf", &archive, "./.sokmo-built-with"]);
+    assert_eq!(parse_built_with(built_with.trim_end()), Some("PHP 8.5.14"));
+}
+
+#[test]
+fn a_php_build_without_its_vite_manifest_stops() {
+    let runner = php_runner("php-vite");
+    assert!(runner.step(PHP, "Prepare PHP packages").status.success());
+    fs::remove_file(runner.root.join("app/public/build/manifest.json")).unwrap();
+    // Blade or Livewire without a frontend build.
+    assert!(runner.step(PHP, "Check the build").status.success());
+    runner.write("vite.config.ts", "export default {}");
+    let output = runner.step(PHP, "Check the build");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("::error::No Vite manifest"));
+}
+
+#[test]
+fn no_code_of_the_app_runs_while_the_php_build_can_read_a_secret() {
+    let steps: Vec<&str> = PHP.split("\n            - ").skip(1).collect();
+    let with_secret: Vec<_> = steps.iter().filter(|step| step.contains("secrets.")).collect();
+    assert_eq!(with_secret.len(), 1, "{with_secret:?}");
+    assert!(with_secret[0].starts_with("name: Install PHP packages"));
+    assert!(!PHP.contains("secrets.GITHUB_TOKEN") && !PHP.contains("github.token"));
+    assert!(PHP.contains("persist-credentials: false"));
+
+    let runner = php_runner("php-secret");
+    let secret = script(PHP, "Install PHP packages");
+    let output = runner
+        .command("bash")
+        .args(["-e", "-c", &secret])
+        .env("COMPOSER_AUTH", "{}")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(runner.step(PHP, "Prepare PHP packages").status.success());
+    let log = fs::read_to_string(runner.root.join("composer.log")).unwrap();
+    let [first, second] = log.lines().collect::<Vec<_>>()[..] else {
+        panic!("{log}");
+    };
+    assert!(first.contains("--no-scripts --no-plugins") && first.ends_with("auth={} saved=token"));
+    assert!(
+        !second.contains("--no-scripts") && second.ends_with("auth=none saved="),
+        "{second}"
+    );
 }

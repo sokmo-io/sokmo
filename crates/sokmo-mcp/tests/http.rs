@@ -51,6 +51,7 @@ fn site(id: i64, domain: &str, server_id: i64) -> Site {
         repository: "acme/shop".to_owned(),
         branch: "main".to_owned(),
         runtime: Runtime::Rust,
+        php_version: None,
         status: SiteState::Up,
         current_release_sha: Some("b2c3d4e".to_owned()),
         last_check: Some(HealthCheck {

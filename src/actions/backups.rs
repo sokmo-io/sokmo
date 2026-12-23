@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload};
 
-use super::{agent_updates, backup_plans, deployments, restores, site_data, storage};
+use super::{agent_updates, backup_plans, php_versions, restores, site_data, storage};
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupKind, BackupStatus, BackupTrigger, Deployment, Server, ServerStatus,
@@ -277,7 +277,7 @@ async fn claim(id: u64) -> laravel::Result<Option<Backup>> {
             || server.switching_agent
             || site.removing()
             || site.setup_status == SetupStatus::Running
-            || deployments::active(&site).await?
+            || php_versions::site_busy(&site).await?
             || waits_for_quiet(&backup).await?
             // This one is not taken: that was looked at above.
             || busy(server.id).await?

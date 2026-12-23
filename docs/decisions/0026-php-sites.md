@@ -114,7 +114,7 @@ In this order, inside one `route`: a path with a dotfile (except `/.well-known` 
 
 Sokmo finds `composer.json` with `laravel/framework` and fills in **PHP version**: the newest, up to 8.5, that the app allows. There is no binary name and no port. The site's settings show the version, with **Change**. The baseline adds `DB_CONNECTION=pgsql` and `DB_URL`. If `.env.example` names MySQL, the page says: "Sokmo sets up PostgreSQL. To keep MySQL, choose no database and enter your own server." MySQL itself is [#50](https://github.com/sokmo-io/sokmo/issues/50).
 
-The create page already recognises such an app (`src/services/recognise`). The version also has to fit every package in `composer.lock`, and the page names the package that holds it back, and extensions that section 2 does not install. `PHP_SITES` in `src/actions/sites.rs` shows the choice; it stays off until a site can be set up and deployed.
+The create page already recognises such an app (`src/services/recognise`). The version also has to fit every package in `composer.lock`, and the page names the package that holds it back, and extensions that section 2 does not install. A version in `config.platform.php` is the suggestion when it fits. The setup installs the version as its first step after the connection (`src/actions/php_versions.rs`).
 
 ## 10. The slices
 
@@ -127,4 +127,4 @@ The create page already recognises such an app (`src/services/recognise`). The v
 7. **Diagnosis:** every process busy, wrong PHP version, missing extension.
 8. Later: upload and process limits per site, **Octane,** and **Horizon** after #49.
 
-The first release is slices 1 to 7. Until 6 is done, PHP stays hidden on the create page. [Pitu](https://github.com/sokmo-io/pitu/issues/39) can serve Octane sites first, over HTTP. For FPM it needs a FastCGI client and the rules of section 7.
+The first release is slices 1 to 7. Slices 1 to 5 are done, and the create page offers PHP. [Pitu](https://github.com/sokmo-io/pitu/issues/39) can serve Octane sites first, over HTTP. For FPM it needs a FastCGI client and the rules of section 7.

@@ -1,0 +1,216 @@
+import { useForm } from '@inertiajs/react';
+import { useState, type FormEvent, type ReactNode } from 'react';
+
+import { ActionBar } from '@/components/ActionBar';
+import { CopyButton } from '@/components/Actions';
+import { Button } from '@/components/Button';
+import { Dialog } from '@/components/Dialog';
+import { Choice } from '@/components/Field';
+import { Banner, FormAlert } from '@/components/FormAlert';
+import { Icon } from '@/components/Icon';
+import { PartMark } from '@/components/icons/Chips';
+import { OutputLines } from '@/components/OutputLines';
+import { StatusChip } from '@/components/SettingsNav';
+import { useNow } from '@/hooks/useNow';
+import { cn } from '@/lib/cn';
+import type { SiteDetail, SitePhp } from '@/types/models';
+
+/** How long a failed change stays on the page. */
+const FAILED_FOR = 24 * 60 * 60_000;
+
+export function phpMoves(php: SitePhp | null | undefined): boolean {
+    return php?.change?.state === 'queued' || php?.change?.state === 'running';
+}
+
+export function phpHelp({ state }: SitePhp): string {
+    const all = 'The web part, workers, scheduler and terminal all run it.';
+    if (state === 'ended') return `${all} It gets no security fixes any more.`;
+    if (state === 'security_only') return `${all} It gets security fixes only.`;
+    return all;
+}
+
+const words: Record<SitePhp['state'], string> = {
+    new: 'New',
+    suggested: 'Suggested',
+    supported: 'Gets all fixes',
+    security_only: 'Security fixes only',
+    ended: 'No fixes any more',
+};
+
+/** What a person has to know about the version: a change that goes on or failed, and a build for another one. */
+export function PhpNews({ php, site }: { php: SitePhp; site: SiteDetail }) {
+    const now = useNow(60_000);
+    const { change, built_for: built, version } = php;
+    const moving = phpMoves(php);
+    const failed = change?.state === 'failed' && now - Date.parse(change.finished_at ?? change.started_at) < FAILED_FOR;
+    if (!moving && !failed && !built) return null;
+    return (
+        <div className="flex flex-col gap-3 border-t border-line-muted px-4 py-3">
+            {change && moving && (
+                <>
+                    <div role="status" className="flex flex-col gap-0.5">
+                        <p className="text-[12.5px] font-medium text-fg">
+                            Moving the site from PHP {change.from} to {change.to}
+                        </p>
+                        <p className="text-[11.5px] leading-normal text-fg-muted">
+                            {change.error ?? 'The site keeps answering. You can leave this page.'}
+                        </p>
+                    </div>
+                    <PhpPicture site={site.name} from={change.from} to={change.to} tag="being tried" />
+                    <OutputLines lines={change.log} live />
+                </>
+            )}
+            {change && failed && (
+                <>
+                    <Banner tone="danger" title={`The site did not move to PHP ${change.to}`}>
+                        {change.error}
+                    </Banner>
+                    <OutputLines lines={change.log} live={false} />
+                </>
+            )}
+            {built && !moving && (
+                <Banner tone="warning" title={`Your build still uses PHP ${built}`}>
+                    <p>
+                        Put this line in the build workflow in your repository, so that Composer chooses packages for
+                        PHP {version}.
+                    </p>
+                    <div className="mt-2 flex flex-wrap items-center gap-3 rounded-md border border-line bg-sunken p-2.5">
+                        <code className="min-w-0 text-fg [overflow-wrap:anywhere]">PHP_VERSION: '{version}'</code>
+                        <CopyButton size="sm" className="ml-auto" value={`PHP_VERSION: '${version}'`} />
+                    </div>
+                </Banner>
+            )}
+        </div>
+    );
+}
+
+/** The site and its two versions: the solid line leads to the one it runs, the dashed one to the next. */
+export function PhpPicture({ site, from, to, tag }: { site: string; from: string; to: string | null; tag: string }) {
+    const box = (version: ReactNode, note: ReactNode, look: string) => (
+        <li
+            className={cn(
+                'flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-3 py-2 transition-colors duration-200',
+                look,
+            )}
+        >
+            <PartMark part="php" size={18} />
+            <span className="num text-[12.5px] leading-4 font-medium text-fg">{version}</span>
+            <span className="inline-flex sm:ml-auto">{note}</span>
+        </li>
+    );
+    return (
+        <div
+            role="group"
+            aria-label={
+                to
+                    ? `${site} runs PHP ${from}. PHP ${to} is tried beside it before the site moves.`
+                    : `${site} runs PHP ${from}.`
+            }
+            className="grid grid-cols-[minmax(4rem,6rem)_1.5rem_minmax(0,1fr)] sm:grid-cols-[minmax(6rem,10rem)_3rem_minmax(0,1fr)]"
+        >
+            <div className="flex min-w-0 flex-col items-center justify-center gap-1.5 self-center rounded-md border border-line-strong bg-raised px-2 py-3 text-center">
+                <Icon name="site" size={16} className="text-fg-2" />
+                <span
+                    className="line-clamp-3 text-[12.5px] leading-4 font-medium [overflow-wrap:anywhere] text-fg"
+                    title={site}
+                >
+                    {site}
+                </span>
+            </div>
+            <svg
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+                focusable="false"
+                className="size-full overflow-visible"
+            >
+                {to && (
+                    <path
+                        d="M0 50H50V75H100"
+                        fill="none"
+                        stroke="var(--color-cell-info)"
+                        strokeWidth="2"
+                        strokeDasharray="4 4"
+                        vectorEffect="non-scaling-stroke"
+                    />
+                )}
+                <path
+                    d="M0 50H50V25H100"
+                    fill="none"
+                    stroke="var(--color-cell-ok)"
+                    strokeWidth="2"
+                    vectorEffect="non-scaling-stroke"
+                />
+            </svg>
+            <ul className="grid min-w-0 grid-rows-[1fr_1fr] gap-2">
+                {box(`PHP ${from}`, <StatusChip tone="ok">in use</StatusChip>, 'border-success-line bg-success-muted')}
+                {box(
+                    to ? `PHP ${to}` : 'The new version',
+                    to && <StatusChip tone="info">{tag}</StatusChip>,
+                    'border-dashed border-line-strong',
+                )}
+            </ul>
+        </div>
+    );
+}
+
+export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp; close: () => void }) {
+    const others = php.choices.filter((choice) => choice.version !== php.version && choice.state !== 'ended');
+    const form = useForm({ version: others.find((choice) => choice.state === 'suggested')?.version ?? '' });
+    const [errors, setErrors] = useState<Record<string, string | undefined>>({});
+    const chosen = others.find((choice) => choice.version === form.data.version);
+
+    function submit(event: FormEvent) {
+        event.preventDefault();
+        setErrors({});
+        form.put(`/sites/${site.id}/php-version`, { preserveScroll: true, onSuccess: close, onError: setErrors });
+    }
+
+    return (
+        <Dialog
+            open
+            onClose={close}
+            locked={form.processing}
+            className="w-[min(560px,calc(100vw-2rem))]"
+            title="Change the PHP version"
+            description={`Sokmo tries the new version beside the running site. The site moves only when ${site.health_path} answers, and otherwise stays on PHP ${php.version}.`}
+        >
+            <form noValidate onSubmit={submit} className="flex flex-col gap-4 text-[12.5px]">
+                <Choice
+                    legend="New version"
+                    narrow
+                    autoFocus
+                    name="version"
+                    value={form.data.version}
+                    onChange={(version) => {
+                        setErrors({});
+                        form.setData('version', version);
+                    }}
+                    options={others.map(({ version, state }) => ({
+                        value: version,
+                        label: `PHP ${version}`,
+                        description: words[state],
+                    }))}
+                />
+                <PhpPicture site={site.name} from={php.version} to={chosen?.version ?? null} tag="tried first" />
+                <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
+                    <li>
+                        {chosen?.installed
+                            ? `${site.server_name} has PHP ${chosen.version}, so this takes a few seconds.`
+                            : `If ${site.server_name} does not have the version yet, Sokmo installs it first. That takes about a minute.`}
+                    </li>
+                    {chosen?.state === 'new' && (
+                        <li>Some extensions and packages may not support PHP {chosen.version} yet.</li>
+                    )}
+                    <li>Workers finish their job on the old version. Deploys wait until the change is done.</li>
+                </ul>
+                <FormAlert messages={[errors.version]} />
+                <ActionBar cancel={close} busy={form.processing}>
+                    <Button type="submit" disabled={!chosen} loading={form.processing} loadingText="Starting…">
+                        {chosen ? `Try PHP ${chosen.version}` : 'Choose a version'}
+                    </Button>
+                </ActionBar>
+            </form>
+        </Dialog>
+    );
+}

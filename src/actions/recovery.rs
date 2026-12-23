@@ -27,8 +27,8 @@ use crate::models::{DomainChangeState, SiteDomainChange};
 /// after that is lost.
 pub const DEPLOY_LOST_AFTER_MINUTES: i64 = crate::jobs::RunDeployment::TIMEOUT_MINUTES + 5;
 
-/// A site setup job stops after 20 minutes (`SetUpSite`).
-pub const SETUP_LOST_AFTER_MINUTES: i64 = 25;
+/// Longer than a site setup job may run.
+pub const SETUP_LOST_AFTER_MINUTES: i64 = crate::jobs::SetUpSite::TIMEOUT_MINUTES + 5;
 
 pub const ENVIRONMENT_LOST_AFTER_MINUTES: i64 = crate::jobs::PushEnvironment::TIMEOUT_MINUTES + 5;
 

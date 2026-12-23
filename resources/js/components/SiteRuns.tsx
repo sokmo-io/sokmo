@@ -9,10 +9,11 @@ import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Picker } from '@/components/Picker';
+import { ChangePhp, phpHelp, phpMoves, PhpNews } from '@/components/SitePhp';
 import { workflowFile } from '@/components/SiteSource';
 import { panelJson } from '@/lib/panelHttp';
 import { checkPath } from '@/lib/validate';
-import type { SiteDetail } from '@/types/models';
+import type { SiteDetail, SitePhp } from '@/types/models';
 
 /** The build workflow of a branch, as `GET /sites/{site}/branch?branch=` finds it. */
 export interface BranchBuild {
@@ -24,10 +25,10 @@ export interface BranchBuild {
 }
 
 /** Which branch a site deploys and where Sokmo looks whether it is healthy. */
-export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage: boolean }) {
-    const [open, setOpen] = useState<'branch' | 'health' | null>(null);
+export function SiteRunsCard({ site, php, canManage }: { site: SiteDetail; php?: SitePhp | null; canManage: boolean }) {
+    const [open, setOpen] = useState<'branch' | 'health' | 'php' | null>(null);
     const close = () => setOpen(null);
-    const change = (what: 'branch' | 'health', label: string) =>
+    const change = (what: 'branch' | 'health' | 'php', label: string) =>
         canManage && (
             <Button size="sm" variant="default" aria-haspopup="dialog" onClick={() => setOpen(what)}>
                 Change<span className="sr-only"> {label}</span>
@@ -48,9 +49,16 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
                 >
                     {change('health', 'the health path')}
                 </Row>
+                {php && (
+                    <Row label="PHP version" value={php.version} help={php.problem ?? phpHelp(php)}>
+                        {!php.problem && !phpMoves(php) && change('php', 'PHP version')}
+                    </Row>
+                )}
             </dl>
+            {php && <PhpNews php={php} site={site} />}
             {open === 'branch' && <ChangeBranch site={site} close={close} />}
             {open === 'health' && <ChangeHealthPath site={site} close={close} />}
+            {open === 'php' && php && <ChangePhp site={site} php={php} close={close} />}
         </Card>
     );
 }
@@ -190,15 +198,13 @@ export function BuildOfBranch({ site, branch, build }: { site: SiteDetail; branc
         );
     }
     if (build?.workflow === false) {
-        const starter =
-            site.runtime === 'php'
-                ? ''
-                : workflowFile({
-                      repository: site.repository ?? '',
-                      branch,
-                      runtime: site.runtime,
-                      binary_name: site.binary_name ?? '',
-                  });
+        const starter = workflowFile({
+            repository: site.repository ?? '',
+            branch,
+            runtime: site.runtime,
+            binary_name: site.binary_name ?? '',
+            php_version: site.php_version,
+        });
         return (
             <Banner
                 tone="warning"

@@ -5,12 +5,12 @@ mod support;
 
 use std::collections::HashSet;
 
-use app::actions::{restore_tests, restores, retention};
+use app::actions::{php_versions, restore_tests, restores, retention};
 use app::console::move_restores_along;
 use app::jobs::MoveRestore;
 use app::models::{
-    Backup, BackupPlan, BackupRestore, Deployment, DeploymentStatus, Release, RestorePurpose, RestoreStatus, Server,
-    SetupStatus, Site, TeamRole, Trigger, User,
+    Backup, BackupPlan, BackupRestore, Deployment, DeploymentStatus, PhpChangeState, Release, RestorePurpose,
+    RestoreStatus, Runtime, Server, SetupStatus, Site, SitePhpChange, TeamRole, Trigger, User,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
 use app::services::public_http::Resolver;
@@ -528,6 +528,54 @@ async fn a_restore_or_a_deploy_stops_a_test_and_it_runs_later(app: Application) 
     let ready = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
     assert_eq!((ready.status, ready.seconds), (RestoreStatus::Ready, Some(48)));
     assert_eq!(it.page().await["tests"]["passed"]["seconds"], 48);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_change_of_the_php_version_stops_a_test(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.due()).await?;
+    let (mut other, _) = support::site_with_releases(&it.world.team, 1).await?;
+    update!(other {
+        server_id: it.world.site.server_id,
+        setup_status: SetupStatus::Ok,
+        runtime: Runtime::Php,
+        php_version: "8.4",
+    })
+    .await?;
+    let mut machine = Server::find_or_fail(other.server_id).await?;
+    update!(machine { agent_version: AGENT }).await?;
+    Box::pin(it.sent()).await?;
+
+    it.world
+        .app
+        .put(format!("/sites/{}/php-version", other.public_id))
+        .acting_as(&it.world.owner)
+        .json(json!({ "version": "8.5" }))
+        .await
+        .assert_redirect();
+    let change = SitePhpChange::query().first_or_fail().await?;
+    let runner = server(AGENT);
+    runner.on_key("job.stop", answer("stopped", "restoring_data", RUNNING));
+    runner.on_key("job.start", answer("running", "starting", RUNNING));
+    Box::pin(php_versions::advance(&remote(&runner), change.id)).await?;
+    let keys: Vec<_> = runner.history().iter().map(|command| command.key.clone()).collect();
+    let place = |key: &str| keys.iter().position(|sent| sent == key);
+    assert!(
+        place("job.stop").is_some() && place("job.stop") < place("job.start"),
+        "{keys:?}"
+    );
+    // It waits until the change is over.
+    let waiting = server(AGENT);
+    let test = Box::pin(it.advance(&waiting)).await?;
+    assert_eq!(test.status, RestoreStatus::Queued);
+    assert!(waiting.history().is_empty());
+    let mut change = SitePhpChange::find_or_fail(change.id).await?;
+    update!(change {
+        state: PhpChangeState::Done
+    })
+    .await?;
+    Box::pin(it.sent()).await?;
     Ok(())
 }
 

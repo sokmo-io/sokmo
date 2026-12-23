@@ -7,23 +7,20 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::validation::{Rule, Rules, invalid};
+use sokmo_engine::php::{PhpState, PhpVersion};
 use sokmo_engine::www_counterpart;
 
-use crate::actions::server_removal;
+use crate::actions::{php_versions, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, DaemonStatus, Project, Runtime, Server, ServerStatus, SetupStatus, Site, SitePolicy,
-    StatusPage, Team, User,
+    AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, Project, Runtime, Server, ServerStatus, SetupStatus, Site,
+    SitePolicy, StatusPage, Team, User,
 };
 use crate::services::commands;
 use crate::services::remote::Connection;
 use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
 use crate::support::site_name;
-
-/// Whether the panel can create Laravel PHP sites. Until it can set one up from the first step to
-/// the first deploy, the create page recognises such an app and says so (decision 0026).
-pub const PHP_SITES: bool = false;
 
 /// Restarts one of the site's systemd units and returns its state afterwards, as `systemctl
 /// is-active` prints it. The unit's daemon row keeps that state.
@@ -178,11 +175,14 @@ pub struct NewSite {
     pub repository: String,
     #[validate(required, max_length(200), regex(r"\A[A-Za-z0-9._/-]+\z").message("Enter a branch name, like main."))]
     pub branch: String,
-    // PHP follows with `PHP_SITES`.
-    #[validate(one_of([Runtime::Rust, Runtime::Go]))]
     pub runtime: Runtime,
-    #[validate(required, max_length(64), regex(r"\A[A-Za-z0-9_][A-Za-z0-9_-]*\z").message("Use letters, digits, dashes and underscores. Start with a letter, digit or underscore."))]
-    pub binary_name: String,
+    /// The program that the build makes. A Laravel PHP app has none.
+    #[fill(skip)]
+    #[validate(max_length(64), regex(r"\A[A-Za-z0-9_][A-Za-z0-9_-]*\z").message("Use letters, digits, dashes and underscores. Start with a letter, digit or underscore."))]
+    pub binary_name: Option<String>,
+    /// Such as `8.5`, and only for Laravel PHP.
+    #[fill(skip)]
+    pub php_version: Option<String>,
     /// The local port the app listens on. Without one, the server's next free port is taken...
     #[fill(skip)]
     #[validate(between(1024, 65535))]
@@ -242,7 +242,18 @@ impl NewSite {
                 "server_id",
                 [Rule::exists(Server::public_id).filter(Server::team_id.eq(user.current_team_id))],
             )
-            .field("port", [Rule::unique(Site::port).filter(Site::server_id.eq(server_id))]))
+            .field("port", [Rule::unique(Site::port).filter(Site::server_id.eq(server_id))])
+            .field(
+                "binary_name",
+                [Rule::required_unless("runtime", "php").message("Enter the name of the program your build makes.")],
+            )
+            .field(
+                "php_version",
+                [
+                    Rule::required_if("runtime", "php").message("Choose the PHP version this site runs on."),
+                    Rule::one_of(PhpVersion::ALL.map(PhpVersion::as_str)).message("Choose PHP 8.3, 8.4, 8.5 or 8.6."),
+                ],
+            ))
     }
 }
 
@@ -303,6 +314,31 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
         if server.switching_agent {
             invalid!(server_id => "Wait for the server to finish switching to the agent.");
         }
+        let php = match (input.runtime, input.php_version.as_deref()) {
+            (Runtime::Php, Some(version)) => {
+                if let Some(reason) = php_versions::cannot_host(&server) {
+                    invalid!(server_id => reason);
+                }
+                let ended = |version: PhpVersion| version.state(php_versions::today()) == PhpState::Ended;
+                match version.parse() {
+                    Ok(version) if ended(version) => {
+                        invalid!(php_version => format!("PHP {version} gets no security fixes any more. Choose a newer one."))
+                    }
+                    Ok(version) => Some(version),
+                    Err(_) => invalid!(php_version => "Choose PHP 8.3, 8.4, 8.5 or 8.6."),
+                }
+            }
+            (Runtime::Php, None) => invalid!(php_version => "Choose the PHP version this site runs on."),
+            (_, Some(_)) => invalid!(php_version => "Only a Laravel PHP site has a PHP version."),
+            _ => None,
+        };
+        let binary_name = match (php, input.binary_name.as_deref()) {
+            // PHP-FPM listens on a socket. The site keeps a port, for Octane later.
+            (Some(_), _) if input.port.is_some() => invalid!(port => "A Laravel PHP site has no port."),
+            (Some(_), _) => PHP_PROGRAM,
+            (None, Some(name)) => name,
+            (None, None) => invalid!(binary_name => "Enter the name of the program your build makes."),
+        };
         let combined = server.role == crate::models::ServerRole::AppDatabase;
         let database = input.database.as_deref().unwrap_or(if combined { "local" } else { "server" });
         let database_server_id = match database {
@@ -404,6 +440,8 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             server_id: server.id,
             project_id,
             port,
+            binary_name,
+            php_version: php.map(PhpVersion::as_str),
             health_path: input.health_path.as_deref().unwrap_or("/up"),
             ..&input
         })
@@ -557,6 +595,11 @@ pub(crate) async fn busy(sites: &[Site]) -> laravel::Result<bool> {
             || site.setup_status == SetupStatus::Running
     }) {
         return Ok(true);
+    }
+    for site in sites.iter().filter(|site| site.runtime == Runtime::Php) {
+        if php_versions::changing(site.id).await? {
+            return Ok(true);
+        }
     }
     Deployment::query()
         .filter(Deployment::site_id.is_in(sites.iter().map(|site| site.id)))

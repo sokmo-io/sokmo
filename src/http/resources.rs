@@ -612,7 +612,11 @@ pub struct SiteDetail {
     pub branch: String,
     pub runtime: Runtime,
     pub binary_name: String,
-    pub port: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub php_version: Option<String>,
+    /// Missing for Laravel PHP, which listens on a socket.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<i32>,
     pub health_path: String,
     pub status: SiteStatus,
     pub server_id: Uuid,
@@ -695,7 +699,8 @@ impl From<&Site> for SiteDetail {
             branch: site.branch.clone(),
             runtime: site.runtime,
             binary_name: site.binary_name.clone(),
-            port: site.port,
+            php_version: site.php_version.clone(),
+            port: (site.runtime != Runtime::Php).then_some(site.port),
             health_path: site.health_path.clone(),
             status: site.status,
             server_id: site.server.public_id,

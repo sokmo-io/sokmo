@@ -6,7 +6,7 @@ use laravel::time::ToSpan;
 
 use crate::actions::{
     backup_plans, backup_retention, backups, builds, connect, droplets, favicons, health, metrics, panel_updates,
-    recovery, restore_tests, restores, retention, status_domains,
+    php_versions, recovery, restore_tests, restores, retention, status_domains,
 };
 use crate::jobs::CheckSites;
 use crate::notifications;
@@ -88,6 +88,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(move_restores_along)
         .name("restores.move-along")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(move_php_changes_along)
+        .name("sites.move-php-changes-along")
         .every_minute()
         .without_overlapping_for(5.minutes());
 
@@ -192,6 +198,11 @@ pub async fn move_restores_along() -> laravel::Result<()> {
         tracing::error!(%error, "could not start the weekly restore tests");
     }
     Box::pin(restores::move_along()).await
+}
+
+/// Goes on with changes of a site's PHP version. See [`php_versions`].
+pub async fn move_php_changes_along() -> laravel::Result<()> {
+    Box::pin(php_versions::move_along()).await
 }
 
 /// Starts a panel update that waits, and records one that ended.

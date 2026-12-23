@@ -1,4 +1,5 @@
 mod change_main_domain;
+mod change_site_php;
 mod check_live_release;
 mod check_sites;
 mod check_status_domain;
@@ -23,6 +24,7 @@ mod switch_server_agent;
 mod sync_site_keys;
 
 pub use change_main_domain::ChangeMainDomain;
+pub use change_site_php::ChangeSitePhp;
 pub use check_live_release::CheckLiveRelease;
 pub use check_sites::CheckSites;
 pub use check_status_domain::CheckStatusDomain;

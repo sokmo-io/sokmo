@@ -5,7 +5,7 @@ use laravel::{cache, db, prelude::*};
 use serde_json::json;
 use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
 
-use crate::actions::{environments, restore_tests};
+use crate::actions::{environments, php_versions, restore_tests};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
 };
@@ -13,8 +13,8 @@ use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
 
-/// Puts a new site on its server: a PostgreSQL role and database, the systemd units, the Caddy
-/// site block, the scheduler's timer, and the first `shared/.env`.
+/// Puts a new site on its server: the PHP version of a Laravel PHP site, a PostgreSQL role and
+/// database, the systemd units, the Caddy site block, the scheduler's timer, and the first `shared/.env`.
 ///
 /// It shares the site's lock with deploys: it does not start while a deploy is queued or running,
 /// and no deploy starts while it runs.
@@ -23,7 +23,7 @@ pub struct SetUpSite {
     pub site: Site,
 }
 
-#[job(name = "sites.set_up", queue = "high", tries = 1, timeout = 20.minutes(), unique_for = 30.minutes())]
+#[job(name = "sites.set_up", queue = "high", tries = 1, timeout = SetUpSite::TIMEOUT_MINUTES.minutes(), unique_for = (SetUpSite::TIMEOUT_MINUTES + 10).minutes())]
 impl SetUpSite {
     fn unique_id(&self) -> u64 {
         self.site.id
@@ -123,6 +123,7 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Option<Site>> {
             || site.removing()
             || site.revoking_database()
             || site.setup_status == SetupStatus::Running
+            || php_versions::changing(site_id).await?
         {
             return Ok(None);
         }
@@ -140,6 +141,9 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Option<Site>> {
 }
 
 impl SetUpSite {
+    /// Up to 15 minutes of it are for PHP, when the server is busy with another job first.
+    pub const TIMEOUT_MINUTES: i64 = 35;
+
     pub(crate) async fn stage(site: &Site) -> Option<String> {
         if matches!(site.setup_status, SetupStatus::Running | SetupStatus::Failed) {
             cache::get(&format!("site-setup:{}", site.public_id))
@@ -154,7 +158,7 @@ impl SetUpSite {
 
 // Progress is best effort. A cache outage must never stop the setup.
 async fn progress(site: &Site, stage: &str) {
-    let _ = cache::put(&format!("site-setup:{}", site.public_id), stage, 30.minutes()).await;
+    let _ = cache::put(&format!("site-setup:{}", site.public_id), stage, 60.minutes()).await;
 }
 
 async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
@@ -172,6 +176,10 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     Box::pin(crate::actions::agent_updates::ready_for(&connection, &mut server, site))
         .await
         .map_err(laravel::Error::msg)?;
+    if let Some(version) = target.php {
+        progress(site, "php").await;
+        Box::pin(php_versions::install(&connection, &server.name, site, version)).await?;
+    }
     // Apply restarts running units. Install trust and push the upgraded URL first.
     let existing_public = site.database_network.as_deref() == Some("public");
     if existing_public {

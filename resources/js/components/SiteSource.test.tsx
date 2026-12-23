@@ -6,7 +6,7 @@ import Show from '@/pages/Sites/Show';
 import { DatabasePanel } from '@/pages/Sites/Database';
 import { DnsAnswer, RepositoryRows, temporaryAddress, workflowFile, RecordsToAdd, type Answer } from './SiteSource';
 import type { Detection } from '@/lib/findings';
-import { PhpVersions } from './RepositoryFindings';
+import type { ServerOption } from '@/types/models';
 
 const state = vi.hoisted(() => ({
     url: '/sites/create',
@@ -85,6 +85,15 @@ const naming = {
     site_names: [],
     reserved_slugs: ['panel', 'sokmo', 'sokmo-panel', 'panel-new'],
     reserved_names: ['root'],
+    php: {
+        suggested: '8.5',
+        choices: [
+            { version: '8.6', state: 'new' as const },
+            { version: '8.5', state: 'suggested' as const },
+            { version: '8.4', state: 'supported' as const },
+            { version: '8.3', state: 'security_only' as const },
+        ],
+    },
 };
 const server = { id: 'one', name: 'web', ip_address: '203.0.113.8', status: 'ready' as const };
 const second = { ...server, id: 'two', name: 'web-2' };
@@ -195,36 +204,39 @@ it('offers editable fallbacks, respects a server link and avoids guessing betwee
     expect(html).toContain('value="shop"');
     expect(html).not.toContain('needs a build workflow');
 });
-it('knows a Laravel PHP app and offers no site that Sokmo cannot run', () => {
+it('creates a Laravel PHP site with the suggested version, and asks no port or binary name', () => {
     state.selected = true;
-    state.detection = phpApp;
-    const html = render(<Create {...naming} github_connected servers={[server]} />);
-    expect(html).toContain('Laravel 13.4<');
-    expect(html).toContain('What Sokmo runs');
-    expect(html).not.toContain('PHP 8.5');
-    expect(html).toContain('Sokmo can’t run Laravel PHP sites yet');
-    for (const absent of ['Create site', 'Web address', 'PHP version', 'needs a build workflow']) {
+    state.detection = { ...phpApp, workflow: false };
+    const ready = { ...server, php_versions: ['8.5'] };
+    const view = (one: ServerOption = ready) => render(<Create {...naming} github_connected servers={[one]} />);
+    const html = view();
+    for (const shown of ['Laravel 13.4<', 'Create site', 'PHP version', 'This repo needs a build workflow'])
+        expect(html).toContain(shown);
+    for (const absent of ['Binary name', '>Port<', 'Port, health path', 'can’t run', 'The setup installs PHP'])
         expect(html).not.toContain(absent);
-    }
-});
-it('offers the PHP versions once such sites can be created', () => {
-    state.selected = true;
-    state.detection = phpApp;
-    const html = render(<Create {...naming} php_sites github_connected servers={[server]} />);
-    expect(html).toContain('Create site');
-    expect(html).not.toContain('Binary name');
-    const php = phpApp.project!.php!;
-    const choices = render(<PhpVersions php={php} value="8.5" onChange={() => {}} />);
     // One it does not accept, the suggested one, a plain one, and one that PHP stopped.
-    expect([...choices.matchAll(/<input[^>]*>/g)].map(([input]) => input.includes('disabled'))).toEqual([
-        true,
-        false,
-        false,
-        true,
-    ]);
-    expect(choices).toMatch(/8\.6.*does not fit.*8\.5.*suggested.*8\.3.*no longer supported/s);
-    // Without a site to create there is nothing to choose.
-    expect(render(<PhpVersions php={php} value="8.5" />)).not.toContain('<input');
+    const inputs = [...html.matchAll(/<input[^>]*name="php_version"[^>]*>/g)].map(([input]) => input);
+    expect(inputs.map((input) => input.includes('disabled'))).toEqual([true, false, false, true]);
+    expect(inputs[1]).toContain('checked');
+    expect(html).toMatch(/8\.6.*does not fit.*8\.5.*suggested.*8\.3.*no longer supported/s);
+    expect(view({ ...server, php_versions: [] })).toContain('The setup installs PHP 8.5 on web first');
+    const old = 'The agent on web is too old for Laravel PHP sites.';
+    expect(view({ ...server, php_problem: old })).toContain(old);
+});
+it('offers every version when the repository could not be read', () => {
+    state.selected = true;
+    state.detection = { runtime: 'php', binary: null, go_command: null, workflow: null, project: null };
+    const html = render(<Create {...naming} github_connected servers={[server]} />);
+    expect(html).toContain('Couldn’t read the repository');
+    expect(html).toContain('name="php_version"');
+    expect(html).not.toContain('Binary name');
+});
+it('says when the build and the site use another version of PHP', () => {
+    state.selected = true;
+    state.detection = { ...phpApp, workflow: true, workflow_file: 'deploy.yml', workflow_php: '8.4' };
+    expect(render(<Create {...naming} github_connected servers={[server]} />)).toContain('Your build uses PHP 8.4');
+    state.detection = { ...state.detection, workflow_php: '8.5' };
+    expect(render(<Create {...naming} github_connected servers={[server]} />)).not.toContain('Your build uses PHP');
 });
 it('says what is missing in another app and lets a person fill in the form', () => {
     state.selected = true;
@@ -263,6 +275,14 @@ it('fills both release templates and respects Go command paths and binary overri
         expect(yaml).toContain(runtime === 'go' ? './cmd/api' : 'resources/views');
     }
     expect(workflowFile({ ...input, runtime: 'go', binary_name: 'unsafe\nname' })).toBe('');
+    const php = { ...input, binary_name: '', runtime: 'php' as const, php_version: '8.4' };
+    const full = workflowFile({ ...php, packages: 'npm' });
+    for (const line of ["branches: ['release/web']", "PHP_VERSION: '8.4'", 'npm ci', 'actions/setup-node@'])
+        expect(full).toContain(line);
+    const plain = workflowFile({ ...php, packages: null });
+    for (const line of ['npm ci', 'setup-node', 'NPM_BUILD_SCRIPT']) expect(plain).not.toContain(line);
+    for (const line of ['composer install', 'Check the build', "PHP_VERSION: '8.4'"]) expect(plain).toContain(line);
+    expect(workflowFile({ ...php, php_version: null })).toBe('');
 });
 it('shows the observed records, the exact record to copy and the temporary hostname', () => {
     expect(temporaryAddress(server.ip_address)).toBe('203-0-113-8.sslip.io');
