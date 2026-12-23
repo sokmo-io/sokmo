@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The question **Confirm it’s you** before a sensitive action says what it is for, such as "Show the database password". It
+offers a passkey, a 2FA code and your password beside each other, whichever your account has. The passkey comes first, and the
+next time it opens with the way that you used last.
+
 The page **Database** of a site shows how the app gets in: the app, its database and the login between them, which Sokmo made.
 Owners and admins can look at the password with **Show password**, or take the whole login with **Copy connection** for a
 database app on their computer. Both ask for your password or passkey again when you confirmed it a while ago, and each look

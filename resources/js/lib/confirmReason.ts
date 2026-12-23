@@ -1,0 +1,39 @@
+import type { IconSource } from '@/components/Icon';
+import { Trash } from '@/components/icons';
+
+export interface Reason {
+    icon: IconSource;
+    text: string;
+}
+
+type Rule = [method: string, address: RegExp, icon: IconSource, text: string];
+
+/** What a person is about to do, for the question before it. The first rule that fits counts. */
+const RULES: Rule[] = [
+    ['post', /^\/sites\/[^/]+\/environment\/reveal$/, 'env', 'Show a hidden value'],
+    ['post', /^\/sites\/[^/]+\/environment\/settings$/, 'env', 'Change sensitive settings of the app'],
+    ['delete', /^\/sites\/[^/]+$/, Trash, 'Remove a site'],
+    ['delete', /^\/servers\/[^/]+$/, Trash, 'Remove a server'],
+    ['post', /^\/servers\/droplets$/, 'server', 'Create a server'],
+    ['post', /\/(ssh-keys|root-keys)(\/claim)?$/, 'token', 'Give an SSH key access'],
+    ['delete', /^\/backups\/[^/]+$/, Trash, 'Delete a backup'],
+    ['post', /^\/restores\/[^/]+\/switch$/, 'database', 'Switch to the restored database'],
+    ['delete', /^\/restores\/[^/]+$/, Trash, 'Remove a restored database'],
+    ['post', /^\/backups\/key$/, 'token', 'Download the backup key'],
+    ['post', /^\/agents\/tokens$/, 'token', 'Create an access token'],
+    ['post', /^\/settings\/team\/invitations/, 'team', 'Invite somebody to the team'],
+    ['put', /^\/settings\/team\/members\//, 'team', 'Change what a person may do'],
+    ['delete', /^\/settings\/team\/members\//, 'team', 'Remove a person from the team'],
+    ['post', /^\/settings\/about\/update$/, 'refresh', 'Update the panel'],
+    ['', /^\/settings\/(two-factor|security\/passkeys)/, 'https', 'Change how you sign in'],
+];
+
+export function confirmReason(method: string, address: string, data?: unknown): Reason {
+    const where = new URL(address, 'http://panel').pathname;
+    if (/^\/sites\/[^/]+\/database\/login$/.test(where)) {
+        const copy = (data as { purpose?: string } | undefined)?.purpose === 'copy';
+        return { icon: 'database', text: copy ? 'Copy the database login' : 'Show the database password' };
+    }
+    const rule = RULES.find(([verb, at]) => (!verb || verb === method.toLowerCase()) && at.test(where));
+    return rule ? { icon: rule[2], text: rule[3] } : { icon: 'https', text: 'Continue with a sensitive action' };
+}
