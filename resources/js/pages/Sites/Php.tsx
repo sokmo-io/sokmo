@@ -10,7 +10,7 @@ import { Extensions } from '@/components/php/Extensions';
 import { MoreSettings } from '@/components/php/More';
 import { PhpNumberRow, PhpRow, quietLink } from '@/components/php/Rows';
 import { MemoryBar, MemoryPicture, ServerMemory } from '@/components/php/ServerMemory';
-import { LimitNews, UsedLegend, UsedWords } from '@/components/php/Used';
+import { LimitNews, UsedLegend, UsedWell, UsedWords } from '@/components/php/Used';
 import { Segmented } from '@/components/Segmented';
 import { StatusChip } from '@/components/SettingsNav';
 import { ChangePhp, phpMoves, PhpNews, phpWorks } from '@/components/SitePhp';
@@ -87,6 +87,7 @@ export function PhpPanel({
                             </span>
                         )}
                         {php.problem && !values?.problem && canManage && <> {php.problem}</>}
+                        {values && <UsedWell values={values} className="max-sm:hidden" />}
                     </span>
                 </p>
                 {canManage && !php.problem && (
@@ -100,6 +101,13 @@ export function PhpPanel({
                     >
                         Change version
                     </Button>
+                )}
+                {/* Beside the button it would be five short lines on a phone. */}
+                {values && (
+                    <UsedWell
+                        values={values}
+                        className="basis-full pl-[18px] text-[13px] leading-5 text-fg-2 sm:hidden"
+                    />
                 )}
             </div>
             {values ? (

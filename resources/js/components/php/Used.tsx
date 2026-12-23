@@ -86,6 +86,9 @@ const words = ({ memory, processes, ...others }: PhpSettings) =>
         .filter(Boolean)
         .join(' and ');
 
+/** The worst first. */
+const LIMITS = ['memory', 'seconds', 'fields', 'processes'] as const;
+
 /** Only the worst limit that visitors ran into since the values changed. The others have their colour in their rows. */
 export function LimitNews({
     site,
@@ -99,7 +102,7 @@ export function LimitNews({
     /** Null for somebody who cannot change them. */
     set: ((values: PhpSettings) => void) | null;
 }) {
-    const of = (['memory', 'seconds', 'fields', 'processes'] as const).find((key) => phpHit(values, key));
+    const of = LIMITS.find((key) => phpHit(values, key));
     const hit = of && phpHit(values, of);
     if (!of || !hit) return null;
     const now = values.chosen[of] ?? values.usual[of] ?? 0;
@@ -155,6 +158,26 @@ export function LimitNews({
                       }[of]
                     : ''}
         </Banner>
+    );
+}
+
+/** That all is well, when it is. `LimitNews` says what is not, and the rows have the numbers. */
+export function UsedWell({ values, className }: { values: PhpValues; className?: string }) {
+    const { used, changed_at } = values;
+    if (!used?.requests || LIMITS.some((key) => phpHit(values, key))) return null;
+    // What happened before the values changed says nothing about them, but it is in the count.
+    if (changed_at && (used.hits.memory || used.hits.seconds)) {
+        return (
+            <span className={cn('block', className)}>
+                No request ran out of memory or time since the values changed <Time at={changed_at} />.
+            </span>
+        );
+    }
+    return (
+        <span className={cn('block', className)}>
+            {used.requests === 1 ? 'No request' : `None of the ${formatNumber(used.requests)} requests`} since{' '}
+            <Time at={used.since} mode="day" /> ran out of memory or time.
+        </span>
     );
 }
 
