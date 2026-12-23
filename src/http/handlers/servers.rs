@@ -28,6 +28,7 @@ use crate::http::resources::{
     MetricsSnapshot, MetricsWeek, ProjectRef, ServerCard, ServerMetrics, ServerReading, SiteCard, SiteState,
 };
 use crate::http::server_contents::{ServerContents, ServerLists};
+use crate::http::server_logs::ServerLogs;
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, PROVISION_STEPS, PostgresChoice,
     PostgresVersion, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
@@ -447,6 +448,7 @@ pub enum ServerTab {
     Backups,
     Access,
     Updates,
+    Logs,
     Settings,
 }
 
@@ -463,6 +465,9 @@ pub async fn show(
     request: Request,
 ) -> laravel::Result<Response> {
     user.authorize(ServerPolicy::view, &server).await?;
+    if page.tab == Some(ServerTab::Logs) {
+        user.authorize(ServerPolicy::provision, &server).await?;
+    }
     // Until the server is set up and its host key is known, there is one page with one thing to do.
     let settled = server.settled();
     let lists = if settled {
@@ -642,6 +647,11 @@ pub async fn show(
     } else {
         None
     };
+    let logs = if tab == Some(ServerTab::Logs) {
+        Some(ServerLogs::of(&server).await?)
+    } else {
+        None
+    };
     // The same rows as in the list of all sites, and as there a poll gets only what changed.
     let changes = Changes::asked_by(&request);
     let rows = if tab == Some(ServerTab::Sites) {
@@ -676,6 +686,7 @@ pub async fn show(
         Some(ServerTab::Backups) => format!("Backups of {}", server.name),
         Some(ServerTab::Access) => format!("Access to {}", server.name),
         Some(ServerTab::Updates) => format!("Updates of {}", server.name),
+        Some(ServerTab::Logs) => format!("Logs of {}", server.name),
         Some(ServerTab::Settings) => format!("Settings of {}", server.name),
         _ => server.name.clone(),
     }));
@@ -709,6 +720,9 @@ pub async fn show(
             databases,
             if let Some(backups) = backups {
                 backups,
+            }
+            if let Some(logs) = logs {
+                logs,
             }
             if let Some(host) = database_server {
                 database_sizes => inertia::optional(async move || {

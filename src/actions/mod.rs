@@ -14,6 +14,7 @@ pub mod failed_builds;
 pub mod favicons;
 pub mod health;
 pub mod incidents;
+pub mod log_sources;
 pub mod metric_alerts;
 pub mod metrics;
 pub mod oauth;

@@ -96,6 +96,24 @@ const longDatabases = Array.from({ length: 9 }, (_, id) => ({
 }));
 const longSizes = Object.fromEntries(longDatabases.map(({ name }, id) => [name, 734_003_200 * (9 - id)]));
 
+const serverLogs = ['web-server', 'postgresql', 'system', 'agent'];
+const logSteps = ['order', 'cart', 'invoice', 'refund', 'parcel', 'label', 'stock'];
+const logLines = Array.from({ length: 60 }, (_, n) => ({
+    t: new Date(Date.now() - (60 - n) * 1000).toISOString(),
+    msg:
+        n % 9 === 4
+            ? `[error] ${longText}/customer_support_and_warehouse_synchronisation/${'0123456789'.repeat(12)}`
+            : `${logSteps[n % 7]} ${['saved', 'sent', 'checked'][n % 3]} in ${n * 7} ms`,
+}));
+
+/** What a live log sends before nobody touched the page for long. */
+const liveLog = [
+    `retry: 600000\nevent: state\ndata: ${JSON.stringify({ state: 'live', waiting: 60, partial: false })}`,
+    `id: 1\nevent: lines\ndata: ${JSON.stringify({ lines: logLines, skipped: 0, start: null })}`,
+    `event: end\ndata: ${JSON.stringify({ reason: 'stopped' })}`,
+    '',
+].join('\n\n');
+
 /** Sites on the backups pages, one in each state. */
 const coverage = ['problem', 'unplanned', 'pending', 'good', 'good', 'good', 'unplanned'].map((state, id) => ({
     id: String(id),
@@ -687,6 +705,38 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         },
         { name: 'server-access', path: `/servers/${longServer}/access` },
         { name: 'server-updates', path: `/servers/${longServer}/updates` },
+        {
+            name: 'server-logs',
+            path: `/servers/${longServer}/logs?source=system`,
+            props: { logs: { sources: serverLogs, agent_needed: null, sites_live: false } },
+            answers: { '/logs/stream': liveLog },
+        },
+        {
+            name: 'server-logs-older-agent',
+            path: `/servers/${longServer}/logs?source=postgresql`,
+            props: { logs: { sources: serverLogs, agent_needed: '0.15.0', sites_live: false } },
+        },
+        {
+            name: 'server-logs-problem',
+            path: `/servers/${longServer}/logs`,
+            props: {
+                sites: [
+                    {
+                        id: 'long',
+                        name: 'customer-support-and-warehouse-synchronisation-portal',
+                        domain: 'customer-support.europe.acme-logistics.example.com',
+                        runtime: 'php',
+                        status: 'down',
+                    },
+                ],
+                logs: {
+                    sources: serverLogs,
+                    sites_live: false,
+                    problem: { kind: 'site_down', since: before, site_id: 'long' },
+                },
+            },
+            answers: { '/logs/lines': { lines: logLines, cursor: 's=1', missing: false } },
+        },
         {
             name: 'server-settings',
             path: `/servers/${longServer}/settings`,

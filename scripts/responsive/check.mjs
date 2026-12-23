@@ -387,13 +387,19 @@ async function work(number) {
     tab.on('Fetch.requestPaused', async (paused) => {
         const { requestId, request, resourceType, responseStatusCode, responseHeaders = [] } = paused;
         const answer = Object.entries(tab.page?.answers ?? {}).find(([part]) => request.url.includes(part));
-        if (answer && !responseStatusCode)
+        if (answer && !responseStatusCode) {
+            // A text is what a live stream sends.
+            const [type, body] =
+                typeof answer[1] === 'string'
+                    ? ['text/event-stream', answer[1]]
+                    : ['application/json', JSON.stringify(answer[1])];
             return tab.send('Fetch.fulfillRequest', {
                 requestId,
                 responseCode: 200,
-                responseHeaders: [{ name: 'content-type', value: 'application/json' }],
-                body: Buffer.from(JSON.stringify(answer[1])).toString('base64'),
+                responseHeaders: [{ name: 'content-type', value: type }],
+                body: Buffer.from(body).toString('base64'),
             });
+        }
         const part = responseHeaders.some(({ name }) => name.toLowerCase() === 'x-inertia');
         if (resourceType !== 'Document' && !part) return tab.send('Fetch.continueRequest', { requestId });
         const { body, base64Encoded } = await tab.send('Fetch.getResponseBody', { requestId });

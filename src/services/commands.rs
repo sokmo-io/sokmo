@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use sokmo_engine::agent::HELPER;
+use sokmo_engine::agent::{HELPER, ServerLog, follow};
 use sokmo_engine::shell::quote;
 use sokmo_engine::{RemoteCommand, Runner, SiteTarget};
 
@@ -355,7 +355,32 @@ pub fn follow_journal(site: &SiteTarget, kind: DaemonKind, lines: u32, after: Op
         display: format!("journalctl {source} --follow"),
         stdin: None,
         // The agent ends first.
-        timeout: sokmo_engine::agent::follow::LONGEST + Duration::from_secs(60),
+        timeout: follow::LONGEST + Duration::from_secs(60),
+    }
+}
+
+/// The newest entries of a log of the server itself.
+pub fn server_log(log: ServerLog, lines: u32) -> RemoteCommand {
+    let log = log.as_str();
+    RemoteCommand {
+        key: "server.log".to_owned(),
+        script: format!("{HELPER} log {log} {lines} json"),
+        display: format!("journalctl {log} -n {lines}"),
+        stdin: None,
+        timeout: Duration::from_secs(30),
+    }
+}
+
+/// Follows a log of the server itself, like [`follow_journal`].
+pub fn follow_server_log(log: ServerLog, lines: u32, after: Option<&str>) -> RemoteCommand {
+    let log = log.as_str();
+    let cursor = after.map(|cursor| format!(" {}", quote(cursor))).unwrap_or_default();
+    RemoteCommand {
+        key: "server.log.follow".to_owned(),
+        script: format!("{HELPER} log {log} {lines} follow{cursor}"),
+        display: format!("journalctl {log} --follow"),
+        stdin: None,
+        timeout: follow::LONGEST + Duration::from_secs(60),
     }
 }
 

@@ -401,7 +401,7 @@ function FoldRow({
                     onClick={() => onToggle(from, to, true)}
                     aria-expanded={false}
                     aria-label={`Show all ${indices.length} similar lines, ${from} to ${to}${matches ? `, ${matches} matches` : ''}`}
-                    className="nums ml-2 inline-flex h-[18px] items-center gap-1 rounded-sm bg-code-line px-1.5 align-[1px] font-sans text-[11px] font-medium text-code-fg hover:bg-line-strong/40"
+                    className="tap-compact nums ml-2 inline-flex h-[18px] items-center gap-1 rounded-sm bg-code-line px-1.5 align-[1px] font-sans text-[11px] font-medium text-code-fg hover:bg-line-strong/40"
                 >
                     ×{indices.length}
                     {matches > 0 && <span className="text-info-fg">· {matches}</span>}
@@ -419,7 +419,7 @@ function Refold({ count, onFold }: { count: number; onFold: () => void }) {
             onClick={onFold}
             aria-expanded={true}
             aria-label={`Fold the ${count} similar lines`}
-            className="nums ml-2 inline-flex h-[18px] items-center gap-0.5 rounded-sm px-1.5 align-[1px] font-sans text-[11px] font-medium text-code-muted ring-1 ring-code-line ring-inset hover:text-code-fg"
+            className="tap-compact nums ml-2 inline-flex h-[18px] items-center gap-0.5 rounded-sm px-1.5 align-[1px] font-sans text-[11px] font-medium text-code-muted ring-1 ring-code-line ring-inset hover:text-code-fg"
         >
             ×{count}
             <ChevronUp size={11} aria-hidden="true" />
@@ -1032,7 +1032,10 @@ export function LogViewer({
                         placeholder="Search"
                         aria-describedby="log-search-count"
                         aria-keyshortcuts={ariaKeys('/')}
-                        className="h-full w-full min-w-0 rounded-md border border-code-line bg-transparent pr-[5.5rem] pl-7 text-[13px] text-code-fg outline-none placeholder:text-code-muted focus:border-(--color-ring) focus:shadow-[0_0_0_1px_var(--color-ring)] [&::-webkit-search-cancel-button]:hidden"
+                        className={cn(
+                            'h-full w-full min-w-0 rounded-md border border-code-line bg-transparent pl-7 text-[13px] text-code-fg outline-none placeholder:text-code-muted focus:border-(--color-ring) focus:shadow-[0_0_0_1px_var(--color-ring)] [&::-webkit-search-cancel-button]:hidden',
+                            q ? 'pr-[5.5rem]' : 'pr-2 sm:pr-7',
+                        )}
                     />
                     <span className="pointer-events-none absolute right-2 flex items-center gap-1">
                         <span id="log-search-count" role="status" className="nums whitespace-nowrap">
@@ -1055,7 +1058,7 @@ export function LogViewer({
                     disabled={matches.length === 0}
                     aria-label="Previous match"
                     title="Previous match · Shift+Enter"
-                    className={toolButton}
+                    className={cn(toolButton, !q && 'max-sm:hidden')}
                 >
                     <ChevronUp size={15} aria-hidden="true" />
                 </button>
@@ -1066,16 +1069,21 @@ export function LogViewer({
                     disabled={matches.length === 0}
                     aria-label="Next match"
                     title="Next match · Enter"
-                    className={toolButton}
+                    className={cn(toolButton, !q && 'max-sm:hidden')}
                 >
                     <ChevronDown size={15} aria-hidden="true" />
                 </button>
 
                 <span aria-hidden="true" className="mx-1 h-4 w-px bg-code-line max-sm:hidden" />
-                {/* On a phone the line filters and the actions share the second row. */}
-                <span aria-hidden="true" className="basis-full sm:hidden" />
+                {/* On a phone the actions stand beside the search, and give their place to its arrows while
+                    somebody searches. The second row has the line filters and the first error. */}
+                <span aria-hidden="true" className="basis-full max-sm:order-2 sm:hidden" />
 
-                <div role="group" aria-label="Show lines" className="flex flex-wrap items-center gap-0.5">
+                <div
+                    role="group"
+                    aria-label="Show lines"
+                    className="flex flex-wrap items-center gap-0.5 max-sm:order-3"
+                >
                     {levels.map((item) => (
                         <button
                             key={item.key}
@@ -1084,7 +1092,7 @@ export function LogViewer({
                             aria-pressed={level === item.key}
                             onClick={() => setLevel(item.key)}
                             disabled={item.key !== 'all' && item.key !== level && item.count === 0}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 font-medium transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:h-9"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 font-medium transition-colors duration-100 max-[359px]:px-1.5 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:h-9"
                         >
                             <span className="trim-text">{item.label}</span>
                             <span
@@ -1100,16 +1108,16 @@ export function LogViewer({
                     ))}
                 </div>
 
-                <div className="ml-auto flex flex-wrap items-center justify-end gap-0.5">
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-0.5 max-sm:contents">
                     {firstError !== null && (
                         <button
                             type="button"
                             {...tools.item('first-error')}
                             onClick={() => goToLines({ from: firstError, to: firstError })}
-                            className="inline-flex h-8 items-center gap-1 rounded-md px-2 font-medium text-danger-fg transition-colors duration-100 hover:bg-code-line pointer-coarse:h-9"
+                            className="inline-flex h-8 items-center gap-1 rounded-md px-2 font-medium text-danger-fg transition-colors duration-100 hover:bg-code-line max-sm:order-3 max-sm:ml-auto max-[359px]:px-1 pointer-coarse:h-9"
                         >
                             {errorLine ? 'The error' : 'First error'}
-                            <span className="nums font-normal">· line {firstError}</span>
+                            <span className="nums font-normal max-sm:sr-only">· line {firstError}</span>
                         </button>
                     )}
                     <button
@@ -1120,7 +1128,7 @@ export function LogViewer({
                         onClick={() => setWrap(wrapped ? 'off' : 'on')}
                         aria-label="Wrap long lines"
                         title={virtual ? 'Wrapping is off for logs this long' : 'Wrap long lines'}
-                        className={toolButton}
+                        className={cn(toolButton, 'max-sm:order-1', q && 'max-sm:hidden')}
                     >
                         <WrapText size={15} aria-hidden="true" />
                     </button>
@@ -1141,7 +1149,7 @@ export function LogViewer({
                         onClick={copy}
                         aria-label={hasSelection ? 'Copy the selected text' : 'Copy the whole log'}
                         title={hasSelection ? 'Copy selection' : 'Copy all'}
-                        className={toolButton}
+                        className={cn(toolButton, 'max-sm:order-1', q && 'max-sm:hidden')}
                     >
                         {copied ? (
                             <Check size={14} strokeWidth={2} aria-hidden="true" className="text-success-fg" />
@@ -1155,7 +1163,7 @@ export function LogViewer({
                         onClick={() => download(fileName, asText(all))}
                         aria-label={`Download ${fileName}`}
                         title={`Download ${fileName}`}
-                        className={toolButton}
+                        className={cn(toolButton, 'max-sm:order-1', q && 'max-sm:hidden')}
                     >
                         <Download size={14} aria-hidden="true" />
                     </button>

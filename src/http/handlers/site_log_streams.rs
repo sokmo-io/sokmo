@@ -9,8 +9,9 @@ use serde::Serialize;
 use sokmo_engine::agent::valid_journal_cursor;
 use tokio::time::Instant;
 
+use crate::actions::log_sources::LogSource;
 use crate::http::handlers::site_logs;
-use crate::models::{Site, SitePolicy, User};
+use crate::models::{Server, ServerPolicy, Site, SitePolicy, User};
 use crate::services::live_logs::{End, LiveLogs, Status, Update};
 use crate::services::trusted_devices::OpenSession;
 
@@ -19,7 +20,7 @@ const PAUSE: Duration = Duration::from_millis(100);
 
 #[laravel::query]
 pub struct StreamQuery {
-    source: Option<String>,
+    pub(super) source: Option<String>,
     /// The last entry the page has. A browser that connects again by itself sends `Last-Event-ID`.
     after: Option<String>,
     /// Only the checks: an `EventSource` cannot say why a stream did not open.
@@ -50,6 +51,17 @@ pub async fn show(
 ) -> laravel::Result<Response> {
     user.authorize(SitePolicy::view, &site).await?;
     let kind = site_logs::kind(query.source.as_deref())?;
+    open(&user, &live, LogSource::Site(site.id, kind), query, &request)
+}
+
+/// Opens the stream of a log that `user` may read.
+pub(super) fn open(
+    user: &User,
+    live: &LiveLogs,
+    source: LogSource,
+    query: StreamQuery,
+    request: &Request,
+) -> laravel::Result<Response> {
     let after = request.header("last-event-id").map(str::to_owned).or(query.after);
     if after.as_deref().is_some_and(|cursor| !valid_journal_cursor(cursor)) {
         return Err(laravel::abort(422));
@@ -59,11 +71,11 @@ pub async fn show(
     }
 
     let reader = Reader {
-        session: OpenSession::new(&request, &user)?,
-        site_id: site.id,
+        session: OpenSession::new(request, user)?,
+        source,
     };
     let settings = live.settings;
-    let watcher = live.watch(user.id, &site, kind, after);
+    let watcher = live.watch(user.id, source, after);
     let events = stream! {
         let mut watcher = match watcher {
             Ok(watcher) => watcher,
@@ -128,7 +140,7 @@ fn ended(reason: End) -> Event {
 /// Who opened the stream.
 struct Reader {
     session: OpenSession,
-    site_id: u64,
+    source: LogSource,
 }
 
 impl Reader {
@@ -137,9 +149,16 @@ impl Reader {
         let Some(user) = self.session.user().await? else {
             return Ok(Some(End::Access));
         };
-        let Some(site) = Site::find(self.site_id).await? else {
-            return Ok(Some(End::Removed));
+        let may_read = match self.source {
+            LogSource::Site(id, _) => match Site::find(id).await? {
+                Some(site) => user.can(SitePolicy::view, &site).await?,
+                None => return Ok(Some(End::Removed)),
+            },
+            LogSource::Server(id, _) => match Server::find(id).await? {
+                Some(server) => user.can(ServerPolicy::provision, &server).await?,
+                None => return Ok(Some(End::Removed)),
+            },
         };
-        Ok((!user.can(SitePolicy::view, &site).await?).then_some(End::Access))
+        Ok((!may_read).then_some(End::Access))
     }
 }

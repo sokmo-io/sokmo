@@ -606,6 +606,10 @@ fn provision_and_configure_agree() {
             "log_min_duration_statement = 500ms",
             "log_temp_files = 10MB",
             "log_lock_waits = on",
+            // The panel reads the journal, and people keep the file that PostgreSQL has.
+            "log_destination = 'stderr,syslog'",
+            "syslog_split_messages = off",
+            "syslog_sequence_numbers = off",
             "track_io_timing = on",
             "shared_preload_libraries = 'pg_stat_statements'",
             "idle_in_transaction_session_timeout = 10min",

@@ -341,7 +341,24 @@ export interface CreateDropletPageProps {
     };
 }
 
-export type ServerTab = 'overview' | 'sites' | 'databases' | 'backups' | 'access' | 'updates' | 'settings';
+export type ServerTab = 'overview' | 'sites' | 'databases' | 'backups' | 'access' | 'updates' | 'logs' | 'settings';
+
+export type ServerLogName = 'web-server' | 'postgresql' | 'system' | 'agent';
+
+export interface ServerLogs {
+    /** The logs of the server itself, the most useful one first. */
+    sources: ServerLogName[];
+    /** The version that its agent needs for them, when it is older. */
+    agent_needed?: string;
+    /** The logs of its sites arrive by themselves. */
+    sites_live: boolean;
+    /** The newest problem that has a log. Without a site it is the agent's. */
+    problem?: {
+        kind: 'site_down' | 'worker_failed' | 'scheduler_stopped' | 'agent_update_failed';
+        since: Timestamp;
+        site_id?: PublicId;
+    };
+}
 
 /** Which lists a server has something in. A page with nothing to say is not in its menu. */
 export interface ServerLists {
@@ -405,6 +422,8 @@ export interface ServerShowPageProps {
     lists?: ServerLists;
     /** On the backups tab. */
     backups?: ServerBackups;
+    /** On the logs tab. */
+    logs?: ServerLogs;
     /** On the overview. Missing until the server has been measured once. */
     metrics?: ServerMetrics | null;
     /** The latest reading, on the updates tab. */

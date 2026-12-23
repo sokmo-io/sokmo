@@ -126,7 +126,7 @@ afterEach(() => {
 it('has a page for each list that has something in it, and no empty ones', () => {
     const of = (lists?: ServerShowPageProps['lists'], tab: ServerTab = 'overview') =>
         parts(tab, 1, { lists }).map((part) => part.tab);
-    const always = ['access', 'updates', 'settings'];
+    const always = ['access', 'updates', 'logs', 'settings'];
     expect(of()).toEqual(['overview', ...always]);
     expect(of({ sites: true, databases: false, backups: false })).toEqual(['overview', 'sites', ...always]);
     expect(of({ sites: true, databases: true, backups: true })).toEqual([
@@ -236,10 +236,12 @@ it('says the same state on every tab and shows one part at a time', () => {
         backups: 'a',
         access: 'host-key',
         updates: 'system-title',
+        logs: 'a',
         settings: 'remove-server',
     };
+    const logs = { sources: ['system' as const], sites_live: true };
     for (const tab of Object.keys(cards) as ServerTab[]) {
-        const box = page(tab, 8, { databases: [database], backups });
+        const box = page(tab, 8, { databases: [database], backups, logs });
         expect(box.querySelector('header')?.textContent).toContain('1 site is down');
         for (const [other, id] of Object.entries(cards)) {
             const found = box.querySelector(
@@ -247,7 +249,9 @@ it('says the same state on every tab and shows one part at a time', () => {
                     ? 'section[aria-label="Sites on web"]'
                     : other === 'backups'
                       ? 'a[href$="/backups"][href^="/sites"]'
-                      : `#${id}`,
+                      : other === 'logs'
+                        ? 'section[aria-label="System log"]'
+                        : `#${id}`,
             );
             expect(found !== null, `${other} on ${tab}`).toBe(other === tab);
         }
@@ -261,7 +265,14 @@ it('has the same parts in the menu beside the page, with settings last', () => {
     );
     const links = [...box.querySelectorAll('nav[aria-label="Pages of web"] a')];
     expect(links.map((link) => link.getAttribute('href'))).toEqual(parts('access', 8).map((part) => part.href));
-    expect(links.map((link) => link.textContent)).toEqual(['Overview', 'Sites1 down', 'Access', 'Updates', 'Settings']);
+    expect(links.map((link) => link.textContent)).toEqual([
+        'Overview',
+        'Sites1 down',
+        'Access',
+        'Updates',
+        'Logs',
+        'Settings',
+    ]);
     expect(links.filter((link) => link.hasAttribute('aria-current')).map((link) => link.textContent)).toEqual([
         'Access',
     ]);
@@ -274,6 +285,7 @@ it('has the same parts in the menu beside the page, with settings last', () => {
 
 it('keeps what only managers do away from the others', () => {
     member.role = 'viewer';
+    expect(parts('overview', 1, { can_manage: false }).map((part) => part.tab)).not.toContain('logs');
     const settings = page('settings', 0, { can_manage: false });
     expect(settings.querySelector('#limits, #remove-server, form')).toBeNull();
     const access = page('access', 0, { can_manage: false });

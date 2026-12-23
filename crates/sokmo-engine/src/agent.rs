@@ -34,7 +34,7 @@ pub mod follow {
     pub const LONGEST: Duration = Duration::from_secs(30 * 60);
     /// The most entries that it reads from a cursor on. With more it starts at the newest ones.
     pub const MOST_ENTRIES: u32 = 2000;
-    /// The site has no such unit.
+    /// The site or the server has no such unit.
     pub const NOT_FOUND: &str = "not-found";
     /// The cursor's entry is not in the journal any more. The newest entries come next.
     pub const CURSOR_GONE: &str = "cursor-gone";
@@ -42,6 +42,39 @@ pub mod follow {
     pub const CURSOR_BEHIND: &str = "cursor-behind";
     /// Everything that was in the journal has been printed. What comes next was just written.
     pub const FOLLOWING: &str = "following";
+}
+
+/// A log of the server itself. The agent reads these and no others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ServerLog {
+    /// The web server that the server has.
+    WebServer,
+    /// The kernel, systemd and the services of Ubuntu.
+    System,
+    /// What the agent did, and what the panel asked it to do.
+    Agent,
+    /// Every version that the server has.
+    Postgresql,
+}
+
+impl ServerLog {
+    /// Every log.
+    pub const ALL: [Self; 4] = [Self::WebServer, Self::System, Self::Agent, Self::Postgresql];
+
+    /// The log's name in a request to the agent.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WebServer => "web-server",
+            Self::System => "system",
+            Self::Agent => "agent",
+            Self::Postgresql => "postgresql",
+        }
+    }
+
+    /// Reads [`Self::as_str`].
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|log| log.as_str() == name)
+    }
 }
 
 /// The site settings the agent needs to render its own templates.
@@ -608,6 +641,9 @@ pub const REDIRECTS_AGENT: (u64, u64, u64) = (0, 13, 0);
 
 /// Follow a site's log for as long as someone watches it.
 pub const FOLLOW_AGENT: (u64, u64, u64) = (0, 15, 0);
+
+/// Read and follow the logs of the server itself.
+pub const SERVER_LOGS_AGENT: (u64, u64, u64) = (0, 15, 0);
 
 /// In place of a release's folder: the one that is live.
 pub const CURRENT: &str = "current";

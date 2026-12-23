@@ -17,7 +17,7 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
 const GB: i64 = 1_000_000_000;
-const TABS: [&str; 7] = [
+const TABS: [&str; 8] = [
     "",
     "/sites",
     "/databases",
@@ -25,6 +25,7 @@ const TABS: [&str; 7] = [
     "/access",
     "/updates",
     "/settings",
+    "/logs",
 ];
 
 /// A server that is set up, with a host key that Sokmo trusts.
@@ -101,6 +102,7 @@ async fn each_tab_has_an_address_and_only_its_own_props(app: Application) -> lar
         ("/access", "access", &[]),
         ("/updates", "updates", &["snapshot"]),
         ("/settings", "settings", &["steps.0"]),
+        ("/logs", "logs", &["logs.sources.0"]),
     ] {
         let response = app.get(address(&server, tab)).acting_as(&owner).await;
         let page = response.assert_ok().assert_inertia();
@@ -112,6 +114,7 @@ async fn each_tab_has_an_address_and_only_its_own_props(app: Application) -> lar
             "read_at",
             "databases.0",
             "backups.sites.0",
+            "logs.sources.0",
         ] {
             let value = page.prop(prop).cloned().unwrap_or(Value::Null);
             assert_eq!(!value.is_null(), sends.contains(&prop), "{prop} on {name}");
@@ -123,7 +126,7 @@ async fn each_tab_has_an_address_and_only_its_own_props(app: Application) -> lar
             .has("reading.at");
     }
 
-    app.get(address(&server, "/logs"))
+    app.get(address(&server, "/files"))
         .acting_as(&owner)
         .await
         .assert_not_found();
@@ -206,7 +209,7 @@ async fn the_lists_get_what_decides_the_state_of_a_server(app: Application) -> l
 }
 
 #[laravel::test]
-async fn every_role_reads_every_tab_and_another_team_reads_none(app: Application) -> laravel::Result<()> {
+async fn every_role_reads_every_tab_but_the_logs_and_another_team_reads_none(app: Application) -> laravel::Result<()> {
     let (stranger, _) = support::owner().await?;
     for role in [TeamRole::Owner, TeamRole::Admin, TeamRole::Deployer, TeamRole::Viewer] {
         let manages = matches!(role, TeamRole::Owner | TeamRole::Admin);
@@ -214,12 +217,12 @@ async fn every_role_reads_every_tab_and_another_team_reads_none(app: Application
         let server = settled(&team).await?;
         site_with_database(&team, &server).await?;
         for tab in TABS {
-            app.get(address(&server, tab))
-                .acting_as(&user)
-                .await
-                .assert_ok()
-                .assert_inertia()
-                .equals("can_manage", manages);
+            let response = app.get(address(&server, tab)).acting_as(&user).await;
+            if tab == "/logs" && !manages {
+                response.assert_forbidden();
+            } else {
+                response.assert_ok().assert_inertia().equals("can_manage", manages);
+            }
             app.get(address(&server, tab))
                 .acting_as(&stranger)
                 .await
