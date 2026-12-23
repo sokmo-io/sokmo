@@ -1,5 +1,5 @@
+import { ChoiceBadge } from '@/components/ChoiceBadge';
 import { BrandMark, partName } from '@/components/icons/Chips';
-import { Suggested } from '@/components/Suggested';
 import type { WebServer } from '@/types/models';
 
 // The drawing of Caddy's mark leaves room at its edges, so it needs a larger size to look as large.
@@ -32,9 +32,9 @@ export function WebServerChoices({
                             <span className="row-span-2 grid w-8 place-items-center">
                                 <BrandMark name={webServer} size={mark} />
                             </span>
-                            <span className="flex flex-wrap items-center gap-x-2 text-ui font-medium">
+                            <span className="flex items-center justify-between gap-x-2 text-ui font-medium">
                                 {partName(webServer)}
-                                {suggested && <Suggested />}
+                                {suggested && <ChoiceBadge mark="suggested" />}
                             </span>
                             <input
                                 type="radio"

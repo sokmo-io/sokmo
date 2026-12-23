@@ -946,7 +946,7 @@ export default function SitesCreate({
                                                     options={listedServers.map((server) => ({
                                                         value: server.id,
                                                         label: server.name,
-                                                        suggested: server === suggested,
+                                                        badge: server === suggested ? 'suggested' : undefined,
                                                         hint:
                                                             [
                                                                 // First, because a long project name is cut off.

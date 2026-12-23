@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
+import { ChoiceBadge } from '@/components/ChoiceBadge';
 import { Alert, Check, CircleDashed, Minus } from '@/components/icons';
 import { PartMark, partName, RuntimeMark } from '@/components/icons/Chips';
 import { Skeleton } from '@/components/Skeleton';
-import { Suggested } from '@/components/Suggested';
 import { cn } from '@/lib/cn';
 import {
     lookedFor,
@@ -82,7 +82,6 @@ export function FindingCell({
 }
 
 const states: Partial<Record<PhpFindings['choices'][number]['state'], string>> = {
-    new: 'new',
     security_only: 'security fixes only',
     ended: 'no longer supported',
 };
@@ -136,7 +135,7 @@ function PhpVersions({
         <div role="radiogroup" aria-labelledby="php-version" className="flex flex-wrap gap-1.5 py-0.5">
             {php.choices.map(({ version, state, allowed }) => {
                 const usable = allowed && state !== 'ended';
-                const suggested = usable && version === php.suggested;
+                const mark = !usable ? null : version === php.suggested ? 'suggested' : state === 'new' ? 'new' : null;
                 const note = !allowed ? 'does not fit' : states[state];
                 const look = cn(
                     chip,
@@ -165,8 +164,8 @@ function PhpVersions({
                             className="sr-only"
                         />
                         <span className={cn('font-medium', !usable && 'line-through')}>{version}</span>
-                        {suggested ? (
-                            <Suggested className="-mr-0.5" />
+                        {mark ? (
+                            <ChoiceBadge mark={mark} className="-mr-0.5" />
                         ) : (
                             note && <span className={cn(!allowed && 'sr-only')}>{note}</span>
                         )}

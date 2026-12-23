@@ -177,7 +177,7 @@ function PlanForm({
                                 options={keepChoices.map((days) => ({
                                     value: String(days),
                                     label: `${days} days`,
-                                    suggested: days === suggested.keep_days,
+                                    badge: days === suggested.keep_days ? 'suggested' : undefined,
                                     disabled: days < shortest,
                                 }))}
                                 onChange={(days) => form.setData('keep_days', Number(days))}
