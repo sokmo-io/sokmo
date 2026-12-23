@@ -88,7 +88,7 @@ export default function Overview({
             nav.rowProps(start + index);
     const hostRows = rowsFrom(looks.length + listed.length);
     const beside = lines.length > 0 || listed.length > 0;
-    const { columns, charts } = overviewLayout({
+    const { columns, charts, roomy } = overviewLayout({
         lines: looks.length,
         sites: listed.length,
         servers: hosts.length,
@@ -173,6 +173,7 @@ export default function Overview({
                                     map={map}
                                     marks={listed.length === 0}
                                     wide={!columns}
+                                    roomy={roomy}
                                     rowProps={hostRows}
                                 />
                             ) : (

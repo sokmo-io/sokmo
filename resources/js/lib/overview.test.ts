@@ -154,6 +154,12 @@ describe('overviewLayout', () => {
         expect(layout(0, 6, 1, true)).toEqual([true, 1]);
         expect(layout(2, 10, 2, true)).toEqual([true, 2]);
     });
+    it('gives a single server the room that no chart fills', () => {
+        const roomy = (sites: number, servers = 1) =>
+            overviewLayout({ lines: 0, sites, servers, measured: true, rest: false }).roomy;
+        expect([1, 3, 4, 5].map((sites) => roomy(sites))).toEqual([false, false, true, false]);
+        expect(roomy(4, 2)).toBe(false);
+    });
     it('puts the servers below when they are much higher than what is beside them', () => {
         expect(layout(1, 0, 3, true)).toEqual([false, 0]);
         expect(layout(5, 0, 6, false, true)).toEqual([true, 0]);

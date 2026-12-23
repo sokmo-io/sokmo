@@ -318,7 +318,8 @@ const CHART = 227;
 
 /**
  * How the wide page is laid out without an empty half: whether the servers stand beside the lines and the
- * sites, and how many charts fit below the servers there.
+ * sites, and how many charts fit below the servers there. A single server without a chart below it gets the
+ * room for itself.
  */
 export function overviewLayout({
     lines,
@@ -333,11 +334,12 @@ export function overviewLayout({
     /** The servers show their load, memory and disk. */
     measured: boolean;
     rest: boolean;
-}): { columns: boolean; charts: number } {
+}): { columns: boolean; charts: number; roomy: boolean } {
     const left = [lines, sites].reduce((sum, rows) => sum + (rows > 0 ? HEAD + rows * ROW : 0), 0);
     const right = measured ? servers * MEASURED : HEAD + (servers + (rest ? 1 : 0)) * HOST;
     const columns = left > 0 && servers > 0 && left + 2 * ROW >= right;
     // The rows grow a little when the charts are higher.
     const charts = columns ? Math.floor((left + ROW - right) / CHART) : 0;
-    return { columns, charts: Math.min(2, Math.max(0, charts)) };
+    const roomy = columns && measured && servers === 1 && charts <= 0 && left - right >= 2 * ROW;
+    return { columns, charts: Math.min(2, Math.max(0, charts)), roomy };
 }

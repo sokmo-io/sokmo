@@ -14,6 +14,7 @@ import { placeOf } from '@/lib/places';
 import { listedLook } from '@/lib/serverState';
 import { siteCellState, siteRank } from '@/lib/siteState';
 import type { IconName, Tone } from '@/lib/status';
+import type { ServerSummary } from '@/types/models';
 
 import { Button } from './Button';
 import { Card } from './Card';
@@ -36,15 +37,22 @@ function Level({
     icon,
     percent,
     amount,
+    className,
 }: {
     name: string;
     icon: IconName;
     percent: number | null | undefined;
     amount?: string;
+    className?: string;
 }) {
     const tone = meterTone(percent);
     return (
-        <li className="grid flex-1 grid-cols-[6rem_minmax(0,1fr)] content-center items-center gap-x-4 gap-y-2 px-4 py-3">
+        <li
+            className={cn(
+                'grid flex-1 grid-cols-[6rem_minmax(0,1fr)] content-center items-center gap-x-4 gap-y-2',
+                className,
+            )}
+        >
             <span className="flex items-center gap-1.5 text-ui text-fg-muted">
                 <Icon name={icon} size={14} className="shrink-0" />
                 {name}
@@ -65,6 +73,43 @@ function Level({
 }
 
 const outOf = (use: string) => use.replace(/\s\/\s/, ' of ');
+
+/** How busy and how full one server is, in rows that share the height there is. */
+export function ServerUsage({
+    server,
+    className,
+    rowClassName,
+}: {
+    server: ServerSummary;
+    className?: string;
+    rowClassName: string;
+}) {
+    return (
+        <ul aria-label="Usage" className={cn('flex flex-col divide-y', className)}>
+            <Level
+                name="CPU"
+                icon="cpu"
+                percent={server.cpu_percent}
+                amount={server.cpus ? `of ${plural(server.cpus, 'core')}` : undefined}
+                className={rowClassName}
+            />
+            <Level
+                name="Memory"
+                icon="memory"
+                percent={server.mem_used_percent}
+                amount={server.mem_bytes ? outOf(formatMemoryUse(server.mem_bytes)) : undefined}
+                className={rowClassName}
+            />
+            <Level
+                name="Disk"
+                icon="disk"
+                percent={server.disk_used_percent}
+                amount={server.disk_bytes ? outOf(formatDiskUse(server.disk_bytes)) : undefined}
+                className={rowClassName}
+            />
+        </ul>
+    );
+}
 
 /** The only server of a list, over its whole width: how busy and how full it is, and its sites by name. */
 export function ServerWide({ server }: { server: RackServer }) {
@@ -122,26 +167,7 @@ export function ServerWide({ server }: { server: RackServer }) {
                         <p className="[overflow-wrap:anywhere]">{server.metrics_error}</p>
                     </div>
                 ) : (
-                    <ul aria-label="Usage" className="flex flex-col divide-y">
-                        <Level
-                            name="CPU"
-                            icon="cpu"
-                            percent={server.cpu_percent}
-                            amount={server.cpus ? `of ${plural(server.cpus, 'core')}` : undefined}
-                        />
-                        <Level
-                            name="Memory"
-                            icon="memory"
-                            percent={server.mem_used_percent}
-                            amount={server.mem_bytes ? outOf(formatMemoryUse(server.mem_bytes)) : undefined}
-                        />
-                        <Level
-                            name="Disk"
-                            icon="disk"
-                            percent={server.disk_used_percent}
-                            amount={server.disk_bytes ? outOf(formatDiskUse(server.disk_bytes)) : undefined}
-                        />
-                    </ul>
+                    <ServerUsage server={server} rowClassName="px-4 py-3" />
                 )}
                 <div className="flex min-w-0 flex-col border-line max-lg:border-t lg:border-l">
                     {server.role === 'database' ? (
