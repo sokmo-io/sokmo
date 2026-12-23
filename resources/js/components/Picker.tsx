@@ -4,6 +4,7 @@ import { ChevronDown } from '@/components/icons';
 import { cn } from '@/lib/cn';
 import { searchRows } from '@/lib/siteSearch';
 
+import { ChoiceBadge } from './ChoiceBadge';
 import { control } from './Field';
 import { PickList, type PickItem } from './PickList';
 import { FEW, openPicker, PickSurface, type PickOpen } from './PickSurface';
@@ -141,6 +142,7 @@ export function Picker({
                     {shown ?? placeholder}
                     {size === 'field' && chosen?.hint && <span className="text-fg-muted"> · {chosen.hint}</span>}
                 </span>
+                {size === 'field' && chosen?.badge && <ChoiceBadge mark={chosen.badge} />}
                 <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className="shrink-0 text-fg-2" />
             </button>
             {name && <input type="hidden" name={name} value={value ?? ''} />}

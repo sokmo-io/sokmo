@@ -7,8 +7,10 @@ use laravel::db::Builder;
 use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::validation::{Field, RuleError, ValidationRule};
 use serde::{Deserialize, Serialize};
 
+use crate::actions::php_versions::today;
 use crate::models::{
     ConnectToken, MetricAlerts, Project, Runtime, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User,
     team_access,
@@ -20,9 +22,69 @@ use crate::services::dns::Addresses;
 pub const PROVISION_STEPS: [(&str, &str); 8] = sokmo_engine::PROVISION_STEPS;
 
 /// The PostgreSQL major versions a new server may run, newest first. Each is supported upstream
-/// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04 and 26.04 LTS. `NewServer` checks the same
-/// range; change both together.
-pub const POSTGRES_VERSIONS: [i16; 3] = [19, 18, 17];
+/// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04 and 26.04 LTS.
+pub use sokmo_engine::database::POSTGRES_VERSIONS;
+use sokmo_engine::database::{postgres_offered, postgres_until};
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// One of them, for a person who adds a server.
+#[derive(Serialize)]
+pub struct PostgresChoice {
+    version: i16,
+    /// The month of its last fixes, such as `November 2030`.
+    until: String,
+}
+
+impl PostgresChoice {
+    /// Those that still get fixes. A panel that nobody updates stops offering a version by itself.
+    pub fn offered() -> Vec<Self> {
+        let choice = |version| {
+            let (year, month, _) = postgres_until(version)?;
+            let month = MONTHS.get(usize::from(month).checked_sub(1)?)?;
+            Some(Self {
+                version,
+                until: format!("{month} {year}"),
+            })
+        };
+        postgres_offered(today()).filter_map(choice).collect()
+    }
+}
+
+/// Checks that a form asks for a version that still gets fixes, or for none.
+pub struct PostgresVersion;
+
+impl ValidationRule for PostgresVersion {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let Some(value) = field.value.filter(|value| !value.is_null()) else {
+            return Ok(());
+        };
+        let asked = value.as_str().or_else(|| Some(value.as_number()?.as_str()));
+        let is_asked = |version: &i16| asked == Some(&version.to_string());
+        if postgres_offered(today()).any(|version| is_asked(&version)) {
+            return Ok(());
+        }
+        if let Some(version) = POSTGRES_VERSIONS.iter().find(|version| is_asked(version)) {
+            return Err(field.reject(format!(
+                "PostgreSQL {version} gets no fixes any more. Choose a newer one."
+            )));
+        }
+        Err(field.reject("Pick PostgreSQL 15, 16, 17, 18 or 19."))
+    }
+}
 
 /// The version new servers get unless one is chosen: the newest that has had a year of fixes. A
 /// `.0` release is new; it becomes the default once its first minor releases are out.
@@ -220,6 +282,9 @@ impl Server {
         let mut version = self.required_agent_for_databases().await?;
         if self.role.can_create_site() && self.web_server != WebServer::Caddy {
             version = version.max(sokmo_engine::agent::WEB_SERVER_AGENT);
+        }
+        if self.role != ServerRole::App && self.postgres_version < 17 {
+            version = version.max(sokmo_engine::agent::OLDER_POSTGRES_AGENT);
         }
         let php = Site::server_id.eq(self.id) & Site::runtime.eq(Runtime::Php);
         if self.role.can_create_site() && Site::query().filter(php).exists().await? {

@@ -946,6 +946,7 @@ export default function SitesCreate({
                                                     options={listedServers.map((server) => ({
                                                         value: server.id,
                                                         label: server.name,
+                                                        badge: server === suggested ? 'suggested' : undefined,
                                                         hint:
                                                             [
                                                                 // First, because a long project name is cut off.
@@ -968,8 +969,8 @@ export default function SitesCreate({
                                                         detail: isReady(server) && server.sites !== undefined && (
                                                             <span className="grid gap-1">
                                                                 {server === suggested && (
-                                                                    <span className="text-[11.5px] leading-4 text-accent-fg">
-                                                                        Suggested: most free memory
+                                                                    <span className="text-[11.5px] leading-4 text-fg-muted">
+                                                                        Most free memory
                                                                     </span>
                                                                 )}
                                                                 <ServerRoom server={server} />

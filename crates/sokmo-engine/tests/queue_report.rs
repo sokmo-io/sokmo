@@ -58,7 +58,7 @@ fn psql(url: &str, sql: &str) -> String {
 }
 
 /// The report over a database of its own with these tables.
-fn report(name: &str, tables: &str) -> serde_json::Value {
+fn report(name: &str, tables: &str, queue: &str) -> serde_json::Value {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is set");
     let (server, _) = url.rsplit_once('/').unwrap();
     let database = format!("sokmo_queue_{name}_{}", std::process::id());
@@ -66,7 +66,7 @@ fn report(name: &str, tables: &str) -> serde_json::Value {
     let own = format!("{server}/{database}");
     let text = std::panic::catch_unwind(|| {
         psql(&own, tables);
-        psql(&own, QUEUE)
+        psql(&own, queue)
     });
     psql(&url, &format!("DROP DATABASE {database}"));
     serde_json::from_str(&text.unwrap().replace('\n', "")).unwrap()
@@ -79,7 +79,7 @@ fn it_reads_the_queue_tables_of_each_laravel() {
         ("php", PHP, "68ed8953-8ac5-4cd1-8df8-294d483a3d73"),
         ("old_php", OLD_PHP, "7"),
     ] {
-        let report = report(name, tables);
+        let report = report(name, tables, QUEUE);
         assert_eq!(report["state"], "ready", "{name}");
         let queue = &report["queues"][0];
         assert_eq!((&queue["pending"], &queue["failed"]), (&1.into(), &1.into()), "{name}");
@@ -97,5 +97,45 @@ fn it_reads_the_queue_tables_of_each_laravel() {
 
 #[test]
 fn an_app_without_the_tables_is_told_so() {
-    assert_eq!(report("missing", "")["state"], "missing");
+    assert_eq!(report("missing", "", QUEUE)["state"], "missing");
+}
+
+/// It cannot check JSON, so it finds the names in the text. A newer one can run that way too.
+#[test]
+fn postgresql_15_reads_the_same_names() {
+    let payloads = [
+        (
+            r#"{"uuid":"1","displayName":"App\\Jobs\\SendReceipt","job":"Handler@call"}"#,
+            r"App\Jobs\SendReceipt",
+        ),
+        (
+            r#"{ "job" : "send_receipt", "data": "{\"displayName\":\"Inner\"}" }"#,
+            "send_receipt",
+        ),
+        (r#"{"displayName":null,"job":"SendReceipt"}"#, "SendReceipt"),
+        ("not json", "Unknown job"),
+        (r#"{"displayName":"cut off"#, "Unknown job"),
+        ("", "Unknown job"),
+    ];
+    let mut tables = PHP.to_owned();
+    tables += "DELETE FROM failed_jobs;";
+    for (id, (payload, _)) in payloads.iter().enumerate() {
+        tables += &format!(
+            "INSERT INTO failed_jobs (id, uuid, connection, queue, payload, exception, failed_at)
+             VALUES ({id}, '{id}', 'database', 'mail', '{payload}', 'No', '2026-12-01 08:00:0{id}');"
+        );
+    }
+    let old = QUEUE.replace(">= 160000", ">= 990000");
+    assert_ne!(old, QUEUE);
+    for (name, sql) in [("json", QUEUE), ("text", &old)] {
+        let report = report(name, &tables, sql);
+        let names: Vec<_> = report["failed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|job| &job["name"])
+            .collect();
+        assert_eq!(names, payloads.map(|(_, name)| name), "{name}");
+    }
 }

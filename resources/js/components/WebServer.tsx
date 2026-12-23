@@ -1,3 +1,4 @@
+import { ChoiceBadge } from '@/components/ChoiceBadge';
 import { BrandMark, partName } from '@/components/icons/Chips';
 import type { WebServer } from '@/types/models';
 
@@ -31,11 +32,9 @@ export function WebServerChoices({
                             <span className="row-span-2 grid w-8 place-items-center">
                                 <BrandMark name={webServer} size={mark} />
                             </span>
-                            <span className="flex flex-wrap items-baseline gap-x-2 text-ui font-medium">
+                            <span className="flex items-center justify-between gap-x-2 text-ui font-medium">
                                 {partName(webServer)}
-                                {suggested && (
-                                    <span className="text-[11.5px] font-normal text-accent-fg">Suggested</span>
-                                )}
+                                {suggested && <ChoiceBadge mark="suggested" />}
                             </span>
                             <input
                                 type="radio"

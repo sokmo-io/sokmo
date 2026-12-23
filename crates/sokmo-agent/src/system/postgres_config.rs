@@ -1,6 +1,7 @@
 use super::Tuning;
 use crate::{host::Host, registry};
 use anyhow::{Context, Result, ensure};
+use sokmo_engine::database::POSTGRES_VERSIONS;
 
 pub(crate) fn version(host: &impl Host) -> Result<String> {
     let clusters = host.exec("/usr/bin/pg_lsclusters", &["--no-header"])?;
@@ -17,14 +18,15 @@ pub(crate) fn version(host: &impl Host) -> Result<String> {
         .next()
         .context("No online PostgreSQL main cluster on port 5432")?;
     ensure!(
-        matches!(v, "17" | "18" | "19") && online.next().is_none(),
+        v.parse().is_ok_and(|major| POSTGRES_VERSIONS.contains(&major)) && online.next().is_none(),
         "Unexpected PostgreSQL clusters"
     );
     Ok(v.into())
 }
 
 pub(super) fn settings(v: &str, t: &Tuning, libraries: &str) -> String {
-    let io = if v == "17" {
+    // PostgreSQL 18 and later have a good value of their own.
+    let io = if matches!(v, "15" | "16" | "17") {
         "effective_io_concurrency = 200\n"
     } else {
         ""

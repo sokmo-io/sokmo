@@ -3,6 +3,7 @@
 # Checks that this server can be provisioned and prints what it is. Changes nothing.
 #
 # Input:  SOKMO_WEB_SERVER     optional; caddy (default) or nginx
+#         SOKMO_POSTGRES_VERSION  optional; 15 and 16 need a newer agent than the others
 #         SOKMO_WITHOUT_AGENT  optional; 1 on the panel's own server, which gets no agent
 # Run as root: ssh root@<ip> 'bash -s' < 01-connect.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported (rerunning will not help)
@@ -193,11 +194,16 @@ if command -v curl >/dev/null; then
 fi
 ok "Network: package repositories reachable"
 
-if [[ ${SOKMO_SERVER_ROLE:-app_database} != database && ${SOKMO_WEB_SERVER:-caddy} != caddy && -z ${SOKMO_WITHOUT_AGENT:-} ]] &&
-    ! check_agent_offer; then
+needs='' instead=''
+if [[ ${SOKMO_SERVER_ROLE:-app_database} != database && ${SOKMO_WEB_SERVER:-caddy} != caddy ]]; then
+    needs=${SOKMO_WEB_SERVER^} instead=Caddy
+elif [[ ${SOKMO_SERVER_ROLE:-app_database} != app && ${SOKMO_POSTGRES_VERSION:-18} =~ ^1[56]$ ]]; then
+    needs="PostgreSQL $SOKMO_POSTGRES_VERSION" instead='PostgreSQL 17 or newer'
+fi
+if [[ -n $needs && -z ${SOKMO_WITHOUT_AGENT:-} ]] && ! check_agent_offer; then
     [[ $agent_offer == too_old ]] ||
         fail 75 "Cannot read https://apt.sokmo.io, where the Sokmo agent comes from. Nothing was changed on this server. Check its DNS and network, then retry."
-    fail 2 "${SOKMO_WEB_SERVER^} needs Sokmo agent 0.15.0, which is not released yet. Nothing was changed on this server. Retry later, or add the server again with Caddy."
+    fail 2 "$needs needs Sokmo agent 0.15.0, which is not released yet. Nothing was changed on this server. Retry later, or add the server again with $instead."
 fi
 
 # A clock far off breaks apt (signatures "not yet valid") and Let's Encrypt.

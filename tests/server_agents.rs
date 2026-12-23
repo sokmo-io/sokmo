@@ -664,6 +664,32 @@ async fn php_sites_need_agent_0_13(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
+#[laravel::test]
+async fn an_older_postgresql_needs_agent_0_15(_app: Application) -> laravel::Result<()> {
+    use app::models::ServerRole;
+
+    let mut server = Server::factory().create().await?;
+    for (version, role, needs) in [
+        (15, ServerRole::AppDatabase, true),
+        (16, ServerRole::Database, true),
+        (17, ServerRole::Database, false),
+        // It has no database.
+        (15, ServerRole::App, false),
+    ] {
+        update!(server {
+            postgres_version: version,
+            role
+        })
+        .await?;
+        assert_eq!(
+            server.required_agent().await? == (0, 15, 0),
+            needs,
+            "{version} {role:?}"
+        );
+    }
+    Ok(())
+}
+
 /// An older agent must get nothing of the sites of a server with Nginx.
 #[laravel::test]
 async fn servers_with_nginx_need_agent_0_15(app: Application) -> laravel::Result<()> {

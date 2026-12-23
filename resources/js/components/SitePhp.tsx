@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { ActionBar } from '@/components/ActionBar';
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
+import { ChoiceBadge } from '@/components/ChoiceBadge';
 import { Dialog } from '@/components/Dialog';
 import { Choice } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
@@ -39,14 +40,6 @@ export function phpHelp({ state }: SitePhp): string {
     if (state === 'security_only') return `${all} It gets security fixes only.`;
     return all;
 }
-
-const words: Record<SitePhp['state'], string> = {
-    new: 'New',
-    suggested: 'Suggested',
-    supported: 'Gets all fixes',
-    security_only: 'Security fixes only',
-    ended: 'No fixes any more',
-};
 
 /** What a person has to know about the version: a change that goes on or failed, and a build for another one. */
 export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDetail; canManage: boolean }) {
@@ -261,7 +254,7 @@ export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp
             open
             onClose={close}
             locked={form.processing}
-            className="w-[min(560px,calc(100vw-2rem))]"
+            className="w-[min(620px,calc(100vw-2rem))]"
             title="Change the PHP version"
             description={`Sokmo tries the new version beside the running site. The site moves only when ${site.health_path} answers, and otherwise stays on PHP ${php.version}.`}
         >
@@ -280,11 +273,18 @@ export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp
                         const refused = refusal(version);
                         return {
                             value: version,
-                            label: `PHP ${version}`,
+                            label: (
+                                <span className="flex items-center justify-between gap-2">
+                                    PHP {version}
+                                    {(state === 'suggested' || state === 'new') && <ChoiceBadge mark={state} />}
+                                </span>
+                            ),
                             disabled: Boolean(refused),
                             description: refused
                                 ? `${refused.blocked_by ?? 'composer.json'} does not accept it`
-                                : words[state],
+                                : state === 'security_only'
+                                  ? 'Security fixes only'
+                                  : 'Gets all fixes',
                         };
                     })}
                 />

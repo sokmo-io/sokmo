@@ -17,13 +17,14 @@ import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { FormAlert } from '@/components/FormAlert';
 import { MissingAddress } from '@/components/MissingAddress';
+import { PostgresVersion, type PostgresChoice } from '@/components/PostgresVersion';
 import type { PanelAddress } from '@/types/pages';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { named, Picker } from '@/components/Picker';
 
 interface ServersCreateProps {
     missing_address: PanelAddress | null;
-    postgres_versions: number[];
+    postgres_versions: PostgresChoice[];
     postgres_default: number;
 }
 
@@ -211,25 +212,13 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
                             )}
                         </Field>
                         {form.data.role !== 'app' && (
-                            <details open={form.errors.postgres_version ? true : undefined}>
-                                <summary className="cursor-pointer py-1 text-ui text-fg-2">Advanced</summary>
-                                <Field className="mt-3" label="PostgreSQL version" error={form.errors.postgres_version}>
-                                    {({ id, invalid, describedBy }) => (
-                                        <Picker
-                                            label="PostgreSQL version"
-                                            id={id}
-                                            describedBy={describedBy}
-                                            invalid={invalid}
-                                            value={String(form.data.postgres_version)}
-                                            options={postgres_versions.map((version) => ({
-                                                value: String(version),
-                                                label: String(version),
-                                            }))}
-                                            onChange={(version) => form.setData('postgres_version', Number(version))}
-                                        />
-                                    )}
-                                </Field>
-                            </details>
+                            <PostgresVersion
+                                versions={postgres_versions}
+                                suggested={postgres_default}
+                                value={form.data.postgres_version}
+                                onChange={(version) => form.setData('postgres_version', version)}
+                                error={form.errors.postgres_version}
+                            />
                         )}
                         <FormAlert messages={[(form.errors as Record<string, string | undefined>).panel]} />
                         {error && !form.hasErrors && (

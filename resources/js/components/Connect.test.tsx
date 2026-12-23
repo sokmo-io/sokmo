@@ -125,9 +125,14 @@ it('lets the web server change only while the server waits', () => {
         vi.unstubAllGlobals();
     }
 });
+const postgres = [
+    { version: 19, until: 'November 2031' },
+    { version: 18, until: 'November 2030' },
+    { version: 17, until: 'November 2029' },
+];
 it('offers optional provider logos, an optional name, and PostgreSQL 18 in Advanced', () => {
     const html = renderToStaticMarkup(
-        <Create missing_address={null} postgres_default={18} postgres_versions={[19, 18, 17]} />,
+        <Create missing_address={null} postgres_default={18} postgres_versions={postgres} />,
     );
     expect(html.match(/name="provider"/g)).toHaveLength(12);
     expect(html.match(/name="role"/g)).toHaveLength(3);
@@ -148,9 +153,7 @@ it('changes the installation summary and PostgreSQL control with the selected ro
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     try {
-        act(() =>
-            root.render(<Create missing_address={null} postgres_default={18} postgres_versions={[19, 18, 17]} />),
-        );
+        act(() => root.render(<Create missing_address={null} postgres_default={18} postgres_versions={postgres} />));
         const choose = (role: string) => {
             const input = container.querySelector<HTMLInputElement>(`input[name="role"][value="${role}"]`)!;
             act(() => input.click());

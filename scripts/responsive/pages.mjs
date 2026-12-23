@@ -495,6 +495,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         { name: 'servers', path: '/servers' },
         { name: 'servers-project', path: `/servers?project=${longProject}` },
         { name: 'server-create', path: '/servers/create' },
+        { name: 'server-create-postgres', path: '/servers/create', press: ['Advanced'] },
         { name: 'server-long', path: `/servers/${longServer}` },
         { name: 'server-sites', path: `/servers/${longServer}/sites` },
         {

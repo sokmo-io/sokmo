@@ -9,8 +9,8 @@ use serde::Serialize;
 
 use crate::actions::droplets::{self, NewDroplet};
 use crate::models::{
-    DigitaloceanAccount, DigitaloceanAccountPolicy, Droplet, POSTGRES_DEFAULT, POSTGRES_VERSIONS, Server, ServerPolicy,
-    ServerRole, User, WebServer,
+    DigitaloceanAccount, DigitaloceanAccountPolicy, Droplet, POSTGRES_DEFAULT, PostgresChoice, PostgresVersion, Server,
+    ServerPolicy, ServerRole, User, WebServer,
 };
 use crate::services::digitalocean::{ApiError, Catalog, SCOPES};
 
@@ -71,7 +71,7 @@ pub async fn create(
             scopes => SCOPES,
             attempt => laravel::str::uuid(),
             again,
-            postgres_versions => POSTGRES_VERSIONS,
+            postgres_versions => PostgresChoice::offered(),
             postgres_default => POSTGRES_DEFAULT,
             missing_address => crate::actions::connect::missing_address(),
             if let Some(account) = account {
@@ -127,7 +127,7 @@ pub struct Order {
     pub role: ServerRole,
     #[serde(default)]
     pub web_server: WebServer,
-    #[validate(between(17, 19).message("Pick PostgreSQL 17, 18 or 19."))]
+    #[validate(PostgresVersion)]
     pub postgres_version: Option<i16>,
     pub project_id: Option<Uuid>,
     pub replaces: Option<Uuid>,

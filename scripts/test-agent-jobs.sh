@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Proves on a real server what the unit tests cannot: that an agent job survives its connection
 # and its agent, keeps to its limits and leaves nothing behind. It kills processes and restarts
-# PostgreSQL, so run it only on a server you can throw away. Needs root, PostgreSQL 17 or later
+# PostgreSQL, so run it only on a server you can throw away. Needs root, PostgreSQL 15 or later
 # on port 5432, and the sokmo-agent to test at /usr/sbin/sokmo-agent.
 #
 #   test-agent-jobs.sh all              every check except a reboot and SSH, about 6 minutes
@@ -352,7 +352,7 @@ backup() {
     answer=$(ended "$id" 180)
     echo "       $answer"
     check "it succeeded" is "$(field state <<<"$answer")" succeeded
-    check "it says which PostgreSQL" test "$(field postgres <<<"$answer")" -ge 17
+    check "it says which PostgreSQL" test "$(field postgres <<<"$answer")" -ge 15
     parts=("$store"/part-*)
     cat "${parts[@]}" >"$store/backup.age"
     bytes=$(stat -c %s "$store/backup.age")

@@ -2,6 +2,7 @@
  * Props of each Inertia page, one interface per page in
  * docs/build/CONTRACT.md. Shared props come from ./shared.
  */
+import type { PostgresChoice } from '@/components/PostgresVersion';
 import type { PhpDefaults } from '@/lib/findings';
 import type { StatusPageFields } from '@/lib/statusPages';
 import type {
@@ -325,7 +326,7 @@ export interface CreateDropletPageProps {
         region: string;
         image: string;
     } | null;
-    postgres_versions: number[];
+    postgres_versions: PostgresChoice[];
     postgres_default: number;
     /** Loads after the page; missing without an account. */
     offer?: {

@@ -82,7 +82,7 @@ Form posts: `POST /login`, `POST /logout`, `POST /servers`, `POST /sites`, `POST
 ## Crate interfaces (crate agents own; backend wires later)
 
 - **sokmo-engine** exposes:
-  - `ProvisionPlan` (7 steps: connect, packages, sokmo user, SSH keys only, PostgreSQL (17, 18 or 19), firewall, Caddy) and `DeployPlan` (8 steps: download, link shared, migrate, switch current, restart, schedule:interrupt, health check, rollback-if-failed). Both are built from plain structs: `ServerTarget {host, port, user, key_path}` and `SiteTarget {domain, runtime, binary_name, base_dir, port, health_path}`.
+  - `ProvisionPlan` (7 steps: connect, packages, sokmo user, SSH keys only, PostgreSQL (15 to 19), firewall, Caddy) and `DeployPlan` (8 steps: download, link shared, migrate, switch current, restart, schedule:interrupt, health check, rollback-if-failed). Both are built from plain structs: `ServerTarget {host, port, user, key_path}` and `SiteTarget {domain, runtime, binary_name, base_dir, port, health_path}`.
   - `WebServer`: the one web server of a server (`caddy` today), with its paths, templates, check, reload unit and tuning. `ServerTarget`, `SiteTemplates`, `ProvisionScripts` and the agent's `SiteSpec` carry it. A `SiteSpec` names it only when it is not Caddy. See [decision 0028](../decisions/0028-web-servers.md).
   - A `Runner` trait: run a remote command over SSH and stream its output lines. `follow` starts a command that goes on; its input stays open and ends with the panel.
   - `run_deploy(plan, runner, observer) -> DeployOutcome`, where the `observer` callback receives step updates.

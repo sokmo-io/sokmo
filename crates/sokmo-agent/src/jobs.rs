@@ -644,7 +644,11 @@ fn pg_dump(version: &str, database: &str) -> Command {
     let mut command = Command::new("/usr/sbin/runuser");
     command.args(["-u", "postgres", "--"]);
     command.arg(format!("/usr/lib/postgresql/{version}/bin/pg_dump"));
-    command.args(["--format=custom", "--compress=zstd", "--lock-wait-timeout=60s"]);
+    command.args(["--format=custom", "--lock-wait-timeout=60s"]);
+    // 15 knows only gzip, which it uses by itself.
+    if version != "15" {
+        command.arg("--compress=zstd");
+    }
     command.args(["--no-password", "--port=5432", "--dbname", database]);
     command
 }

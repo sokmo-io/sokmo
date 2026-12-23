@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A new server can have PostgreSQL 15, 16, 17, 18 or 19. Sokmo suggests 18, and the list shows until when each version gets
+fixes. 15 and 16 need sokmo-agent 0.15.0. On the day after its last fixes, a version is no longer offered, also on a panel
+that was not updated. What Sokmo suggests, and what is new, has the same badge everywhere.
+
 With a single server, its card on the **Overview** is as high as the list of sites beside it: where the server is, how busy and
 how full it is with larger bars, and when that was measured. With two or three servers they share the height.
 
@@ -689,6 +693,7 @@ is older than the version it needs and records each update in the Diary.
   databases that a restore made for the same site.
 - A restore that is stopped, killed or cut off by a server restart removes what it made.
 - Deleting a site with its database also deletes its copies.
+- PostgreSQL 15 and 16 are supported.
 - Everything about Caddy is behind one interface, so that other web servers can follow. No file or command changes. A site
   for a web server that the server does not run is refused.
 - It can run sites on a server with Nginx: the site's file, a check of the whole configuration before each reload, and

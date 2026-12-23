@@ -1,6 +1,7 @@
 use crate::actions::connect::{self, Report};
 use crate::models::{
-    AccessToken, ConnectToken, Provider, Server, ServerPolicy, ServerRole, ServerStatus, User, WebServer,
+    AccessToken, ConnectToken, PostgresVersion, Provider, Server, ServerPolicy, ServerRole, ServerStatus, User,
+    WebServer,
 };
 use crate::services::remote::Remote;
 use crate::services::ssh_keys;
@@ -20,7 +21,7 @@ pub struct Draft {
     role: ServerRole,
     #[serde(default)]
     web_server: WebServer,
-    #[validate(between(17, 19))]
+    #[validate(PostgresVersion)]
     postgres_version: Option<i16>,
 }
 

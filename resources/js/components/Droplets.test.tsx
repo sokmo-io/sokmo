@@ -41,7 +41,10 @@ const props: CreateDropletPageProps = {
     scopes: ['droplet:create', 'droplet:read'],
     attempt: 'attempt-1',
     again: null,
-    postgres_versions: [18, 17],
+    postgres_versions: [
+        { version: 18, until: 'November 2030' },
+        { version: 17, until: 'November 2029' },
+    ],
     postgres_default: 18,
     offer: {
         catalog: {

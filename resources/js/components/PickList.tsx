@@ -5,6 +5,7 @@ import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
 import type { Tone } from '@/lib/status';
 
+import { ChoiceBadge, type ChoiceMark } from './ChoiceBadge';
 import { control } from './Field';
 import { StatusMark } from './StatusLed';
 
@@ -24,6 +25,8 @@ export interface PickItem {
     group?: string;
     current?: boolean;
     disabled?: boolean;
+    /** The one that Sokmo suggests, or one that is new. */
+    badge?: ChoiceMark;
 }
 
 /** A longer list is cut, and says so. */
@@ -264,12 +267,18 @@ export function PickList({
                                         className={cn(
                                             sheet ? '[overflow-wrap:anywhere]' : 'truncate',
                                             // The name is what people read, so the hint gives way first.
-                                            !sheet && item.hint && 'max-w-[calc(100%-3.75rem)] shrink-0',
+                                            !sheet &&
+                                                (item.badge
+                                                    ? 'min-w-0'
+                                                    : item.hint && 'max-w-[calc(100%-3.75rem)] shrink-0'),
                                             item.current && 'font-medium',
                                         )}
                                     >
                                         {item.label}
                                     </span>
+                                    {item.badge && !sheet && (
+                                        <ChoiceBadge mark={item.badge} className="ml-auto self-center" />
+                                    )}
                                     {item.hint && (
                                         <span
                                             title={item.hint}
@@ -277,7 +286,10 @@ export function PickList({
                                                 'text-fg-muted',
                                                 sheet
                                                     ? 'text-[12.5px] [overflow-wrap:anywhere]'
-                                                    : 'min-w-0 flex-1 truncate text-right text-[11.5px]',
+                                                    : cn(
+                                                          'min-w-0 truncate text-right text-[11.5px]',
+                                                          !item.badge && 'flex-1',
+                                                      ),
                                             )}
                                         >
                                             {item.hint}
@@ -287,6 +299,7 @@ export function PickList({
                                         <span className={cn('w-full basis-full', sheet && 'mt-1')}>{item.detail}</span>
                                     )}
                                 </span>
+                                {item.badge && sheet && <ChoiceBadge mark={item.badge} />}
                                 {item.mark}
                                 {item.current && (
                                     <Check
