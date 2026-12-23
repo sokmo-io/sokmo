@@ -20,6 +20,17 @@ describe('log colours', () => {
         expect(found).toContainEqual(['"ann"', 'text-success-fg']);
     });
 
+    it('shortens the dots of Artisan and colours how a line ends', () => {
+        const line = `  config ${'.'.repeat(120)} 26.80ms DONE`;
+        expect(stripAnsi(line)).toBe('  config … 26.80ms DONE');
+        expect(tokensFor(line).filter((t) => t.tone)).toEqual([
+            { text: '…', tone: 'text-code-muted' },
+            { text: '26.80ms', tone: 'text-done-fg' },
+            { text: 'DONE', tone: 'text-success-fg' },
+        ]);
+        expect(stripAnsi('Waiting... done')).toBe('Waiting... done');
+    });
+
     it('leaves plain numbers alone without an HTTP context', () => {
         expect(tones('Processed 404 records')).toEqual([]);
     });

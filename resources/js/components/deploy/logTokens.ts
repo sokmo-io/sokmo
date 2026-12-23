@@ -31,9 +31,12 @@ const ansiTone: Record<string, string> = {
     '96': 'text-accent-fg',
 };
 
-/** The text without ANSI colour codes, for search, copy and download. */
+/** Artisan fills its lines with dots up to the width of a terminal, which wraps here. */
+const shorten = (text: string) => text.replace(/\.{8,}/g, '…');
+
+/** The text as it is on screen without ANSI colour codes, for search, copy and download. */
 export function stripAnsi(text: string): string {
-    return text.includes(`${ESC}[`) ? text.replace(ANSI, '') : text;
+    return shorten(text.includes(`${ESC}[`) ? text.replace(ANSI, '') : text);
 }
 
 // One pass over the line; the first group that matches wins, in this order.
@@ -54,7 +57,10 @@ const RULES: Array<[RegExp, (match: string, line: string) => string | undefined]
     [/\(\d[\w.:+~-]*\)(?= (?:\.\.\.|over))/y, () => 'text-code-muted'],
     [/\b\d[\d,.]* [kMG]?B\b/y, () => 'text-done-fg'],
     [/\b(?:INFO|NOTICE)\b/y, () => 'text-info-fg'],
-    [/\b(?:DEBUG|TRACE)\b/y, () => 'text-code-muted'],
+    [/\b(?:DEBUG|TRACE)\b|…/y, () => 'text-code-muted'],
+    // How each line of Artisan ends.
+    [/\bDONE$/y, () => 'text-success-fg'],
+    [/\bFAIL$/y, () => 'text-danger-fg font-medium'],
     [/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?/y, () => 'text-code-muted'],
     [/https?:\/\/[^\s"'`<>)\]]+/y, () => 'text-info-fg'],
     [/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/y, () => 'text-accent-fg font-medium'],
@@ -138,7 +144,7 @@ const cache = new Map<string, Token[]>();
 export function tokensFor(line: string): Token[] {
     const hit = cache.get(line);
     if (hit) return hit;
-    const tokens = line.length > 4096 ? [{ text: stripAnsi(line) }] : tokenize(line);
+    const tokens = line.length > 4096 ? [{ text: stripAnsi(line) }] : tokenize(shorten(line));
     if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value as string);
     cache.set(line, tokens);
     return tokens;

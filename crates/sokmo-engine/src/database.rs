@@ -128,15 +128,26 @@ COMMIT;
 ";
 
 // The runner cuts lines at 16 KiB. Split JSON on character boundaries, including for UTF-8 errors.
-/// Fixed read-only site report.
+/// Fixed read-only site report. Laravel for Rust and Laravel PHP name and type some queue columns
+/// differently, so it looks at them first.
 pub const QUEUE: &str = r"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
 SET LOCAL search_path = pg_catalog;
 SET LOCAL TIME ZONE 'UTC';
 SELECT to_regclass('public.jobs') IS NOT NULL AND to_regclass('public.failed_jobs') IS NOT NULL AS ready \gset
 \if :ready
+SELECT CASE WHEN created.atttypid = 'timestamptz'::regtype OR created.atttypid = 'timestamp'::regtype
+        THEN 'created_at' ELSE 'to_timestamp(created_at)' END AS created,
+    CASE WHEN 'job_id' = ANY (failed.names) THEN 'job_id::text'
+        WHEN 'uuid' = ANY (failed.names) THEN 'coalesce(uuid::text, id::text)' ELSE 'id::text' END AS job,
+    CASE WHEN 'exception' = ANY (failed.names) THEN 'exception' ELSE 'error' END AS error
+FROM pg_attribute created, (
+    SELECT array_agg(attname::text) AS names FROM pg_attribute
+    WHERE attrelid = to_regclass('public.failed_jobs') AND attnum > 0 AND NOT attisdropped
+) failed
+WHERE created.attrelid = to_regclass('public.jobs') AND created.attname = 'created_at' \gset
 WITH jobs AS (
     SELECT queue, count(*) FILTER (WHERE reserved_at IS NULL) AS pending,
-        count(reserved_at) AS reserved, min(created_at) FILTER (WHERE reserved_at IS NULL) AS oldest
+        count(reserved_at) AS reserved, min(:created) FILTER (WHERE reserved_at IS NULL) AS oldest
     FROM public.jobs GROUP BY queue
 ), failures AS (
     SELECT queue, count(*) AS failed FROM public.failed_jobs GROUP BY queue
@@ -146,7 +157,7 @@ WITH jobs AS (
         CASE WHEN oldest IS NOT NULL THEN greatest(0, extract(epoch FROM now() - oldest)::bigint) END AS oldest_seconds
     FROM jobs FULL JOIN failures USING (queue) ORDER BY queue
 ), recent AS MATERIALIZED (
-    SELECT id, job_id, queue, failed_at, left(error, 8192) AS error,
+    SELECT id, :job AS job_id, queue, failed_at, left(:error, 8192) AS error,
         CASE WHEN octet_length(payload) <= 1048576 AND pg_input_is_valid(payload, 'jsonb')
             THEN payload::jsonb END AS data
     FROM public.failed_jobs ORDER BY failed_at DESC, id DESC LIMIT 50

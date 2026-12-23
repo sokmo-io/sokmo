@@ -285,7 +285,8 @@ it('fills both release templates and respects Go command paths and binary overri
     expect(workflowFile({ ...php, php_version: null })).toBe('');
 });
 it('shows the observed records, the exact record to copy and the temporary hostname', () => {
-    expect(temporaryAddress(server.ip_address)).toBe('203-0-113-8.sslip.io');
+    expect(temporaryAddress('shop', server.ip_address)).toBe('shop.203-0-113-8.sslip.io');
+    expect(temporaryAddress('shop', '2001:db8::1')).toBe('shop.2001-db8--1.sslip.io');
     const a = { record_type: 'A' as const, value: server.ip_address, optional: false, found: false };
     const answer = { name: 'app.test', addresses: [], records: [a], wrong: [], advice: null };
     const view = (changes: Partial<Answer>) =>
