@@ -139,7 +139,9 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 | [Architecture](docs/architecture.md) | The panel, the agent, the servers and a deploy |
 | [Rust, Go and PHP versions](docs/build-versions.md) | Pinning and raising the version that builds an app |
 | [Backups](docs/backups.md) | Backing up databases on a schedule, what gets deleted, the key that opens a backup, and restoring by hand |
-| [What Sokmo keeps](docs/data.md) | How long each kind of data stays, and how the panel stays fast |
+| [What your panel sends out](docs/connections.md) | Every connection to the outside, why it is made and how to turn it off |
+| [What your panel keeps](docs/data.md) | How long each kind of data stays, and what is left after a site or a person is removed |
+| [Versions that get fixes](docs/supported-versions.md) | Which versions get fixes, and the list of parts in each release |
 | [Status pages](docs/status-pages.md) | Public pages with uptime and incidents, and what they never show |
 | [MCP](docs/mcp.md) | Connecting agents and the tools they can use |
 | [Notifications](docs/notifications.md) | Channels, quiet hours, the daily summary and the sign of life |
@@ -152,6 +154,8 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. Read the [contributing guide](https://github.com/sokmo-io/.github/blob/main/CONTRIBUTING.md), and ask questions in [Discussions](https://github.com/sokmo-io/sokmo/discussions).
+
+Never send us a copy of a database or raw logs, not even in private: they hold data of your users. The error message and the few lines around it are enough, without names, addresses, keys and domains.
 
 To report a security problem, use [private reporting](https://github.com/sokmo-io/sokmo/security/advisories/new), never a public issue. See the [security policy](SECURITY.md).
 

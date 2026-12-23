@@ -52,3 +52,9 @@ it('moves the daily check at once, and says so when it could not be saved', () =
     options.onNetworkError();
     expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('back where it was'));
 });
+
+it('links to what the panel sends out and what it keeps', () => {
+    const links = [...document.querySelectorAll('a')].map((link) => link.getAttribute('href'));
+    expect(links).toContain('https://github.com/sokmo-io/sokmo/blob/main/docs/connections.md');
+    expect(links).toContain('https://github.com/sokmo-io/sokmo/blob/main/docs/data.md');
+});

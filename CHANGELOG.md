@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Settings → About** links to two new pages: [what your panel sends out](docs/connections.md), with every connection to the
+outside and how to turn it off, and [what your panel keeps](docs/data.md), with how long each kind of data stays and what is
+left after a site or a person is removed. Each release now comes with a signed list of its parts, with versions and licences:
+see [versions that get fixes](docs/supported-versions.md).
+
 When the panel loses its connection to its database for a moment, a deploy, backup, PHP change or removal that was just
 starting goes on, an alert is not lost or sent twice, and saving a form once makes one server or channel. A server whose
 agent updates and key repairs had stopped for that reason gets them again. Sign-in limits count one IPv6 network as one

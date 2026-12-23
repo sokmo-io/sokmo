@@ -444,10 +444,11 @@ Managed sites keep their own worker settings. Ready servers normally report ever
 The installer expects each GitHub release of Sokmo to carry:
 
 - `sokmo-linux-x86_64.tar.gz`, built on Ubuntu 24.04, holding at its top level `sokmo` (the binary), `public/` (with `public/build/`), `resources/views/` and `ops/` (this directory, with `install.sh` and `update.sh`);
-- `SHA256SUMS`, with a `# Sokmo <tag>` comment followed by a `sha256sum` line for that archive
+- `sokmo-linux-x86_64.cdx.json`, the [list of parts](../docs/supported-versions.md#what-is-inside-a-release). The installer does not use it;
+- `SHA256SUMS`, with a `# Sokmo <tag>` comment followed by a `sha256sum` line for the archive and one for the list;
 - `SHA256SUMS.sig`, a detached OpenPGP signature over the complete checksum file.
 
-`.github/workflows/release.yml` builds and publishes all three files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which the installer skips unless it is named with `--version`. The workflow marks the highest panel version as "Latest" on GitHub. Agent releases are published by hand, with `gh release create --latest=false`.
+`.github/workflows/release.yml` builds and publishes all four files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which the installer skips unless it is named with `--version`. The workflow marks the highest panel version as "Latest" on GitHub. Agent releases are published by hand, with `gh release create --latest=false`. `.github/workflows/agent-parts.yml` then adds the agent's list of parts and its signed checksum.
 
 An installed updater starts the next release's `ops/install.sh` with `--verified <folder> --version <tag> --domain <host> --email <addr>` and the installer's lock on file descriptor 9. Keep these options, `status.json` and `/var/lib/sokmo-installer/settings` working in every release, or older panels cannot update.
 

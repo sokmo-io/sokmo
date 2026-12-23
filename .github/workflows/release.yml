@@ -2,7 +2,8 @@
 # Release that ops/install.sh downloads:
 #
 #   sokmo-linux-x86_64.tar.gz   sokmo (the binary), public/ (with public/build/), resources/views/, ops/
-#   SHA256SUMS                  release tag comment and sha256sum line for the archive
+#   sokmo-linux-x86_64.cdx.json the parts in it, with versions and licences (CycloneDX)
+#   SHA256SUMS                  release tag comment and sha256sum lines for the archive and the list
 #   SHA256SUMS.sig              detached OpenPGP signature
 #
 # Push a tag that matches the version in Cargo.toml: `git tag v0.1.0 && git push origin v0.1.0`.
@@ -11,6 +12,7 @@
 #
 # The server agent's releases (agent-v*) live in this repository too, and are published by hand.
 # Create them with `gh release create --latest=false`, so the newest panel release keeps that mark.
+# agent-parts.yml then adds the list of their parts.
 name: Release
 
 on:
@@ -114,9 +116,38 @@ jobs:
                   compression-level: 0
                   retention-days: 7
 
+    # Apart from the build, so the tool that makes the list cannot touch the archive.
+    parts:
+        name: List the parts
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - name: Install cargo-cyclonedx
+              run: cargo install --locked --version =0.5.10 cargo-cyclonedx
+
+            - name: List the parts
+              run: bash scripts/parts-list.sh panel dist/sokmo-linux-x86_64.cdx.json
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: parts
+                  path: dist/sokmo-linux-x86_64.cdx.json
+                  if-no-files-found: error
+                  retention-days: 7
+
     publish:
         name: Publish the GitHub Release
-        needs: build
+        needs: [build, parts]
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         permissions:
@@ -127,10 +158,16 @@ jobs:
                   name: release
                   path: dist
 
+            - uses: actions/download-artifact@v8
+              with:
+                  name: parts
+                  path: dist
+
             - name: Check the release tag and archive
               working-directory: dist
               run: |
                   { printf '# Sokmo %s\n' "$GITHUB_REF_NAME"; sha256sum sokmo-linux-x86_64.tar.gz; } | cmp - SHA256SUMS
+                  sha256sum sokmo-linux-x86_64.cdx.json >> SHA256SUMS
 
             - name: Sign the release checksums
               working-directory: dist
@@ -152,7 +189,7 @@ jobs:
                   gpg --batch --export "$fingerprint" > "$GNUPGHOME/release.gpg"
                   gpgv --keyring "$GNUPGHOME/release.gpg" SHA256SUMS.sig SHA256SUMS
 
-            # Created as a draft with all three files, then published, so `releases/latest` never
+            # Created as a draft with all four files, then published, so `releases/latest` never
             # points at a release whose files are still uploading. Rerunning the job replaces them.
             - name: Publish
               env:
@@ -162,10 +199,12 @@ jobs:
                   flags=()
                   case "$TAG" in *-*) flags+=(--prerelease) ;; esac
                   if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-                      gh release upload "$TAG" dist/sokmo-linux-x86_64.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sig \
+                      gh release upload "$TAG" dist/sokmo-linux-x86_64.tar.gz \
+                          dist/sokmo-linux-x86_64.cdx.json dist/SHA256SUMS dist/SHA256SUMS.sig \
                           --repo "$GITHUB_REPOSITORY" --clobber
                   else
-                      gh release create "$TAG" dist/sokmo-linux-x86_64.tar.gz dist/SHA256SUMS dist/SHA256SUMS.sig \
+                      gh release create "$TAG" dist/sokmo-linux-x86_64.tar.gz \
+                          dist/sokmo-linux-x86_64.cdx.json dist/SHA256SUMS dist/SHA256SUMS.sig \
                           --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Sokmo $TAG" \
                           --generate-notes "${flags[@]}"
                   fi
