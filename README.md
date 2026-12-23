@@ -2,18 +2,18 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/images/banner-light.png">
-    <img src="docs/images/banner-light.png" alt="Sokmo: the site list on a desktop and a site page on a phone" width="900">
+    <img src="docs/images/banner-light.png" alt="Sokmo: a site with its health, uptime and last deploy on a desktop, and the site list on a phone" width="900">
   </picture>
 </p>
 
 <p align="center">
-  <strong>An open-source, self-hosted server panel for Laravel apps</strong>, with health-checked deploys and rollbacks that happen by themselves.
+  <strong>An open-source, self-hosted server panel for Laravel apps in PHP, Rust and Go</strong>, with health-checked deploys and rollbacks that happen by themselves.
 </p>
 
 <p align="center">
   <a href="https://github.com/sokmo-io/sokmo/actions/workflows/ci.yml"><img src="https://github.com/sokmo-io/sokmo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-028779.svg" alt="MIT licence"></a>
-  <a href="https://github.com/orgs/sokmo-io/projects/2"><img src="https://img.shields.io/badge/status-v0.1%20in%20development-lightgrey.svg" alt="Status: v0.1 in development"></a>
+  <a href="https://github.com/orgs/sokmo-io/projects/2"><img src="https://img.shields.io/badge/status-v0.2%20in%20development-lightgrey.svg" alt="Status: v0.2 in development"></a>
 </p>
 
 <p align="center">
@@ -26,11 +26,13 @@
 </p>
 
 > [!WARNING]
-> Sokmo is in active development and not ready for production. Every feature is tested end to end on real servers, but the first public release is v0.2.
+> Sokmo is in active development and not ready for production. The first public release is v0.2.
+>
+> The newest published `sokmo-agent` is 0.12.0. Laravel PHP sites, Nginx, PostgreSQL 15 and 16, and restoring or testing a backup need 0.15.0, which is in this repository and not published yet.
 
 ## Why Sokmo
 
-- **Made for Laravel.** Laravel for Rust and Laravel for Go today, Laravel PHP next. Sokmo knows how each one builds, migrates, runs its queue workers and scheduler, and answers its `/up` health check.
+- **Made for Laravel.** Laravel PHP, Laravel for Rust and Laravel for Go. Sokmo knows how each one builds, migrates, runs its queue workers and scheduler, and answers its `/up` health check.
 - **Your own servers, no Docker.** Any x86-64 server on Ubuntu 24.04 or 26.04 LTS: DigitalOcean, Hetzner, AWS or your own. Apps run under systemd behind Caddy or Nginx, with PostgreSQL on the same machine or on a separate database server.
 - **Deploys that check themselves.** Every release is checked on `/up` once it is live. If the check fails, Sokmo puts the last good release back and tells you why.
 - **Ready for coding agents.** A built-in [MCP](https://modelcontextprotocol.io) server lets Claude Code, Codex and other agents read logs, check queues, deploy and roll back. They connect with the URL and a browser sign-in, and every call is recorded.
@@ -41,15 +43,19 @@
 **Servers**
 - Connect a server with one install command. Sokmo detects the provider, checks the machine, and confirms you can still log in before it turns password login off.
 - Or let Sokmo create a droplet in your own DigitalOcean account. You pick the region and size and see the monthly price first; the droplet then connects itself.
-- Eight repeatable setup steps: packages, a locked-down login account, key-only SSH, PostgreSQL 15 to 19 with automatic minor updates, a firewall with fail2ban, Caddy or Nginx with automatic HTTPS, and the Sokmo agent.
+- Eight repeatable setup steps with live output: packages, a locked-down login account, key-only SSH, PostgreSQL 15 to 19 with automatic minor updates, a firewall with fail2ban, Caddy or Nginx with automatic HTTPS, and the Sokmo agent.
 - Server roles: **App + database** on one machine, or separate **App** and **Database** servers on a private network.
+- One place for everything on a server: how busy and how full it is over time, its sites, databases, backups, access and updates.
 - Per-server alerts for sustained high CPU load, high memory use and low disk space, with a message on recovery.
 
 **Sites**
-- Pick a repository and branch from GitHub. The site's name, such as `shop-api`, also names its folder and services.
+- Pick a repository and branch from GitHub. Sokmo reads what the app is and what it uses, such as its PHP version, queue and scheduler, and fills in the form.
 - Every site has its own Unix user, memory limits, web service, queue workers, scheduler and database.
 - Tabs for **Logs** (live, for the web server, workers and scheduler), **Environment** (Config values you can reveal, Secrets that stay hidden), **Database** (size, tables and an SSH tunnel) and **Queue** (pending, running and failed jobs, with retry).
-- Encrypted database backups to your own S3-compatible bucket, on a schedule or by hand, with alerts when they stop working. See [`docs/backups.md`](docs/backups.md).
+- **PHP** 8.3 to 8.6 for each site. Change the version, memory, processes, upload size and time limits of a live site: Sokmo tries the new values beside the running site first, and shows what the site really used in the last 7 days.
+- Encrypted database backups to your own S3-compatible bucket, on a schedule or by hand. Restore one from the panel, and let Sokmo prove every week that the newest one can be restored. See [`docs/backups.md`](docs/backups.md).
+- Public status pages with uptime and incidents, on your own domain. See [`docs/status-pages.md`](docs/status-pages.md).
+- Projects that group sites and servers, and one search over all of them.
 - SSH access per site for team members, revoked from every server at once.
 
 **Deploys**
@@ -76,7 +82,7 @@ git push ─▶ GitHub Actions builds the release ─▶ Sokmo downloads and ver
                                                            └─ failing: roll back to the last good release
 ```
 
-The build workflows for Laravel for Rust and Go apps are in [`ops/github-actions/`](ops/github-actions/). Every script and template Sokmo runs on a server is in [`ops/`](ops/README.md), readable and runnable by hand. [`docs/architecture.md`](docs/architecture.md) explains how the panel, the agent and the servers fit together.
+The build workflows for Laravel PHP, Rust and Go apps are in [`ops/github-actions/`](ops/github-actions/). Every script and template Sokmo runs on a server is in [`ops/`](ops/README.md), readable and runnable by hand. [`docs/architecture.md`](docs/architecture.md) explains how the panel, the agent and the servers fit together.
 
 ## Run it locally
 
@@ -117,17 +123,17 @@ CI runs all of these, plus ShellCheck on the server scripts and `systemd-analyze
 | `crates/sokmo-agent` | The root agent installed on every server |
 | `crates/sokmo-mcp` | The MCP server and its tools |
 | `crates/sokmo-github` | The GitHub App client for artifacts and webhooks |
-| `ops/` | Setup scripts, health checks, and systemd, Caddy and Nginx templates |
+| `ops/` | Setup scripts, health checks, and systemd, PHP-FPM, Caddy and Nginx templates |
 | `design/` | The logo, the icon set and this banner (the website lives in [sokmo-io/website](https://github.com/sokmo-io/website)) |
 
 ## Roadmap
 
 | Version | Scope |
 |---|---|
-| **v0.1** (in development) | Laravel for Rust and Go, server setup and roles, health-checked deploys, site tabs, MCP with OAuth, passkeys and the Diary |
-| **v0.2** (first public release) | Laravel PHP, S3-compatible storage and backups with restore, a one-line installer and one-click updates, servers created from the DigitalOcean API |
-| **v0.3** | Any Git provider or a deploy key, builds on your own server, Nginx beside Caddy, MariaDB beside PostgreSQL |
-| **v0.4** | Servers from more providers, several servers per site, preview environments |
+| **v0.1** (done) | Laravel for Rust and Go, server setup and roles, health-checked deploys, site tabs, MCP with OAuth, passkeys and the Diary |
+| **v0.2** (in development, first public release) | Laravel PHP with settings for each site, Caddy or Nginx, backups with restore and a weekly test, status pages, servers created through the DigitalOcean API, a one-line installer and one-click updates |
+| **v0.3** | Any Git provider or a deploy key, builds on your own server, MariaDB beside PostgreSQL, domains through Cloudflare, and more control over each site |
+| **v0.4** | Servers from more providers, several servers for one site with a load balancer, preview environments |
 | **v0.5** | Custom roles, log search, errors from your app |
 
 Every planned feature is an issue on the public [roadmap board](https://github.com/orgs/sokmo-io/projects/2), also grouped [by version](https://github.com/orgs/sokmo-io/projects/2/views/3). What has shipped is in the [changelog](CHANGELOG.md).

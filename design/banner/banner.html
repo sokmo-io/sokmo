@@ -2,7 +2,7 @@
 <html lang="en">
     <head>
         <meta charset="utf-8">
-        <title>Sokmo — Site list and site health</title>
+        <title>Sokmo: a site and the site list</title>
         <style>
             @font-face {
                 font-family: 'Geist Variable';
@@ -75,12 +75,12 @@
                 box-shadow: 0 0 0 2px var(--s-frame), 0 40px 90px -30px var(--s-shadow-strong);
             }
 
-            /* The phone covers the last columns of the site list; the names, status and health stay visible. */
+            /* The phone covers only the menu of the site; its health, uptime and last deploy stay visible. */
             .desktop {
-                top: 108px;
-                left: 820px;
-                width: 1440px;
-                height: 984px;
+                top: 104px;
+                left: 944px;
+                width: 1380px;
+                height: 860px;
                 border-radius: 18px;
             }
 
@@ -90,9 +90,9 @@
             }
 
             .phone {
-                right: 70px;
-                bottom: 40px;
-                width: 440px;
+                top: 286px;
+                left: 826px;
+                width: 400px;
                 border: 12px solid #0b0c0e;
                 border-radius: 54px;
             }
@@ -108,12 +108,12 @@
             <img class="logo" alt="Sokmo">
             <h1>Deploy Laravel<br>apps to your<br>own servers.</h1>
             <p>
-                Rust and Go, PHP next &nbsp;·&nbsp; Health checks<br>
+                PHP, Rust and Go &nbsp;·&nbsp; Health checks<br>
                 Automatic rollbacks &nbsp;·&nbsp; MCP for agents
             </p>
         </header>
-        <div class="desktop"><img alt="Site list on desktop"></div>
-        <div class="phone"><img alt="Site health and deploy controls on a phone"></div>
+        <div class="desktop"><img alt="A site on a desktop: health, uptime and the last deploy, which was rolled back"></div>
+        <div class="phone"><img alt="The site list on a phone"></div>
         <script>
             const dark = new URLSearchParams(location.search).get('theme') === 'dark';
             const theme = dark ? 'dark' : 'light';
