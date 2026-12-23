@@ -50,7 +50,6 @@ it('lists every page and opens the chosen one', () => {
 });
 
 it.each([
-    ['php', 'Settings'],
     ['domain', 'Settings'],
     ['s3', 'Environment'],
     ['roll back', 'Deployments'],
@@ -59,4 +58,12 @@ it.each([
     open();
     type(text);
     expect(options()[0]?.textContent).toContain(label);
+});
+
+it.each(['php', 'memory_limit', 'upload'])('finds "%s" on PHP, for a site that runs it', (text) => {
+    const php = siteParts({ ...site, runtime: 'php' });
+    act(() => root.render(<PartPicker name="shop" tab="logs" parts={php} visit={siteTabVisit} />));
+    open();
+    type(text);
+    expect(options()[0]?.textContent).toContain('PHP');
 });

@@ -8,7 +8,7 @@
 	root {{base_dir}}/current/{{public}}
 
 	request_body {
-		max_size 64MB
+		max_size {{upload}}MB
 	}
 
 	# `?` keeps any value the app sets itself.

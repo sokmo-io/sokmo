@@ -383,6 +383,8 @@ export interface SitePhp {
     change?: {
         from: string;
         to: string;
+        /** It gives the site other values, and the version stays. */
+        settings: boolean;
         state: 'queued' | 'running' | 'failed';
         log: OutputLine[];
         error: string | null;
@@ -395,6 +397,38 @@ export interface SitePhp {
             error: string | null;
         };
     };
+}
+
+/** What somebody chose for the PHP of a site. What is missing follows Sokmo's defaults. Sizes are in MB. */
+export interface PhpSettings {
+    memory?: number;
+    processes?: number;
+    start?: 'ready' | 'needed';
+    upload?: number;
+    seconds?: number;
+    fields?: number;
+}
+
+export interface PhpValues {
+    chosen: PhpSettings;
+    /** What applies without a choice. The processes follow the memory of the server. */
+    usual: {
+        memory: number;
+        processes: number | null;
+        start: 'ready' | 'needed' | null;
+        upload: number;
+        seconds: number;
+        fields: number;
+    };
+    limits: Record<'memory' | 'processes' | 'upload' | 'seconds' | 'fields', [number, number]>;
+    /** In MB, and null until the server was read once. `kept`: for the system and the database. */
+    memory: { total: number; kept: number } | null;
+    /** The other sites on the server. */
+    neighbours: number;
+    /** Why nothing can change now. */
+    problem?: string;
+    /** What the last change replaced. */
+    before?: { settings: PhpSettings; actor: string; at: Timestamp | null };
 }
 
 export interface FreeSpace {
@@ -638,9 +672,11 @@ export interface AuditMeta {
     /** What moved, when it was more than one. */
     names?: string[];
     previous_name?: string;
-    /** A site’s main domain, branch or health path before and after a change. */
+    /** A site’s main domain, branch, health path or PHP version before and after a change. */
     from?: string;
     to?: string;
+    /** The PHP settings that somebody changed, in words. */
+    changed?: string[];
     /** The domain a site got, lost or uses in another way. */
     domain?: string;
     restart?: boolean;

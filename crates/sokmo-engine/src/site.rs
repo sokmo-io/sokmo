@@ -196,7 +196,8 @@ impl SiteTemplates {
 
     /// Fills the templates for `site`. `worker_stop_timeout` is the seconds systemd gives the
     /// worker to finish its jobs: 150, or more than twice the app's longest job timeout.
-    /// `php_pool` is how a PHP site keeps its processes; other sites need none.
+    /// `php_pool` is how the server lets a PHP site keep its processes, unless somebody chose
+    /// otherwise; other sites need none.
     pub fn render(
         &self,
         site: &SiteTarget,
@@ -217,7 +218,9 @@ impl SiteTemplates {
         }
         let when_php = |text| if site.php.is_some() { text } else { "" };
         let version = site.php.map_or("", |version| version.as_str());
-        let processes = php_pool.map(PhpPool::directives);
+        let processes = php_pool.map(|usual| site.php_settings.pool(usual).directives());
+        let chosen = site.php_settings.directives();
+        let upload = site.php_settings.upload().to_string();
         let mut values = vec![
             ("site", slug),
             ("domain", site.domain.as_str()),
@@ -235,6 +238,8 @@ impl SiteTemplates {
             ("php_limits", when_php(&php_limits)),
             ("web_server", self.web_server.name()),
             ("web_server_user", self.web_server.user()),
+            ("chosen", chosen.as_str()),
+            ("upload", upload.as_str()),
         ];
         values.extend(site_values.iter().map(|(name, value)| (*name, value.as_str())));
         values.extend(processes.as_deref().map(|lines| ("processes", lines)));
@@ -719,6 +724,7 @@ mod tests {
             domain: "app.example.com".into(),
             runtime: Runtime::Go,
             php: None,
+            php_settings: Default::default(),
             binary_name: "app".into(),
             id: 1,
             database: "site_1".into(),

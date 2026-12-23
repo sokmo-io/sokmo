@@ -57,6 +57,7 @@ export type IconName =
     | 'overview'
     | 'pause'
     | 'pending'
+    | 'php'
     | 'price'
     | 'refresh'
     | 'release'

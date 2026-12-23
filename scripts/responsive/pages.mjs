@@ -317,9 +317,29 @@ const phpSite = (site, version = '8.4', more = {}) => ({
         ...more,
     },
 });
+/** The site of the demo data is no PHP site, so its settings page gives the frame. */
+const phpValues = (more = {}) => ({
+    tab: 'php',
+    php_values: {
+        chosen: {},
+        usual: { memory: 128, processes: 16, start: 'ready', upload: 64, seconds: 30, fields: 1000 },
+        limits: {
+            memory: [32, 2048],
+            processes: [1, 64],
+            upload: [1, 2048],
+            seconds: [5, 3600],
+            fields: [100, 100_000],
+        },
+        memory: { total: 3915, kept: 1152 },
+        neighbours: 2,
+        ...more,
+    },
+});
+const phpPage = (...given) => ({ ...phpSite(...given), ...phpValues() });
 const phpChange = (state, more) => ({
     from: '8.4',
     to: '8.5',
+    settings: false,
     state,
     log: phpLog,
     error: null,
@@ -626,19 +646,46 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             },
         },
         {
-            name: 'site-php-settings',
+            name: 'site-php',
             path: `/sites/${longSite}/settings`,
-            props: phpSite({}),
+            props: phpPage({}, '8.5'),
         },
+        {
+            name: 'site-php-large',
+            path: `/sites/${longSite}/settings`,
+            press: ['Less: Memory for one request'],
+            open: ['Review and save'],
+            props: {
+                ...phpSite({}, '8.5'),
+                ...phpValues({
+                    chosen: {
+                        memory: 2048,
+                        processes: 64,
+                        start: 'needed',
+                        upload: 2048,
+                        seconds: 3600,
+                        fields: 100_000,
+                    },
+                    before: { settings: {}, actor: 'Alexandra Featherstone-Richardson', at: before },
+                    neighbours: 400,
+                }),
+            },
+        },
+        {
+            name: 'site-php-values-moving',
+            path: `/sites/${longSite}/settings`,
+            props: phpPage({}, '8.4', { change: phpChange('running', { to: '8.4', settings: true }) }),
+        },
+        { name: 'site-php-settings', path: `/sites/${longSite}/settings`, props: phpSite({}) },
         {
             name: 'site-php-changing',
             path: `/sites/${longSite}/settings`,
-            props: phpSite({}, '8.4', { change: phpChange('running') }),
+            props: phpPage({}, '8.4', { change: phpChange('running') }),
         },
         {
             name: 'site-php-failed',
             path: `/sites/${longSite}/settings`,
-            props: phpSite({}, '8.4', {
+            props: phpPage({}, '8.4', {
                 built_for: '8.3',
                 change: phpChange('failed', {
                     finished_at: new Date().toISOString(),
@@ -650,7 +697,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         ...['offered', 'removing', 'kept', 'removed'].map((state) => ({
             name: `site-php-${state}`,
             path: `/sites/${longSite}/settings`,
-            props: phpSite({}, '8.4', {
+            props: phpPage({}, '8.4', {
                 change: phpChange('failed', {
                     finished_at: new Date().toISOString(),
                     error: 'The new version did not answer /up with 200. The site stays on PHP 8.4.',
@@ -661,7 +708,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         {
             name: 'site-php-old-agent',
             path: `/sites/${longSite}/settings`,
-            props: phpSite({}, '8.3', {
+            props: phpPage({}, '8.3', {
                 problem:
                     'Changing the PHP version needs sokmo-agent 0.14.0 or later, and production-frankfurt-web-server-1 has 0.12.0. Servers install a new agent by themselves within a day of its release.',
             }),

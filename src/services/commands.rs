@@ -475,6 +475,7 @@ mod agent_tests {
             base_dir: "/home/shop/app".into(),
             runtime: sokmo_engine::Runtime::Rust,
             php: None,
+            php_settings: Default::default(),
             port: 8101,
             health_path: "/up".into(),
             binary_name: "app".into(),

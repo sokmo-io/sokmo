@@ -429,6 +429,13 @@ export const Pause = glyph(
     </>,
 );
 export const Stop = glyph('Stop', <rect x="3" y="3" width="10" height="10" rx="1.5" {...tint} />);
+export const Php = glyph(
+    'Php',
+    <>
+        <ellipse cx="8" cy="8" rx="6.75" ry="4.5" {...tint} />
+        <path d="M6.5 10.5v-5h1.75a1.5 1.5 0 0 1 0 3H6.5" />
+    </>,
+);
 export const Plus = glyph('Plus', <path d="M8 2.5v11M2.5 8h11" />);
 export const Minus = glyph('Minus', <path d="M2.5 8h11" />);
 export const X = glyph('X', <path d="m3.5 3.5 9 9m0-9-9 9" />);

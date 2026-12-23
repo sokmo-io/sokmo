@@ -454,6 +454,7 @@ fn a_php_job_that_was_cut_off_repairs_apt_before_it_reports() {
 fn change_request(id: &str) -> JobRequest {
     JobRequest {
         work: JobWork::ChangePhp {
+            settings: None,
             site: 7,
             owner: "owner-7".into(),
             version: PhpVersion::V8_5,

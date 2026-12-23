@@ -313,7 +313,11 @@ fn postgres(host: &impl Host, sql: &str) -> Result<()> {
     Ok(())
 }
 
-fn apply(host: &impl Host, spec: SiteSpec, records: &[Record]) -> Result<()> {
+fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()> {
+    if let Some(old) = records.iter().find(|r| r.site.id == spec.id) {
+        // Only a job changes them, which tries the new ones first.
+        spec.php_settings = old.site.php_settings;
+    }
     let _php = match spec.php {
         Some(version) => Some(Php::new(host, Duration::ZERO).reserve(version)?),
         None => None,

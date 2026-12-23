@@ -1,5 +1,5 @@
-//! PHP versions of Laravel PHP sites: installing one for a new site, and changing the one a live
-//! site runs. See `docs/decisions/0026-php-sites.md`.
+//! PHP versions of Laravel PHP sites: installing one for a new site, and changing the version or the
+//! settings of a live one. See `docs/decisions/0026-php-sites.md`.
 
 use std::time::Duration;
 
@@ -12,11 +12,14 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::json;
 use sokmo_engine::agent::{PHP_AGENT, parse_version};
-use sokmo_engine::job::{CHANGE_PHP_AGENT, JobAnswer, JobProblem, JobState, JobStatus, JobStep, OldPhp};
+use sokmo_engine::job::{
+    CHANGE_PHP_AGENT, JobAnswer, JobProblem, JobState, JobStatus, JobStep, OldPhp, PHP_SETTINGS_AGENT,
+};
 use sokmo_engine::php::room::PhpRoom;
+use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::php::{self, Day, PhpState, PhpStatus, PhpVersion};
 
-use super::{agent_updates, backups, deployments, php_leftovers, restore_tests, restores, sites};
+use super::{agent_updates, backups, deployments, php_leftovers, php_settings, restore_tests, restores, sites};
 use crate::jobs::ChangeSitePhp;
 use crate::models::{
     ActorType, AuditLog, LineTone, PhpChangeState, PhpLeftover, PhpLine, Release, Runtime, Server, ServerStatus,
@@ -108,6 +111,15 @@ pub fn cannot_change(server: &Server, site: &Site) -> Option<String> {
         site.current_release_id
             .is_none()
             .then(|| "Deploy the site first. Sokmo tries another version with the live release.".to_owned())
+    })
+}
+
+/// Why the PHP settings of this site cannot change now, apart from work that is running.
+pub fn cannot_choose(server: &Server, site: &Site) -> Option<String> {
+    agent_refusal(server, "Changing PHP settings needs", PHP_SETTINGS_AGENT).or_else(|| {
+        site.current_release_id
+            .is_none()
+            .then(|| "Deploy the site first. Sokmo tries new values with the live release.".to_owned())
     })
 }
 
@@ -311,6 +323,30 @@ pub(super) fn explain(job: &JobStatus) -> String {
     text
 }
 
+/// The messages of the agent speak of a version.
+fn explain_change(job: &JobStatus, change: &SitePhpChange) -> String {
+    let answered = job
+        .health
+        .map(|answer| format!(" It answered {answer}."))
+        .unwrap_or_default();
+    match job.problem.filter(|_| change.to_settings.is_some()) {
+        Some(JobProblem::SiteUnhealthy) => {
+            "The site does not answer on its health page now. Repair it first, then change its PHP values.".into()
+        }
+        Some(JobProblem::TrialFailed) => format!(
+            "In a trial with the new values, the health page did not answer 200. The live site was not \
+             touched.{answered}"
+        ),
+        Some(JobProblem::PhpUndone) => {
+            "The site did not work with the new values, so it has the old ones again.".into()
+        }
+        Some(JobProblem::PhpNotRestored) => {
+            "The site did not work with the new values, and going back did not work either. Check the site now.".into()
+        }
+        _ => explain(job),
+    }
+}
+
 /// Whether the version of the site is being changed. Nothing else may touch the site meanwhile.
 pub async fn changing(site_id: u64) -> laravel::Result<bool> {
     SitePhpChange::query()
@@ -363,8 +399,23 @@ pub(super) async fn at_work(server: &Server, site: &Site) -> laravel::Result<Opt
     Ok(Some(format!("{} {what}. Try again when it is done.", server.name)))
 }
 
+#[derive(Clone, Copy)]
+enum Want<'a> {
+    Version(&'a str),
+    Settings(PhpSettings),
+}
+
 /// Queues a change. The site keeps its version until the server says that the new one works.
 pub async fn change(user: &User, site: &Site, wanted: &str) -> laravel::Result<SitePhpChange> {
+    ask_for(user, site, Want::Version(wanted)).await
+}
+
+/// Queues other settings. The site keeps the ones it has until the server says that these work.
+pub async fn choose(user: &User, site: &Site, settings: PhpSettings) -> laravel::Result<SitePhpChange> {
+    ask_for(user, site, Want::Settings(settings)).await
+}
+
+async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<SitePhpChange> {
     let change = db::transaction(async |_| {
         let server = Server::query()
             .filter(Server::id.eq(site.server_id))
@@ -376,45 +427,91 @@ pub async fn change(user: &User, site: &Site, wanted: &str) -> laravel::Result<S
             .lock_for_update()
             .first_or_fail()
             .await?;
-        let Some(from) = site.php().filter(|_| site.runtime == Runtime::Php) else {
-            invalid!(version => "Only a Laravel PHP site has a PHP version.");
+        let (from, to) = match possible(&server, &site, want).await? {
+            Ok(versions) => versions,
+            Err(reason) => match want {
+                Want::Version(_) => invalid!(version => reason),
+                Want::Settings(_) => invalid!(settings => reason),
+            },
         };
-        let Ok(to) = wanted.parse::<PhpVersion>() else {
-            invalid!(version => "Choose PHP 8.3, 8.4, 8.5 or 8.6.");
+        let (settings, words, action, meta) = match want {
+            Want::Version(_) => {
+                let meta = json!({ "from": from, "to": to });
+                (None, format!("PHP {to}"), "site.php", meta)
+            }
+            Want::Settings(settings) => {
+                let changed = php_settings::changed(site.chosen_php(), settings);
+                let words = format!("other PHP settings: {}", changed.join(", "));
+                (
+                    Some(settings),
+                    words,
+                    "site.php_settings",
+                    json!({ "changed": changed }),
+                )
+            }
         };
-        if to == from {
-            invalid!(version => format!("{} runs PHP {from} already.", site.name));
-        }
-        if to.state(today()) == PhpState::Ended {
-            invalid!(version => format!("PHP {to} gets no security fixes any more. Choose a newer one."));
-        }
-        if let Some(reason) = cannot_change(&server, &site) {
-            invalid!(version => reason);
-        }
-        if let Some(reason) = away(&server) {
-            invalid!(version => reason);
-        }
-        if site.setup_status != SetupStatus::Ok {
-            invalid!(version => "Finish the setup of this site first.");
-        }
-        if let Some(reason) = at_work(&server, &site).await? {
-            invalid!(version => reason);
-        }
         let change = create!(SitePhpChange {
             site_id: site.id,
             actor: &user.name,
             from_version: from.as_str(),
             to_version: to.as_str(),
-            log: Json(vec![step(format!("{} asked for PHP {to}", user.name))]),
+            from_settings: settings.map(|_| Json(site.chosen_php())),
+            to_settings: settings.map(Json),
+            log: Json(vec![step(format!("{} asked for {words}", user.name))]),
         })
         .await?;
-        let meta = json!({ "from": from, "to": to });
-        AuditLog::for_team(user, site.team_id, "site.php", &site.domain, "started", Some(meta)).await?;
+        AuditLog::for_team(user, site.team_id, action, &site.domain, "started", Some(meta)).await?;
         Ok(change)
     })
     .await?;
     dispatch(change.id).await;
     Ok(change)
+}
+
+/// The version before and after the change, or why it cannot begin.
+async fn possible(
+    server: &Server,
+    site: &Site,
+    want: Want<'_>,
+) -> laravel::Result<Result<(PhpVersion, PhpVersion), String>> {
+    let Some(from) = site.php().filter(|_| site.runtime == Runtime::Php) else {
+        return Ok(Err(match want {
+            Want::Version(_) => "Only a Laravel PHP site has a PHP version.".into(),
+            Want::Settings(_) => "Only a Laravel PHP site has PHP settings.".into(),
+        }));
+    };
+    let (to, refusal) = match want {
+        Want::Version(wanted) => {
+            let Ok(to) = wanted.parse::<PhpVersion>() else {
+                return Ok(Err("Choose PHP 8.3, 8.4, 8.5 or 8.6.".into()));
+            };
+            if to == from {
+                return Ok(Err(format!("{} runs PHP {from} already.", site.name)));
+            }
+            if to.state(today()) == PhpState::Ended {
+                return Ok(Err(format!(
+                    "PHP {to} gets no security fixes any more. Choose a newer one."
+                )));
+            }
+            (to, cannot_change(server, site))
+        }
+        Want::Settings(settings) => {
+            if settings == site.chosen_php() {
+                return Ok(Err(format!("{} has these values already.", site.name)));
+            }
+            (from, cannot_choose(server, site))
+        }
+    };
+    if let Some(reason) = refusal.or_else(|| away(server)) {
+        return Ok(Err(reason));
+    }
+    if site.setup_status != SetupStatus::Ok {
+        return Ok(Err("Finish the setup of this site first.".into()));
+    }
+    Ok(match at_work(server, site).await? {
+        Some(reason) => Err(reason),
+        None => Ok((from, to)),
+    })
 }
 
 /// The minute's check sends it too, so a queue that is down only delays it.
@@ -480,20 +577,22 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
         tracing::warn!(change_id = id, %error, "could not connect for a change of the PHP version");
         format!("Could not connect to {}. Check the server and try again.", server.name)
     })?;
-    let has = Box::pin(agent_updates::keep_current_now(
-        &connection,
-        &mut server,
-        CHANGE_PHP_AGENT,
-    ))
-    .await
-    .map_err(unexpected)?;
-    if has.is_none_or(|has| has < CHANGE_PHP_AGENT) {
-        return Err(cannot_change(&server, site)
-            .unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name)));
+    let settings = change.to_settings.as_ref().map(|settings| settings.0);
+    let needs = settings.map_or(CHANGE_PHP_AGENT, |_| PHP_SETTINGS_AGENT);
+    let has = Box::pin(agent_updates::keep_current_now(&connection, &mut server, needs))
+        .await
+        .map_err(unexpected)?;
+    if has.is_none_or(|has| has < needs) {
+        let reason = match settings {
+            Some(_) => cannot_choose(&server, site),
+            None => cannot_change(&server, site),
+        };
+        return Err(reason.unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name)));
     }
     Box::pin(restore_tests::make_way_for(remote, site)).await;
     // Only for the offer to remove it after a failed try, so the change goes on without an answer.
     let brought = match status(&connection).await {
+        Ok(_) if settings.is_some() => Some(false),
         Ok(status) => {
             let has = status.versions.iter().any(|one| one.version == version);
             Some(!has || php_leftovers::left(server.id, version).await.map_err(unexpected)?)
@@ -522,7 +621,12 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
     {
         return Ok(());
     }
-    match jobs::start(&connection, &jobs::change_php(&job.to_string(), site, version)).await {
+    match jobs::start(
+        &connection,
+        &jobs::change_php(&job.to_string(), site, version, settings),
+    )
+    .await
+    {
         Ok(JobAnswer::Job(_)) => Ok(()),
         Ok(JobAnswer::Busy { .. }) => Err(format!(
             "{} is busy with another job. Nothing was changed. Try again when it is done.",
@@ -605,12 +709,13 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
         }
         JobState::Failed | JobState::Unknown => {
             let reason = if status.problem == Some(JobProblem::Interrupted) {
-                format!(
-                    "The change was cut off, for example by a server restart. The site keeps PHP {}. Try again.",
-                    change.from_version
-                )
+                let keeps = match change.to_settings {
+                    Some(_) => "its values".to_owned(),
+                    None => format!("PHP {}", change.from_version),
+                };
+                format!("The change was cut off, for example by a server restart. The site keeps {keeps}. Try again.")
             } else {
-                explain(&status)
+                explain_change(&status, &change)
             };
             Box::pin(ended(connection.as_ref(), &change, site, reason)).await?;
             return Ok(false);
@@ -675,6 +780,16 @@ fn running(change: &SitePhpChange) -> db::Builder<SitePhpChange> {
 
 /// What a step looks like in the output.
 fn words(step: JobStep, change: &SitePhpChange) -> Option<String> {
+    if change.to_settings.is_some() {
+        let words = match step {
+            JobStep::Checking => "Checking that the site answers",
+            JobStep::Trying => "Trying the new values beside the running site",
+            JobStep::Changing => "The trial worked. Giving the values to the site",
+            JobStep::Restoring => "Going back to the values of before",
+            _ => return None,
+        };
+        return Some(words.to_owned());
+    }
     let (from, to) = (&change.from_version, &change.to_version);
     Some(match step {
         JobStep::Installing => format!("Installing PHP {to}, unless the server has it"),
@@ -702,7 +817,15 @@ async fn ended(
     let installed = status
         .as_ref()
         .and_then(|status| status.versions.iter().find(|one| Some(one.version) == version));
-    let end = if installed.is_some_and(|php| php.sites.contains(&site.id)) {
+    let moved = match &change.to_settings {
+        // Without an entry it has the defaults.
+        Some(wanted) => status.as_ref().is_some_and(|status| {
+            let has = status.settings.iter().find(|one| one.site == site.id);
+            has.map(|one| one.settings).unwrap_or_default() == wanted.0
+        }),
+        None => installed.is_some_and(|php| php.sites.contains(&site.id)),
+    };
+    let end = if moved {
         End::Done(None)
     } else {
         let unused = installed.is_some_and(|php| php.sites.is_empty() && !php.in_use);
@@ -741,9 +864,25 @@ async fn settle(id: u64, end: End) -> laravel::Result<()> {
             return Ok(());
         }
         let mut log = change.log.0.clone();
-        let mut meta = json!({ "from": change.from_version, "to": change.to_version });
+        let settings = change.to_settings.as_ref().map(|settings| settings.0);
+        let (action, mut meta) = match settings {
+            Some(settings) => {
+                let changed = php_settings::changed(site.chosen_php(), settings);
+                ("site.php_settings", json!({ "changed": changed }))
+            }
+            None => (
+                "site.php",
+                json!({ "from": change.from_version, "to": change.to_version }),
+            ),
+        };
         let mut left = None;
         let (state, error) = match end {
+            End::Done(_) if let Some(settings) = settings => {
+                let chosen = (!settings.is_default()).then_some(Json(settings));
+                update!(site { php_settings: chosen }).await?;
+                log.push(PhpLine::new(LineTone::Good, "The site has the new values"));
+                (PhpChangeState::Done, None)
+            }
             End::Done(old) => {
                 update!(site {
                     php_version: Some(change.to_version.as_str())
@@ -761,6 +900,7 @@ async fn settle(id: u64, end: End) -> laravel::Result<()> {
             End::Failed { reason, leftover } => {
                 // The offer of an earlier try stays when this one did not get as far as the server.
                 let still = match leftover {
+                    _ if settings.is_some() => false,
                     Some(leftover) => leftover,
                     None => match change.to_version.parse() {
                         Ok(version) => php_leftovers::left(site.server_id, version).await?,
@@ -785,7 +925,7 @@ async fn settle(id: u64, end: End) -> laravel::Result<()> {
             team_id: site.team_id,
             actor_type: ActorType::Sokmo,
             actor_name: "Sokmo",
-            action: "site.php",
+            action,
             target: &site.domain,
             result: if state == PhpChangeState::Done {
                 "succeeded"

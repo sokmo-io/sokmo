@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::SiteTarget;
 use sokmo_engine::job::{JobProblem, OldPhp};
-use sokmo_engine::php::{COMPARED, InstalledPhp, PhpDifference, PhpStatus, PhpVersion};
+use sokmo_engine::php::{COMPARED, ChosenPhp, InstalledPhp, PhpDifference, PhpStatus, PhpVersion};
 
 use crate::SYSTEMCTL;
 use crate::host::{self, Host, System};
@@ -367,6 +367,15 @@ impl<'a, H: Host> Php<'a, H> {
             suggested,
             other_php: if versions.is_empty() { None } else { self.other_php()? },
             versions: versions.into(),
+            settings: records
+                .iter()
+                .filter(|record| !record.site.php_settings.is_default())
+                .map(|record| ChosenPhp {
+                    site: record.site.id,
+                    settings: record.site.php_settings,
+                })
+                .collect::<Vec<_>>()
+                .into(),
         })
     }
 

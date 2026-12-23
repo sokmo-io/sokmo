@@ -1,9 +1,8 @@
-//! Moves a live PHP site to another PHP version, as a job.
+//! Moves a live PHP site to another PHP version or gives it other settings, as a job.
 //!
-//! A second PHP-FPM shows first that the live release works on the new version. Then the units are
-//! written, and the old ones come back if anything fails. The site's record changes last. Until then
-//! a marker beside it names the new version, so whoever comes next after a crash can put the site
-//! back: the end of the job, the next command for the site, `configure`, or the next start of the
+//! A second PHP-FPM shows first that the live release works like that. Then the files are written, and
+//! the old ones come back if anything fails. The site's record changes last. Until then a marker beside
+//! it says what comes, so whoever comes next after a crash can put the site back: the end of the job, the next command for the site, `configure`, or the next start of the
 //! server.
 //!
 //! The change holds a lock of its own for the site. Commands that change the site refuse while it is
@@ -16,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::job::{JobProblem, JobStep, OldPhp};
 use sokmo_engine::laravel_php::{self, ReleaseTask};
 use sokmo_engine::php::PhpVersion;
+use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::{SiteFiles, SiteTarget};
 
 use crate::fastcgi::Page;
@@ -43,7 +43,7 @@ const REPAIR_NAME: &str = "sokmo-php-repair.service";
 const REPAIR_PATH: &str = "/etc/systemd/system/sokmo-php-repair.service";
 const REPAIR: &str = "# Managed by the sokmo-agent package.
 [Unit]
-Description=Put back a site whose change of PHP version was cut off
+Description=Put back a site whose change of PHP was cut off
 ConditionPathExistsGlob=/var/lib/sokmo/sites/*.changing
 
 [Service]
@@ -58,16 +58,39 @@ WantedBy=multi-user.target
 
 /// Written before the first unit file changes, removed when the site is whole again. A PHP version
 /// that is named here counts as used, like one in a record.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 struct Marker {
     php: PhpVersion,
+    /// Absent, the settings stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings: Option<PhpSettings>,
+}
+
+impl Marker {
+    fn done(&self, record: &Record) -> bool {
+        record.site.php == Some(self.php)
+            && self
+                .settings
+                .is_none_or(|settings| settings == record.site.php_settings)
+    }
 }
 
 pub struct Wanted<'a> {
     pub site: u64,
     pub owner: &'a str,
     pub version: PhpVersion,
+    /// `None` keeps the ones the site has.
+    pub settings: Option<PhpSettings>,
     pub health_path: &'a str,
+}
+
+impl Wanted<'_> {
+    fn marker(&self) -> Marker {
+        Marker {
+            php: self.version,
+            settings: self.settings,
+        }
+    }
 }
 
 /// What a change reports on its way.
@@ -103,7 +126,10 @@ fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, String
         .find(|r| r.site.id == id && r.site.owner == wanted.owner)
         .context("This server has no such site")?;
     let now = record.site.php.context("Only a Laravel PHP site has a PHP version")?;
-    ensure!(now != wanted.version, "This site already runs PHP {now}");
+    ensure!(
+        !wanted.marker().done(record),
+        "This site already runs PHP {now} with these settings"
+    );
     let (_, site, _, _) = crate::registered(host, &records, id)?;
     ensure!(!busy(host, &site)?, JobProblem::SiteBusy);
     let folder = release::live(host, &site)?.context("This site has no live release yet. Deploy it first")?;
@@ -155,7 +181,7 @@ pub fn pending(host: &impl Host, record: &Record) -> Result<Option<SiteFiles>> {
         return Ok(None);
     }
     marker(host, record.site.id)?
-        .map(|marker| Ok(on(host, record, marker.php)?.1))
+        .map(|marker| Ok(on(host, record, marker)?.1))
         .transpose()
 }
 
@@ -165,10 +191,13 @@ fn marker(host: &impl Host, id: u64) -> Result<Option<Marker>> {
         .transpose()
 }
 
-/// The site as it is on `version`.
-fn on(host: &impl Host, record: &Record, version: PhpVersion) -> Result<(Record, SiteFiles)> {
+/// The site as it is after the change.
+fn on(host: &impl Host, record: &Record, marker: Marker) -> Result<(Record, SiteFiles)> {
     let mut next = record.clone();
-    next.site.php = Some(version);
+    next.site.php = Some(marker.php);
+    if let Some(settings) = marker.settings {
+        next.site.php_settings = settings;
+    }
     let files = registry::render(host, &next.site.target()?)?;
     next.remember(&files);
     Ok((next, files))
@@ -180,7 +209,7 @@ pub fn hold(host: &impl Host, record: &Record) -> Result<Option<Lock>> {
         return Ok(None);
     }
     try_hold(host, record.site.id)?
-        .context("The PHP version of this site is being changed. Try again in a few minutes.")
+        .context("The PHP of this site is being changed. Try again in a few minutes.")
         .map(Some)
 }
 
@@ -194,7 +223,7 @@ pub fn share_memory(host: &impl Host) -> Result<()> {
     let mut failed = Vec::new();
     for record in host.records()?.iter().filter(|record| record.site.php.is_some()) {
         let id = record.site.id;
-        // While its version changes, a site keeps what it has. The next site that comes or goes, or the
+        // While its PHP changes, a site keeps what it has. The next site that comes or goes, or the
         // next agent, brings it in line.
         let Some(_hold) = try_hold(host, id)? else { continue };
         if host.exists(&registry::changing(id))? || host.exists(&registry::removing(id))? {
@@ -269,15 +298,22 @@ fn repair(host: &impl Host, record: &Record) -> Result<()> {
     undo(host, record, &site)
 }
 
-/// Puts the old units back and restarts them. Does nothing without a marker.
+/// Puts the old files back and restarts the units. Does nothing without a marker.
 fn undo(host: &impl Host, record: &Record, site: &SiteTarget) -> Result<()> {
     let Some(marker) = marker(host, site.id)? else {
         return Ok(());
     };
     let mut restarted = Ok(());
     // Otherwise only the end was cut off, after the record was saved.
-    if record.site.php != Some(marker.php) {
+    if !marker.done(record) {
         let files = registry::render(host, site)?;
+        if marker.settings.is_some() {
+            let old = record.installed.get(&files.site.path).unwrap_or(&files.site.contents);
+            host.install(&files.site.path, Some(old))?;
+            // Always, because a repair can be cut off right before. When somebody broke another part of
+            // the web server's configuration, it goes on with what it has.
+            let _ = crate::reload_web_server(host, files.web_server);
+        }
         for file in registry::units(&files) {
             // Another version of the agent may have written them.
             let old = record.installed.get(&file.path).unwrap_or(&file.contents);
@@ -287,8 +323,10 @@ fn undo(host: &impl Host, record: &Record, site: &SiteTarget) -> Result<()> {
         }
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
         restarted = systemctl(host, &["restart"], &[site.web_unit()]);
-        // They finish their jobs first, and nobody has to wait for that.
-        restarted = restarted.and(systemctl(host, &["--no-block", "restart"], &site.worker_units()));
+        if record.site.php != Some(marker.php) {
+            // They finish their jobs first, and nobody has to wait for that.
+            restarted = restarted.and(systemctl(host, &["--no-block", "restart"], &site.worker_units()));
+        }
     }
     // Also after a failed restart, which systemd tries again. The files are back, and a marker that
     // stays would block every later command of the site.
@@ -430,8 +468,11 @@ impl<'a, H: Host> Change<'a, H> {
         let begun = self.begin(wanted).map_err(|error| or(error, JobProblem::SiteChanged))?;
         // Otherwise the new version gets the blame for what is already broken.
         self.healthy(&begun, wanted, None, 1, tell, JobProblem::SiteUnhealthy)?;
-        self.check_release(&begun, wanted.version, tell)
-            .map_err(|error| or(error, JobProblem::CheckFailed))?;
+        let old = begun.record.site.php.context("Not a PHP site")?;
+        if old != wanted.version {
+            self.check_release(&begun, wanted.version, tell)
+                .map_err(|error| or(error, JobProblem::CheckFailed))?;
+        }
         tell(Told::Step(JobStep::Trying))?;
         self.try_out(&begun, wanted, tell)
             .map_err(|error| or(error, JobProblem::TrialFailed))?;
@@ -445,8 +486,9 @@ impl<'a, H: Host> Change<'a, H> {
             let back = self.go_back(&begun, wanted);
             return Err(error.context(back.map_or_else(|_| JobProblem::PhpNotRestored, |()| JobProblem::PhpUndone)));
         }
-        let old = begun.record.site.php.context("Not a PHP site")?;
-        if let Ok(left) = Php::new(self.host, Duration::ZERO).left(old, &begun.site, begun.record.uid) {
+        if old != wanted.version
+            && let Ok(left) = Php::new(self.host, Duration::ZERO).left(old, &begun.site, begun.record.uid)
+        {
             // The change is done, whether or not this can be told.
             let _ = tell(Told::OldPhp(left));
         }
@@ -461,7 +503,7 @@ impl<'a, H: Host> Change<'a, H> {
         }
         let (record, site, folder) = find(self.host, wanted)?;
         let _installed = Php::new(self.host, Duration::ZERO).reserve(wanted.version)?;
-        let (next, files) = on(self.host, &record, wanted.version)?;
+        let (next, files) = on(self.host, &record, wanted.marker())?;
         Ok(Begun {
             record,
             site,
@@ -520,7 +562,7 @@ impl<'a, H: Host> Change<'a, H> {
                 folder == begun.folder && serde_json::to_string(&record)? == serde_json::to_string(&begun.record)?,
                 JobProblem::SiteChanged
             );
-            let marker = serde_json::to_vec(&Marker { php: wanted.version })?;
+            let marker = serde_json::to_vec(&wanted.marker())?;
             self.host.save(&registry::changing(site.id), &marker)?;
             for file in registry::units(files) {
                 if self.host.config(&file.path)?.as_ref() != Some(&file.contents) {
@@ -532,11 +574,17 @@ impl<'a, H: Host> Change<'a, H> {
         // systemd holds the socket meanwhile, so visitors wait.
         systemctl(self.host, &["restart"], &[site.web_unit()])?;
         self.healthy(begun, wanted, None, PASSES, tell, JobProblem::PhpUndone)?;
-        tell(Told::Step(JobStep::RestartingWorkers))?;
-        systemctl(self.host, &["restart"], &site.worker_units())?;
-        // The scheduler's next run reads the new unit by itself.
+        if begun.record.site.php != Some(wanted.version) {
+            tell(Told::Step(JobStep::RestartingWorkers))?;
+            systemctl(self.host, &["restart"], &site.worker_units())?;
+            // The scheduler's next run reads the new unit by itself.
+        }
 
         let _locks = site_locks(self.host)?;
+        // Last, because a larger upload helps nobody before PHP takes it.
+        if self.host.config(&files.site.path)?.as_ref() != Some(&files.site.contents) {
+            crate::site_file(self.host, files.web_server, &files.site, true)?;
+        }
         begun.next.save(self.host)?;
         // The change is done. If this fails, the next command of the site takes it away.
         let _ = self.host.install(&registry::changing(site.id), None);

@@ -43,12 +43,19 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         finds: 'jobs scheduler processes daemons',
         asks: ['daemons'],
     },
+    php: {
+        label: 'PHP',
+        icon: 'php',
+        about: 'Version, memory, processes and limits',
+        finds: 'memory_limit upload_max_filesize max_execution_time pm fpm version extension timeout',
+        asks: ['php', 'php_values'],
+    },
     settings: {
         label: 'Settings',
         icon: 'settings',
-        about: 'Domains, versions, SSH access, delete',
-        finds: 'php https certificate alias health check port branch user keys remove',
-        asks: ['domains', 'php', 'ssh_access'],
+        about: 'Domains, branch, SSH access, delete',
+        finds: 'https certificate alias health check port branch user keys remove',
+        asks: ['domains', 'ssh_access'],
     },
 };
 
@@ -93,18 +100,20 @@ export function siteParts(site: SiteDetail): PlacePart<SiteTab>[] {
         backups: Number(backup) + Number(restore_test),
         queue: Number(worker),
     };
-    return order.map((tab) => {
-        const value = problems[tab];
-        return {
-            tab,
-            label: parts[tab].label,
-            icon: parts[tab].icon,
-            about: parts[tab].about,
-            finds: parts[tab].finds,
-            href: siteTabHref(site.id, tab),
-            count: value ? { value, tone: 'warn', words: 'to look at' } : undefined,
-        };
-    });
+    return order
+        .filter((tab) => tab !== 'php' || site.runtime === 'php')
+        .map((tab) => {
+            const value = problems[tab];
+            return {
+                tab,
+                label: parts[tab].label,
+                icon: parts[tab].icon,
+                about: parts[tab].about,
+                finds: parts[tab].finds,
+                href: siteTabHref(site.id, tab),
+                count: value ? { value, tone: 'warn', words: 'to look at' } : undefined,
+            };
+        });
 }
 
 /** The state of a site in a few words, for its menu. */

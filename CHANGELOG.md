@@ -10,6 +10,17 @@ refuses an agent version without one.
 On a server with Nginx, each new site gets its certificate within seconds. Before, it could wait a minute for it when the site
 was added shortly after another one, and its first deploy failed.
 
+A **Laravel PHP** site has its own page, **PHP**. It shows the version, and six values that you can change: the memory for one
+request, the number of processes and whether they always run, the largest upload, the time for one request, and the fields in
+one form. Beside them stands the memory of the server, with what this site can take of it. Too much is marked, with a number
+that fits. Sokmo tries new values beside the running site first, as it does for a new version: visitors get them only when the
+health page answers, and no request is lost. The old values are one press away. This needs sokmo-agent 0.15.0.
+
+On a phone the PHP values are a short list, and each opens a sheet with large buttons and the picture of the memory. The other
+pages of a site start higher on the screen, and the deploy buttons no longer stand over the forms.
+
+The Diary says which PHP version a site had and which one it got, and which PHP settings somebody changed.
+
 A new server can have PostgreSQL 15, 16, 17, 18 or 19. Sokmo suggests 18, and the list shows until when each version gets
 fixes. 15 and 16 need sokmo-agent 0.15.0. On the day after its last fixes, a version is no longer offered, also on a panel
 that was not updated. What Sokmo suggests, and what is new, has the same badge everywhere.
@@ -710,12 +721,17 @@ is older than the version it needs and records each update in the Diary.
 - PostgreSQL 15 and 16 are supported.
 - PHP sites share the memory of the server: up to a number that follows it, the processes of each always run, and with more
   they start with a visitor. When a site comes or goes, the others follow with a reload, which loses no request.
+- The job that changes the PHP version also changes six values of a site: memory, processes, when they run, uploads, time and
+  form fields. A second PHP-FPM with the new values must answer the health page first. Then PHP restarts
+  behind its socket, which loses no request, and the old values come back when the site does not answer.
 - PHP keeps up to 256 MB of an app's code ready, and does not look for changed files at each visit. The size counts from
   the next restart of the site.
 - Caddy no longer sends a request again when the app broke off its answer in the middle. It still waits up to 10 seconds
   for an app that restarts.
 - Everything about Caddy is behind one interface, so that other web servers can follow. A site
   for a web server that the server does not run is refused.
+- When a job is killed while it writes a file, nothing stays behind: the half file has the name of the real one in its name, and
+  goes with the next write or with the site.
 - It can run sites on a server with Nginx: the site's file, a check of the whole configuration before each reload, and
   for an app on a port two units where visitors wait while it restarts. Nothing changes on servers with Caddy.
 - `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer

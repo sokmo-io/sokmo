@@ -966,7 +966,7 @@ server {
     listen [::]:443 ssl;
     server_name plain.example.org;
     root /home/site_31/plain-example-org/current/public;
-    # 64 MB, as with Caddy.
+    # In bytes. PHP allows a little more.
     client_max_body_size 64000000;
 
     # A link that the site made to a file of someone else, such as a certificate, is not
@@ -1260,7 +1260,7 @@ server {
     listen [::]:443 ssl;
     server_name aliases.example.org acme.test shop.acme.test;
     root /home/site_32/aliases-example-org/current/public;
-    # 64 MB, as with Caddy.
+    # In bytes. PHP allows a little more.
     client_max_body_size 64000000;
 
     # A link that the site made to a file of someone else, such as a certificate, is not
@@ -1348,7 +1348,7 @@ server {
     listen [::]:443 ssl;
     server_name apex.example.org;
     root /home/site_33/apex-example-org/current/public;
-    # 64 MB, as with Caddy.
+    # In bytes. PHP allows a little more.
     client_max_body_size 64000000;
 
     # A link that the site made to a file of someone else, such as a certificate, is not
@@ -1448,7 +1448,7 @@ server {
     listen [::]:443 ssl;
     server_name www.main.example.org;
     root /home/site_34/www-main-example-org/current/public;
-    # 64 MB, as with Caddy.
+    # In bytes. PHP allows a little more.
     client_max_body_size 64000000;
 
     # A link that the site made to a file of someone else, such as a certificate, is not
@@ -1548,7 +1548,7 @@ server {
     listen [::]:443 ssl;
     server_name moved.example.org;
     root /home/site_35/moved-example-org/current/public;
-    # 64 MB, as with Caddy.
+    # In bytes. PHP allows a little more.
     client_max_body_size 64000000;
 
     # A link that the site made to a file of someone else, such as a certificate, is not
@@ -1649,7 +1649,7 @@ server {
     listen [::]:443 ssl;
     server_name everything.example.org everything.example.info;
     root /home/site_36/everything-example-org/current/public;
-    # 64 MB, as with Caddy.
+    # In bytes. PHP allows a little more.
     client_max_body_size 64000000;
 
     # A link that the site made to a file of someone else, such as a certificate, is not
@@ -1762,7 +1762,7 @@ server {
     listen [::]:443 ssl;
     server_name shop30.203-0-113-10.sslip.io;
     root /home/site_37/shop30-203-0-113-10-sslip-io/current/public;
-    # 64 MB, as with Caddy.
+    # In bytes. PHP allows a little more.
     client_max_body_size 64000000;
 
     # A link that the site made to a file of someone else, such as a certificate, is not

@@ -56,6 +56,7 @@ export const lineIcons: Record<IconName, GlyphComponent> = {
     overview: G.Overview,
     pause: G.Pause,
     pending: G.CircleDashed,
+    php: G.Php,
     price: G.Price,
     refresh: G.Refresh,
     release: G.Release,

@@ -1,9 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-const query = '(min-width: 1024px)';
-
-/** Whether the menus stand beside the page. Below that the page has its own way to do things. */
-export function useWide(): boolean {
+function useQuery(query: string): boolean {
     return useSyncExternalStore(
         (changed) => {
             const media = window.matchMedia(query);
@@ -14,3 +11,9 @@ export function useWide(): boolean {
         () => true,
     );
 }
+
+/** Whether the menus stand beside the page. Below that the page has its own way to do things. */
+export const useWide = () => useQuery('(min-width: 1024px)');
+
+/** Whether a name, its picture and its field have room beside each other. A phone opens them in a sheet. */
+export const useRoomy = () => useQuery('(min-width: 640px)');

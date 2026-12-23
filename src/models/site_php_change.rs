@@ -4,10 +4,11 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use sokmo_engine::php::settings::PhpSettings;
 
 use crate::models::{LineTone, Site};
 
-/// One change of a site's PHP version. The server does it as a job of its own.
+/// One change of a site's PHP version, or of its PHP settings. The server does it as a job of its own.
 #[model]
 pub struct SitePhpChange {
     pub id: u64,
@@ -16,6 +17,9 @@ pub struct SitePhpChange {
     pub actor: String,
     pub from_version: String,
     pub to_version: String,
+    /// Only when the settings change. The version is then the same before and after.
+    pub from_settings: Option<Json<PhpSettings>>,
+    pub to_settings: Option<Json<PhpSettings>>,
     #[default]
     pub state: PhpChangeState,
     /// The job on the server. Saved before it is sent, so a lost connection never loses it.

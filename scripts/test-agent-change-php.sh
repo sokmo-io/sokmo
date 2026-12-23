@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Proves on a real server that a live PHP site changes its version without losing a request, that a bad
-# version never stays, and that a change killed at any moment leaves a whole site.
+# Proves on a real server that a live PHP site changes its version, and the values of its PHP, without
+# losing a request, that what does not work never stays, and that a change killed at any moment leaves a
+# whole site.
 #
 # How to run it, on a server you can throw away: once on Ubuntu 24.04 and once on 26.04. The server
 # needs what scripts/test-agent-php-sites.sh asks for in its first lines (root, Caddy, the login sokmo,
@@ -13,13 +14,16 @@
 #   2. Copy to the server:
 #        sokmo-agent                            to /usr/sbin/sokmo-agent
 #        examples/deploy_site                   to /usr/local/bin/sokmo-deploy-site
-#        scripts/test-agent-php-sites.sh        beside this file (its helpers are used here)
+#        scripts/test-agent-php-sites.sh and scripts/test-authority.sh
+#                                               beside this file (they are used here)
 #   3. On the server:
 #        sokmo-agent configure
 #        ./test-agent-change-php.sh all      every check but the restart of the server, about 25 minutes
+#        ./test-agent-change-php.sh values   memory, processes, uploads and the other values, about 8 minutes
 #        ./test-agent-change-php.sh crash    leaves a site in the middle of a change and restarts the server
 #        ./test-agent-change-php.sh after    once it is back: the site must be whole again. Then it cleans up.
 #        ./test-agent-change-php.sh clean    removes what the checks made, also after a run that was cut off
+#      On a server with Nginx, add `nginx` behind the word.
 #
 # Exit 0 and "Every check passed." is the proof. Keep the whole output: it has the longest waits.
 set -Eeuo pipefail
@@ -29,7 +33,9 @@ helpers=$here/test-agent-php-sites.sh
 [[ -s $helpers ]] || { echo "Copy scripts/test-agent-php-sites.sh beside this file first." >&2; exit 1; }
 # Everything before its own checks: check, same, has, fails, wait_for, spec, apply, deploy, load_start…
 # shellcheck source=/dev/null
-source <(sed '/^all() {$/,$d' "$helpers") caddy
+source <(sed '/^all() {$/,$d' "$helpers") "${2:-caddy}"
+# The helpers look for their own folder, which is not one here.
+here=$(cd "$(dirname "$0")" && pwd)
 
 registry=/var/lib/sokmo/sites
 : "${agent:?}" "${units:?}" "${work:?}" "${artifacts:?}" "${deployer:?}"
@@ -45,9 +51,10 @@ version_of() {
 
 # Changes
 
+settings='' # what a change gives the site beside its version, as JSON
 request() { # <id> <site> <version> [owner]
-    printf '{"id":"%s","work":{"kind":"change_php","site":%s,"owner":"%s","version":"%s","health_path":"/up"},"limits":{"seconds":1800,"memory_mib":1024,"file_mib":1024}}' \
-        "$1" "$2" "${4:-owner-$2}" "$3"
+    printf '{"id":"%s","work":{"kind":"change_php","site":%s,"owner":"%s","version":"%s"%s,"health_path":"/up"},"limits":{"seconds":1800,"memory_mib":1024,"file_mib":1024}}' \
+        "$1" "$2" "${4:-owner-$2}" "$3" "${settings:+,\"settings\":$settings}"
 }
 status() { "$agent" job status "$1" </dev/null; }
 running() { [[ $(status "$1" | field state) == running ]]; }
@@ -388,6 +395,153 @@ all() {
     result
 }
 
+# What PHP says about itself, and what it got of an upload.
+shows_values() {
+    sed -i "2i if (str_starts_with(\$_SERVER['REQUEST_URI'], '/values')) { echo implode(' ', array_map('ini_get', ['memory_limit', 'max_execution_time', 'max_input_vars', 'upload_max_filesize'])), isset(\$_FILES['file']) ? ' got '.\$_FILES['file']['size'] : ''; exit; }" \
+        public/index.php
+}
+# Its health page needs 100 MB.
+hungry() {
+    shows_values
+    sed -i "2i if (\$_SERVER['REQUEST_URI'] === '/up') { \$much = str_repeat('x', 100 << 20); }" public/index.php
+}
+# The same, but the trial does not notice.
+hungry_live() {
+    hungry
+    sed -i "s|=== '/up')|=== '/up' \&\& ! file_exists('/run/acme-trial'))|" public/index.php
+}
+values_of() { get "$1" /values; }
+sends() { # <megabytes>: what the site says to an upload of this size
+    truncate -s "$1M" "$work/upload"
+    get 1 /values -F "file=@$work/upload" -o "$work/answer" -w '%{http_code}' || true
+}
+gives() { # <settings> [version]: sets $answer
+    settings=$1
+    change 1 "${2:-$(version_of 1)}"
+    settings=''
+}
+gives_well() { gives "$@" && [[ $(field state <<<"$answer") == succeeded ]]; }
+in_record() { grep -q "$1" "$registry/1.json"; }
+
+values() {
+    local id='' answer='' before='' pid step usual chosen all
+    exec 3>&1
+    trap clean EXIT
+    set_up
+    pack fffffff shows_values
+    check "a release that shows its values is deployed" deploy 1 fffffff
+    sleep 41
+    usual="128M 30 1000 64M"
+    chosen="256M 60 5000 100M"
+    all='{"memory":256,"processes":6,"start":"needed","upload":100,"seconds":60,"fields":5000}'
+    same "it starts with the defaults" "$(values_of 1)" "$usual"
+    same "an upload of 60 MB arrives" "$(sends 60) $(<"$work/answer")" "200 $usual got 62914560"
+    same "one of 90 MB does not" "$(sends 90)" 413
+
+    echo "== What is refused at once"
+    settings='{}'
+    refuses_at_once "the same values" "already runs PHP 8.4 with these settings" 1 8.4
+    for settings in '{"memory":31}' '{"processes":65}' '{"upload":0}' '{"seconds":4}' '{"fields":99}' \
+        '{"memory":"128M\nuser=root"}' '{"open_basedir":"/"}'; do
+        refuses_at_once "$settings" "nvalid" 1 8.4
+    done
+    settings=''
+    same "nothing changed" "$(values_of 1)" "$usual"
+
+    echo "== Other values, under load"
+    pid=$(main_pid acme-worker@1.service)
+    loaded
+    check "acme gets them" gives_well "$all"
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "PHP has them" "$(values_of 1)" "$chosen"
+    same "the worker went on" "$(main_pid acme-worker@1.service)" "$pid"
+    same "an upload of 90 MB arrives now" "$(sends 90) $(<"$work/answer")" "200 $chosen got 94371840"
+    same "one of 120 MB does not" "$(sends 120)" 413
+    same "blog keeps the defaults" "$(get 2 /who)" "aaaaaaa php8.4 https 127.0.0.1"
+    check "the agent tells the panel" has "$("$agent" php status </dev/null)" '"settings":[{"site":1,'
+    whole 1 8.4
+
+    echo "== Back and forth, six times under load"
+    loaded
+    for _ in 1 2 3; do
+        check "to the defaults" gives_well '{}'
+        check "to other values" gives_well "$all"
+    done
+    unloaded
+    same "no request was lost" "$lost" 0
+    whole 1 8.4
+
+    echo "== They stay"
+    check "acme changes to 8.5" changes_well 1 8.5
+    same "with a new version" "$(values_of 1)" "$chosen"
+    check "a release is deployed" deploy 1 fffffff
+    same "with a deploy" "$(values_of 1)" "$chosen"
+    sleep 41
+    check "and a version and values change together" gives_well '{"memory":192}' 8.4
+    same "PHP has both" "$(values_of 1)" "192M 30 1000 64M"
+    check "a new agent" "$agent" configure
+    same "with a new agent" "$(values_of 1)" "192M 30 1000 64M"
+    whole 1 8.4
+
+    echo "== Values that do not work, found by the trial"
+    pack 1111111 hungry
+    check "a release that needs 100 MB is deployed" deploy 1 1111111
+    sleep 41
+    pid=$(main_pid acme-web.service)
+    loaded
+    gives '{"memory":64,"upload":100}'
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "the trial finds it" "$(field problem <<<"$answer")" trial_failed
+    same "nothing changed" "$(values_of 1) $(sends 90)" "192M 30 1000 64M 413"
+    same "PHP was not touched" "$(main_pid acme-web.service)" "$pid"
+    whole 1 8.4
+
+    echo "== Values that do not work, found after the change"
+    pack 2222222 hungry_live
+    check "a release that fails only live is deployed" deploy 1 2222222
+    sleep 41
+    gives '{"memory":64,"upload":100}'
+    same "the change is undone" "$(field problem <<<"$answer")" php_undone
+    same "with the old values, also in the web server" "$(values_of 1) $(sends 90)" "192M 30 1000 64M 413"
+    whole 1 8.4
+
+    echo "== Killed in the middle, under load"
+    check "a good release is deployed" deploy 1 fffffff
+    sleep 41
+    for step in trying changing changing 0.2 0.6 1.0 1.4 1.8; do
+        if [[ $(values_of 1) == "$chosen" ]]; then settings='{}'; else settings=$all; fi
+        echo "-- at $step, to $settings"
+        loaded
+        begin 1 8.4
+        settings=''
+        if [[ $step =~ ^[0-9] ]]; then sleep "$step"; else until_step "$step" || echo "       it was faster"; fi
+        systemctl kill --kill-whom=all --signal=KILL "sokmo-job-$id.service" 2>/dev/null || true
+        check "the job ends" wait_for 120 ended "$id"
+        echo "       $(status "$id")"
+        unloaded
+        same "no request was lost" "$lost" 0
+        if in_record '"memory":256'; then
+            same "PHP has what the record says" "$(values_of 1) $(sends 90)" "$chosen 200"
+        else
+            check "PHP has what the record says" fails test "$(values_of 1) $(sends 90)" = "$chosen 200"
+            same "and so has the web server" "$(sends 90)" 413
+        fi
+        whole 1 8.4
+    done
+
+    # A site with the defaults already would refuse.
+    if in_record '"memory":'; then check "back to the defaults" gives_well '{}'; fi
+    same "PHP has them" "$(values_of 1) $(sends 90)" "$usual 413"
+    check "acme is removed" remove 1
+    check "blog is removed" remove 2
+    stop_artifacts
+    job remove 8.5 >/dev/null
+    same "nothing is left" "$(left_behind)" "$before"
+    result
+}
+
 result() {
     echo
     if ((failures)); then
@@ -436,6 +590,7 @@ after() {
 
 case "${1:-}" in
 all) all ;;
+values) values ;;
 crash) crash ;;
 after) after ;;
 clean) clean ;;

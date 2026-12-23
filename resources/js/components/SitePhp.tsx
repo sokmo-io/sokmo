@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { ActionBar } from '@/components/ActionBar';
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
+import { Card } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
@@ -33,13 +34,6 @@ export function phpWorks(php: SitePhp | null | undefined): boolean {
     return phpMoves(php) || phpRemoves(php);
 }
 
-export function phpHelp({ state }: SitePhp): string {
-    const all = 'The web part, workers, scheduler and terminal all run it.';
-    if (state === 'ended') return `${all} It gets no security fixes any more.`;
-    if (state === 'security_only') return `${all} It gets security fixes only.`;
-    return all;
-}
-
 /** What a person has to know about the version: a change that goes on or failed, and a build for another one. */
 export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDetail; canManage: boolean }) {
     const now = useNow(60_000);
@@ -54,24 +48,33 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
     const failed = change?.state === 'failed' && (recent || removes);
     if (!moving && !failed && !built) return null;
     return (
-        <div ref={progress} className="flex scroll-mb-24 flex-col gap-3 border-t border-line-muted px-4 py-3">
+        <div ref={progress} className="flex scroll-mb-24 flex-col gap-3 text-[12.5px]">
             {change && moving && (
-                <>
+                <Card className="flex flex-col gap-3 p-4">
                     <div role="status" className="flex flex-col gap-0.5">
                         <p className="text-[12.5px] font-medium text-fg">
-                            Moving the site from PHP {change.from} to {change.to}
+                            {change.settings
+                                ? `Giving ${site.name} the new values`
+                                : `Moving the site from PHP ${change.from} to ${change.to}`}
                         </p>
                         <p className="text-[11.5px] leading-normal text-fg-muted">
                             {change.error ?? 'The site keeps answering. You can leave this page.'}
                         </p>
                     </div>
-                    <PhpPicture site={site.name} from={change.from} to={change.to} tag="being tried" />
+                    {!change.settings && (
+                        <PhpPicture site={site.name} from={change.from} to={change.to} tag="being tried" />
+                    )}
                     <OutputLines lines={change.log} live />
-                </>
+                </Card>
             )}
             {change && failed && (
                 <>
-                    <Banner tone="danger" title={`The site did not move to PHP ${change.to}`}>
+                    <Banner
+                        tone="danger"
+                        title={
+                            change.settings ? 'The values did not change' : `The site did not move to PHP ${change.to}`
+                        }
+                    >
                         {change.error}
                     </Banner>
                     {change.leftover && (

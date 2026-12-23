@@ -1,7 +1,8 @@
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sokmo_engine::php::settings::{PhpSettings, PhpStart};
 use sokmo_engine::php::{PhpDates, PhpState, PhpVersion};
 
 use crate::actions::php_leftovers::{self, Leftover};
@@ -46,7 +47,52 @@ pub async fn update(
     Valid(input): Valid<NewPhpVersion>,
 ) -> laravel::Result<Redirect> {
     Box::pin(php_versions::change(&user, &site, &input.version)).await?;
-    Ok(redirect!(super::sites::show, &site, "settings"))
+    Ok(redirect!(super::sites::show, &site, "php"))
+}
+
+/// When its processes run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Start {
+    Ready,
+    Needed,
+}
+
+/// Only what differs from Sokmo's defaults. The rest is left out and follows them.
+#[laravel::input]
+#[validate(authorize(SitePolicy::update, route))]
+pub struct NewPhpSettings {
+    #[validate(between(32, 2048))]
+    pub memory: Option<u16>,
+    #[validate(between(1, 64))]
+    pub processes: Option<u8>,
+    pub start: Option<Start>,
+    #[validate(between(1, 2048))]
+    pub upload: Option<u16>,
+    #[validate(between(5, 3600))]
+    pub seconds: Option<u16>,
+    #[validate(between(100, 100_000))]
+    pub fields: Option<u32>,
+}
+
+pub async fn choose(
+    Authenticated(user): Authenticated<User>,
+    site: Site,
+    Valid(input): Valid<NewPhpSettings>,
+) -> laravel::Result<Redirect> {
+    let settings = PhpSettings {
+        memory: input.memory,
+        processes: input.processes,
+        start: input.start.map(|start| match start {
+            Start::Ready => PhpStart::Ready,
+            Start::Needed => PhpStart::Needed,
+        }),
+        upload: input.upload,
+        seconds: input.seconds,
+        fields: input.fields,
+    };
+    Box::pin(php_versions::choose(&user, &site, settings)).await?;
+    Ok(redirect!(super::sites::show, &site, "php"))
 }
 
 /// The PHP version of a site and what it can change to.
@@ -81,6 +127,8 @@ struct Choice {
 struct Change {
     from: String,
     to: String,
+    /// Whether the settings change, and not the version.
+    settings: bool,
     state: PhpChangeState,
     log: Vec<PhpLine>,
     error: Option<String>,
@@ -134,6 +182,7 @@ impl SitePhp {
             change: change.map(|change| Change {
                 from: change.from_version,
                 to: change.to_version,
+                settings: change.to_settings.is_some(),
                 state: change.state,
                 log: change.log.0,
                 error: change.error,

@@ -102,7 +102,7 @@ A change takes 1 to 2 seconds, after a trial of about 2. OPcache starts empty. T
 
 ## 7. Caddy
 
-In this order, inside one `route`: a path with a dotfile (except `/.well-known` itself) or any PHP file by name, also `/index.php`, gets 404; an existing file is served; everything else goes to `public/index.php`. So an uploaded PHP file never runs and is never shown. Uploads are limited to 64 MB; a larger one gets 413. The app sees the visitor's address and HTTPS without a trusted-proxy setting.
+In this order, inside one `route`: a path with a dotfile (except `/.well-known` itself) or any PHP file by name, also `/index.php`, gets 404; an existing file is served; everything else goes to `public/index.php`. So an uploaded PHP file never runs and is never shown. Uploads are limited to 64 MB unless the site has another value (section 11); a larger one gets 413. The app sees the visitor's address and HTTPS without a trusted-proxy setting.
 
 ## 8. Small servers
 
@@ -128,6 +128,18 @@ The create page already recognises such an app (`src/services/recognise`). The v
 5. **The panel:** detection, create page, the version setting, workflow, baseline, commands and MCP.
 6. **A sample app and the guide,** run on both Ubuntu versions.
 7. **Diagnosis:** every process busy, wrong PHP version, missing extension.
-8. Later: upload and process limits per site, **Octane,** and **Horizon** after #49.
+8. **Values per site** (section 11).
+9. Later: **Octane,** and **Horizon** after #49.
 
 The first release is slices 1 to 7. Slices 1 to 5 are done, and the create page offers PHP. [Pitu](https://github.com/sokmo-io/pitu/issues/39) can serve Octane sites first, over HTTP. For FPM it needs a FastCGI client and the rules of section 7.
+
+## 11. Values per site
+
+Six values can differ for each site ([#316](https://github.com/sokmo-io/sokmo/issues/316)): `memory_limit`, `pm.max_children`, `pm`, `upload_max_filesize` with `post_max_size`, `max_execution_time` and `max_input_vars`. They are the ones an app runs into, and each works from the pool file.
+
+- **Only a choice is stored,** in `sites.php_settings` and in the agent's record of the site. Everything else follows Sokmo's defaults, also when a later release changes them. Choosing the default again removes the choice.
+- **Tried like a version** (section 5): the health page has to answer in a second PHP-FPM with the new values, then in the site itself. Otherwise the old values stay or come back. PHP-FPM restarts behind its socket, so visitors wait a moment and lose nothing. The workers have none of these values and go on.
+- **The web server lets the same upload through,** so its file changes in the same step and goes back with it.
+- **Too much memory is said, not refused.** The page counts processes × memory against the room that sites have on the server (section 8). Few apps use all of it at once. The defaults alone never warn.
+- **For web pages only.** Workers, the scheduler and the terminal have no memory or time limit from here.
+- **Not offered:** the time zone, because Laravel sets its own from `config/app.php`. OPcache and JIT, because a pool file cannot change them. `open_basedir`, because it costs 18 to 30% of the speed and each site has its own Linux user already.
