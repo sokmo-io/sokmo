@@ -1,4 +1,5 @@
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { Trash } from '@/components/icons';
 import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
 import { useRef, useState, type FormEvent } from 'react';
@@ -11,6 +12,8 @@ import { Field } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
 import type { SshAccess, SshKeyOption } from '@/types/pages';
 import { Picker } from '@/components/Picker';
+import { HowThisWorks, SheetActions, SettingRow } from '@/components/PhoneRows';
+import { useRoomy } from '@/hooks/useWide';
 
 /** The site's developer SSH access: who may log in as its Unix user, and how. */
 export function SshAccessCard({
@@ -29,9 +32,10 @@ export function SshAccessCard({
     const port = access.port === 22 ? '' : ` -p ${access.port}`;
     const command = `ssh${port} ${access.user}@${access.host}`;
 
-    const grant = (event: FormEvent) => {
+    const rows = !useRoomy();
+    const grant = (event: FormEvent, done?: () => void) => {
         event.preventDefault();
-        form.post(`/sites/${siteId}/ssh-keys`, { onError: focusError, preserveScroll: true });
+        form.post(`/sites/${siteId}/ssh-keys`, { onError: focusError, onSuccess: done, preserveScroll: true });
     };
     const [revoking, setRevoking] = useState<SshKeyOption | null>(null);
     const [busy, setBusy] = useState(false);
@@ -44,6 +48,57 @@ export function SshAccessCard({
                 setRevoking(null);
             },
         });
+
+    const explains = (
+        <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
+            People with a granted key can log in as <code>{access.user}</code> to read logs, run commands and look at
+            files. They cannot use sudo.{' '}
+            {shared && <strong className="text-fg">This key also gives access to {shared}. </strong>}
+            Keys come from each person&rsquo;s Settings → SSH keys.
+        </p>
+    );
+    const grantForm = (done?: () => void) => (
+        <form
+            noValidate
+            ref={formRef}
+            onSubmit={(event) => grant(event, done)}
+            className="flex flex-wrap items-end gap-2"
+        >
+            <Field label="Grant a key" error={form.errors.ssh_key} className="min-w-0 w-full">
+                {({ id, describedBy, invalid }) => (
+                    <Picker
+                        label="Grant a key"
+                        id={id}
+                        describedBy={describedBy}
+                        invalid={invalid}
+                        value={form.data.ssh_key}
+                        searchPlaceholder="Find a key"
+                        options={access.available.map((key) => ({
+                            value: key.id,
+                            label: `${key.name} (${key.owner})`,
+                            hint: key.fingerprint,
+                        }))}
+                        onChange={(key) => form.setData('ssh_key', key)}
+                    />
+                )}
+            </Field>
+            <ActionBar
+                cancel={
+                    form.isDirty && !done
+                        ? () => {
+                              form.reset();
+                              form.clearErrors();
+                          }
+                        : undefined
+                }
+                busy={form.processing}
+            >
+                <Button type="submit" loading={form.processing}>
+                    Grant access
+                </Button>
+            </ActionBar>
+        </form>
+    );
 
     return (
         <Card as="section" aria-labelledby="ssh-access-title">
@@ -65,13 +120,10 @@ export function SshAccessCard({
                         Developer keys need the server to run through the Sokmo agent. Use{' '}
                         <strong>Switch to the Sokmo agent</strong> first, under Access on the server page.
                     </Banner>
+                ) : rows ? (
+                    <HowThisWorks>{explains}</HowThisWorks>
                 ) : (
-                    <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
-                        People with a granted key can log in as <code>{access.user}</code> to read logs, run commands
-                        and look at files. They cannot use sudo.{' '}
-                        {shared && <strong className="text-fg">This key also gives access to {shared}. </strong>}
-                        Keys come from each person&rsquo;s Settings → SSH keys.
-                    </p>
+                    explains
                 )}
 
                 {access.keys.length > 0 && (
@@ -80,35 +132,66 @@ export function SshAccessCard({
                             <code className="lg:truncate max-lg:w-full">{command}</code>
                             <CopyButton value={command} label="Copy SSH command" />
                         </div>
-                        <ul className="divide-y divide-border rounded-md border border-border">
-                            {access.keys.map((key) => (
-                                <li
-                                    key={key.id}
-                                    className="flex max-lg:flex-col max-lg:items-end max-lg:*:first:w-full items-center gap-3 px-3 py-2"
-                                >
-                                    <div className="min-w-0 flex-1">
-                                        <div className="text-[13px]">
-                                            {key.name} <span className="text-fg-muted">· {key.owner}</span>
+                        <ul className="divide-y divide-border rounded-md border border-border max-sm:-mx-4 max-sm:rounded-none max-sm:border-x-0">
+                            {rows &&
+                                access.keys.map((key) => (
+                                    <li key={key.id}>
+                                        <SettingRow name={key.name} note={key.owner} about={key.owner}>
+                                            {(close) => (
+                                                <>
+                                                    <code className="text-[12px] text-fg-muted [overflow-wrap:anywhere]">
+                                                        {key.fingerprint}
+                                                    </code>
+                                                    {!key.direct && <p>Granted on {key.via.join(', ')}</p>}
+                                                    {canManage && key.direct && (
+                                                        <SheetActions
+                                                            items={[
+                                                                {
+                                                                    label: 'Remove',
+                                                                    icon: Trash,
+                                                                    danger: true,
+                                                                    onSelect: () => {
+                                                                        close();
+                                                                        setRevoking(key);
+                                                                    },
+                                                                },
+                                                            ]}
+                                                        />
+                                                    )}
+                                                </>
+                                            )}
+                                        </SettingRow>
+                                    </li>
+                                ))}
+                            {!rows &&
+                                access.keys.map((key) => (
+                                    <li
+                                        key={key.id}
+                                        className="flex max-lg:flex-col max-lg:items-end max-lg:*:first:w-full items-center gap-3 px-3 py-2"
+                                    >
+                                        <div className="min-w-0 flex-1">
+                                            <div className="text-[13px]">
+                                                {key.name} <span className="text-fg-muted">· {key.owner}</span>
+                                            </div>
+                                            <div
+                                                title={key.fingerprint}
+                                                className="lg:truncate font-mono text-[11px] text-fg-muted"
+                                            >
+                                                {key.fingerprint}
+                                            </div>
                                         </div>
-                                        <div
-                                            title={key.fingerprint}
-                                            className="lg:truncate font-mono text-[11px] text-fg-muted"
-                                        >
-                                            {key.fingerprint}
-                                        </div>
-                                    </div>
-                                    {!key.direct && (
-                                        <span className="max-w-1/2 text-xs text-fg-muted [overflow-wrap:anywhere]">
-                                            Granted on {key.via.join(', ')}
-                                        </span>
-                                    )}
-                                    {canManage && key.direct && (
-                                        <Button size="sm" variant="danger" onClick={() => setRevoking(key)}>
-                                            Remove
-                                        </Button>
-                                    )}
-                                </li>
-                            ))}
+                                        {!key.direct && (
+                                            <span className="max-w-1/2 text-xs text-fg-muted [overflow-wrap:anywhere]">
+                                                Granted on {key.via.join(', ')}
+                                            </span>
+                                        )}
+                                        {canManage && key.direct && (
+                                            <Button size="sm" variant="danger" onClick={() => setRevoking(key)}>
+                                                Remove
+                                            </Button>
+                                        )}
+                                    </li>
+                                ))}
                         </ul>
                     </>
                 )}
@@ -116,41 +199,15 @@ export function SshAccessCard({
                 {canManage &&
                     access.agent &&
                     (access.available.length > 0 ? (
-                        <form noValidate ref={formRef} onSubmit={grant} className="flex flex-wrap items-end gap-2">
-                            <Field label="Grant a key" error={form.errors.ssh_key} className="min-w-0 w-full">
-                                {({ id, describedBy, invalid }) => (
-                                    <Picker
-                                        label="Grant a key"
-                                        id={id}
-                                        describedBy={describedBy}
-                                        invalid={invalid}
-                                        value={form.data.ssh_key}
-                                        searchPlaceholder="Find a key"
-                                        options={access.available.map((key) => ({
-                                            value: key.id,
-                                            label: `${key.name} (${key.owner})`,
-                                            hint: key.fingerprint,
-                                        }))}
-                                        onChange={(key) => form.setData('ssh_key', key)}
-                                    />
-                                )}
-                            </Field>
-                            <ActionBar
-                                cancel={
-                                    form.isDirty
-                                        ? () => {
-                                              form.reset();
-                                              form.clearErrors();
-                                          }
-                                        : undefined
-                                }
-                                busy={form.processing}
-                            >
-                                <Button type="submit" loading={form.processing}>
-                                    Grant access
-                                </Button>
-                            </ActionBar>
-                        </form>
+                        rows ? (
+                            <div className="-mx-4 -mb-4 border-t border-line-muted">
+                                <SettingRow name="Grant a key" about="The key can log in to this site.">
+                                    {(close) => grantForm(close)}
+                                </SettingRow>
+                            </div>
+                        ) : (
+                            grantForm()
+                        )
                     ) : (
                         <p className="text-[12.5px] text-fg-muted">
                             No other keys in this team. Team members add theirs in Settings → SSH keys.

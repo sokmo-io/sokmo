@@ -236,6 +236,10 @@ function markOpeners(named) {
             if (!kind && !search && !keys && !named.some((name) => label.startsWith(name))) return false;
             const look = kind + button.className + label.split(' ').slice(0, 2).join(' ');
             if (seen.has(look)) return false;
+            // Rows of one list open the same sheet: three of them are enough.
+            const list = button.closest('li') && 'li' + button.className;
+            const times = list ? (window.rowsOpened ??= {}) : null;
+            if (times && (times[list] = (times[list] ?? 0) + 1) > 3) return false;
             seen.add(look);
             button.dataset.opener = String(seen.size);
             button.dataset.openerLabel = label.slice(0, 40);

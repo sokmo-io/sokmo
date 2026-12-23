@@ -5,7 +5,7 @@ import { Check, Mcp, Plus, Token } from '@/components/icons';
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 
 import { CopyButton } from '@/components/Actions';
-import { AppExamples, AppProgress, useAppNews } from '@/components/AppProgress';
+import { AppExamples, AppProgress, AppState, useAppNews } from '@/components/AppProgress';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Checkbox } from '@/components/Checkbox';
@@ -16,36 +16,65 @@ import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
+import { Fact, Facts, FoldedCard, PhoneList, SheetRow } from '@/components/Phone';
 import { Time } from '@/components/Time';
 import { useNewIds } from '@/hooks/useChanges';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { useTableSort } from '@/hooks/useTableSort';
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
-import { sortRows, timeValue } from '@/lib/sort';
+import { sortRows, timeValue, UNSORTED } from '@/lib/sort';
 import type { AccessToken, McpTool, TokenScope } from '@/types/models';
 import type { AgentsIndexPageProps, ConnectedApp, SiteChoice } from '@/types/pages';
 import { Picker } from '@/components/Picker';
 
+const about =
+    'Connect an AI app over MCP and choose its access to this workspace. Each tool call appears in the Diary.';
+
 /** A scope as E's tiny mono chip; admin is set in amber because it can change the most. */
-function Scope({ scope }: { scope: TokenScope }) {
+function Scope({ scope, plain = false }: { scope: TokenScope; plain?: boolean }) {
+    const chip = (
+        <span
+            className={cn(
+                'inline-flex h-[17px] shrink-0 items-center whitespace-nowrap rounded-[3px] border px-[5px] font-mono text-[10px] leading-none',
+                scope === 'admin' ? 'border-attention-line text-attention-fg' : 'border-line-strong/70 text-fg-muted',
+            )}
+        >
+            {scope}
+        </span>
+    );
+    return plain ? chip : <Tip text={scopeWords(scope)}>{chip}</Tip>;
+}
+
+const scopeWords = (scope: TokenScope) => SCOPES.find((option) => option.value === scope)!.description;
+
+/** What each scope may do. */
+function ScopeList({ className }: { className: string }) {
     return (
-        <Tip text={SCOPES.find((option) => option.value === scope)!.description}>
-            <span
-                className={cn(
-                    'inline-flex h-[17px] shrink-0 items-center whitespace-nowrap rounded-[3px] border px-[5px] font-mono text-[10px] leading-none',
-                    scope === 'admin'
-                        ? 'border-attention-line text-attention-fg'
-                        : 'border-line-strong/70 text-fg-muted',
-                )}
-            >
-                {scope}
-            </span>
-        </Tip>
+        <div className={className}>
+            {SCOPES.map(({ value, label, description }) => (
+                <p key={value}>
+                    <strong className="font-medium text-fg">{label}</strong> · {description}
+                </p>
+            ))}
+        </div>
     );
 }
+
+/** On a phone there are no column names to press. */
+const sortings = [
+    { value: UNSORTED, label: 'Newest first' },
+    { value: 'made', label: 'Oldest first' },
+    { value: 'name', label: 'Token, A to Z' },
+    { value: '-name', label: 'Token, Z to A' },
+    { value: '-used', label: 'Used last' },
+    { value: 'used', label: 'Used longest ago' },
+    { value: 'expires', label: 'Expires first' },
+    { value: '-expires', label: 'Expires last' },
+];
 
 /** A token of `held` scope may call a tool that needs `needs`: each scope includes the ones below it. */
 function allows(held: TokenScope, needs: TokenScope): boolean {
@@ -62,6 +91,7 @@ interface TokenForm {
 
 export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can_manage }: AgentsIndexPageProps) {
     const canManage = can_manage === true;
+    const roomy = useRoomy();
     useAppNews(grants, canManage);
     const newApps = useNewIds(grants.map((grant) => grant.id));
     const { token: newToken } = useFlash();
@@ -198,12 +228,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
             <PageHeader
                 title="AI clients"
                 crumbs={[{ label: 'Connections', href: '/connections' }, { label: 'AI clients' }]}
-                description={
-                    <>
-                        Connect an AI app over MCP and choose its access to this workspace. Each tool call appears in
-                        the Diary.
-                    </>
-                }
+                description={roomy && about}
             />
             {newToken && (
                 <Card
@@ -249,18 +274,12 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
             )}
 
             <ConnectClient url={mcp_url} />
-            <div className="touch-only space-y-1 text-xs text-fg-muted">
-                {SCOPES.map(({ value, label, description }) => (
-                    <p key={value}>
-                        <strong className="font-medium text-fg">{label}</strong> · {description}
-                    </p>
-                ))}
-            </div>
+            {roomy && <ScopeList className="touch-only space-y-1 text-xs text-fg-muted" />}
 
             <Card as="section" aria-labelledby="apps-title">
                 <CardHeader id="apps-title" title="Connected apps" icon="agent" />
                 {grants.length ? (
-                    <ul className="divide-y divide-line-muted px-4 pb-3">
+                    <ul className={cn('divide-y divide-line-muted', roomy ? 'px-4 pb-3' : 'border-t border-line')}>
                         {grants.map((grant) => (
                             <AppRow key={grant.id} grant={grant} canManage={canManage} fresh={newApps.has(grant.id)} />
                         ))}
@@ -276,6 +295,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                     title="Access tokens"
                     icon="token"
                     description="for CI and scripts that cannot sign in"
+                    className="max-sm:mb-0!"
                     actions={
                         canManage && !making ? (
                             <Button size="sm" icon={Plus} onClick={() => setMaking(true)}>
@@ -301,6 +321,38 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                             No tokens. Clients that sign in above don’t need one.
                         </p>
                     )
+                ) : !roomy ? (
+                    <>
+                        {tokens.length > 5 && (
+                            <div className="flex px-4 py-2.5">
+                                <Picker
+                                    label="Order"
+                                    size="bar"
+                                    value={sorting}
+                                    options={sortings}
+                                    onChange={setSorting}
+                                    className="w-full"
+                                />
+                            </div>
+                        )}
+                        <PhoneList rows={sortRows(tokens, tokenColumns, sorting)} noun="token">
+                            {(token) => (
+                                <PhoneToken key={token.id} token={token}>
+                                    <FormAlert messages={[revokeError]} />
+                                    {canManage && (
+                                        <div className="flex justify-end">
+                                            <RevokeButton
+                                                token={token}
+                                                busy={revoking === token.id}
+                                                disabled={revoking !== null && revoking !== token.id}
+                                                onConfirm={() => revoke(token.id, token.name)}
+                                            />
+                                        </div>
+                                    )}
+                                </PhoneToken>
+                            )}
+                        </PhoneList>
+                    </>
                 ) : (
                     <DataTable
                         labelledBy="tokens-title"
@@ -329,34 +381,52 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                     </DataTable>
                 )}
             </Card>
-            <Card as="section" aria-labelledby="mcp-label">
-                <CardHeader
-                    id="mcp-label"
-                    title="MCP server"
-                    icon="mcp"
-                    description="the URL every client connects to"
-                    actions={
-                        <span className="num text-[11.5px] text-fg-muted">
-                            <b className="font-medium text-fg">{tools.length}</b> tools
-                        </span>
-                    }
-                />
-                <div className="flex items-center gap-2 px-4 pt-1 pb-4">
-                    <span className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
-                        <Mcp size={14} aria-hidden="true" className="shrink-0 text-accent-fg" />
-                        <code
-                            title={mcp_url}
-                            className="min-w-0 truncate font-mono text-[12.5px] leading-[18px] text-fg"
-                        >
-                            {mcp_url}
-                        </code>
-                    </span>
-                    <CopyButton value={mcp_url} label="Copy" />
-                </div>
-            </Card>
+            <McpServer url={mcp_url} count={tools.length} />
 
             <ToolMatrix tools={tools} />
         </>
+    );
+}
+
+/** The address, for a client that is not in the list above. */
+function McpServer({ url, count }: { url: string; count: number }) {
+    const roomy = useRoomy();
+    const address = (
+        <div className="flex items-center gap-2 px-4 pt-1 pb-4 max-sm:p-0">
+            <span className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md border border-line bg-sunken px-3 py-[7px]">
+                <Mcp size={14} aria-hidden="true" className="shrink-0 text-accent-fg" />
+                <code
+                    title={url}
+                    className="min-w-0 truncate font-mono text-[12.5px] leading-[18px] text-fg max-sm:whitespace-normal max-sm:[overflow-wrap:anywhere]"
+                >
+                    {url}
+                </code>
+            </span>
+            <CopyButton value={url} label="Copy" />
+        </div>
+    );
+    if (!roomy) {
+        return (
+            <FoldedCard icon="mcp" title="MCP server" line={url} about="The URL every client connects to.">
+                {address}
+            </FoldedCard>
+        );
+    }
+    return (
+        <Card as="section" aria-labelledby="mcp-label">
+            <CardHeader
+                id="mcp-label"
+                title="MCP server"
+                icon="mcp"
+                description="the URL every client connects to"
+                actions={
+                    <span className="num text-[11.5px] text-fg-muted">
+                        <b className="font-medium text-fg">{count}</b> tools
+                    </span>
+                }
+            />
+            {address}
+        </Card>
     );
 }
 
@@ -372,6 +442,57 @@ function AppRow({ grant, canManage, fresh }: { grant: ConnectedApp; canManage: b
             onFinish: () => setBusy(false),
         });
     }
+    const roomy = useRoomy();
+    const button = canManage && (
+        <>
+            <Button size={roomy ? 'sm' : 'md'} variant="danger" onClick={() => setOpen(true)} aria-haspopup="dialog">
+                {action}
+            </Button>
+            <Dialog
+                open={open}
+                locked={busy}
+                onClose={() => setOpen(false)}
+                title={`${action} “${grant.name}”?`}
+                description={
+                    connected
+                        ? `The app will lose access to ${grant.workspace} immediately. You can sign in again to reconnect.`
+                        : `The app gets no access to ${grant.workspace}. You can sign in again to connect it.`
+                }
+            >
+                <ActionBar busy={busy} focusCancel cancel={() => setOpen(false)}>
+                    <Button variant="destructive" loading={busy} onClick={disconnect}>
+                        {action}
+                    </Button>
+                </ActionBar>
+            </Dialog>
+        </>
+    );
+    if (!roomy) {
+        return (
+            <li className={cn(fresh && 'ui-new-row')}>
+                <SheetRow
+                    title={<bdi title={grant.name}>{grant.name}</bdi>}
+                    end={<Scope scope={grant.scope} plain />}
+                    line={<AppState app={grant} />}
+                    about={`${grant.workspace} · signed in by ${grant.signed_in_by}`}
+                >
+                    {(close) => (
+                        <>
+                            <div className="flex flex-col gap-2 text-[13px] text-fg-muted">
+                                <AppProgress app={grant} onLeave={close} />
+                                <p>
+                                    <strong className="font-medium text-fg">{grant.scope}</strong> ·{' '}
+                                    {scopeWords(grant.scope)}
+                                </p>
+                            </div>
+                            <AppExamples examples={grant.examples} />
+                            {button && <div className="flex justify-end">{button}</div>}
+                        </>
+                    )}
+                </SheetRow>
+            </li>
+        );
+    }
     return (
         <li className={cn('relative flex flex-wrap items-start gap-3 py-2.5', fresh && 'ui-new-row')}>
             <div className="flex min-w-0 flex-1 flex-col gap-1 text-[12px] text-fg-muted">
@@ -386,30 +507,7 @@ function AppRow({ grant, canManage, fresh }: { grant: ConnectedApp; canManage: b
                 </span>
                 <AppProgress app={grant} />
             </div>
-            {canManage && (
-                <>
-                    <Button size="sm" variant="danger" onClick={() => setOpen(true)} aria-haspopup="dialog">
-                        {action}
-                    </Button>
-                    <Dialog
-                        open={open}
-                        locked={busy}
-                        onClose={() => setOpen(false)}
-                        title={`${action} “${grant.name}”?`}
-                        description={
-                            connected
-                                ? `The app will lose access to ${grant.workspace} immediately. You can sign in again to reconnect.`
-                                : `The app gets no access to ${grant.workspace}. You can sign in again to connect it.`
-                        }
-                    >
-                        <ActionBar busy={busy} focusCancel cancel={() => setOpen(false)}>
-                            <Button variant="destructive" loading={busy} onClick={disconnect}>
-                                {action}
-                            </Button>
-                        </ActionBar>
-                    </Dialog>
-                </>
-            )}
+            {button}
             <AppExamples examples={grant.examples} />
         </li>
     );
@@ -528,6 +626,45 @@ function StackedLabel({ children }: { children: string }) {
         <span aria-hidden="true" className="text-fg-subtle @min-[50rem]:hidden">
             {children}:{' '}
         </span>
+    );
+}
+
+/** One token in two lines. Its sheet has the dates, the sites and Revoke. */
+function PhoneToken({ token, children }: { token: AccessToken; children: ReactNode }) {
+    const expired = Boolean(token.expires_at) && Date.parse(token.expires_at!) <= Date.now();
+    const used = <Time at={token.last_used_at} fallback="Never" />;
+    return (
+        <li>
+            <SheetRow
+                title={token.name}
+                end={<Scope scope={token.scope} plain />}
+                line={token.last_used_at ? <Time at={token.last_used_at} prefix="Last used " /> : 'Never used'}
+                lineEnd={
+                    token.expires_at && (
+                        <Time
+                            at={token.expires_at}
+                            mode="day"
+                            prefix={expired ? 'Expired ' : 'Expires '}
+                            className={cn(expired && 'text-danger-fg')}
+                        />
+                    )
+                }
+                about={scopeWords(token.scope)}
+            >
+                <Facts>
+                    <Fact name="Scope">{token.scope}</Fact>
+                    <Fact name="Last used">{used}</Fact>
+                    <Fact name="Created">
+                        <Time at={token.created_at} mode="date" />
+                    </Fact>
+                    <Fact name="Expires">
+                        <Time at={token.expires_at} mode="date" fallback="Never" />
+                    </Fact>
+                    {token.sites && <Fact name="Sites">{token.sites.join(', ') || 'No sites left'}</Fact>}
+                </Facts>
+                {children}
+            </SheetRow>
+        </li>
     );
 }
 
@@ -845,58 +982,70 @@ const toolColumns: Array<Column<McpTool>> = [
 /** Each MCP tool against the three scopes: a ✓ where a token of that scope may call it. */
 function ToolMatrix({ tools }: { tools: McpTool[] }) {
     const [sorting, setSorting] = useTableSort('sokmo:tools-sort', toolColumns);
+    const roomy = useRoomy();
+    const title = 'What AI clients can call';
+    const words = 'MCP tools, with the lowest token scope that may call each one.';
+    const table = (
+        <DataTable label={title} columns={toolColumns} stack="44rem" sorting={sorting} onSort={setSorting}>
+            {sortRows(tools, toolColumns, sorting).map((tool) => (
+                <Row
+                    key={tool.name}
+                    className={cn(
+                        'items-baseline py-2.5 transition-colors duration-[120ms] hover:bg-hover',
+                        columnsFrom['44rem'],
+                        '@max-[44rem]:block',
+                    )}
+                >
+                    <Cell head className="flex flex-wrap items-center gap-x-2 gap-y-1 @max-[44rem]:justify-between">
+                        <code className="font-mono text-[12px] font-medium text-fg">{tool.name}</code>
+                        <Scope scope={tool.scope} />
+                    </Cell>
+                    <Cell className="text-[12.5px] text-fg-muted">{tool.description}</Cell>
+                    {SCOPES.map((scope) => (
+                        // Stacked, the chip next to the name says it.
+                        <Cell key={scope.value} className="text-center @max-[44rem]:sr-only">
+                            {allows(scope.value, tool.scope) ? (
+                                <span role="img" aria-label={`${scope.label} may call it`}>
+                                    <Check
+                                        size={14}
+                                        strokeWidth={2}
+                                        aria-hidden="true"
+                                        className="inline-block text-success-fg"
+                                    />
+                                </span>
+                            ) : (
+                                <span className="text-fg-subtle">
+                                    <span aria-hidden="true">–</span>
+                                    <span className="sr-only">{`${scope.label} may not call it`}</span>
+                                </span>
+                            )}
+                        </Cell>
+                    ))}
+                </Row>
+            ))}
+        </DataTable>
+    );
+    if (!roomy) {
+        return (
+            <FoldedCard
+                icon="agent"
+                title={title}
+                line={`${plural(tools.length, 'tool')}, and what each scope may do`}
+                about={
+                    <>
+                        {about} {words}
+                    </>
+                }
+            >
+                <ScopeList className="space-y-1 text-[12.5px] text-fg-muted" />
+                <div className="-mx-4 border-t border-line">{table}</div>
+            </FoldedCard>
+        );
+    }
     return (
         <Card as="section" aria-labelledby="tools-title">
-            <CardHeader
-                id="tools-title"
-                title="What AI clients can call"
-                icon="agent"
-                description="MCP tools, with the lowest token scope that may call each one."
-            />
-            <DataTable
-                labelledBy="tools-title"
-                columns={toolColumns}
-                stack="44rem"
-                sorting={sorting}
-                onSort={setSorting}
-            >
-                {sortRows(tools, toolColumns, sorting).map((tool) => (
-                    <Row
-                        key={tool.name}
-                        className={cn(
-                            'items-baseline py-2.5 transition-colors duration-[120ms] hover:bg-hover',
-                            columnsFrom['44rem'],
-                            '@max-[44rem]:block',
-                        )}
-                    >
-                        <Cell head className="flex flex-wrap items-center gap-x-2 gap-y-1 @max-[44rem]:justify-between">
-                            <code className="font-mono text-[12px] font-medium text-fg">{tool.name}</code>
-                            <Scope scope={tool.scope} />
-                        </Cell>
-                        <Cell className="text-[12.5px] text-fg-muted">{tool.description}</Cell>
-                        {SCOPES.map((scope) => (
-                            // Stacked, the chip next to the name says it.
-                            <Cell key={scope.value} className="text-center @max-[44rem]:sr-only">
-                                {allows(scope.value, tool.scope) ? (
-                                    <span role="img" aria-label={`${scope.label} may call it`}>
-                                        <Check
-                                            size={14}
-                                            strokeWidth={2}
-                                            aria-hidden="true"
-                                            className="inline-block text-success-fg"
-                                        />
-                                    </span>
-                                ) : (
-                                    <span className="text-fg-subtle">
-                                        <span aria-hidden="true">–</span>
-                                        <span className="sr-only">{`${scope.label} may not call it`}</span>
-                                    </span>
-                                )}
-                            </Cell>
-                        ))}
-                    </Row>
-                ))}
-            </DataTable>
+            <CardHeader id="tools-title" title={title} icon="agent" description={words} />
+            {table}
         </Card>
     );
 }

@@ -140,9 +140,9 @@ it('has a page for each list that has something in it, and no empty ones', () =>
     expect(of({ sites: false, databases: false, backups: false }, 'backups')).toContain('backups');
     expect(parts('overview', 6)[1]).toMatchObject({ href: '/servers/one/sites', count: { value: 1, words: 'down' } });
     const many = page('overview', 6);
-    expect(button(many)).toBe('Page: Overview1 in Sites');
+    expect(button(many)).toBe('Page: Overview1 site is down1 in Sites');
     expect(many.textContent).toContain('See all 6 sites');
-    expect(button(page('sites', 2))).toBe('Page: Sites1 down');
+    expect(button(page('sites', 2))).toBe('Page: Sites1 down1 site is down');
 });
 
 it('lists the sites as the page of all sites does, without a word about servers', () => {
@@ -323,7 +323,7 @@ it('asks for a restart in every state but a silent one, and counts it', () => {
         'It also needs a restart to use its last updates.',
     );
     // The restart, and the site that is down.
-    expect(button(down)).toBe('Page: Overview2 in other pages');
+    expect(button(down)).toBe('Page: Overview1 site is down2 in other pages');
     const silent = page('overview', 1, {
         reading,
         server: { ...server, provider: 'digitalocean', unreachable_since: at },
@@ -441,4 +441,18 @@ it('says what a server carries and what it is made of', () => {
     expect(nginx.querySelector('[aria-label="The machine"]')?.textContent).toContain('Web serverNginx');
     const none = page('overview', 0, { contents, server: { ...server, role: 'database', web_server: null } });
     expect(none.querySelector('[aria-label="The machine"]')?.textContent).not.toContain('Web server');
+});
+
+it('opens what the machine is made of in a sheet on a phone', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+        (media) => ({ matches: false, media, addEventListener: () => {}, removeEventListener: () => {} }) as never,
+    );
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<Show {...props('overview', 3)} />));
+    expect(document.querySelector('[aria-label="The machine"]')).toBeNull();
+    const row = [...document.querySelectorAll('button')].find((one) => one.textContent?.startsWith('Machine'))!;
+    act(() => row.click());
+    expect(document.querySelector('[aria-label="The machine"]')!.textContent).toContain('Caddy');
+    act(() => root.unmount());
 });

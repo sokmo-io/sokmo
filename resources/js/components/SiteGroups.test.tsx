@@ -243,3 +243,18 @@ it('says that a short list is filtered, and shows all of it with one press', () 
         expect([rows(), document.querySelector('input[type=search]')]).toEqual([3, null]);
     }
 });
+
+it('keeps the order in reach on a phone, where the rows have no heads', () => {
+    show(many(12));
+    expect(document.querySelector('[role=combobox][aria-label=Sort]')).toBeNull();
+    act(() => root.unmount());
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    mount();
+    window.history.replaceState(null, '', '/sites?group=none');
+    show(many(12).map((row, n) => ({ ...row, response_ms: 100 + n })));
+    expect(all('thead button')).toHaveLength(0);
+    act(() => all('[role=combobox][aria-label=Sort]')[0].click());
+    const slowest = all('[role=option]').find((option) => option.textContent === 'Response, slowest first')!;
+    act(() => slowest.click());
+    expect(all('tbody tr')[0].textContent).toContain('site-011');
+});

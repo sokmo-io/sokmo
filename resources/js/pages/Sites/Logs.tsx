@@ -4,9 +4,11 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/components/Button';
 import { Roll } from '@/components/charts';
 import { LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
+import { Banner } from '@/components/FormAlert';
 import { Pause, Play } from '@/components/icons';
 import { Tip } from '@/components/Tip';
 import { useLogStream } from '@/hooks/useLogStream';
+import { useRoomy } from '@/hooks/useWide';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
@@ -318,6 +320,13 @@ function JournalView({ siteId, name, source, picker }: ViewProps) {
         };
     }, [live, read]);
 
+    const roomy = useRoomy();
+    const retry = (
+        <Button size="sm" onClick={() => void read(Math.max(pageSize, lines.length))}>
+            Retry
+        </Button>
+    );
+
     return (
         <>
             <div className="flex items-center justify-between gap-2">
@@ -377,14 +386,17 @@ function JournalView({ siteId, name, source, picker }: ViewProps) {
                 )
             )}
             {/* Under the log, so that a failed read does not move the lines. */}
-            {error && (
-                <div role="alert" className="flex flex-wrap items-center gap-2 text-ui text-danger-fg">
-                    {error}
-                    <Button size="sm" onClick={() => void read(Math.max(pageSize, lines.length))}>
-                        Retry
-                    </Button>
-                </div>
-            )}
+            {error &&
+                (roomy ? (
+                    <div role="alert" className="flex flex-wrap items-center gap-2 text-ui text-danger-fg">
+                        {error}
+                        {retry}
+                    </div>
+                ) : (
+                    <Banner role="alert" tone="danger" actions={retry}>
+                        {error}
+                    </Banner>
+                ))}
         </>
     );
 }

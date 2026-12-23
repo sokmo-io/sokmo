@@ -3,9 +3,11 @@ import { useState } from 'react';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Icon } from '@/components/Icon';
+import { ChevronRight } from '@/components/icons';
 import { PageHeader } from '@/components/PageHeader';
 import { DeleteProject, ProjectDialog } from '@/components/ProjectDialogs';
 import { RoleChip } from '@/components/ServerRole';
+import { useRoomy } from '@/hooks/useWide';
 import { formatNumber, plural } from '@/lib/format';
 import type { ServerRole } from '@/types/models';
 import type { Project } from '@/types/shared';
@@ -25,18 +27,65 @@ const uses = [
     { icon: 'database', text: 'Stop a site from using another product’s database server.' },
 ] as const;
 
+/** Two lines each. The page of a project has its servers, its status page and the buttons to change it. */
+function PhoneProjects({ rows, about }: { rows: Row[]; about: string }) {
+    return (
+        <Card as="section" aria-label="All projects">
+            <ul className="divide-y divide-line-muted">
+                {rows.map((project) => (
+                    <li
+                        key={project.id}
+                        className="relative flex min-h-14 items-center gap-3 px-4 py-2.5 transition-colors duration-100 active:bg-hover"
+                    >
+                        <Icon name="folder" className="shrink-0 text-fg-2" />
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <div className="flex items-center gap-3">
+                                <h2 className="flex min-w-0 flex-1 text-[13px] leading-5 font-medium">
+                                    <Link
+                                        href={`/projects/${project.id}`}
+                                        title={project.name}
+                                        className="stretch-link min-w-0 truncate"
+                                    >
+                                        {project.name}
+                                    </Link>
+                                </h2>
+                                {project.sites_down > 0 && (
+                                    <span className="nums shrink-0 text-[12px] font-medium text-danger-fg">
+                                        {formatNumber(project.sites_down)} down
+                                    </span>
+                                )}
+                            </div>
+                            <p className="nums truncate text-[12px] leading-[18px] text-fg-muted">
+                                {[
+                                    plural(project.sites, 'site'),
+                                    plural(project.servers.length, 'server'),
+                                    plural(project.databases, 'database'),
+                                ].join(' · ')}
+                            </p>
+                        </div>
+                        <ChevronRight size={16} aria-hidden="true" className="-mr-1 shrink-0 text-fg-subtle" />
+                    </li>
+                ))}
+            </ul>
+            <p className="border-t border-line px-4 py-2.5 text-[12px] text-pretty text-fg-muted">{about}</p>
+        </Card>
+    );
+}
+
 /** More servers than this are one press away, on the project's page. */
 const SHOWN_SERVERS = 5;
 
 export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage: boolean }) {
     const [edit, setEdit] = useState<{ open: boolean; project?: Project }>({ open: false });
     const [remove, setRemove] = useState<Project | null>(null);
+    const roomy = useRoomy();
+    const about = 'A project is a product or a client: its sites, and the servers that belong to it.';
     return (
         <>
             <PageHeader
                 icon="folder"
                 title="Projects"
-                description="A project is a product or a client: its sites, and the servers that belong to it."
+                description={roomy && about}
                 actions={
                     can_manage && (
                         <Button variant="primary" onClick={() => setEdit({ open: true })}>
@@ -46,7 +95,8 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                 }
             />
             <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,22rem),1fr))] items-start gap-3.5">
-                {rows.map((project) => (
+                {!roomy && <PhoneProjects rows={rows} about={about} />}
+                {(roomy ? rows : []).map((project) => (
                     <Card as="section" key={project.id} aria-label={project.name}>
                         <div className="flex items-start gap-3 border-b border-line-muted px-4 pt-4 pb-3">
                             <Icon name="folder" className="mt-0.5 text-fg-2" />

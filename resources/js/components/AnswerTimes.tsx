@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 
 import { Card, CardHeader } from '@/components/Card';
 import { LineChart, RangeControl, TableToggle, type ChartMark, type LinePoint } from '@/components/charts';
@@ -118,10 +118,13 @@ export function AnswerTimes({
     );
 }
 
-/** As tall as the chart with its axis and note, so that nothing below moves. */
+/** As tall as the chart with its axis and note, so that nothing below moves. A phone has no room for that. */
 function Quiet({ children }: { children: ReactNode }) {
     return (
-        <p className="flex items-center text-[12px] leading-normal text-fg-muted" style={{ minHeight: HEIGHT + 42 }}>
+        <p
+            className="flex items-center text-[12px] leading-normal text-fg-muted sm:min-h-(--chart)"
+            style={{ '--chart': `${HEIGHT + 42}px` } as CSSProperties}
+        >
             <span>{children}</span>
         </p>
     );

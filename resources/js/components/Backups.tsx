@@ -16,10 +16,12 @@ import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
 import { ChevronRight } from '@/components/icons';
+import { FoldedCard } from '@/components/Phone';
 import { RestoreStartDialog, useShown } from '@/components/Restore';
 import { StepIcon } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useRoomy } from '@/hooks/useWide';
 import { carriesTime, covered, nightWords, olderCopy, sizesUpTo } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { exactBytes, formatBytes, formatNumber, plural } from '@/lib/format';
@@ -107,6 +109,7 @@ export function KeyNotice({ backupKey, canDownload, reload }: KeyProps) {
     if (backupKey?.downloaded_at) return null;
     return (
         <Banner
+            folded
             tone="warn"
             icon="ssh-key"
             title={canDownload ? 'Save your backup key first.' : 'The owner must save the backup key first.'}
@@ -121,24 +124,37 @@ export function KeyNotice({ backupKey, canDownload, reload }: KeyProps) {
 }
 
 export function KeyCard({ backupKey, canDownload, reload }: KeyProps) {
+    const roomy = useRoomy();
     if (!backupKey?.downloaded_at) return null;
-    return (
-        <Card as="section">
-            <CardHeader
+    const button = canDownload && <KeyButton first={false} reload={reload} />;
+    const words = (
+        <>
+            <p>
+                One key opens every backup of this team. Sokmo keeps a copy, encrypted. If you lose this panel and your
+                own copy, nobody can open the backups.
+            </p>
+            <p>
+                <Time at={backupKey.downloaded_at} prefix="Last downloaded " />.
+            </p>
+            <code className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-2">{backupKey.public_key}</code>
+        </>
+    );
+    if (!roomy) {
+        return (
+            <FoldedCard
                 icon="ssh-key"
                 title="Backup key"
-                actions={canDownload && <KeyButton first={false} reload={reload} />}
-            />
-            <div className="grid gap-2 px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">
-                <p>
-                    One key opens every backup of this team. Sokmo keeps a copy, encrypted. If you lose this panel and
-                    your own copy, nobody can open the backups.
-                </p>
-                <p>
-                    <Time at={backupKey.downloaded_at} prefix="Last downloaded " />.
-                </p>
-                <code className="font-mono text-[11px] [overflow-wrap:anywhere] text-fg-2">{backupKey.public_key}</code>
-            </div>
+                line={<Time at={backupKey.downloaded_at} prefix="Last downloaded " />}
+            >
+                <div className="grid gap-2 text-[13px] leading-relaxed text-fg-muted">{words}</div>
+                {button && <div className="flex justify-end">{button}</div>}
+            </FoldedCard>
+        );
+    }
+    return (
+        <Card as="section">
+            <CardHeader icon="ssh-key" title="Backup key" actions={button} />
+            <div className="grid gap-2 px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">{words}</div>
         </Card>
     );
 }
@@ -152,6 +168,7 @@ export function AgentNotice({ servers }: { servers: OldServer[] }) {
     const one = servers.length === 1;
     return (
         <Banner
+            folded
             tone="warn"
             icon="server"
             title={

@@ -10,35 +10,40 @@ import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { NextStep } from '@/components/FirstRun';
 import { Icon } from '@/components/Icon';
-import { Plus } from '@/components/icons';
+import { Pencil, Plus, Trash } from '@/components/icons';
 import { Menu } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
+import { Fact, Facts, PhoneRow } from '@/components/Phone';
 import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useShownBusy } from '@/hooks/useShownBusy';
+import { useRoomy } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
-import { plural } from '@/lib/format';
+import { formatNumber, plural } from '@/lib/format';
 import { compact } from '@/lib/validate';
 import type { StorageConnection } from '@/types/models';
 import type { StorageIndexPageProps } from '@/types/pages';
 
 const BASE = '/storage';
+const about = 'Connect S3-compatible buckets once, then use them on any site of this team.';
 
 export default function StorageIndex({ connections, can_manage }: StorageIndexPageProps) {
     const [editing, setEditing] = useState<StorageConnection | 'new' | null>(null);
+    const roomy = useRoomy();
 
     return (
         <>
             <PageHeader
                 title="Storage"
                 crumbs={[{ label: 'Connections', href: '/connections' }, { label: 'Storage' }]}
-                description="Connect S3-compatible buckets once, then use them on any site of this team."
+                description={roomy && about}
             />
             <FormLayout
                 aside={
-                    <Context icon="backup" title="Keys and access">
+                    <Context icon="backup" title="Keys and access" fold="What a key needs, and how a site uses it">
+                        {!roomy && <p>{about}</p>}
                         <p>
                             Make a key that reaches only this bucket, and may read, write, list and delete there. Keys
                             are encrypted, and the secret is never shown again.
@@ -52,7 +57,7 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
             >
                 <NextStep after="storage" />
                 {!can_manage && (
-                    <Banner tone="info" title="Read only">
+                    <Banner folded tone="info" title="Read only">
                         Only owners and admins of this team can add, change, test or remove connections.
                     </Banner>
                 )}
@@ -95,7 +100,13 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                                     )
                                 }
                             />
-                            <ul className="flex flex-col px-2 pb-2">
+                            <ul
+                                className={
+                                    roomy
+                                        ? 'flex flex-col px-2 pb-2'
+                                        : 'divide-y divide-line-muted border-t border-line'
+                                }
+                            >
                                 {connections.map((connection) => (
                                     <ConnectionRow
                                         key={connection.id}
@@ -129,6 +140,8 @@ function ConnectionRow({
     const [removing, setRemoving] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const failed = Boolean(connection.test_error);
+    const roomy = useRoomy();
+    const [open, setOpen] = useState(false);
 
     function options(kind: 'test' | 'remove') {
         return {
@@ -146,23 +159,138 @@ function ConnectionRow({
         };
     }
 
+    const mark = (
+        <span
+            aria-hidden="true"
+            className={cn(
+                'grid size-7 shrink-0 place-items-center rounded-md border',
+                failed ? 'border-transparent bg-danger-muted text-danger-fg' : 'border-line bg-raised text-fg-2',
+            )}
+        >
+            <Icon name="backup" size={14} />
+        </span>
+    );
+    const chip = (
+        <StatusChip tone={!connection.tested_at ? 'muted' : failed ? 'bad' : 'ok'}>
+            {!connection.tested_at ? 'not tested' : failed ? 'failed' : 'works'}
+        </StatusChip>
+    );
+    const bucket = connection.bucket + (connection.prefix ? `/${connection.prefix}` : '');
+    const test = (
+        <Button
+            size={roomy ? 'sm' : 'md'}
+            variant={roomy ? 'default' : 'primary'}
+            onClick={() => router.post(`${BASE}/${connection.id}/test`, {}, options('test'))}
+            loading={busy === 'test'}
+            loadingText="Testing…"
+            disabled={busy === 'remove'}
+        >
+            Test connection
+        </Button>
+    );
+    const question = canManage && (
+        <Dialog
+            open={removing}
+            onClose={() => setRemoving(false)}
+            locked={busy !== null}
+            title={`Remove ${connection.name}?`}
+            description={
+                connection.backups > 0
+                    ? `It holds ${plural(connection.backups, 'backup')}. Delete ${connection.backups === 1 ? 'it' : 'them'} on the Backups page first.`
+                    : 'Files in the bucket stay. Sites that use it keep working, because the keys are in their own .env. To end their access, delete the key at your storage service.'
+            }
+        >
+            <ActionBar cancel={() => setRemoving(false)} busy={busy !== null} focusCancel>
+                {connection.backups > 0 ? (
+                    <Button href="/backups" variant="primary">
+                        Open Backups
+                    </Button>
+                ) : (
+                    <Button
+                        variant="destructive"
+                        loading={busy === 'remove'}
+                        loadingText="Removing…"
+                        onClick={() => router.delete(`${BASE}/${connection.id}`, options('remove'))}
+                    >
+                        Remove connection
+                    </Button>
+                )}
+            </ActionBar>
+        </Dialog>
+    );
+
+    if (!roomy) {
+        return (
+            <li>
+                <PhoneRow
+                    lead={mark}
+                    title={connection.name}
+                    line={bucket}
+                    end={connection.tested_at && <Time at={connection.tested_at} mode="short" />}
+                    lineEnd={chip}
+                    onClick={() => setOpen(true)}
+                />
+                <Dialog
+                    open={open}
+                    onClose={() => setOpen(false)}
+                    title={connection.name}
+                    description={bucket}
+                    closeButton
+                >
+                    <div
+                        aria-live="polite"
+                        aria-busy={busy === 'test' || undefined}
+                        className={cn('flex flex-col gap-3 transition-opacity duration-150', testing && 'opacity-60')}
+                    >
+                        {failed && (
+                            <p className="text-[13px] [overflow-wrap:anywhere] text-danger-fg">
+                                {connection.test_error}
+                            </p>
+                        )}
+                        <Facts>
+                            <Fact name="Last test">
+                                <span className="inline-flex items-center gap-2">
+                                    {connection.tested_at && <Time at={connection.tested_at} />} {chip}
+                                </span>
+                            </Fact>
+                            <Fact name="Endpoint">{connection.endpoint}</Fact>
+                            <Fact name="Region">{connection.region}</Fact>
+                            {connection.key_hint && <Fact name="Key">{connection.key_hint}</Fact>}
+                            {connection.backups > 0 && <Fact name="Backups">{formatNumber(connection.backups)}</Fact>}
+                        </Facts>
+                    </div>
+                    <FormAlert messages={[error]} />
+                    {canManage && (
+                        <div className="flex flex-wrap justify-end gap-2">
+                            <Button variant="danger" disabled={busy !== null} onClick={() => setRemoving(true)}>
+                                Remove
+                            </Button>
+                            <Button
+                                variant="default"
+                                disabled={busy !== null}
+                                onClick={() => {
+                                    setOpen(false);
+                                    onEdit();
+                                }}
+                            >
+                                Edit
+                            </Button>
+                            {test}
+                        </div>
+                    )}
+                </Dialog>
+                {question}
+            </li>
+        );
+    }
+
     return (
         <li
             aria-labelledby={`storage-${connection.id}`}
             className="ui-lift relative flex flex-col gap-2.5 rounded-md px-2 py-3 hover:bg-hover [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line"
         >
             <div className="flex flex-wrap items-start gap-x-3 gap-y-3">
-                <span
-                    aria-hidden="true"
-                    className={cn(
-                        'grid size-7 shrink-0 place-items-center rounded-md border',
-                        failed
-                            ? 'border-transparent bg-danger-muted text-danger-fg'
-                            : 'border-line bg-raised text-fg-2',
-                    )}
-                >
-                    <Icon name="backup" size={14} />
-                </span>
+                {mark}
                 <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-[3px]">
                     <h3
                         id={`storage-${connection.id}`}
@@ -170,10 +298,7 @@ function ConnectionRow({
                     >
                         {connection.name}
                     </h3>
-                    <span className="font-mono text-[11px] text-fg-2 [overflow-wrap:anywhere]">
-                        {connection.bucket}
-                        {connection.prefix && `/${connection.prefix}`}
-                    </span>
+                    <span className="font-mono text-[11px] text-fg-2 [overflow-wrap:anywhere]">{bucket}</span>
                     <span className="flex flex-wrap gap-x-3 font-mono text-[11px] text-fg-subtle">
                         <span className="min-w-0 [overflow-wrap:anywhere]">{connection.endpoint}</span>
                         <span className="min-w-0 [overflow-wrap:anywhere]">{connection.region}</span>
@@ -186,25 +311,17 @@ function ConnectionRow({
                         <Menu
                             label={`More actions for ${connection.name}`}
                             items={[
-                                { label: 'Edit', onSelect: onEdit, disabled: busy !== null },
+                                { label: 'Edit', icon: Pencil, onSelect: onEdit, disabled: busy !== null },
                                 {
                                     label: 'Remove',
+                                    icon: Trash,
                                     onSelect: () => setRemoving(true),
                                     danger: true,
                                     disabled: busy !== null,
                                 },
                             ]}
                         />
-                        <Button
-                            size="sm"
-                            variant="default"
-                            onClick={() => router.post(`${BASE}/${connection.id}/test`, {}, options('test'))}
-                            loading={busy === 'test'}
-                            loadingText="Testing…"
-                            disabled={busy === 'remove'}
-                        >
-                            Test connection
-                        </Button>
+                        {test}
                     </div>
                 )}
             </div>
@@ -216,9 +333,7 @@ function ConnectionRow({
                 className={cn('flex flex-col gap-1 transition-opacity duration-150 sm:pl-10', testing && 'opacity-60')}
             >
                 <p className="flex min-h-[22px] flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-fg-subtle">
-                    <StatusChip tone={!connection.tested_at ? 'muted' : failed ? 'bad' : 'ok'}>
-                        {!connection.tested_at ? 'not tested' : failed ? 'failed' : 'works'}
-                    </StatusChip>
+                    {chip}
                     {connection.tested_at && <Time at={connection.tested_at} />}
                 </p>
                 {failed && (
@@ -230,36 +345,7 @@ function ConnectionRow({
 
             <FormAlert messages={[error]} className="sm:ml-10" />
 
-            {canManage && (
-                <Dialog
-                    open={removing}
-                    onClose={() => setRemoving(false)}
-                    locked={busy !== null}
-                    title={`Remove ${connection.name}?`}
-                    description={
-                        connection.backups > 0
-                            ? `It holds ${plural(connection.backups, 'backup')}. Delete ${connection.backups === 1 ? 'it' : 'them'} on the Backups page first.`
-                            : 'Files in the bucket stay. Sites that use it keep working, because the keys are in their own .env. To end their access, delete the key at your storage service.'
-                    }
-                >
-                    <ActionBar cancel={() => setRemoving(false)} busy={busy !== null} focusCancel>
-                        {connection.backups > 0 ? (
-                            <Button href="/backups" variant="primary">
-                                Open Backups
-                            </Button>
-                        ) : (
-                            <Button
-                                variant="destructive"
-                                loading={busy === 'remove'}
-                                loadingText="Removing…"
-                                onClick={() => router.delete(`${BASE}/${connection.id}`, options('remove'))}
-                            >
-                                Remove connection
-                            </Button>
-                        )}
-                    </ActionBar>
-                </Dialog>
-            )}
+            {question}
         </li>
     );
 }

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import Overview from '@/pages/Overview';
 import Servers from '@/pages/Servers/Index';
 import Create from '@/pages/Servers/Create';
+import ProjectsIndex from '@/pages/Projects/Index';
 import ProjectShow from '@/pages/Projects/Show';
 import Sites from '@/pages/Sites/Index';
 import type { ServerSummary, SiteRow } from '@/types/models';
@@ -330,4 +331,17 @@ it('keeps the project in the links of a filtered overview', () => {
     props.project = { id: '1', name: 'Shop' };
     act(() => root.render(<Overview {...overview.props} project={props.project} />));
     expect(all()?.getAttribute('href')).toBe('/servers?project=1');
+});
+
+it('lists the projects in two lines each on a phone', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const row = { id: '1', name: 'Shop', sites: 4, sites_down: 1, databases: 2, status_page: null };
+    act(() => root.render(<ProjectsIndex can_manage rows={[{ ...row, servers: [] }]} />));
+    const line = document.querySelector('li')!;
+    expect(line.querySelector('a')!.getAttribute('href')).toBe('/projects/1');
+    expect(line.textContent).toBe('Shop1 down4 sites · 0 servers · 2 databases');
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
 });

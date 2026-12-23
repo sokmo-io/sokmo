@@ -183,7 +183,10 @@ export function WorkerFields({
     errors,
     disabled,
     workerUnit,
+    only,
 }: Omit<SiteSettingsFieldsProps, 'domain' | 'value' | 'onChange'> & {
+    /** One of the two, where each has its own sheet. */
+    only?: keyof WorkerSettingsValue;
     value: WorkerSettingsValue;
     onChange: (next: WorkerSettingsValue) => void;
 }) {
@@ -195,53 +198,57 @@ export function WorkerFields({
 
     return (
         <div className="flex flex-col gap-5">
-            <Stepper
-                label="Queue workers"
-                value={value.workers}
-                min={MIN_WORKERS}
-                max={MAX_WORKERS}
-                onChange={(next) => set('workers', next)}
-                error={errors.workers}
-                disabled={disabled}
-                unit={['worker', 'workers']}
-                hint={
-                    instances.length > 0 ? (
-                        <>
-                            One systemd instance each:{' '}
-                            <code className="font-mono text-meta [overflow-wrap:anywhere]">
-                                {instances.length > 2
-                                    ? `${instances[0]} … ${instances[instances.length - 1]}`
-                                    : instances.join(', ')}
-                            </code>
-                        </>
-                    ) : (
-                        'Each worker is its own systemd instance, so jobs run side by side. 1 to 8.'
-                    )
-                }
-            />
+            {only !== 'queues' && (
+                <Stepper
+                    label="Queue workers"
+                    value={value.workers}
+                    min={MIN_WORKERS}
+                    max={MAX_WORKERS}
+                    onChange={(next) => set('workers', next)}
+                    error={errors.workers}
+                    disabled={disabled}
+                    unit={['worker', 'workers']}
+                    hint={
+                        instances.length > 0 ? (
+                            <>
+                                One systemd instance each:{' '}
+                                <code className="font-mono text-meta [overflow-wrap:anywhere]">
+                                    {instances.length > 2
+                                        ? `${instances[0]} … ${instances[instances.length - 1]}`
+                                        : instances.join(', ')}
+                                </code>
+                            </>
+                        ) : (
+                            'Each worker is its own systemd instance, so jobs run side by side. 1 to 8.'
+                        )
+                    }
+                />
+            )}
 
-            <ChipsField
-                label="Queues"
-                hint="The queues the workers take jobs from, highest priority first. None: the default queue."
-                items={value.queues}
-                onChange={(next) => set('queues', next)}
-                max={MAX_QUEUES}
-                placeholder="reports"
-                addLabel="Add queue"
-                normalise={(raw) => raw.trim()}
-                check={(item, items) =>
-                    item.length > 64
-                        ? 'Keep a queue name to 64 characters.'
-                        : !QUEUE.test(item)
-                          ? 'Use letters, digits, dots, dashes and underscores, like high or emails.'
-                          : items.includes(item)
-                            ? 'That queue is already on the list.'
-                            : undefined
-                }
-                errors={listErrors(errors, 'queues', value.queues)}
-                disabled={disabled}
-                ordered
-            />
+            {only !== 'workers' && (
+                <ChipsField
+                    label="Queues"
+                    hint="The queues the workers take jobs from, highest priority first. None: the default queue."
+                    items={value.queues}
+                    onChange={(next) => set('queues', next)}
+                    max={MAX_QUEUES}
+                    placeholder="reports"
+                    addLabel="Add queue"
+                    normalise={(raw) => raw.trim()}
+                    check={(item, items) =>
+                        item.length > 64
+                            ? 'Keep a queue name to 64 characters.'
+                            : !QUEUE.test(item)
+                              ? 'Use letters, digits, dots, dashes and underscores, like high or emails.'
+                              : items.includes(item)
+                                ? 'That queue is already on the list.'
+                                : undefined
+                    }
+                    errors={listErrors(errors, 'queues', value.queues)}
+                    disabled={disabled}
+                    ordered
+                />
+            )}
         </div>
     );
 }

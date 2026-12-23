@@ -121,7 +121,7 @@ export function SitesTab({ sites, options, fresh, errors, onChange }: SitesTabPr
                                                 data-move={way}
                                                 disabled={index === (way === 'up' ? 0 : sites.length - 1)}
                                                 onClick={() => move(index, way === 'up' ? -1 : 1)}
-                                                className="px-1.5!"
+                                                className="px-1.5! max-sm:w-11!"
                                             >
                                                 <span className="sr-only">
                                                     Move {name} {way}

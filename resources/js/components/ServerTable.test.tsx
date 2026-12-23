@@ -151,3 +151,16 @@ it('keeps the setup of the only server on its card', () => {
     cards([server(1, { status: 'provisioning', provision_step: 3 })]);
     expect(text()).toContain('Setting up');
 });
+
+it('has rows of two lines on a phone, and says no measurement at most once in each', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const silent = { cpu_percent: null, mem_used_percent: null, disk_used_percent: null };
+    const text = (name: string) => all('li').find((row) => row.textContent?.includes(name))!.textContent;
+    show([...many(13), server(20, silent)]);
+    expect(all('table')).toHaveLength(0);
+    expect(all('[data-row]')).toHaveLength(14);
+    expect(text('web-01')).toMatch(/2 down · 3 sites.*CPU 10.?%.*Mem 50.?%.*Disk 25.?%/);
+    expect(text('web-20')).toContain('Not measured yet');
+    show([server(1), server(2, silent)], { site_counts: undefined, sites: [] });
+    expect(all('[data-row]')).toHaveLength(2);
+});

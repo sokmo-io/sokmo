@@ -16,6 +16,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { PageHeader } from '@/components/PageHeader';
 import { FormAlert } from '@/components/FormAlert';
+import { useRoomy } from '@/hooks/useWide';
 import { MissingAddress } from '@/components/MissingAddress';
 import { PostgresVersion, type PostgresChoice } from '@/components/PostgresVersion';
 import type { PanelAddress } from '@/types/pages';
@@ -65,6 +66,49 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
             setError('Couldn’t get a command. Try again.');
         }
     }
+    const roomy = useRoomy();
+    const before = (
+        <Context icon="terminal" title="Before you start" fold="What the server needs, and what Sokmo sets up">
+            <SpecList
+                label="The server"
+                rows={[
+                    { mark: <BrandMark name="ubuntu" />, text: 'Ubuntu 24.04 or 26.04 LTS, x86-64' },
+                    { mark: <Icon name="memory" size={16} />, text: '1 GB RAM and 2 GB free disk or more' },
+                    {
+                        mark: <Icon name="firewall" size={16} />,
+                        text:
+                            form.data.role === 'database' ? 'SSH port open (usually 22)' : 'Ports 22, 80 and 443 open',
+                    },
+                ]}
+            />
+            <SpecList
+                className="mt-2"
+                label="Sokmo sets up"
+                rows={[
+                    ...(form.data.role !== 'app'
+                        ? [
+                              {
+                                  mark: <BrandMark name="postgresql" />,
+                                  text: `PostgreSQL ${form.data.postgres_version}`,
+                              },
+                          ]
+                        : []),
+                    ...(form.data.role !== 'database'
+                        ? [
+                              {
+                                  mark: <BrandMark name={form.data.web_server} />,
+                                  text: `${partName(form.data.web_server)} with automatic HTTPS`,
+                              },
+                          ]
+                        : []),
+                    { mark: <Icon name="agent" size={16} />, text: 'The Sokmo agent' },
+                ]}
+            />
+            <p className="border-t border-line pt-3">
+                You paste one command on the server. Nothing changes until its checks pass.
+            </p>
+        </Context>
+    );
     return (
         <>
             <PageHeader
@@ -72,53 +116,9 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
                 crumbs={[{ label: 'Servers', href: '/servers' }, { label: 'New' }]}
                 title="Add a server"
             />
-            <FormLayout
-                aside={
-                    <Context icon="terminal" title="Before you start">
-                        <SpecList
-                            label="The server"
-                            rows={[
-                                { mark: <BrandMark name="ubuntu" />, text: 'Ubuntu 24.04 or 26.04 LTS, x86-64' },
-                                { mark: <Icon name="memory" size={16} />, text: '1 GB RAM and 2 GB free disk or more' },
-                                {
-                                    mark: <Icon name="firewall" size={16} />,
-                                    text:
-                                        form.data.role === 'database'
-                                            ? 'SSH port open (usually 22)'
-                                            : 'Ports 22, 80 and 443 open',
-                                },
-                            ]}
-                        />
-                        <SpecList
-                            className="mt-2"
-                            label="Sokmo sets up"
-                            rows={[
-                                ...(form.data.role !== 'app'
-                                    ? [
-                                          {
-                                              mark: <BrandMark name="postgresql" />,
-                                              text: `PostgreSQL ${form.data.postgres_version}`,
-                                          },
-                                      ]
-                                    : []),
-                                ...(form.data.role !== 'database'
-                                    ? [
-                                          {
-                                              mark: <BrandMark name={form.data.web_server} />,
-                                              text: `${partName(form.data.web_server)} with automatic HTTPS`,
-                                          },
-                                      ]
-                                    : []),
-                                { mark: <Icon name="agent" size={16} />, text: 'The Sokmo agent' },
-                            ]}
-                        />
-                        <p className="border-t border-line pt-3">
-                            You paste one command on the server. Nothing changes until its checks pass.
-                        </p>
-                    </Context>
-                }
-            >
+            <FormLayout aside={roomy && before}>
                 {missing_address && <MissingAddress address={missing_address} />}
+                {!roomy && before}
                 <ServerSource current="existing" />
                 <Card>
                     <CardHeader title="Server details" icon="server" description="Connect an existing machine" />
@@ -167,31 +167,49 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
                                     Optional · Sokmo detects it if you skip
                                 </span>
                             </legend>
-                            <div
-                                role="radiogroup"
-                                aria-label="Server provider"
-                                aria-invalid={form.errors.provider ? true : undefined}
-                                aria-describedby={form.errors.provider ? 'provider-error' : undefined}
-                                className="grid grid-cols-2 gap-2 min-[22rem]:grid-cols-3 sm:grid-cols-4 xl:grid-cols-6"
-                            >
-                                {providerChoices.map((choice) => (
-                                    <label
-                                        key={choice}
-                                        className="ui-lift flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-line bg-subtle px-0.5 text-center text-[11.5px] leading-tight max-[359px]:text-[11px] text-fg-2 transition-[border-color,background-color,color] duration-150 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
-                                    >
-                                        <input
-                                            className="sr-only"
-                                            type="radio"
-                                            name="provider"
-                                            value={choice}
-                                            checked={form.data.provider === choice}
-                                            onChange={() => form.setData('provider', choice)}
-                                        />
-                                        <ProviderMark provider={choice} />
-                                        {providerName(choice)}
-                                    </label>
-                                ))}
-                            </div>
+                            {!roomy ? (
+                                <Picker
+                                    label="Server provider"
+                                    value={form.data.provider ?? ''}
+                                    invalid={Boolean(form.errors.provider)}
+                                    describedBy={form.errors.provider ? 'provider-error' : undefined}
+                                    options={[
+                                        { value: '', label: 'Let Sokmo detect it' },
+                                        ...providerChoices.map((choice) => ({
+                                            value: choice,
+                                            label: providerName(choice) ?? choice,
+                                            icon: <ProviderMark provider={choice} />,
+                                        })),
+                                    ]}
+                                    onChange={(provider) => form.setData('provider', provider || undefined)}
+                                />
+                            ) : (
+                                <div
+                                    role="radiogroup"
+                                    aria-label="Server provider"
+                                    aria-invalid={form.errors.provider ? true : undefined}
+                                    aria-describedby={form.errors.provider ? 'provider-error' : undefined}
+                                    className="grid grid-cols-2 gap-2 min-[22rem]:grid-cols-3 sm:grid-cols-4 xl:grid-cols-6"
+                                >
+                                    {providerChoices.map((choice) => (
+                                        <label
+                                            key={choice}
+                                            className="ui-lift flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-line bg-subtle px-0.5 text-center text-[11.5px] leading-tight max-[359px]:text-[11px] text-fg-2 transition-[border-color,background-color,color] duration-150 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
+                                        >
+                                            <input
+                                                className="sr-only"
+                                                type="radio"
+                                                name="provider"
+                                                value={choice}
+                                                checked={form.data.provider === choice}
+                                                onChange={() => form.setData('provider', choice)}
+                                            />
+                                            <ProviderMark provider={choice} />
+                                            {providerName(choice)}
+                                        </label>
+                                    ))}
+                                </div>
+                            )}
                             {form.errors.provider && (
                                 <div className="mt-1.5">
                                     <ValidationMessage id="provider-error">{form.errors.provider}</ValidationMessage>

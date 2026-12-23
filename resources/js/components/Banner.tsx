@@ -2,7 +2,10 @@ import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 
+import { useRoomy } from '@/hooks/useWide';
+
 import { Icon } from './Icon';
+import { FoldedNotice } from './Phone';
 import type { IconName } from '@/lib/status';
 
 export type BannerTone = 'bad' | 'warn' | 'info' | 'ok';
@@ -46,6 +49,7 @@ export function Banner({
     wide = false,
     thin = false,
     plain = false,
+    folded = false,
     className,
     role = 'status',
 }: {
@@ -63,10 +67,22 @@ export function Banner({
     thin?: boolean;
     /** Good news: only the tile has the colour. */
     plain?: boolean;
+    /** On a phone it is one row with the title, and the rest stands in its sheet. */
+    folded?: boolean;
     className?: string;
     role?: 'status' | 'alert';
 }) {
     const look = tones[tone];
+    const roomy = useRoomy();
+    if (folded && !roomy) {
+        return (
+            <FoldedNotice look={look} icon={icon ?? look.icon} role={role} title={title} actions={actions}>
+                {children}
+                {detail}
+                {meta && <p className="num mt-1 text-[12px] text-fg-muted">{meta}</p>}
+            </FoldedNotice>
+        );
+    }
     return (
         <div
             role={role}

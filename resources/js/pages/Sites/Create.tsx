@@ -786,7 +786,7 @@ export default function SitesCreate({
                                             <Button
                                                 size="sm"
                                                 variant="invisible"
-                                                className="-mr-2"
+                                                className="-mr-2 max-sm:my-1.5"
                                                 aria-expanded={details}
                                                 aria-controls={details ? 'found-details' : undefined}
                                                 onClick={() => setDetailsOpen(!details)}

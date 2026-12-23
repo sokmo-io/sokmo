@@ -37,12 +37,14 @@ function Level({
     icon,
     percent,
     amount,
+    beside,
     className,
 }: {
     name: string;
     icon: IconName;
     percent: number | null | undefined;
     amount?: string;
+    beside: boolean;
     className?: string;
 }) {
     const tone = meterTone(percent);
@@ -50,6 +52,7 @@ function Level({
         <li
             className={cn(
                 'grid flex-1 grid-cols-[6rem_minmax(0,1fr)] content-center items-center gap-x-4 gap-y-2',
+                beside && 'max-sm:min-w-0 max-sm:grid-cols-1 max-sm:content-start max-sm:gap-y-1.5',
                 className,
             )}
         >
@@ -57,11 +60,23 @@ function Level({
                 <Icon name={icon} size={14} className="shrink-0" />
                 {name}
             </span>
-            <span className="flex items-baseline justify-between gap-3">
+            <span
+                className={cn(
+                    'flex items-baseline justify-between gap-3',
+                    beside && 'max-sm:flex-col max-sm:items-start max-sm:gap-0',
+                )}
+            >
                 <span className={cn('display nums text-[20px] leading-6', figure[tone] ?? 'text-fg')}>
                     {typeof percent === 'number' ? formatPercent(percent) : UNKNOWN}
                 </span>
-                <span className="nums text-[12px] text-fg-muted">{amount ?? 'Not measured'}</span>
+                <span
+                    className={cn(
+                        'nums text-[12px] text-fg-muted',
+                        beside && 'max-sm:text-[11px] max-sm:tracking-tight max-sm:whitespace-nowrap',
+                    )}
+                >
+                    {amount ?? 'Not measured'}
+                </span>
             </span>
             <MeterBar
                 label={name}
@@ -77,19 +92,30 @@ const outOf = (use: string) => use.replace(/\s\/\s/, ' of ');
 /** How busy and how full one server is, in rows that share the height there is. */
 export function ServerUsage({
     server,
+    beside = false,
     className,
     rowClassName,
 }: {
     server: ServerSummary;
+    /** On a phone the three stand beside each other. */
+    beside?: boolean;
     className?: string;
     rowClassName: string;
 }) {
     return (
-        <ul aria-label="Usage" className={cn('flex flex-col divide-y', className)}>
+        <ul
+            aria-label="Usage"
+            className={cn(
+                'flex flex-col divide-y',
+                beside && 'max-sm:flex-row max-sm:divide-x max-sm:divide-y-0',
+                className,
+            )}
+        >
             <Level
                 name="CPU"
                 icon="cpu"
                 percent={server.cpu_percent}
+                beside={beside}
                 amount={server.cpus ? `of ${plural(server.cpus, 'core')}` : undefined}
                 className={rowClassName}
             />
@@ -97,6 +123,7 @@ export function ServerUsage({
                 name="Memory"
                 icon="memory"
                 percent={server.mem_used_percent}
+                beside={beside}
                 amount={server.mem_bytes ? outOf(formatMemoryUse(server.mem_bytes)) : undefined}
                 className={rowClassName}
             />
@@ -104,6 +131,7 @@ export function ServerUsage({
                 name="Disk"
                 icon="disk"
                 percent={server.disk_used_percent}
+                beside={beside}
                 amount={server.disk_bytes ? outOf(formatDiskUse(server.disk_bytes)) : undefined}
                 className={rowClassName}
             />
@@ -121,6 +149,9 @@ export function ServerWide({ server }: { server: RackServer }) {
     const sites = [...server.sites].sort((a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name));
     const count = (state: string) => sites.filter((site) => siteCellState(site) === state).length;
     const users = new Set(server.hosted?.map((link) => link.site_id)).size;
+    const measured = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent].some(
+        (percent) => typeof percent === 'number',
+    );
     return (
         <Card as="article" aria-labelledby="only-server" className="flex flex-col overflow-hidden">
             <header className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5">
@@ -167,7 +198,19 @@ export function ServerWide({ server }: { server: RackServer }) {
                         <p className="[overflow-wrap:anywhere]">{server.metrics_error}</p>
                     </div>
                 ) : (
-                    <ServerUsage server={server} rowClassName="px-4 py-3" />
+                    <>
+                        <ServerUsage
+                            server={server}
+                            beside
+                            rowClassName="px-4 py-3 max-sm:px-2.5 max-sm:first:pl-4 max-sm:last:pr-4"
+                            className={cn(!measured && 'max-sm:hidden')}
+                        />
+                        {!measured && (
+                            <p className="px-4 py-3 text-ui text-fg-muted sm:hidden">
+                                CPU, memory and disk are not measured yet.
+                            </p>
+                        )}
+                    </>
                 )}
                 <div className="flex min-w-0 flex-col border-line max-lg:border-t lg:border-l">
                     {server.role === 'database' ? (

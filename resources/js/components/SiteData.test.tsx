@@ -116,7 +116,7 @@ function click(label: string, selector = 'button') {
 
 it('opens Database, gates the tunnel by personal access and refreshes statistics', () => {
     act(() => root.render(<Show {...props} />));
-    expect(document.querySelector('[data-part="database"]')?.textContent).toBe('Page: Database');
+    expect(document.querySelector('[data-part="database"]')?.textContent).toBe('Page: DatabaseUp');
     expect(document.body.textContent).toContain('PostgreSQL 18');
     expect(document.body.textContent).toContain('public.jobs');
     expect(document.body.textContent).toContain('SSH access in Settings');

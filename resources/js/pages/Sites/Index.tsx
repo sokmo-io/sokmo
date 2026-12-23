@@ -10,11 +10,13 @@ import { ProjectsHint } from '@/components/ProjectsHint';
 import { SitesList } from '@/components/SitesList';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useSelection } from '@/hooks/useSelection';
+import { useRoomy } from '@/hooks/useWide';
 import { formatNumber, plural } from '@/lib/format';
 import type { SitesIndexPageProps } from '@/types/pages';
 
 export default function SitesIndex({ sites, unreachable_servers, project, projects_hint }: SitesIndexPageProps) {
     const { manage } = usePermissions();
+    const roomy = useRoomy();
     const { projects = [] } = usePage().props;
     const up = sites.filter((site) => site.status === 'up').length;
     const selection = useSelection(useMemo(() => sites.map((site) => site.id), [sites]));
@@ -27,14 +29,15 @@ export default function SitesIndex({ sites, unreachable_servers, project, projec
                 title="Sites"
                 description={
                     sites.length > 0
-                        ? `${formatNumber(up)} of ${plural(sites.length, 'site')} up. Pick one to view its releases and logs.`
+                        ? `${formatNumber(up)} of ${plural(sites.length, 'site')} up.${roomy ? ' Pick one to view its releases and logs.' : ''}`
                         : undefined
                 }
+                actionsClassName="max-sm:w-auto"
                 actions={
                     manage &&
                     sites.length > 0 && (
                         <>
-                            {canMove && <SelectButton selection={selection} />}
+                            {canMove && roomy && <SelectButton selection={selection} />}
                             <Button
                                 href={'/sites/create' + (project ? `?project=${project.id}` : '')}
                                 icon="site"
@@ -47,7 +50,14 @@ export default function SitesIndex({ sites, unreachable_servers, project, projec
                 }
             />
 
-            <ProjectFilter project={project} />
+            {canMove && !roomy ? (
+                <div className="flex gap-2">
+                    <ProjectFilter project={project} className="max-w-none min-w-0 flex-1" />
+                    <SelectButton selection={selection} />
+                </div>
+            ) : (
+                <ProjectFilter project={project} />
+            )}
             {projects_hint && !selection.on && <ProjectsHint onSelect={selection.start} />}
 
             {sites.length === 0 ? (

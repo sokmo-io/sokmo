@@ -46,6 +46,7 @@ export function Dialog({
     const ref = useRef<HTMLDialogElement>(null);
     const returnTo = useRef<HTMLElement | null>(null);
     const swipe = useRef<{ x: number; y: number; at: number; dy: number; dragging: boolean } | null>(null);
+    const heading = useRef<HTMLHeadingElement>(null);
     const titleId = useId();
     const descriptionId = useId();
 
@@ -58,12 +59,15 @@ export function Dialog({
             returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             dialog.showModal();
             dialog.scrollTop = 0;
-            dialog.querySelector<HTMLElement>('[data-autofocus]')?.focus({ preventScroll: true });
+            // Without a field to begin with, the browser would mark the close button.
+            const first =
+                dialog.querySelector<HTMLElement>('[data-autofocus]') ?? (closeButton ? heading.current : null);
+            first?.focus({ preventScroll: true });
         } else if (!open && dialog.open) {
             dialog.close();
             returnFocus(returnTo.current);
         }
-    }, [open]);
+    }, [open, closeButton]);
 
     // A dialog that is removed while open never closes, so the browser does not give focus back.
     const wasOpen = useRef(open);
@@ -86,8 +90,10 @@ export function Dialog({
                 <div className="flex items-start gap-3">
                     <div className="flex min-w-0 flex-col gap-1">
                         <h2
+                            ref={heading}
                             id={titleId}
-                            className="text-[14px] leading-5 font-semibold tracking-[-0.01em] text-balance [overflow-wrap:anywhere]"
+                            tabIndex={closeButton ? -1 : undefined}
+                            className="outline-none text-[14px] leading-5 font-semibold tracking-[-0.01em] text-balance [overflow-wrap:anywhere]"
                         >
                             {title}
                         </h2>
