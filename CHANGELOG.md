@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Sokmo tests your backups by itself. Once a week, at a quiet hour, it restores the newest backup of each site with a schedule
+into a temporary database on the server, checks every table, counts the rows and removes it again. The site is not touched.
+Its **Backups** tab says when a test last passed, what it found, how long it took and how the last 8 weeks went. A backup that does
+not restore sends the new alert "Restore test failed", and one message when it works again. A test that was skipped for lack
+of disk space, or that could not run because the server was away, is shown as just that and alerts nobody. Deploys and your own
+restores always go first. **Test now** starts one at any time. Channels that hear "Backup failed" hear the new alert too.
+Servers need sokmo-agent 0.15.0, as for a restore.
+
 Choose a repository and **Create a site** shows what the app is: the logo and version of Laravel for Rust, Laravel for Go
 or Laravel PHP, and a mark for each thing it uses, such as React, npm, PostgreSQL, the queue and the scheduler. A guess has
 a dashed edge and the word "guess". **See details** opens the full list, with the file each answer comes from, the program,

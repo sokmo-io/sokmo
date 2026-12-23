@@ -7,8 +7,10 @@
 # server for databases only, with its firewall on.
 #
 #   test-agent-restore.sh all              every check except a reboot, about 10 minutes
+#   test-agent-restore.sh test             only the weekly restore test, about 5 minutes
 #   test-agent-restore.sh site             only what happens when a site with a copy is deleted
-#   test-agent-restore.sh before-reboot    start a restore that is still running when you reboot
+#   test-agent-restore.sh before-reboot    start a restore that is still running when you reboot;
+#                                          "before-reboot test" starts a weekly test instead
 #   test-agent-restore.sh after-reboot     check what became of it
 #   test-agent-restore.sh clean            drop the test databases, the role and the files
 set -Eeuo pipefail
@@ -273,6 +275,80 @@ site_goes_away() { # needs the storage that works
     check "the copy went with it" is "$(databases)" ""
 }
 
+tells() { # <what> <problem> <step>: how the test in $id ended. The panel judges the backup by these two words
+    local answer
+    answer=$(ended "$id" 300)
+    echo "       $answer"
+    check "$1: it says $2" is "$(field problem <<<"$answer")" "$2"
+    check "$1: while $3" is "$(field step <<<"$answer")" "$3"
+    nothing_left "$1"
+}
+weekly_test() { # needs the storage that works. It sets $before and $id
+    local answer live kept victim first
+    echo "== The weekly test"
+    kept=$(copy restored)
+    restore good "$kept"
+    ended "$id" 300 >/dev/null
+    before=$(databases)
+    live=$(fingerprint "$db")
+    restore good null
+    answer=$(ended "$id" 300)
+    echo "       $answer"
+    check "it succeeded" is "$(field state <<<"$answer")" succeeded
+    check "it counted the tables and rows" has "$answer" '"tables":2,"rows":1500000'
+    nothing_left "a test that passed"
+    check "the copy that a person keeps is still there" exists "$kept"
+    remove "$kept"
+    ended "$id" 60 >/dev/null
+    before=$(databases)
+
+    head -c $(($(stat -c %s "$store/good.age") / 2)) "$store/good.age" >"$store/half.age"
+    restore half null
+    refused "a test of half a file" backup_damaged 300
+    restore good null "$(printf '0a%.0s' {1..16})"
+    refused "a test with another key" backup_key 60
+    fallocate -l $(($(df -B1 --output=avail /var/lib/postgresql | tail -1) - 300000000)) /var/lib/postgresql/sokmo-restore-fill
+    restore good null
+    refused "a test on a full disk" disk_space 60
+    rm -f /var/lib/postgresql/sokmo-restore-fill
+
+    # The panel calls this "could not run", because the server never took the job.
+    systemctl stop postgresql
+    check "without PostgreSQL no test starts" fails restore good null
+    systemctl start postgresql
+    until sql 'select 1' postgres >/dev/null 2>&1; do sleep 1; done
+    check "without PostgreSQL: the server does not know the job" is "$(status "$id" | field answer)" unknown
+    nothing_left "without PostgreSQL"
+
+    serve slow
+    restore good null
+    reaches "$id" 60 restoring_data
+    first=$id
+    check "a test can be stopped" is "$("$agent" job stop "$first" | field state)" stopped
+    nothing_left "a stopped test"
+    # A deploy or a person's restore stops a test and goes on at once.
+    serve works
+    restore good null
+    check "the next job starts right after a stop" is "$(ended "$id" 300 | field state)" succeeded
+    serve slow
+    for victim in job pg_restore postgres; do
+        restore good null
+        reaches "$id" 60 restoring_data
+        sleep 2
+        case $victim in
+        job) kill_job "$id" ;;
+        pg_restore) pkill -9 -x pg_restore ;;
+        postgres) systemctl restart postgresql ;;
+        esac
+        case $victim in
+        job) tells "a killed test" interrupted restoring_data ;;
+        # Looks like a backup that PostgreSQL refuses, so the panel tests such a one twice.
+        *) tells "a test without its $victim" restore_failed restoring_data ;;
+        esac
+    done
+    check "the site's database is as it was" is "$(fingerprint "$db")" "$live"
+}
+
 all() {
     local id before answer live name old
     trap 'clean' EXIT
@@ -329,12 +405,8 @@ all() {
     check "a database that Sokmo did not make stays" exists "${db}_restored_20200101_000000"
     sql "drop database ${db}_restored_20200101_000000" postgres
 
-    echo "== Only a test"
-    restore good null
-    answer=$(ended "$id" 300)
-    check "it succeeded" is "$(field state <<<"$answer")" succeeded
-    check "it counted the rows" has "$answer" '"rows":1500000'
-    nothing_left "afterwards"
+    weekly_test
+    serve works
 
     echo "== Files that are not good"
     head -c $(($(stat -c %s "$store/good.age") / 2)) "$store/good.age" >"$store/cut.age"
@@ -462,6 +534,13 @@ finish() {
 
 case "${1:-}" in
 all) all ;;
+test)
+    trap 'clean' EXIT
+    setup
+    serve works
+    weekly_test
+    finish
+    ;;
 site)
     trap 'clean' EXIT
     setup
@@ -472,7 +551,7 @@ site)
 before-reboot)
     setup
     serve slow
-    restore good "$(copy restored)"
+    if [[ ${2:-} == test ]]; then restore good null; else restore good "$(copy restored)"; fi
     reaches "$id" 60 restoring_data
     echo "$id" >"$saved"
     status "$id"

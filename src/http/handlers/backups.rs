@@ -268,6 +268,9 @@ pub struct SiteCoverage {
     pub needs_agent: Option<OldServer>,
     /// Why the last one failed, while there is a problem.
     pub reason: Option<String>,
+    /// Why the last restore test failed, until one passes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_failed: Option<String>,
     /// One letter for each of the last nights, only on the Backups page.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub nights: String,
@@ -303,6 +306,7 @@ struct CoverageRow {
     old_server: Option<String>,
     old_server_switching: bool,
     reason: Option<String>,
+    test_failed: Option<String>,
 }
 
 impl SiteCoverage {
@@ -323,7 +327,11 @@ impl SiteCoverage {
                 COALESCE(old.switching_agent, false) AS old_server_switching,
                 CASE WHEN plans.failing_since IS NOT NULL THEN (
                     SELECT error FROM backups WHERE site_id = sites.id AND status = 'failed' ORDER BY id DESC LIMIT 1
-                ) END AS reason
+                ) END AS reason,
+                CASE WHEN plans.test_failing_since IS NOT NULL AND plans.every <> 'off' THEN (
+                    SELECT error FROM backup_restores WHERE site_id = sites.id AND purpose <> 'keep' AND status = 'failed'
+                    ORDER BY id DESC LIMIT 1
+                ) END AS test_failed
              FROM sites
              JOIN servers ON servers.id = sites.server_id
              JOIN projects ON projects.id = sites.project_id
@@ -370,6 +378,7 @@ impl From<CoverageRow> for SiteCoverage {
             }),
             active: row.active,
             reason: row.reason,
+            test_failed: row.test_failed,
             nights: String::new(),
             night_reasons: Vec::new(),
             time_zone: row.time_zone,

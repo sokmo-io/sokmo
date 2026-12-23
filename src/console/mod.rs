@@ -6,7 +6,7 @@ use laravel::time::ToSpan;
 
 use crate::actions::{
     backup_plans, backup_retention, backups, builds, connect, droplets, favicons, health, metrics, panel_updates,
-    recovery, restores, retention, status_domains,
+    recovery, restore_tests, restores, retention, status_domains,
 };
 use crate::jobs::CheckSites;
 use crate::notifications;
@@ -98,6 +98,12 @@ fn schedule(schedule: &mut Schedule) {
         .without_overlapping_for(5.minutes());
 
     schedule
+        .call(restore_tests::tell)
+        .name("restores.tell")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
         .call(backup_retention::delete_old)
         .name("backups.delete-old")
         .hourly()
@@ -179,8 +185,12 @@ pub async fn move_backups_along(resolver: Inject<Resolver>) -> laravel::Result<(
     Box::pin(backups::move_along(&resolver)).await
 }
 
-/// Sends the waiting steps of restores and asks about running ones. See [`restores`].
+/// Puts the weekly tests that are due in line, sends the waiting steps of restores and asks about
+/// running ones. See [`restores`] and [`restore_tests`].
 pub async fn move_restores_along() -> laravel::Result<()> {
+    if let Err(error) = Box::pin(restore_tests::start_due()).await {
+        tracing::error!(%error, "could not start the weekly restore tests");
+    }
     Box::pin(restores::move_along()).await
 }
 

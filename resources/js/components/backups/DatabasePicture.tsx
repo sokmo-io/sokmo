@@ -136,7 +136,10 @@ export function DatabasePicture({
                             </span>
                             {used === index && (
                                 <span ref={tag} className="relative z-[1] inline-flex sm:ml-auto">
-                                    <StatusChip tone="ok">the site uses this</StatusChip>
+                                    <StatusChip tone="ok">
+                                        <span className="max-[359px]:hidden">the site uses this</span>
+                                        <span className="min-[360px]:hidden">in use</span>
+                                    </StatusChip>
                                 </span>
                             )}
                             {box.tag && <span className="inline-flex sm:ml-auto">{box.tag}</span>}

@@ -226,6 +226,57 @@ const manyBackups = Array.from({ length: 60 }, (_, id) => ({
     tested_rows: id % 4 === 3 ? 98_765_432_101 : null,
 }));
 
+const testReasons = {
+    failed: 'This backup needs database extensions that the server does not have. Missing: postgis, timescaledb, vector.',
+    skipped:
+        'There is not enough free disk space for a second copy of the database. It needs about 1,482.4 GB free and has 97.3 GB.',
+    not_run: 'Sokmo could not reach production-frankfurt-web-server-with-a-long-name for a day.',
+};
+const testWeeks = {
+    passed: ['passed', 'passed', 'passed', 'passed', 'passed', 'passed', 'passed', 'passed'],
+    skipped: ['passed', 'passed', 'none', 'passed', 'passed', 'passed', 'passed', 'skipped'],
+    not_run: ['passed', 'passed', 'passed', 'passed', 'skipped', 'passed', 'passed', 'not_run'],
+    failed: ['passed', 'passed', 'not_run', 'passed', 'skipped', 'none', 'passed', 'failed'],
+    overdue: ['passed', 'passed', 'passed', 'skipped', 'none', 'not_run', 'skipped', 'skipped'],
+};
+/** A test passed this week, a week ago or, when none ran for long, five weeks ago. */
+const passedAt = (state) =>
+    new Date(Date.now() - 9e6 - (state === 'passed' ? 0 : state === 'overdue' ? 35 : 7) * 864e5).toISOString();
+const monday = Date.now() - ((new Date().getUTCDay() + 6) % 7) * 864e5;
+/** The Backups tab after each way that a weekly restore test can end. */
+const restoreTests = (state) => ({
+    passed:
+        state === 'never'
+            ? null
+            : { at: passedAt(state), backup_at: passedAt(state), seconds: 3725, tables: 1284, rows: 98_765_432_101 },
+    last: ['skipped', 'not_run', 'failed', 'overdue'].includes(state)
+        ? {
+              status: state === 'overdue' ? 'skipped' : state,
+              at: before,
+              backup_at: before,
+              reason: testReasons[state] ?? testReasons.skipped,
+          }
+        : null,
+    running: ['running', 'waiting'].includes(state)
+        ? {
+              id: 'a',
+              waiting: state === 'waiting',
+              step: state === 'waiting' ? null : 'read',
+              bytes: state === 'waiting' ? null : 334_003_200,
+              backup_bytes: 734_003_200,
+              note: null,
+          }
+        : null,
+    next_at: new Date(Date.now() + (state === 'failed' ? 1 : 6) * 864e5).toISOString(),
+    weeks: (state === 'never' ? [] : (testWeeks[state] ?? testWeeks.passed)).map((state, week) => ({
+        from: new Date(monday - (7 - week) * 7 * 864e5).toISOString().slice(0, 10),
+        state,
+        at: state === 'none' ? null : before,
+        reason: testReasons[state] ?? null,
+    })),
+    overdue: state === 'overdue',
+});
+
 export function pages({ longSite, shop, longServer, longProject, server, provisioning, failed, longDeploy, deploy }) {
     const tabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'backups', 'queue', 'settings'];
     return [
@@ -394,6 +445,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                         id === 6 ? { id: 'a', name: 'production-frankfurt-web-server-1', switching: false } : null,
                     active: null,
                     reason: state === 'problem' ? longText : null,
+                    test_failed: id === 3 ? longText : undefined,
                     nights: ['sssssssfssmsff', 'uuuuuuuuuuuuuu', 'uuuuuuuuuuuuud', 'ssssssssssssts'][Math.min(id, 3)],
                     night_reasons:
                         state === 'problem'
@@ -438,7 +490,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                     rows: backupRows,
                     total: 4,
                     nights,
-                    last_tested_at: before,
+                    tests: restoreTests('failed'),
                     disk: disk(null),
                     restore: null,
                     last_good: backupRows[1],
@@ -457,7 +509,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                     rows: backupRows.slice(1, 2),
                     total: 1,
                     nights: nights.map((night) => ({ ...night, state: 'unknown', bytes: null, backup_id: null })),
-                    last_tested_at: null,
+                    tests: restoreTests('never'),
                     disk: null,
                     restore: null,
                     last_good: backupRows[1],
@@ -486,9 +538,45 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                     rows: manyBackups,
                     total: 360,
                     nights,
-                    last_tested_at: before,
+                    tests: restoreTests('passed'),
                     disk: disk(restore.status === 'failed' ? 9_734_003_200 : 298_734_003_200),
                     restore,
+                    last_good: manyBackups[0],
+                    needs_agent: null,
+                    can_start: true,
+                    ...backupSetup,
+                },
+            },
+        })),
+        ...['never', 'passed', 'skipped', 'not_run', 'failed', 'overdue', 'running', 'waiting'].map((state) => ({
+            name: `site-test-${state}`,
+            path: `/sites/${longSite}?tab=backups`,
+            props: {
+                backups: {
+                    plan: {
+                        every: 'daily',
+                        keep_days: 14,
+                        storage: 'a',
+                        storage_name: 'Offsite',
+                        time_zone: 'Europe/Berlin',
+                        next_run_at: soon,
+                        turned_on_by: 'Alexandra Featherstone-Richardson',
+                        state: 'good',
+                        failing: false,
+                        keeps_old: false,
+                    },
+                    rows: manyBackups,
+                    total: 360,
+                    nights: nights.map((night) => ({
+                        ...night,
+                        state: 'saved',
+                        bytes: 734_003_200,
+                        failed: 0,
+                        reason: null,
+                    })),
+                    tests: restoreTests(state),
+                    disk: disk(null),
+                    restore: null,
                     last_good: manyBackups[0],
                     needs_agent: null,
                     can_start: true,
@@ -708,6 +796,7 @@ export function fleetPages({ server, project, site }) {
         { name: 'projects', path: '/projects' },
         { name: 'project', path: `/projects/${project}` },
         { name: 'site', path: `/sites/${site}` },
+        { name: 'site-backups', path: `/sites/${site}?tab=backups` },
         { name: 'site-create', path: '/sites/create' },
         ...repositories,
         { name: 'deployments', path: '/deployments' },

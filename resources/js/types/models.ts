@@ -741,6 +741,8 @@ export interface BackupSite {
     active: 'queued' | 'running' | null;
     /** Why the last one failed, while they fail. */
     reason: string | null;
+    /** Why the newest backup did not restore in its test, while that is so. */
+    test_failed?: string;
     /** One letter for each night: s, t, f, m, r, d or u, as in `NightState`. */
     nights?: string;
     /** The place of a night, and of its reason in the page's list. */
@@ -780,6 +782,48 @@ export type RestoreStatus =
     | 'removed'
     | 'failed'
     | 'stopped';
+
+/** One calendar week of restore tests. */
+export interface TestWeek {
+    /** Its Monday, such as "2026-12-21". */
+    from: string;
+    state: 'passed' | 'failed' | 'skipped' | 'not_run' | 'none';
+    at: Timestamp | null;
+    reason: string | null;
+}
+
+/** The weekly restore tests of a site. */
+export interface RestoreTests {
+    /** The last restore that had every table, by the schedule or by a person. */
+    passed: {
+        at: Timestamp;
+        backup_at: Timestamp;
+        seconds: number | null;
+        tables: number | null;
+        rows: number | null;
+    } | null;
+    /** The newest test, when it did not pass. Only `failed` says something about the backup. */
+    last: {
+        status: 'failed' | 'skipped' | 'not_run';
+        at: Timestamp;
+        backup_at: Timestamp;
+        reason: string | null;
+    } | null;
+    running: {
+        id: PublicId;
+        /** The server has not got it yet. */
+        waiting: boolean;
+        step: RestoreStep | null;
+        bytes: number | null;
+        backup_bytes: number;
+        note: string | null;
+    } | null;
+    next_at: Timestamp | null;
+    /** Oldest first, from the week of the first test on. */
+    weeks: TestWeek[];
+    /** Three weeks went by without a test. */
+    overdue: boolean;
+}
 
 export type RestoreStep = 'check' | 'read' | 'index' | 'count' | 'switch' | 'remove';
 

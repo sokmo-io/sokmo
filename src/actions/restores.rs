@@ -2,7 +2,8 @@
 //!
 //! Until then the site's own database is only read. After a switch it stays under a dated name, and
 //! one press goes back. The server does each step as a job that needs no panel, so what the panel
-//! keeps here is where the restore stands and what the server said last.
+//! keeps here is where the restore stands and what the server said last. A test of a backup is the
+//! same work without a copy to keep: [`restore_tests`] starts it and decides what its end means.
 //! See `docs/decisions/0025-backups.md`.
 
 use std::time::Duration;
@@ -17,11 +18,12 @@ use serde_json::{Value, json};
 use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep};
 use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name};
 
-use super::{agent_updates, backup_plans, backups, deployments, site_data, storage};
+use super::{agent_updates, backup_plans, backups, deployments, restore_tests, site_data, storage};
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStatus, LineTone,
-    RestoreLine, RestoreStatus, RestoreStep, Server, ServerStatus, SetupStatus, Site, StorageConnection, User,
+    RestoreLine, RestorePurpose, RestoreStatus, RestoreStep, Server, ServerStatus, SetupStatus, Site,
+    StorageConnection, User,
 };
 use crate::services::backup_files::{self, Unopened};
 use crate::services::jobs;
@@ -102,7 +104,8 @@ pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, Bac
 /// The restore that has a copy of the site's database, or is on its way to one.
 pub async fn current(site: &Site) -> laravel::Result<Option<BackupRestore>> {
     BackupRestore::query()
-        .filter(BackupRestore::site_id.eq(site.id) & !BackupRestore::status.is_in(RestoreStatus::OVER))
+        .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::finished_at.is_null())
+        .filter(BackupRestore::purpose.eq(RestorePurpose::Keep))
         .first()
         .await
 }
@@ -111,7 +114,7 @@ pub async fn current(site: &Site) -> laravel::Result<Option<BackupRestore>> {
 pub async fn shown(site: &Site) -> laravel::Result<Option<BackupRestore>> {
     let day = laravel::now().minus(1.day()).timestamp();
     let last = BackupRestore::query()
-        .filter(BackupRestore::site_id.eq(site.id))
+        .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::purpose.eq(RestorePurpose::Keep))
         .order_by(BackupRestore::id.desc())
         .first()
         .await?;
@@ -141,14 +144,18 @@ pub async fn deploys_since(restore: &BackupRestore) -> laravel::Result<Vec<Times
     Ok(deploys.iter().filter_map(|deploy| deploy.finished_at).collect())
 }
 
-/// Whether a server works for a restore, so nothing else may start there. A server runs one job.
+/// Whether a server works for a restore or a test, so nothing else may start there. A server runs one
+/// job.
 pub(super) async fn busy(server_id: u64, except: Option<u64>) -> laravel::Result<bool> {
+    at_work(server_id, except).exists().await
+}
+
+fn at_work(server_id: u64, except: Option<u64>) -> db::Builder<BackupRestore> {
     BackupRestore::query()
-        .filter(BackupRestore::server_id.eq(server_id) & BackupRestore::id.ne(except.unwrap_or_default()))
+        .filter(BackupRestore::server_id.eq(server_id) & BackupRestore::finished_at.is_null())
+        .filter(BackupRestore::id.ne(except.unwrap_or_default()))
         .filter(BackupRestore::status.is_in(RestoreStatus::MOVING))
         .filter(BackupRestore::job_id.is_not_null() | BackupRestore::claimed_at.gt(lost()))
-        .exists()
-        .await
 }
 
 /// Before this, a worker that took a restore is gone.
@@ -239,9 +246,13 @@ pub async fn stop(user: &User, remote: &dyn Remote, restore: &BackupRestore) -> 
     Ok(())
 }
 
-/// Stops the site's restore before its database is removed. Its copies go with the database.
+/// Stops the site's restore and test before its database is removed. Its copies go with the database.
 pub async fn stop_for_removal(remote: &dyn Remote, site: &Site) -> laravel::Result<()> {
-    if let Some(restore) = current(site).await? {
+    let open = BackupRestore::query()
+        .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::finished_at.is_null())
+        .get()
+        .await?;
+    for restore in open {
         halt(remote, &restore, "The site was removed during the restore.").await?;
     }
     Ok(())
@@ -267,7 +278,9 @@ async fn refuse_when_busy(server: &Server, site: &Site, restore: &BackupRestore)
     if site.removing() || deployments::active(site).await? {
         invalid!(restore => "A deploy of this site is running. Try again when it is done.");
     }
-    if backups::busy(server.id).await? || busy(server.id, Some(restore.id)).await? {
+    // A test makes way, so it is no reason to send a person away.
+    let restoring = at_work(server.id, Some(restore.id)).filter(BackupRestore::purpose.eq(RestorePurpose::Keep));
+    if backups::busy(server.id).await? || restoring.exists().await? {
         invalid!(restore => format!("{} is busy with a backup. Try again when it is done.", server.name));
     }
     Ok(())
@@ -312,7 +325,7 @@ async fn begin(restore: &mut BackupRestore, status: RestoreStatus) -> laravel::R
 }
 
 /// The minute's check sends it too, so a queue that is down only delays it.
-async fn dispatch(restore_id: u64) {
+pub(super) async fn dispatch(restore_id: u64) {
     if let Err(error) = (MoveRestore { restore_id }).dispatch().await {
         tracing::warn!(restore_id, %error, "could not queue the restore");
     }
@@ -356,7 +369,7 @@ async fn audit(user: &User, restore: &BackupRestore, action: &str) -> laravel::R
 /// Every minute: sends what waits and asks about what runs.
 pub async fn move_along() -> laravel::Result<()> {
     let open = BackupRestore::query()
-        .filter(!BackupRestore::status.is_in(RestoreStatus::OVER))
+        .filter(BackupRestore::finished_at.is_null())
         .order_by(BackupRestore::id)
         .get()
         .await?;
@@ -364,6 +377,9 @@ pub async fn move_along() -> laravel::Result<()> {
         if restore.site_id.is_none() || restore.server_id.is_none() {
             // The copies went with the database, or the panel no longer reaches them.
             forget(restore).await?;
+        } else if restore_tests::too_late(&restore) {
+            // Said from here, because the queue may be what does not run.
+            Box::pin(settle(&restore, End::Failed(restore_tests::never_started()))).await?;
         } else if RestoreStatus::MOVING.contains(&restore.status) {
             MoveRestore { restore_id: restore.id }.dispatch().await?;
         }
@@ -386,7 +402,19 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
         return Ok(false);
     };
     if restore.job_id.is_some() {
-        return Box::pin(follow(remote, restore)).await;
+        // Nobody watches the weekly test, so once a minute is enough.
+        let watched = restore.purpose != RestorePurpose::WeeklyTest;
+        return Ok(Box::pin(follow(remote, restore)).await? && watched);
+    }
+    if restore_tests::too_late(&restore) {
+        Box::pin(settle(&restore, End::Failed(restore_tests::never_started()))).await?;
+        return Ok(false);
+    }
+    if !restore.purpose.is_test()
+        && let Some(server_id) = restore.server_id
+        && let Err(error) = Box::pin(restore_tests::make_way(remote, &[server_id])).await
+    {
+        tracing::warn!(restore_id = id, %error, "could not stop a test for a restore");
     }
     let restore = match Box::pin(claim(id)).await? {
         Claim::Taken(restore) => *restore,
@@ -394,17 +422,17 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
             let old = laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp();
             if restore.updated_at <= old {
                 let reason = "It could not start for a day. Check the server and its other jobs.";
-                Box::pin(settle(&restore, End::Failed(reason.to_owned()))).await?;
+                Box::pin(settle(&restore, End::Failed(reason.to_owned().into()))).await?;
             }
             return Ok(false);
         }
         Claim::Refused(reason) => {
-            Box::pin(settle(&restore, End::Failed(reason.to_owned()))).await?;
+            Box::pin(settle(&restore, End::Failed(reason.to_owned().into()))).await?;
             return Ok(false);
         }
     };
     match Box::pin(send(remote, resolver, &restore)).await {
-        Ok(sent) => Ok(sent),
+        Ok(sent) => Ok(sent && restore.purpose != RestorePurpose::WeeklyTest),
         Err(reason) => {
             Box::pin(settle(&restore, End::Failed(reason))).await?;
             Ok(false)
@@ -435,7 +463,8 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             || site.setup_status == SetupStatus::Running
             || (switches && deployments::active(&site).await?)
             || backups::busy(server.id).await?
-            || busy(server.id, Some(id)).await?;
+            || busy(server.id, Some(id)).await?
+            || (restore.purpose.is_test() && restore_tests::in_the_way(server.id).await?);
         if in_the_way {
             return Ok(if switches {
                 Claim::Refused("The server or a deploy was in the way, so nothing was changed. Try again.")
@@ -452,8 +481,47 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
     .await
 }
 
-/// Sends the job. An error is the reason a person reads.
-async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore) -> Result<bool, String> {
+/// Whose fault it is that a step did not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fault {
+    /// The backup cannot be restored on its server. Only this makes a test fail.
+    Backup,
+    /// There is no room for a second database.
+    Space,
+    /// PostgreSQL refused, which a restart in the middle also looks like.
+    Unsure,
+    /// A server, storage or the panel. It says nothing about the backup.
+    Other,
+}
+
+/// Why a step did not work.
+#[derive(Clone, Debug)]
+pub(super) struct Why {
+    pub fault: Fault,
+    /// In words that a person reads.
+    pub text: String,
+}
+
+impl From<String> for Why {
+    fn from(text: String) -> Self {
+        Self {
+            fault: Fault::Other,
+            text,
+        }
+    }
+}
+
+impl Why {
+    fn of_backup(text: impl Into<String>) -> Self {
+        Self {
+            fault: Fault::Backup,
+            text: text.into(),
+        }
+    }
+}
+
+/// Sends the job.
+async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore) -> Result<bool, Why> {
     let id = restore.id;
     let unexpected = |error: laravel::Error| {
         tracing::error!(restore_id = id, %error, "could not start a step of the restore");
@@ -477,7 +545,7 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore)
         format!("Could not connect to {}. Check the server and try again.", server.name)
     })?;
     if !ssh.agent() {
-        return Err(backup_plans::needs_agent(&[server.name]));
+        return Err(backup_plans::needs_agent(&[server.name]).into());
     }
     let version = Box::pin(agent_updates::keep_current_now(&ssh, &mut server, RESTORE_AGENT))
         .await
@@ -487,7 +555,8 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore)
         return Err(format!(
             "A restore needs sokmo-agent {major}.{minor}.{patch} on {}, and it could not be updated. Its server page says why.",
             server.name
-        ));
+        )
+        .into());
     }
 
     let kept = restore.kept_name.as_deref().unwrap_or_default();
@@ -529,17 +598,21 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore)
     };
     match answer {
         JobAnswer::Job(_) => {}
+        JobAnswer::Busy { .. } if restore.purpose.is_test() => {
+            restore_tests::wait_again(id, job, restore.attempt)
+                .await
+                .map_err(unexpected)?;
+            return Ok(false);
+        }
         JobAnswer::Busy { .. } => {
-            return Err(format!(
-                "{} is still busy with another job. Try again later.",
-                server.name
-            ));
+            return Err(format!("{} is still busy with another job. Try again later.", server.name).into());
         }
         JobAnswer::Unknown => {
             return Err(format!(
                 "{} did not accept the job. Check the server and try again.",
                 server.name
-            ));
+            )
+            .into());
         }
     }
     // Someone can have stopped the restore before the job arrived there.
@@ -548,11 +621,18 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore)
         jobs::stop(&ssh, &request.id).await.map_err(unexpected)?;
         return Ok(false);
     }
+    // A deploy or a person's restore can have begun while the test was on its way.
+    if restore.purpose.is_test() && restore_tests::in_the_way(server.id).await.map_err(unexpected)? {
+        restore_tests::make_way(remote, &[server.id])
+            .await
+            .map_err(unexpected)?;
+        return Ok(false);
+    }
     Ok(true)
 }
 
 /// Looks at the file before the server gets work: is it there, whole, and made for our key?
-async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> Result<JobRequest, String> {
+async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> Result<JobRequest, Why> {
     let id = restore.id;
     let unexpected = |error: laravel::Error| {
         tracing::error!(restore_id = id, %error, "could not prepare the restore");
@@ -567,25 +647,33 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
         .as_ref()
         .and_then(|backup| Option::<StorageConnection>::clone(&backup.storage_connection));
     let (Some(backup), Some(connection)) = (backup, connection) else {
-        return Err("The backup or its storage connection was removed.".to_owned());
+        return Err("The backup or its storage connection was removed.".to_owned().into());
     };
     let (Some(object), Some(bytes)) = (
         &backup.object_key,
         backup.bytes.and_then(|bytes| u64::try_from(bytes).ok()),
     ) else {
-        return Err("Only a complete backup can be restored.".to_owned());
+        return Err("Only a complete backup can be restored.".to_owned().into());
     };
     let team_key = BackupKey::first_where(BackupKey::team_id.eq(restore.team_id))
         .await
         .map_err(unexpected)?
-        .ok_or("The team has no backup key any more, so nobody can open this backup here.")?;
+        .ok_or_else(|| Why::of_backup("The team has no backup key any more, so nobody can open this backup here."))?;
 
-    // For the comparison before a switch. A restore goes on without it.
-    if let Ok(live) = Box::pin(site_data::database(site, true)).await {
+    // For the comparison before a switch. A restore goes on without it. A test does not: PostgreSQL
+    // that is down would look like a bad backup.
+    let live = Box::pin(site_data::database(site, true)).await;
+    if restore.purpose.is_test()
+        && let Err(error) = &live
+    {
+        tracing::warn!(restore_id = id, %error, "could not read the database before a test");
+        return Err("PostgreSQL on the server did not answer.".to_owned().into());
+    }
+    if let Ok(live) = live {
         if let Some(made) = backup.postgres_version.and_then(|version| u32::try_from(version).ok())
             && made > live.version()
         {
-            return Err(JobProblem::OlderPostgres.message().to_owned());
+            return Err(Why::of_backup(JobProblem::OlderPostgres.message()));
         }
         update!(BackupRestore::query().filter(BackupRestore::id.eq(id)) {
             live_tables: i32::try_from(live.tables()).ok(),
@@ -600,12 +688,12 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
         .map_err(|error| error.to_string())?;
     match bucket.size(object).await.map_err(|error| error.to_string())? {
         None => {
-            return Err(format!(
+            return Err(Why::of_backup(format!(
                 "The backup is no longer in {}. Someone or a clean-up rule of the bucket deleted it.",
                 connection.bucket
-            ));
+            )));
         }
-        Some(size) if size != bytes => return Err(JobProblem::BackupDamaged.message().to_owned()),
+        Some(size) if size != bytes => return Err(Why::of_backup(JobProblem::BackupDamaged.message())),
         Some(_) => {}
     }
     let start = bucket.beginning(object).await.map_err(|error| error.to_string())?;
@@ -614,16 +702,13 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
             Unopened::Damaged => JobProblem::BackupDamaged,
             Unopened::OtherKey => JobProblem::BackupKey,
         };
-        problem.message().to_owned()
+        Why::of_backup(problem.message())
     })?;
     let url = bucket
         .download_url(object, &backup.file_name(), LINK_VALID)
         .map_err(|error| error.to_string())?;
-    Ok(jobs::restore_database(
-        site,
-        Download { url, bytes, file_key },
-        &restore.restored_name,
-    ))
+    let keep_as = (!restore.purpose.is_test()).then_some(restore.restored_name.as_str());
+    Ok(jobs::restore_database(site, Download { url, bytes, file_key }, keep_as))
 }
 
 /// What a step looks like in the output.
@@ -657,7 +742,7 @@ async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> laravel::Res
         Ok(_) if sent > laravel::now().minus(ARRIVAL_MINUTES.minutes()).timestamp() => return Ok(true),
         Ok(_) => {
             let reason = format!("{} does not know this job. It never started there.", server.name);
-            settle(&restore, End::Failed(reason)).await?;
+            Box::pin(settle(&restore, End::Failed(reason.into()))).await?;
             return Ok(false);
         }
         Err(error) => {
@@ -666,7 +751,7 @@ async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> laravel::Res
                 && restore.status == RestoreStatus::Restoring
             {
                 let reason = format!("Sokmo could not reach {} for a day.", server.name);
-                settle(&restore, End::Failed(reason)).await?;
+                Box::pin(settle(&restore, End::Failed(reason.into()))).await?;
                 return Ok(false);
             }
             let note = format!(
@@ -690,7 +775,7 @@ async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> laravel::Res
         (JobState::Failed | JobState::Unknown, problem) => Some(End::Failed(explain(problem, &status))),
     };
     if let Some(end) = end {
-        settle(&restore, end).await?;
+        Box::pin(settle(&restore, end)).await?;
         return Ok(false);
     }
     let log = match words(&status) {
@@ -720,9 +805,9 @@ fn still(restore: &BackupRestore) -> db::Builder<BackupRestore> {
     )
 }
 
-fn explain(problem: Option<JobProblem>, status: &JobStatus) -> String {
+fn explain(problem: Option<JobProblem>, status: &JobStatus) -> Why {
     let Some(problem) = problem else {
-        return "It failed on the server.".to_owned();
+        return "It failed on the server.".to_owned().into();
     };
     let mut text = problem.message().to_owned();
     if !status.missing.is_empty() {
@@ -735,7 +820,26 @@ fn explain(problem: Option<JobProblem>, status: &JobStatus) -> String {
             gigabytes(space.free)
         );
     }
-    text
+    Why {
+        fault: fault(problem, status.step),
+        text,
+    }
+}
+
+fn fault(problem: JobProblem, step: JobStep) -> Fault {
+    match problem {
+        JobProblem::BackupDamaged
+        | JobProblem::BackupKey
+        | JobProblem::OlderPostgres
+        | JobProblem::MissingDatabaseExtensions
+        | JobProblem::ExtensionsNotAllowed
+        | JobProblem::RestoreIncomplete => Fault::Backup,
+        JobProblem::DiskSpace => Fault::Space,
+        // Nothing of the backup was given to PostgreSQL yet, so it is the server's own trouble.
+        JobProblem::RestoreFailed if step == JobStep::ReadingBackup => Fault::Other,
+        JobProblem::RestoreFailed => Fault::Unsure,
+        _ => Fault::Other,
+    }
 }
 
 fn gigabytes(bytes: u64) -> String {
@@ -756,9 +860,9 @@ fn grouped(counted: &str) -> String {
     text + rest
 }
 
-enum End {
+pub(super) enum End {
     Done(JobStatus),
-    Failed(String),
+    Failed(Why),
     Stopped(String),
 }
 
@@ -781,10 +885,14 @@ async fn settle(seen: &BackupRestore, end: End) -> laravel::Result<bool> {
         let Some(restore) = current.filter(same) else {
             return Ok(false);
         };
+        if restore.purpose.is_test() {
+            Box::pin(restore_tests::ended(restore, &end)).await?;
+            return Ok(true);
+        }
         record(&restore, &end).await?;
         match end {
             End::Done(status) => done(restore, &status).await?,
-            End::Failed(reason) => undone(restore, RestoreStatus::Failed, reason).await?,
+            End::Failed(why) => undone(restore, RestoreStatus::Failed, why.text).await?,
             End::Stopped(reason) => undone(restore, RestoreStatus::Stopped, reason).await?,
         }
         Ok(true)
@@ -819,16 +927,12 @@ async fn done(mut restore: BackupRestore, job: &JobStatus) -> laravel::Result<()
                 tables: i32::try_from(made.tables).ok(),
                 rows: i64::try_from(made.rows).ok(),
                 restored_bytes: i64::try_from(made.bytes).ok(),
+                seconds: seconds(job),
                 ready_at: Some(now),
                 log: Json(log),
             })
             .await?;
-            if let Some(backup_id) = restore.backup_id {
-                update!(Backup::query().filter(Backup::id.eq(backup_id)) {
-                    restore_tested_at: Some(now)
-                })
-                .await?;
-            }
+            restore_tests::restored(&restore).await?;
             begin(&mut restore, RestoreStatus::Ready).await
         }
         RestoreStatus::Switching => {
@@ -858,13 +962,19 @@ async fn done(mut restore: BackupRestore, job: &JobStatus) -> laravel::Result<()
     }
 }
 
+/// How long the server worked, by its own clock.
+pub(super) fn seconds(job: &JobStatus) -> Option<i32> {
+    let finished = job.finished_at?;
+    i32::try_from(finished.saturating_sub(job.started_at)).ok()
+}
+
 async fn undone(mut restore: BackupRestore, how: RestoreStatus, reason: String) -> laravel::Result<()> {
     let log = with(&restore, line(LineTone::Bad, &reason));
     let next = match restore.status {
         RestoreStatus::Queued | RestoreStatus::Restoring => how,
         _ => restore.resting(),
     };
-    let over = RestoreStatus::OVER.contains(&next);
+    let over = next == how;
     let kept = restore.kept_name.clone().filter(|_| next == RestoreStatus::Live);
     update!(restore {
         kept_name: kept,
@@ -887,7 +997,7 @@ async fn record(restore: &BackupRestore, end: &End) -> laravel::Result<()> {
     };
     let (result, reason) = match end {
         End::Done(_) => ("succeeded", None),
-        End::Failed(reason) => ("failed", Some(reason)),
+        End::Failed(why) => ("failed", Some(&why.text)),
         End::Stopped(reason) => ("stopped", Some(reason)),
     };
     let mut meta = json!({ "backup_at": restore.backup_at });

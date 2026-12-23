@@ -19,8 +19,9 @@ use laravel::testing::prelude::*;
 use tokio::sync::Mutex;
 
 /// Tables that grow with every deploy, backup and message.
-const HISTORY: [&str; 7] = [
+const HISTORY: [&str; 8] = [
     "audit_logs",
+    "backup_restores",
     "backups",
     "deployment_steps",
     "deployments",
@@ -231,6 +232,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         for (page, parts) in [
             (format!("/servers/{}", server.public_id), &["metrics_week"][..]),
             (format!("/sites/{}", site.public_id), &["answers_week", "answers_month"]),
+            (format!("/sites/{}", site.public_id), &["backups"]),
         ] {
             let first = app.get(&page).acting_as(&owner).await;
             watch
@@ -265,6 +267,15 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         .await?;
     watch
         .check("tell about backups", None, app::actions::backup_plans::tell())
+        .await?;
+    watch
+        .check("start restore tests", None, app::actions::restore_tests::start_due())
+        .await?;
+    watch
+        .check("tell about restore tests", None, app::actions::restore_tests::tell())
+        .await?;
+    watch
+        .check("move restores along", None, app::actions::restores::move_along())
         .await?;
     watch.check("release held", None, notifications::release_held()).await?;
     watch

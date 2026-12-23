@@ -9,8 +9,8 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use super::backups;
 use super::status_report::array;
+use super::{backups, restore_tests};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, BackupStatus, BackupTrigger, Server, Site,
     SiteDatabase, StorageConnection, Team, User,
@@ -119,7 +119,12 @@ pub async fn configure(
             let was = plan.as_ref().map_or(BackupEvery::Off, |plan| plan.every);
             if !on {
                 if let Some(plan) = plan.filter(|_| was != BackupEvery::Off) {
-                    update!(plan { every: BackupEvery::Off, next_run_at: None::<Timestamp> }).await?;
+                    update!(plan {
+                        every: BackupEvery::Off,
+                        next_run_at: None::<Timestamp>,
+                        next_test_at: None::<Timestamp>,
+                    })
+                    .await?;
                     changed.sites.push(site.domain.clone());
                 }
                 continue;
@@ -140,6 +145,7 @@ pub async fn configure(
                 _ => zone.to_owned(),
             };
             let next_run_at = BackupPlan::next_run(choice.every, &zone, site.public_id, now)?;
+            let next_test_at = Some(BackupPlan::next_test(&zone, site.public_id, now)?);
             let Some(plan) = plan else {
                 create!(BackupPlan {
                     team_id,
@@ -149,6 +155,7 @@ pub async fn configure(
                     keep_days: choice.keep_days,
                     time_zone: zone,
                     next_run_at,
+                    next_test_at,
                     turned_on_at: Some(now),
                     turned_on_by: Some(user.name.as_str()),
                 })
@@ -166,6 +173,10 @@ pub async fn configure(
                     failed_told_at: None::<Timestamp>,
                     missing_told_at: None::<Timestamp>,
                     recovered_told_at: None::<Timestamp>,
+                    next_test_at,
+                    test_failing_since: None::<Timestamp>,
+                    test_failed_told_at: None::<Timestamp>,
+                    test_recovered_told_at: None::<Timestamp>,
                 })
                 .await?;
             } else if was == choice.every
@@ -186,6 +197,7 @@ pub async fn configure(
         }
         if !on {
             stop_waiting(&site_ids).await?;
+            restore_tests::stop_waiting(&site_ids).await?;
         }
         if let Some(new_sites) = choice.new_sites {
             plan_later(user, choice, storage_connection_id, zone, on && new_sites).await?;
@@ -313,6 +325,7 @@ async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
             keep_days: default.keep_days,
             time_zone: &default.time_zone,
             next_run_at: BackupPlan::next_run(default.every, &default.time_zone, site.public_id, now)?,
+            next_test_at: Some(BackupPlan::next_test(&default.time_zone, site.public_id, now)?),
             turned_on_at: Some(now),
             turned_on_by: Some(default.chosen_by.as_str()),
         })

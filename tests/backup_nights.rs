@@ -84,6 +84,7 @@ async fn tested(site: &Site, backup: &mut Backup, at: Timestamp) -> laravel::Res
         tables: Some(64),
         rows: Some(1200),
         live_bytes: Some(900_000_000_i64),
+        ready_at: Some(at),
     })
     .await?;
     Ok(())
@@ -147,7 +148,7 @@ async fn each_night_says_what_happened_or_that_nobody_knows(app: Application) ->
     assert_eq!(nights[9]["reason"], "A person stopped it.");
     assert_eq!(nights[10]["reason"], "Someone deleted this copy.");
     assert_eq!(nights[11]["reason"], Value::Null);
-    assert_eq!(shown["last_tested_at"], json!(at(16, "09:00")));
+    assert_eq!(shown["tests"]["passed"]["at"], json!(at(16, "09:00")));
 
     // Midnight has passed, and the run of this night is still to come.
     world.app.travel_to(at(24, "00:30"));

@@ -22,6 +22,11 @@ INSERT INTO backups(team_id, site_id, server_id, storage_connection_id, kind, si
 SELECT b.team_id, b.site_id, b.server_id, b.storage_connection_id, b.kind, b.site_name, b.domain, b.database_name, b.actor, b.status, b.trigger, b.attempt, b.public_key, b.object_key || h.g, b.bytes, b.postgres_version, h.at, h.at, h.at, h.at
 FROM h JOIN LATERAL (SELECT * FROM backups WHERE site_id = h.site_id AND status = 'succeeded' ORDER BY id LIMIT 1) b ON true;
 
+-- Restore tests go after 90 days. Here they stay, to see that no page reads them all.
+INSERT INTO backup_restores(team_id, site_id, server_id, site_name, domain, database_name, actor, purpose, status, backup_at, backup_bytes, restored_name, tables, rows, seconds, ready_at, finished_at, created_at, updated_at)
+SELECT team_id, site_id, server_id, name, domain, 'x', 'The schedule', 'weekly_test', CASE WHEN g % 10 = 0 THEN 'skipped' ELSE 'passed' END, at, 1, '', 12, 3400, 48, CASE WHEN g % 10 <> 0 THEN at END, at, at, at
+FROM h WHERE g % 5 = 0;
+
 INSERT INTO notification_deliveries(team_id, channel_id, event, title, message, status, sent_at, created_at, updated_at)
 SELECT c.team_id, c.id, 'deploy_failed', 'x', '{"url": null, "text": "x", "facts": [], "title": "x", "severity": "danger"}', 'sent', now() - g * interval '1 hour', now() - g * interval '1 hour', now()
 FROM notification_channels c, generate_series(1, 100) g;

@@ -147,3 +147,27 @@ export function timeTicks(from: number, to: number, most: number): number[] {
     }
     return [...ticks].filter((time) => time >= from && time <= to).sort((a, b) => a - b);
 }
+
+/** Half the width of a label, and the least distance between two. */
+const HALF = 18;
+const APART = 42;
+
+/**
+ * The times written under a chart whose readings are `plot` px wide in a box of `width` px. One time alone gives
+ * no scale: with less than two that fit, the steps get smaller.
+ */
+export function timeLabels({ from, to }: Pick<Clock, 'from' | 'to'>, plot: number, width: number): number[] {
+    const left = (time: number) => ((time - from) / (to - from)) * plot;
+    const most = Math.max(2, Math.floor(plot / 66));
+    let labels: number[] = [];
+    for (let count = most; count < most + 4 && labels.length < 2; count++) {
+        const next: number[] = [];
+        for (const time of timeTicks(from, to, count)) {
+            const last = next.at(-1);
+            const fits = left(time) > HALF && left(time) < width - HALF;
+            if (fits && (last === undefined || left(time) - left(last) >= APART)) next.push(time);
+        }
+        if (next.length > labels.length) labels = next;
+    }
+    return labels;
+}

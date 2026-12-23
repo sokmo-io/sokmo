@@ -77,7 +77,10 @@ export default function BackupsIndex({
                     <>
                         <KeyCard {...keyProps} />
                         <Context icon="help" title="Good to know">
-                            <p>Sokmo does not test backups yet. Restore one now and then, so you know that it works.</p>
+                            <p>
+                                Once a week Sokmo restores the newest copy of each site with a schedule, checks it and
+                                removes it.
+                            </p>
                             <p>{notCovered}</p>
                         </Context>
                     </>

@@ -33,7 +33,8 @@ pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, 
 pub use digest::send_digests;
 pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
-    FailedBackups, backups_failed, backups_missing, backups_recovered, metric_notice, server_down, server_recovered,
+    FailedBackups, backups_failed, backups_missing, backups_recovered, metric_notice, restore_tests_failed,
+    restore_tests_passed, server_down, server_recovered,
 };
 pub use events::{
     deploy_finished, deploy_start_failed, environment_failed, provision_finished, scheduler_status, site_down,
@@ -76,6 +77,8 @@ pub enum EventType {
     BackupFailed,
     /// There is no good backup for two days, or there is one again.
     BackupMissing,
+    /// The weekly test found a backup that does not restore, or one passed again.
+    RestoreTestFailed,
     /// A message sent from the Notifications page to check a channel. Nothing subscribes to it.
     Test,
     // These three follow from a channel's own settings, so nothing subscribes to them either.
@@ -88,7 +91,7 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the Notifications page lists them.
-    pub const SUBSCRIBABLE: [EventType; 21] = [
+    pub const SUBSCRIBABLE: [EventType; 22] = [
         Self::SiteDown,
         Self::SiteRecovered,
         Self::SchedulerStopped,
@@ -110,6 +113,7 @@ impl EventType {
         Self::AgentDeploy,
         Self::BackupFailed,
         Self::BackupMissing,
+        Self::RestoreTestFailed,
     ];
 
     pub fn label(self) -> &'static str {
@@ -135,6 +139,7 @@ impl EventType {
             Self::AgentDeploy => "Agent deploy",
             Self::BackupFailed => "Backup failed",
             Self::BackupMissing => "No good backup",
+            Self::RestoreTestFailed => "Restore test failed",
             Self::Test => "Test message",
             Self::StillDown => "Still down",
             Self::DailyDigest => "Daily summary",
@@ -167,6 +172,7 @@ impl EventType {
             Self::AgentDeploy => "An AI client deployed or rolled back a site through MCP.",
             Self::BackupFailed => "A scheduled backup failed twice in a row, or works again.",
             Self::BackupMissing => "A site with a schedule has no good backup for 2 days, or has one again.",
+            Self::RestoreTestFailed => "The weekly test found a backup that does not restore, or one passes again.",
             Self::Test => "A test message from the Notifications page.",
             Self::StillDown => "A site or server stays down and nobody is on it.",
             Self::DailyDigest => "One message a day about how things stand.",

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
 import { valueTicks } from './domain';
-import { splitRuns, timeTicks, usualGap } from './time';
+import { splitRuns, timeLabels, timeTicks, usualGap } from './time';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -136,4 +136,21 @@ it('puts round values on the scale', () => {
     expect(valueTicks(0, 250, 2)).toEqual([0, 125, 250]);
     expect(valueTicks(0, 0.5, 2)).toEqual([0, 0.25, 0.5]);
     expect(valueTicks(0, 5, 4)).toEqual([0, 1.25, 2.5, 3.75, 5]);
+});
+
+describe('timeLabels', () => {
+    it('never puts two times on each other, whatever the time of day and the width', () => {
+        for (let minutes = 0; minutes < 24 * 60; minutes += 20) {
+            const from = start + minutes * MINUTE;
+            for (const span of [HOUR, 24 * HOUR, 7 * 24 * HOUR]) {
+                for (let plot = 90; plot <= 700; plot += 10) {
+                    const at = timeLabels({ from, to: from + span }, plot, plot + 6).map(
+                        (time) => ((time - from) / span) * plot,
+                    );
+                    expect(at.length).toBeGreaterThan(0);
+                    at.slice(1).forEach((left, i) => expect(left - at[i]).toBeGreaterThanOrEqual(42));
+                }
+            }
+        }
+    });
 });

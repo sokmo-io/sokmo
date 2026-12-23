@@ -59,6 +59,8 @@ function causeWords({ kind, sites }: Cause): string {
             return 'failed last night';
         case 'missed':
             return 'missed last night';
+        case 'test':
+            return one ? 'has a copy that does not restore' : 'have a copy that does not restore';
         case 'unplanned':
             return one ? 'has no schedule' : 'have no schedule';
         default: {
@@ -121,7 +123,10 @@ export function TeamSafety({
                 <ul className="divide-y divide-line-muted border-t border-line" aria-label="What needs a look">
                     {causes.map((cause) => (
                         <li key={cause.key} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
-                            <NightMark state={groupMark[cause.kind]} className="self-start max-sm:mt-1 sm:mt-1.5" />
+                            <NightMark
+                                state={cause.kind === 'test' ? 'failed' : groupMark[cause.kind]}
+                                className="self-start max-sm:mt-1 sm:mt-1.5"
+                            />
                             <div className="flex min-w-0 flex-[1_1_220px] flex-col gap-0.5 text-[12.5px] leading-relaxed">
                                 <p className="[overflow-wrap:anywhere] text-fg-2">
                                     <span className="font-medium text-fg">{nameOf(cause.sites)}</span>{' '}
@@ -173,7 +178,9 @@ export function TeamSafety({
                 title={shown && `${nameOf(shown.sites)} ${causeWords(shown)}`}
                 description={shown?.reason}
             >
-                {shown && <SitesOfNight sites={shown.sites} nights={nights} reasons={false} />}
+                {shown && (
+                    <SitesOfNight sites={shown.sites} nights={nights} reasons={false} test={shown.kind === 'test'} />
+                )}
             </Dialog>
         </Card>
     );
@@ -187,12 +194,15 @@ function SitesOfNight({
     night,
     nights,
     reasons,
+    test = false,
 }: {
     sites: BackupSite[];
     /** Without one, the last night of each site: their schedules do not all run at the same time. */
     night?: number;
     nights: TeamNights;
     reasons: boolean;
+    /** They are here for their restore test, not for a night. */
+    test?: boolean;
 }) {
     const sorted = sites
         .map((site) => {
@@ -214,7 +224,7 @@ function SitesOfNight({
                             key={site.id}
                             className="relative flex items-start gap-3 px-3 py-2 hover:bg-hover pointer-coarse:py-3"
                         >
-                            <NightMark state={state} className="mt-[5px]" />
+                            <NightMark state={test ? 'failed' : state} className="mt-[5px]" />
                             <span className="flex min-w-0 flex-1 flex-col">
                                 <Link
                                     href={`/sites/${site.id}?tab=backups`}
@@ -228,14 +238,16 @@ function SitesOfNight({
                                     </span>
                                 )}
                             </span>
-                            <span
-                                className={cn(
-                                    'shrink-0 text-[12px] leading-5',
-                                    covered(state) ? 'text-fg-muted' : toneText[nightWords[state].tone],
-                                )}
-                            >
-                                {nightWords[state].label}
-                            </span>
+                            {!test && (
+                                <span
+                                    className={cn(
+                                        'shrink-0 text-[12px] leading-5',
+                                        covered(state) ? 'text-fg-muted' : toneText[nightWords[state].tone],
+                                    )}
+                                >
+                                    {nightWords[state].label}
+                                </span>
+                            )}
                         </li>
                     );
                 })}

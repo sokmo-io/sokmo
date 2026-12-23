@@ -129,7 +129,10 @@ export function countGroups(sites: BackupSite[]): Record<SiteGroup, number> {
 export const troubled = (states: NightState[]) =>
     states.filter((state) => state === 'failed' || state === 'missed').length;
 
-type CauseKey = Exclude<SiteGroup, 'covered'>;
+/** `test`: there is a copy, but it does not restore. */
+type CauseKey = Exclude<SiteGroup, 'covered'> | 'test';
+
+const causeOrder: CauseKey[] = ['failed', 'test', 'missed', 'agent', 'unplanned', 'first'];
 
 export interface Cause {
     key: string;
@@ -142,7 +145,14 @@ export interface Cause {
 /** The sites without a copy from last night, together with others that have the same cause. */
 export function causesOf(sites: BackupSite[], nights: TeamNights): Cause[] {
     const causes = new Map<string, Cause>();
+    const add = (kind: CauseKey, reason: string | null, site: BackupSite) => {
+        const key = reason === null ? kind : `${kind}:${reason}`;
+        const cause = causes.get(key) ?? { key, kind, reason, sites: [] };
+        cause.sites.push(site);
+        causes.set(key, cause);
+    };
     for (const site of sites) {
+        if (site.test_failed) add('test', site.test_failed, site);
         const kind = groupOf(site);
         if (kind === 'covered') continue;
         const bad = kind === 'failed' || kind === 'missed';
@@ -150,13 +160,10 @@ export function causesOf(sites: BackupSite[], nights: TeamNights): Cause[] {
             ? (reasonOf(site, lastNight(nightsOf(site)), nights) ??
               (site.needs_agent ? `${site.needs_agent.name} needs the Sokmo agent first.` : null))
             : null;
-        const key = bad ? `${kind}:${reason ?? ''}` : kind;
-        const cause = causes.get(key) ?? { key, kind, reason, sites: [] };
-        cause.sites.push(site);
-        causes.set(key, cause);
+        add(kind, reason, site);
     }
     return [...causes.values()].sort(
-        (a, b) => siteGroups.indexOf(a.kind) - siteGroups.indexOf(b.kind) || b.sites.length - a.sites.length,
+        (a, b) => causeOrder.indexOf(a.kind) - causeOrder.indexOf(b.kind) || b.sites.length - a.sites.length,
     );
 }
 

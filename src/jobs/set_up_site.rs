@@ -5,7 +5,7 @@ use laravel::{cache, db, prelude::*};
 use serde_json::json;
 use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
 
-use crate::actions::environments;
+use crate::actions::{environments, restore_tests};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
 };
@@ -40,6 +40,7 @@ impl SetUpSite {
             return Ok(());
         };
 
+        Box::pin(restore_tests::make_way_for(&*remote, &site)).await;
         let initial_remote = site.database_server_id.is_some() && site.database_network.is_none();
         // Boxed: the setup future is large enough to overflow a worker thread's stack in debug builds.
         let mut result = Box::pin(set_up(&*remote, &mut site)).await;

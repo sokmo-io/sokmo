@@ -1,6 +1,7 @@
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
+use laravel::time::civil::Date;
 use laravel::time::tz::{TimeZone, TimeZoneDatabase};
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,13 @@ pub struct BackupPlan {
     /// When the team last heard "No good backup". Newer than the last good one: it knows.
     pub missing_told_at: Option<Timestamp>,
     pub recovered_told_at: Option<Timestamp>,
+    /// When the newest backup is restored as a test.
+    pub next_test_at: Option<Timestamp>,
+    /// Since when no test passed, counted from the first that found a bad backup.
+    pub test_failing_since: Option<Timestamp>,
+    /// When the team last heard "Restore test failed". Newer than `test_failing_since`: it knows.
+    pub test_failed_told_at: Option<Timestamp>,
+    pub test_recovered_told_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -114,6 +122,38 @@ impl BackupPlan {
                     .timestamp();
                 if at > after {
                     return Ok(Some(at));
+                }
+            }
+            day = day.plus(1.day());
+        }
+    }
+
+    /// The site's weekly restore test: a fixed day and minute, two hours away from its nightly backup.
+    pub fn next_test(zone: &str, site: Uuid, after: Timestamp) -> laravel::Result<Timestamp> {
+        let weekday = i8::try_from(site.as_u128() / WINDOW_MINUTES % 7)?;
+        Self::next_quiet(zone, site, after, |day| {
+            day.weekday().to_monday_zero_offset() == weekday
+        })
+    }
+
+    /// The same minute of the next night, for a test that has to run again.
+    pub fn next_test_night(zone: &str, site: Uuid, after: Timestamp) -> laravel::Result<Timestamp> {
+        Self::next_quiet(zone, site, after, |_| true)
+    }
+
+    fn next_quiet(zone: &str, site: Uuid, after: Timestamp, on: impl Fn(Date) -> bool) -> laravel::Result<Timestamp> {
+        let zone = TimeZoneDatabase::bundled().get(zone).unwrap_or(TimeZone::UTC);
+        let minutes = (site.as_u128() + WINDOW_MINUTES / 2) % WINDOW_MINUTES;
+        let (hour, minute) = (i8::try_from(minutes / 60)?, i8::try_from(minutes % 60)?);
+        let mut day = after.to_zoned_datetime(zone.clone()).date();
+        loop {
+            if on(day) {
+                let at = day
+                    .at(FIRST_HOUR + hour, minute, 0, 0)
+                    .to_zoned_datetime(zone.clone())?
+                    .timestamp();
+                if at > after {
+                    return Ok(at);
                 }
             }
             day = day.plus(1.day());

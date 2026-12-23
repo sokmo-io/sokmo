@@ -403,6 +403,7 @@ pub(crate) struct FailedBackups {
     pub name: String,
     pub domain: String,
     pub reason: Option<String>,
+    /// In a message about restore tests, when the backup that was tested is from.
     pub last_good_at: Option<Timestamp>,
 }
 
@@ -469,6 +470,55 @@ pub(crate) fn backups_recovered(team_id: u64, sites: &[FailedBackups], failed: b
     };
     let text = "There is a new good backup.".to_owned();
     about_backups(team_id, event, also, sites, title, text, Severity::Success)
+}
+
+pub(crate) fn restore_tests_failed(team_id: u64, sites: &[FailedBackups]) -> Notice {
+    let (title, text) = match sites {
+        [site] => {
+            let from = match site.last_good_at {
+                Some(at) => format!("The backup from {}", at.strftime("%Y-%m-%d %H:%M UTC")),
+                None => "The newest backup".to_owned(),
+            };
+            (
+                format!("Restore test of {} failed", site.name),
+                format!(
+                    "{from} does not restore. {} The site itself is not changed. Sokmo tests again the next night.",
+                    site.reason.as_deref().unwrap_or("The site's Backups tab says why.")
+                ),
+            )
+        }
+        _ => (
+            format!("Restore tests of {} sites failed", sites.len()),
+            "Their newest backups do not restore. The sites themselves are not changed. The Backups page says why."
+                .to_owned(),
+        ),
+    };
+    about_backups(
+        team_id,
+        EventType::RestoreTestFailed,
+        None,
+        sites,
+        title,
+        text,
+        Severity::Danger,
+    )
+}
+
+pub(crate) fn restore_tests_passed(team_id: u64, sites: &[FailedBackups]) -> Notice {
+    let title = match sites {
+        [site] => format!("Backups of {} restore again", site.name),
+        _ => format!("Backups of {} sites restore again", sites.len()),
+    };
+    let text = "The newest backup was restored with every table.".to_owned();
+    about_backups(
+        team_id,
+        EventType::RestoreTestFailed,
+        None,
+        sites,
+        title,
+        text,
+        Severity::Success,
+    )
 }
 
 fn about_backups(

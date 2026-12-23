@@ -2,6 +2,9 @@ import { cn } from '@/lib/cn';
 import { nightStates, nightWords } from '@/lib/backups';
 import type { NightState } from '@/types/models';
 
+/** A night, or a week of restore tests: `skipped` and `idle` are quiet, nothing is wrong with a copy. */
+export type MarkState = NightState | 'skipped' | 'idle';
+
 const rect = (x: number, inset = 0) =>
     `M${x + inset + 2} ${inset}h${6 - 2 * inset}a2 2 0 0 1 2 2v${6 - 2 * inset}a2 2 0 0 1-2 2h-${6 - 2 * inset}a2 2 0 0 1-2-2v-${6 - 2 * inset}a2 2 0 0 1 2-2Z`;
 
@@ -10,7 +13,7 @@ const rect = (x: number, inset = 0) =>
  * amber bar is late or missing, a blue half disc is at work, hollow is not known. A check in the
  * square says that a restore of the copy worked.
  */
-const shapes: Record<NightState, { colour: string; path: (x: number) => string; line?: (x: number) => string }> = {
+const shapes: Record<MarkState, { colour: string; path: (x: number) => string; line?: (x: number) => string }> = {
     saved: { colour: 'text-cell-quiet', path: (x) => rect(x) },
     tested: {
         colour: 'text-cell-ok',
@@ -33,9 +36,14 @@ const shapes: Record<NightState, { colour: string; path: (x: number) => string; 
         line: (x) => `${rect(x, 0.6)}`,
     },
     unknown: { colour: 'text-fg-subtle/70', path: () => '', line: (x) => rect(x, 0.6) },
+    skipped: {
+        colour: 'text-cell-neutral',
+        path: (x) => `M${x} 3.5a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5Z`,
+    },
+    idle: { colour: 'text-fg-subtle', path: (x) => `M${x + 3.5} 5a1.5 1.5 0 0 1 3 0a1.5 1.5 0 0 1-3 0Z` },
 };
 
-function Shapes({ state, places }: { state: NightState; places: number[] }) {
+function Shapes({ state, places }: { state: MarkState; places: number[] }) {
     const { colour, path, line } = shapes[state];
     return (
         <g className={colour}>
@@ -56,7 +64,7 @@ function Shapes({ state, places }: { state: NightState; places: number[] }) {
     );
 }
 
-export function NightMark({ state, size = 10, className }: { state: NightState; size?: number; className?: string }) {
+export function NightMark({ state, size = 10, className }: { state: MarkState; size?: number; className?: string }) {
     return (
         <svg
             viewBox="0 0 10 10"

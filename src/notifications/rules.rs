@@ -29,7 +29,8 @@ impl MinSeverity {
             EventType::SiteRecovered
             | EventType::ServerRecovered
             | EventType::BackupFailed
-            | EventType::BackupMissing => Self::Danger,
+            | EventType::BackupMissing
+            | EventType::RestoreTestFailed => Self::Danger,
             EventType::CpuRecovered
             | EventType::MemoryRecovered
             | EventType::DiskRecovered

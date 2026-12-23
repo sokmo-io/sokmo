@@ -36,16 +36,16 @@ pub async fn destroy(
 pub mod runs {
     use super::*;
 
-    /// Stops a restore that waits or runs.
+    /// Stops a restore or a test that waits or runs.
     pub async fn destroy(
         Authenticated(user): Authenticated<User>,
         backup_restore: BackupRestore,
         remote: Inject<dyn Remote>,
     ) -> laravel::Result<Redirect> {
-        user.authorize(BackupRestorePolicy::change, &backup_restore).await?;
+        user.authorize(BackupRestorePolicy::stop, &backup_restore).await?;
         if let Err(error) = Box::pin(restores::stop(&user, &*remote, &backup_restore)).await {
             tracing::warn!(restore_id = backup_restore.id, %error, "could not stop a restore");
-            invalid!(restore => "Could not reach the server to stop the restore. Try again.");
+            invalid!(restore => "Could not reach the server to stop it. Try again.");
         }
 
         Ok(Redirect::back())

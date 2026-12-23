@@ -429,7 +429,10 @@ function BackupRow({
                         <Time
                             at={at}
                             mode="near"
-                            className={showSite ? 'max-sm:whitespace-normal' : 'first-letter:uppercase inline-block'}
+                            className={cn(
+                                'max-sm:whitespace-normal',
+                                !showSite && 'inline-block first-letter:uppercase',
+                            )}
                         />
                     </span>
                     <span

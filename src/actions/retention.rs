@@ -21,6 +21,9 @@ pub const RELEASES_KEPT_YEARS: i64 = 1;
 /// A failed backup has no file. Good ones go when their schedule says so.
 pub const FAILED_BACKUPS_KEPT_YEARS: i64 = 1;
 
+/// The page shows the last weeks. As long as a backup can be kept, its test says how many tables it has.
+pub const RESTORE_TESTS_KEPT_DAYS: i64 = 90;
+
 /// Deliveries are recorded to ignore repeats, and GitHub can repeat one for just a few days.
 pub const GITHUB_DELIVERIES_KEPT_DAYS: i64 = 30;
 
@@ -40,6 +43,8 @@ pub async fn delete_old_history() -> laravel::Result<()> {
     log("releases", delete_releases(year_old_releases).await);
     let year_old_backups = now.minus(FAILED_BACKUPS_KEPT_YEARS.years()).timestamp();
     log("backups", delete_failed_backups(year_old_backups).await);
+    let old_tests = now.minus(RESTORE_TESTS_KEPT_DAYS.days()).timestamp();
+    log("backup_restores", delete_restore_tests(old_tests).await);
     log("github_deliveries", delete_github_deliveries(old_deliveries).await);
     log("remembered_devices", delete_expired_devices(now.timestamp()).await);
     let old_incidents = now.minus(INCIDENT_DAYS.days()).timestamp();
@@ -172,6 +177,31 @@ async fn delete_failed_backups(before: Timestamp) -> laravel::Result<u64> {
             .limit(BATCH)
             .delete()
             .await?;
+        total += deleted;
+        if deleted < BATCH {
+            return Ok(total);
+        }
+    }
+}
+
+/// The last one of a site that passed stays, whatever its age. So do the restores of people.
+async fn delete_restore_tests(before: Timestamp) -> laravel::Result<u64> {
+    let batch = i64::try_from(BATCH)?;
+    let mut total = 0;
+    loop {
+        let deleted = db::query!(
+            "DELETE FROM backup_restores WHERE id IN (
+                SELECT id FROM backup_restores old
+                WHERE purpose <> 'keep' AND finished_at < {before}
+                    AND (ready_at IS NULL OR site_id IS NULL OR EXISTS (
+                        SELECT 1 FROM backup_restores newer
+                        WHERE newer.site_id = old.site_id AND newer.ready_at IS NOT NULL AND newer.id > old.id
+                    ))
+                LIMIT {batch}
+            )"
+        )
+        .delete()
+        .await?;
         total += deleted;
         if deleted < BATCH {
             return Ok(total);
