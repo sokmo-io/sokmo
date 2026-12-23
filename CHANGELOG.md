@@ -729,7 +729,9 @@ Work towards v0.1. Everything below has been tested end to end on DigitalOcean d
 The root program on every managed server. Servers update it from apt.sokmo.io; the panel updates a server that
 is older than the version it needs and records each update in the Diary.
 
-### 0.15.0 — 2026-12-23
+Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
+
+### 0.15.0 — not published yet
 
 - A new job restores a backup into a new database. It reads the file from storage with a signed link, goes on after a lost
   connection, and gets the key of that one file, never the team's key.
@@ -771,7 +773,7 @@ is older than the version it needs and records each update in the Diary.
 - A job that installs or removes PHP passes on what apt and dpkg print while they work. Only lines of a known shape leave the
   server: packages, sums and errors, at most 100 short lines, without what a package's own script prints.
 
-### 0.14.0 — 2026-12-23
+### 0.14.0 — not published yet
 
 - A new job changes the PHP version of a live Laravel site. It installs the version when it is missing, checks the live
   release for it, and names the PHP extensions that are missing. The panel does not offer it yet.
@@ -797,7 +799,7 @@ is older than the version it needs and records each update in the Diary.
   no longer keeps an unused PHP version from being removed.
 - Removing a site while its scheduler runs no longer leaves a failed unit in `systemctl list-units`.
 
-### 0.13.0 — 2026-12-22
+### 0.13.0 — not published yet
 
 - `site apply` also sets up Laravel PHP sites, each on its own PHP version: PHP-FPM in the same sandbox as other sites,
   a socket that only Caddy can open, workers and the scheduler. The panel does not offer PHP sites yet.
@@ -844,7 +846,7 @@ is older than the version it needs and records each update in the Diary.
   still run replaced files. Nothing about PHP is set up until the first install.
 - A job whose dump or package program the kernel ended for memory now says so, and no longer that the program failed.
 
-### 0.11.0 — 2026-12-22
+### 0.11.0 — not published, part of 0.12.0
 
 - `job start`, `job status <id>` and `job stop <id>` run work that goes on when the panel or its connection goes
   away. The first kind measures a dump of a site's database: it keeps nothing and reports the time and size.
