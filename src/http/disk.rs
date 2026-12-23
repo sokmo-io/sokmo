@@ -133,7 +133,7 @@ impl DiskOutlook {
             almost_full: readings.used_percent >= ALMOST_FULL_PERCENT || left.is_some_and(|left| left < SOON_DAYS),
             grew_bytes: grew.then_some(readings.last - readings.first),
             over_days: grew.then_some(days.round() as i64),
-            full_at: left.map(|left| now.plus(((left * 24.0) as i64).hours())),
+            full_at: left.map(|left| now.plus(((left * 24.0).round() as i64).hours())),
         }
     }
 }

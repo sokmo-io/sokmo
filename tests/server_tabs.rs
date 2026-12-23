@@ -245,7 +245,7 @@ async fn a_disk_that_fills_steadily_has_a_date(app: Application) -> laravel::Res
     assert_eq!(disk["grew_bytes"], json!(12 * GB));
     assert_eq!(disk["over_days"], 6);
     let full = laravel::now().plus(20.days()).to_string();
-    assert_eq!(disk["full_at"].as_str().unwrap_or_default()[..10], full[..10]);
+    assert_eq!(disk["full_at"].as_str().unwrap_or_default()[..13], full[..13]);
 
     // Without a new reading for an hour, nobody knows.
     app.travel(1.hours());
