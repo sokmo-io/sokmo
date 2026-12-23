@@ -81,9 +81,10 @@ if (what === 'panel') {
 }
 
 const line = '='.repeat(80);
+const byName = (a, b) => a.localeCompare(b, 'en');
 const sections = [...texts]
-    .map(([text, { licence, parts }]) => ({ text, licence, parts: [...parts].sort() }))
-    .sort((a, b) => a.licence.localeCompare(b.licence, 'en') || a.parts[0].localeCompare(b.parts[0], 'en'))
+    .map(([text, { licence, parts }]) => ({ text, licence, parts: [...parts].sort(byName) }))
+    .sort((a, b) => byName(a.licence, b.licence) || byName(a.parts[0], b.parts[0]))
     .map(
         ({ text, licence, parts }) =>
             `${line}\n${licence}\n${parts.map((part) => `  ${part}`).join('\n')}\n\n${text}\n`,
