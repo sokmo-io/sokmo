@@ -55,7 +55,11 @@ const list = [
     one('snmp', { available: false }),
     one('xdebug', { kind: 'temporary', note: 'Pages take longer.' }),
 ];
-const show = (more: Partial<PhpExtensions> = {}, locked = false) =>
+const show = (
+    more: Partial<PhpExtensions> = {},
+    locked = false,
+    changing?: Parameters<typeof Extensions>[0]['changing'],
+) =>
     act(() =>
         root.render(
             <Extensions
@@ -63,6 +67,7 @@ const show = (more: Partial<PhpExtensions> = {}, locked = false) =>
                 version="8.4"
                 all={{ list, built_in: ['pcntl'], app, ...more }}
                 neighbours={19}
+                changing={changing}
                 locked={locked}
             />,
         ),
@@ -192,6 +197,12 @@ it('tries one that PHP does not load again with one press', () => {
     expect(put.mock.calls[1]![1]).toEqual({ again: ['gmp'] });
     show({ list: broken('gmp') }, true);
     expect(button('Try gmp again')).toBeUndefined();
+    expect(text()).not.toContain('Trying again…');
+    show({ list: broken('gmp') }, true, { again: ['gmp'], added: [], removed: [] });
+    expect(text()).toContain('Sokmo installs its newest package now');
+    expect(text()).toContain('Trying again…');
+    show({ app: needs }, true, { added: ['imagick'], removed: [] });
+    expect(text()).toContain('Adding…');
 });
 
 it('gives Xdebug more time, but never less', () => {

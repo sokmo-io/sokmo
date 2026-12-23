@@ -172,7 +172,7 @@ it('says which extension comes, and which one did not', () => {
 });
 
 it('says what a retry and more time do, and what is still wrong afterwards', () => {
-    const says = (state: 'running' | 'failed', extensions: object) => {
+    const says = (state: 'running' | 'failed', extensions: object, status: SiteDetail['status'] = 'up') => {
         const change = {
             from: '8.4',
             to: '8.4',
@@ -184,13 +184,16 @@ it('says what a retry and more time do, and what is still wrong afterwards', () 
             started_at: new Date().toISOString(),
             finished_at: null,
         };
-        act(() => root.render(<PhpNews php={{ ...php, change }} site={site} canManage />));
+        act(() => root.render(<PhpNews php={{ ...php, change }} site={{ ...site, status }} canManage />));
         return document.body.textContent;
     };
     expect(says('running', { again: ['imagick'] })).toContain('Bringing imagick back on shop');
     expect(says('failed', { again: ['imagick', 'gmp'] })).toContain('imagick and gmp are not back');
     expect(says('running', { longer: ['xdebug'] })).toContain('Keeping xdebug on shop for longer');
     expect(says('failed', { longer: ['xdebug'] })).toContain('The time of xdebug did not change');
+    // A site that is down does not keep answering.
+    expect(says('running', { again: ['imagick'] })).toContain('The site keeps answering.');
+    expect(says('running', { again: ['imagick'] }, 'down')).not.toContain('keeps answering');
     act(() => root.render(<PhpNews php={{ ...php, note: '/up still answers 500.' }} site={site} canManage />));
     expect(document.body.textContent).toBe('/up still answers 500.');
 });

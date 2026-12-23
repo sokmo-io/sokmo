@@ -21,10 +21,12 @@ use crate::services::remote::Connection;
 /// What a server can install changes a few times a year, and an extension breaks at most after the
 /// updates of a night. Each change of a site asks again.
 const FRESH_MINUTES: i64 = 60;
+const EXTENDED_MINUTES: i64 = 10;
 /// A server whose clock is ahead ends Xdebug a little before its time here.
 const CLOCK_MINUTES: i64 = 5;
 
-/// Asks a server with PHP sites once an hour, and also when the time of Xdebug or PCOV is over, and keeps
+/// Asks a server with PHP sites once an hour, and more often when a site has extensions of its own, because
+/// an update can break one. It also asks when the time of Xdebug or PCOV is over, and keeps
 /// its answer. An old agent is not asked.
 pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Result<()> {
     if php_versions::cannot_extend(server).is_some() {
@@ -32,12 +34,18 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     }
     let php = Site::server_id.eq(server.id) & Site::runtime.eq(Runtime::Php);
     let extended = Site::query().filter(php.clone() & Site::php_extensions.is_not_null());
-    let over = extended.get().await?.iter().any(|site| ending(site, 0).is_some());
+    let extended = extended.get().await?;
+    let over = extended.iter().any(|site| ending(site, 0).is_some());
+    let fresh = if extended.is_empty() {
+        FRESH_MINUTES
+    } else {
+        EXTENDED_MINUTES
+    };
     let last: Option<Timestamp> = ServerPhpReport::query()
         .filter(ServerPhpReport::server_id.eq(server.id))
         .value(ServerPhpReport::answered_at)
         .await?;
-    let old = laravel::now().minus(FRESH_MINUTES.minutes()).timestamp();
+    let old = laravel::now().minus(fresh.minutes()).timestamp();
     if !over && (last.is_some_and(|last| last > old) || !Site::query().filter(php).exists().await?) {
         return Ok(());
     }

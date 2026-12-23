@@ -2133,6 +2133,20 @@ async fn the_page_lists_the_extensions_and_what_the_app_needs(app: Application) 
     app.travel(61.minutes());
     app.job(upkeep()).await.assert_succeeded();
     assert_eq!(asked(), 2);
+    // An update can break one, so a site that has some of its own is asked about sooner.
+    let mut site = Site::find_or_fail(site.id).await?;
+    update!(site {
+        php_extensions: Some(laravel::db::Json(ChosenExtensions {
+            on: on(&["gmp"]),
+            until: None
+        }))
+    })
+    .await?;
+    for (minutes, expected) in [(9, 2), (2, 3), (9, 3)] {
+        app.travel(minutes.minutes());
+        app.job(upkeep()).await.assert_succeeded();
+        assert_eq!(asked(), expected);
+    }
 
     let props = shown().await;
     assert_eq!(

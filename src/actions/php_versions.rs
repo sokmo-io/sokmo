@@ -932,7 +932,7 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
     Ok(true)
 }
 
-/// Otherwise the page shows for up to an hour that PHP does not load what it loads now.
+/// Otherwise the page shows for some minutes that PHP does not load what it loads now.
 async fn loaded(connection: Option<&Connection>, server_id: u64) {
     let Some(connection) = connection else { return };
     let known = match status(connection).await {

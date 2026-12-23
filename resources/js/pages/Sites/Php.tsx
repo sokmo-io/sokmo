@@ -116,6 +116,7 @@ export function PhpPanel({
                             version={php.version}
                             all={extensions}
                             neighbours={values.neighbours}
+                            changing={moving ? php.change?.extensions : undefined}
                             locked={!canManage || Boolean(extensions.problem) || phpWorks(php)}
                         />
                     )}
