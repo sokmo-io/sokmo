@@ -1,7 +1,8 @@
 # Builds the panel for Linux x86_64 when a version tag is pushed, and publishes the GitHub
 # Release that ops/install.sh downloads:
 #
-#   sokmo-linux-x86_64.tar.gz   sokmo (the binary), public/ (with public/build/), resources/views/, ops/
+#   sokmo-linux-x86_64.tar.gz   sokmo (the binary), public/ (with public/build/ and licences.txt),
+#                               resources/views/, ops/
 #   sokmo-linux-x86_64.cdx.json the parts in it, with versions and licences (CycloneDX)
 #   SHA256SUMS                  release tag comment and sha256sum lines for the archive and the list
 #   SHA256SUMS.sig              detached OpenPGP signature
@@ -27,8 +28,47 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
+    # Apart from the build, so the tools that make the lists cannot touch the program.
+    parts:
+        name: List the parts
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - name: Install the tools
+              run: |
+                  cargo install --locked --version =0.5.10 cargo-cyclonedx
+                  cargo install --locked --version =0.9.3 --features cli cargo-about
+
+            - name: List the parts
+              run: bash scripts/parts-list.sh panel dist/sokmo-linux-x86_64.cdx.json
+
+            - name: Collect the licences
+              run: |
+                  npm ci --ignore-scripts
+                  node scripts/licences.mjs panel dist/licences.txt
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: parts
+                  path: |
+                      dist/sokmo-linux-x86_64.cdx.json
+                      dist/licences.txt
+                  if-no-files-found: error
+                  retention-days: 7
+
     build:
         name: Build sokmo-linux-x86_64
+        needs: parts
         # The same Ubuntu release as the servers, so the binary links against the same glibc.
         runs-on: ubuntu-24.04
         timeout-minutes: 60
@@ -84,12 +124,18 @@ jobs:
                       test -f "$script" || { echo "::error::$script is missing."; exit 1; }
                   done
 
+            - uses: actions/download-artifact@v8
+              with:
+                  name: parts
+                  path: parts
+
             - name: Package
               run: |
                   stage=dist/stage
                   mkdir -p "$stage/resources"
                   install -m 755 target/release/sokmo "$stage/sokmo"
                   cp -a public "$stage/public"
+                  install -m 644 parts/licences.txt "$stage/public/licences.txt"
                   # A hot file points every page at a Vite dev server.
                   rm -f "$stage/public/hot"
                   cp -a resources/views "$stage/resources/views"
@@ -116,38 +162,9 @@ jobs:
                   compression-level: 0
                   retention-days: 7
 
-    # Apart from the build, so the tool that makes the list cannot touch the archive.
-    parts:
-        name: List the parts
-        runs-on: ubuntu-24.04
-        timeout-minutes: 20
-        steps:
-            - uses: actions/checkout@v7
-              with:
-                  persist-credentials: false
-
-            - uses: dtolnay/rust-toolchain@stable
-
-            - uses: actions/setup-node@v7
-              with:
-                  node-version: 24
-
-            - name: Install cargo-cyclonedx
-              run: cargo install --locked --version =0.5.10 cargo-cyclonedx
-
-            - name: List the parts
-              run: bash scripts/parts-list.sh panel dist/sokmo-linux-x86_64.cdx.json
-
-            - uses: actions/upload-artifact@v7
-              with:
-                  name: parts
-                  path: dist/sokmo-linux-x86_64.cdx.json
-                  if-no-files-found: error
-                  retention-days: 7
-
     publish:
         name: Publish the GitHub Release
-        needs: [build, parts]
+        needs: build
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         permissions:

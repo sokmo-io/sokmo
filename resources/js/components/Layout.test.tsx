@@ -126,7 +126,7 @@ it('keeps the settings breadcrumb separate from the filtered app page behind the
 it('returns direct visits to Overview and keeps About credits after the running version', () => {
     const html = render(<About />);
     expect(html).toContain('href="/" aria-label="Back to Overview"');
-    expect(html).toMatch(/Sokmo v3\.2\.1.*?<aside.*?Brand credits.*?Rust project.*?PHP Group.*?CC BY-SA 4.0/s);
+    expect(html).toMatch(/Sokmo v3\.2\.1.*?<aside.*?Licences.*?Rust project.*?PHP Group.*?CC BY-SA 4.0/s);
 });
 it('pairs the sign-in column with what Sokmo does, not a decorative fleet', () => {
     const html = render(<AuthFrame>Sign in</AuthFrame>);

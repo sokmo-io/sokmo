@@ -1,0 +1,72 @@
+# Lists the parts and collects their licences when a dependency changes, so a part without a licence
+# text, or with one that is not on our list, is found in the pull request and not on release day.
+name: Parts
+
+on:
+    pull_request:
+        paths: &paths
+            - Cargo.lock
+            - package-lock.json
+            - about.toml
+            - scripts/licences.mjs
+            - scripts/parts-list.sh
+            - .github/workflows/parts.yml
+    push:
+        branches: [main]
+        paths: *paths
+
+permissions:
+    contents: read
+
+concurrency:
+    group: parts-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    parts:
+        name: Parts and licences
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - uses: actions/cache@v5
+              id: tools
+              with:
+                  path: |
+                      ~/.cargo/bin/cargo-about
+                      ~/.cargo/bin/cargo-cyclonedx
+                  key: parts-tools-${{ runner.os }}-about-0.9.3-cyclonedx-0.5.10
+
+            - name: Install the tools
+              if: steps.tools.outputs.cache-hit != 'true'
+              run: |
+                  cargo install --locked --version =0.5.10 cargo-cyclonedx
+                  cargo install --locked --version =0.9.3 --features cli cargo-about
+
+            - run: npm ci --ignore-scripts
+
+            - name: Panel
+              run: |
+                  bash scripts/parts-list.sh panel dist/panel.cdx.json
+                  node scripts/licences.mjs panel dist/panel-licences.txt
+
+            - name: Agent
+              run: |
+                  bash scripts/parts-list.sh agent dist/agent.cdx.json
+                  node scripts/licences.mjs agent dist/agent-licences.txt
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: parts
+                  path: dist
+                  if-no-files-found: error
+                  retention-days: 7

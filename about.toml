@@ -1,0 +1,19 @@
+# The licences that a crate in a release may have. cargo-about stops at any other one.
+# A crate that offers a choice gets the first of these that it names.
+# Ask before you add one: some licences ask for more than their text in the release.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+ignore-dev-dependencies = true

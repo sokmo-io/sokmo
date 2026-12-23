@@ -172,7 +172,12 @@ pub mod about {
         };
         // fail2ban on every server may then ban the panel.
         let panel_ip_missing = updates.is_some() && config.panel_ip().is_none();
+        // Made for each release, so a panel built from source has none.
+        let licences = laravel::config().app.public_path("licences.txt").is_file();
         head::merge(Head::new().title("About"));
-        Ok(inertia::render("Settings/About", props! { updates, panel_ip_missing }))
+        Ok(inertia::render(
+            "Settings/About",
+            props! { updates, panel_ip_missing, licences },
+        ))
     }
 }

@@ -15,6 +15,7 @@
 /node_modules
 /public/build
 /public/hot
+/public/licences.txt
 /storage/framework/sessions/
 /target
 Thumbs.db

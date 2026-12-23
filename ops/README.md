@@ -443,7 +443,7 @@ Managed sites keep their own worker settings. Ready servers normally report ever
 
 The installer expects each GitHub release of Sokmo to carry:
 
-- `sokmo-linux-x86_64.tar.gz`, built on Ubuntu 24.04, holding at its top level `sokmo` (the binary), `public/` (with `public/build/`), `resources/views/` and `ops/` (this directory, with `install.sh` and `update.sh`);
+- `sokmo-linux-x86_64.tar.gz`, built on Ubuntu 24.04, holding at its top level `sokmo` (the binary), `public/` (with `public/build/` and `licences.txt`), `resources/views/` and `ops/` (this directory, with `install.sh` and `update.sh`);
 - `sokmo-linux-x86_64.cdx.json`, the [list of parts](../docs/supported-versions.md#what-is-inside-a-release). The installer does not use it;
 - `SHA256SUMS`, with a `# Sokmo <tag>` comment followed by a `sha256sum` line for the archive and one for the list;
 - `SHA256SUMS.sig`, a detached OpenPGP signature over the complete checksum file.

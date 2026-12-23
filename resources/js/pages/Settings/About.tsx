@@ -17,7 +17,7 @@ import type { AboutPageProps, PanelUpdates } from '@/types/pages';
 const CHECKS = '/settings/about/checks';
 const DOCS = 'https://github.com/sokmo-io/sokmo/blob/main/docs';
 
-export default function About({ updates, panel_ip_missing: noAddress }: AboutPageProps) {
+export default function About({ updates, panel_ip_missing: noAddress, licences }: AboutPageProps) {
     const { panel_version } = usePage().props;
     return (
         <SettingsLayout title="About">
@@ -36,7 +36,14 @@ export default function About({ updates, panel_ip_missing: noAddress }: AboutPag
                                 </DocsLink>
                             </ul>
                         </Context>
-                        <Context icon="book" title="Brand credits">
+                        <Context icon="book" title="Licences">
+                            {licences && (
+                                <ul>
+                                    <DocsLink href="/licences.txt" about="Every library in Sokmo, and who made it">
+                                        Licences of all parts
+                                    </DocsLink>
+                                </ul>
+                            )}
                             <p>
                                 Rust logo by the Rust project and PHP logo by the PHP Group, via{' '}
                                 <a className="underline" href="https://simpleicons.org/">

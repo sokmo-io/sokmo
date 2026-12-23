@@ -203,7 +203,8 @@ async fn the_panels_owner_reads_that_its_address_is_not_set(app: Application) ->
             .await
             .assert_ok()
             .assert_inertia()
-            .equals("panel_ip_missing", missing);
+            .equals("panel_ip_missing", missing)
+            .equals("licences", false);
     }
     let server = app::models::Server::factory().recycle(&team).create().await?;
     app.get(format!("/servers/{}", server.public_id))

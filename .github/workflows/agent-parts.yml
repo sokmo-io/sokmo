@@ -1,8 +1,9 @@
 # Adds the list of parts to a release of the server agent (agent-v*), once it is published by hand:
 #
-#   sokmo-agent.cdx.json   the parts in it, with versions and licences (CycloneDX)
-#   SHA256SUMS             release tag comment and sha256sum line for the list
-#   SHA256SUMS.sig         detached OpenPGP signature
+#   sokmo-agent.cdx.json       the parts in it, with versions and licences (CycloneDX)
+#   sokmo-agent-licences.txt   the licence text of each part
+#   SHA256SUMS                 release tag comment and sha256sum lines for both
+#   SHA256SUMS.sig             detached OpenPGP signature
 #
 # The package itself is built, signed and published by sokmo-io/apt from the same tag.
 name: Agent parts
@@ -38,16 +39,27 @@ jobs:
                       exit 1
                   fi
 
-            - name: Install cargo-cyclonedx
-              run: cargo install --locked --version =0.5.10 cargo-cyclonedx
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - name: Install the tools
+              run: |
+                  cargo install --locked --version =0.5.10 cargo-cyclonedx
+                  cargo install --locked --version =0.9.3 --features cli cargo-about
 
             - name: List the parts
               run: bash scripts/parts-list.sh agent dist/sokmo-agent.cdx.json
 
+            - name: Collect the licences
+              run: node scripts/licences.mjs agent dist/sokmo-agent-licences.txt
+
             - uses: actions/upload-artifact@v7
               with:
                   name: parts
-                  path: dist/sokmo-agent.cdx.json
+                  path: |
+                      dist/sokmo-agent.cdx.json
+                      dist/sokmo-agent-licences.txt
                   if-no-files-found: error
                   retention-days: 7
 
@@ -76,7 +88,7 @@ jobs:
                       echo "::error::RELEASE_SIGNING_KEY is required to sign SHA256SUMS."
                       exit 1
                   fi
-                  { printf '# sokmo-agent %s\n' "$TAG"; sha256sum sokmo-agent.cdx.json; } > SHA256SUMS
+                  { printf '# sokmo-agent %s\n' "$TAG"; sha256sum sokmo-agent.cdx.json sokmo-agent-licences.txt; } > SHA256SUMS
                   export GNUPGHOME
                   GNUPGHOME=$(mktemp -d)
                   trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
@@ -91,5 +103,6 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  gh release upload "$TAG" dist/sokmo-agent.cdx.json dist/SHA256SUMS dist/SHA256SUMS.sig \
+                  gh release upload "$TAG" dist/sokmo-agent.cdx.json dist/sokmo-agent-licences.txt \
+                      dist/SHA256SUMS dist/SHA256SUMS.sig \
                       --repo "$GITHUB_REPOSITORY" --clobber

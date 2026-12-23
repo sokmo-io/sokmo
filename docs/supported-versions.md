@@ -24,6 +24,10 @@ whether a weakness in a library touches your version.
 | Panel, `v*` | `sokmo-linux-x86_64.cdx.json` |
 | Agent, `agent-v*` | `sokmo-agent.cdx.json` |
 
+The panel itself brings `public/licences.txt`: the licence text of every part, and who made it. **Settings → About** links
+to it. For the agent it is `sokmo-agent-licences.txt` in the release.
+A release is not made when a part has no text, or a licence that is not on our [list](../about.toml).
+
 The checksum of the list is in the release's signed `SHA256SUMS`.
 [How to check a download](../SECURITY.md#panel-release-signatures).
 
