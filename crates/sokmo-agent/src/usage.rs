@@ -83,7 +83,8 @@ struct State {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
-    /// The PHP-FPM that runs, and its highest number of busy processes.
+    /// The PHP-FPM that runs, and its highest number of busy processes. The time is 0 when that was
+    /// before the first count.
     #[serde(default)]
     run: Option<(u64, Peak)>,
     /// By days since 1970.
@@ -141,7 +142,11 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
         let fpm = fpm(host, slug, record);
         if let Some(fpm) = &fpm {
             let mut seen = fpm.active;
-            if kept
+            if kept.run.is_none() && (state.read_at == 0 || fpm.start < state.read_at) {
+                // It can have run for weeks. Its highest number is only where the count starts.
+                let most = Peak { most: fpm.most, at: 0 };
+                kept.run = Some((fpm.start, most));
+            } else if kept
                 .run
                 .is_none_or(|(start, peak)| start != fpm.start || fpm.most > peak.most)
             {
@@ -198,7 +203,8 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
         if let Some(kept) = state.sites.get(&site.site) {
             site.usage = kept.days.values().copied().fold(PhpUsage::default(), PhpUsage::and);
             // It can be from before the days that are kept, and still be the most that is known.
-            site.usage.busy = Peak::higher(site.usage.busy, kept.run.map(|(_, peak)| peak));
+            let most = kept.run.map(|(_, peak)| peak).filter(|peak| peak.at > 0);
+            site.usage.busy = Peak::higher(site.usage.busy, most);
         }
     }
     Ok(answer)
@@ -519,25 +525,43 @@ mod tests {
     #[test]
     fn the_highest_number_of_busy_processes_belongs_to_the_time_it_rose() {
         let server = Server::new();
-        server.fpm.set(Some((100, 1, 3)));
+        server.shop(MONDAY - 300);
+        server.fpm.set(Some((MONDAY - 100, 1, 3)));
         assert_eq!(server.shop(MONDAY).running, Some(2));
         let busy = |now| server.shop(now).usage.busy.unwrap();
         assert_eq!(busy(MONDAY + 300), Peak { most: 3, at: MONDAY });
         // The same PHP-FPM still says 3 after a month. Nothing newer is known.
         assert_eq!(busy(MONDAY + 30 * DAY), Peak { most: 3, at: MONDAY });
         // A deploy starts a new one.
-        server.fpm.set(Some((200, 0, 2)));
+        server.fpm.set(Some((MONDAY + 31 * DAY - 9, 0, 2)));
         assert_eq!(busy(MONDAY + 31 * DAY).most, 2);
         server.fpm.set(None);
         assert_eq!(server.shop(MONDAY + 31 * DAY + 300).running, None);
     }
 
     #[test]
+    fn what_a_running_php_fpm_did_before_the_first_count_is_not_news() {
+        let server = Server::new();
+        server.manager.set("static");
+        server.fpm.set(Some((MONDAY - 30 * DAY, 1, 2)));
+        for now in [MONDAY, MONDAY + 300] {
+            let usage = server.shop(now).usage;
+            assert_eq!((usage.busy.unwrap().most, usage.full), (1, None));
+        }
+        // More than ever before is news.
+        server.fpm.set(Some((MONDAY - 30 * DAY, 3, 4)));
+        let (at, usage) = (MONDAY + 600, server.shop(MONDAY + 600).usage);
+        assert_eq!(usage.busy, Some(Peak { most: 4, at }));
+        assert_eq!(usage.full, Some(Times { count: 1, last: at }));
+    }
+
+    #[test]
     fn processes_that_always_run_are_all_busy_without_a_word_in_the_log() {
         let server = Server::new();
         server.manager.set("static");
+        server.shop(MONDAY - 300);
         // Two run, and both were busy.
-        server.fpm.set(Some((100, 1, 2)));
+        server.fpm.set(Some((MONDAY - 100, 1, 2)));
         let full = |now| server.shop(now).usage.full;
         let once = Some(Times { count: 1, last: MONDAY });
         assert_eq!(full(MONDAY), once);
