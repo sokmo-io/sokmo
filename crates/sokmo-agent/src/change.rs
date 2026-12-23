@@ -188,6 +188,51 @@ fn try_hold(host: &impl Host, id: u64) -> Result<Option<Lock>> {
     host::try_lock(host.lock_dir().join(format!("sokmo-php-change-{id}.lock")))
 }
 
+/// How a PHP site keeps its processes depends on how many of them the server has. So this follows
+/// after a site came or went. It only reloads, which loses no request.
+pub fn share_memory(host: &impl Host) -> Result<()> {
+    let mut failed = Vec::new();
+    for record in host.records()?.iter().filter(|record| record.site.php.is_some()) {
+        let id = record.site.id;
+        // While its version changes, a site keeps what it has. The next site that comes or goes, or the
+        // next agent, brings it in line.
+        let Some(_hold) = try_hold(host, id)? else { continue };
+        if host.exists(&registry::changing(id))? || host.exists(&registry::removing(id))? {
+            continue;
+        }
+        if let Err(error) = share_with(host, record) {
+            failed.push(format!("site {id}: {error:#}"));
+        }
+    }
+    ensure!(failed.is_empty(), "Not changed: {}", failed.join("; "));
+    Ok(())
+}
+
+fn share_with(host: &impl Host, record: &Record) -> Result<()> {
+    let site = record.site.target()?;
+    let pool = registry::render(host, &site)?.php.context("Not a PHP site")?.pool;
+    let live = host.config(&pool.path)?;
+    if live.as_ref() == Some(&pool.contents) {
+        return Ok(());
+    }
+    ensure!(
+        live.is_some() && live.as_ref() == record.installed.get(&pool.path),
+        "Unmanaged or modified file {}",
+        pool.path
+    );
+    crate::system::change(host, [(pool.path.as_str(), Some(pool.contents.as_str()))], || {
+        reload(host, &site)
+    })?;
+    let mut updated = record.clone();
+    updated.installed.insert(pool.path, pool.contents);
+    updated.save(host)
+}
+
+/// PHP-FPM reads its pool file again. Requests go on, and a site without a release stays as it is.
+pub fn reload(host: &impl Host, site: &SiteTarget) -> Result<()> {
+    systemctl(host, &["try-reload-or-restart"], &[site.web_unit()])
+}
+
 /// For every command that changes a site: refuses during a change, and first repairs one that was
 /// cut off. The caller has the locks for sites, so no change can begin before it is done.
 pub fn settle(host: &impl Host, record: &Record) -> Result<()> {

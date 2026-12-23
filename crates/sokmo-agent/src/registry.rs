@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sokmo_engine::php::room::PhpRoom;
 use sokmo_engine::{SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer, agent::SiteSpec};
 
 use crate::host::{Host, read};
@@ -193,21 +194,15 @@ pub fn panel_port() -> Result<Option<u16>> {
 }
 
 pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
-    let processes = match site.php {
-        Some(_) => Some(php_processes(Tuning::memory(host)?)),
+    let pool = match site.php {
+        Some(_) => {
+            let others = host.records()?;
+            let others = others.iter().filter(|r| r.site.php.is_some() && r.site.id != site.id);
+            Some(PhpRoom::new(Tuning::memory(host)?).pool(others.count() as u64 + 1))
+        }
         None => None,
     };
-    Ok(templates(web_server(host)?).render(site, WORKER_STOP_SECS, processes)?)
-}
-
-/// How many requests a PHP site answers at once, by the server's memory in MiB.
-pub fn php_processes(memory: u64) -> u8 {
-    // The kernel keeps a part of the memory, so a 4 GB server reports less.
-    match (memory + 512) / 1024 {
-        0..=1 => 4,
-        2..=3 => 8,
-        _ => 16,
-    }
+    Ok(templates(web_server(host)?).render(site, WORKER_STOP_SECS, pool)?)
 }
 
 fn templates(web_server: WebServer) -> SiteTemplates {

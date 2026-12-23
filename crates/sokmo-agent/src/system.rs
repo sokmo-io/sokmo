@@ -588,6 +588,11 @@ fn reconcile(
     let mut reloaded = false;
     let mut front_reloaded = false;
     let front_changed = host.config(&files.site.path)?.as_ref() != Some(&files.site.contents);
+    let pool_changed = match &files.php {
+        Some(php) => host.config(&php.pool.path)?.as_ref() != Some(&php.pool.contents),
+        None => false,
+    };
+    let mut pool_reloaded = false;
     let managed = registry::all(&files);
     let managed = managed.iter().map(|f| (f.path.as_str(), Some(f.contents.as_str())));
     let cron = legacy.as_deref().map(|path| (path, None));
@@ -598,6 +603,10 @@ fn reconcile(
             if front_changed {
                 crate::reload_web_server(host, files.web_server)?;
                 front_reloaded = true;
+            }
+            if pool_changed {
+                crate::change::reload(host, &site)?;
+                pool_reloaded = true;
             }
         }
         let result = enable_site(host, &site, &files, None).and_then(|()| {
@@ -618,6 +627,9 @@ fn reconcile(
         }
         if front_reloaded {
             crate::reload_web_server(host, files.web_server)?;
+        }
+        if pool_reloaded {
+            crate::change::reload(host, &site)?;
         }
     }
     result

@@ -321,6 +321,10 @@ impl Host for Server {
                 }
                 String::new()
             }
+            (SYSTEMCTL, "try-reload-or-restart") => {
+                ensure!(args[1] != "app-4-web.service" || self.workers_start.get(), "no reload");
+                String::new()
+            }
             (SYSTEMCTL, "stop") => {
                 assert_eq!(args[1], "app-1-trial.service");
                 self.trial.set(None);
@@ -852,4 +856,96 @@ fn an_agent_without_a_marker_or_from_before_sees_a_normal_site() {
     let mut names: Vec<_> = fields.as_object().unwrap().keys().map(String::as_str).collect();
     names.sort_unstable();
     assert_eq!(names, ["installed", "site", "uid", "user"]);
+}
+
+fn pool_path(id: u64) -> String {
+    format!("/etc/systemd/system/app-{id}-web.conf")
+}
+
+/// The sites whose processes always run, and those whose processes start with a visitor.
+fn pools(server: &Server) -> [Vec<u64>; 2] {
+    let mut ids: Vec<_> = server.records().unwrap().iter().map(|r| r.site.id).collect();
+    ids.sort_unstable();
+    let files = server.files.borrow();
+    ids.into_iter()
+        .partition::<Vec<_>, _>(|id| files[&pool_path(*id)].contains("\npm = static\n"))
+        .into()
+}
+
+/// A server of 4 GB with this many PHP sites. It keeps the processes of 8 always running.
+fn with_sites(count: u64) -> Server {
+    let server = Server::new();
+    for id in 2..=count {
+        let mut site = crate::tests::spec(id);
+        site.runtime = Some(Runtime::Php);
+        site.php = Some(NEW);
+        let mut record = Record {
+            user: format!("site_{id}"),
+            uid: 1234 + id as u32,
+            installed: BTreeMap::new(),
+            site,
+        };
+        // Written while the server had fewer sites.
+        let files = registry::render(&server, &record.site.target().unwrap()).unwrap();
+        record.remember(&files);
+        for (path, text) in &record.installed {
+            server.set(path, text);
+        }
+        record.save(&server).unwrap();
+    }
+    server.forget_calls();
+    server
+}
+
+fn reloads(server: &Server) -> usize {
+    let calls = server.calls.borrow();
+    calls
+        .iter()
+        .filter(|call| call.contains("try-reload-or-restart"))
+        .count()
+}
+
+#[test]
+fn many_php_sites_share_the_memory_and_give_it_back() {
+    let server = with_sites(8);
+    share_memory(&server).unwrap();
+    assert!(server.calls.borrow().is_empty(), "eight fit as they are");
+
+    let server = with_sites(9);
+    share_memory(&server).unwrap();
+    assert_eq!(pools(&server), [vec![], (1..=9).collect()]);
+    // The last one was written with the new rule already. Nothing restarts.
+    assert_eq!(reloads(&server), 8);
+    assert!(!server.calls.borrow().iter().any(|call| call.contains(" restart ")));
+    for record in server.records().unwrap() {
+        let path = pool_path(record.site.id);
+        assert_eq!(record.installed.get(&path), server.files.borrow().get(&path));
+    }
+    server.forget_calls();
+    share_memory(&server).unwrap();
+    assert!(server.calls.borrow().is_empty(), "once is enough");
+
+    server.files.borrow_mut().remove(&registry::path(9));
+    share_memory(&server).unwrap();
+    assert_eq!(pools(&server), [(1..=8).collect(), vec![]]);
+}
+
+#[test]
+fn a_site_that_cannot_follow_stops_no_other() {
+    let server = with_sites(9);
+    // One changes its PHP version, one change was cut off, one file was edited by hand, and one
+    // does not reload.
+    let _busy = try_hold(&server, 2).unwrap().unwrap();
+    server.set(&registry::changing(3), "{\"php\":\"8.4\"}");
+    server.workers_start.set(false);
+    let edited = format!("{}; mine\n", server.files.borrow()[&pool_path(5)]);
+    server.set(&pool_path(5), &edited);
+
+    let error = share_memory(&server).unwrap_err().to_string();
+    assert!(
+        error.contains("site 4: ") && error.contains("site 5: Unmanaged or modified file"),
+        "{error}"
+    );
+    assert_eq!(pools(&server), [vec![2, 3, 4, 5], vec![1, 6, 7, 8, 9]]);
+    assert_eq!(server.files.borrow()[&pool_path(5)], edited);
 }

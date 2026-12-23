@@ -48,6 +48,9 @@
 			# the site starts for the first time.
 			lb_try_duration 10s
 			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
 		}
 	}
 }

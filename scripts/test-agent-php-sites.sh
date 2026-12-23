@@ -136,6 +136,17 @@ get() { # <site> <path> [curl options]
 }
 code() { get "$@" -o /dev/null -w '%{http_code}' || true; }
 up() { [[ $(code "$1" /up) == 200 ]]; }
+visit() { # as `code`, for a visitor under load
+    local answer status=0 said=$work/said.$BASHPID
+    answer=$(get "$@" -v -o /dev/null -w '%{http_code}' 2>"$said") || status=$?
+    # A reload of Nginx closes an HTTP/2 connection that is a moment old, and says that it handled
+    # nothing. Browsers ask again, the curl of Ubuntu 24.04 does not (decision 0029).
+    if [[ $web_server == Nginx && $status == 55 ]] && grep -q 'received GOAWAY, error=0, last_stream=0' "$said"; then
+        echo "$*" >>"$work/again"
+        answer=$(code "$@")
+    fi
+    echo "$answer"
+}
 main_pid() { systemctl show -p MainPID --value "$1"; }
 
 make_app() { # one archive for every site, built with the older version
@@ -181,6 +192,10 @@ Route::get('/name', fn () => config('app.name'));
 Route::get('/view', fn () => str_contains(app('view')->getFinder()->find('welcome'), 'welcome')
     .' '.dirname(app('blade.compiler')->getCompiledPath('x')));
 Route::any('/slow', function () { sleep(3); return 'slow done'; })->withoutMiddleware($free);
+Route::get('/cut', function () {
+    file_put_contents(storage_path('logs/cut'), 'x', FILE_APPEND);
+    posix_kill(getmypid(), 9);
+});
 Route::get('/put', function () {
     Storage::disk('public')->put('put.txt', 'public');
     Storage::disk('local')->put('private.txt', 'private');
@@ -329,6 +344,19 @@ DB_DATABASE=$(base "$1")/shared/storage/app/private/db.sqlite
 QUEUE_CONNECTION=database
 EOF
 }
+pools() { # <mode> <number>: every PHP site has it
+    [[ $(cat "$units"/*-web.conf | grep -cx "pm = $1") == "$2" && $(find "$units" -name '*-web.conf' | wc -l) == "$2" ]]
+}
+more_sites() {
+    local id
+    for id in {4..9}; do apply "$id" 8.5 || return; done
+    pools "$@"
+}
+fewer_sites() {
+    local id
+    for id in {4..9}; do remove "$id" || return; done
+    pools "$@"
+}
 live() { basename "$(as "$1" readlink "$(base "$1")/current")"; }
 under_load() { # <what> <command…>
     local what=$1
@@ -398,18 +426,21 @@ background_finishes() { # its run ends at once, the task takes 20 s
 tasks() { pgrep -u "$1" -x sleep -c || true; }
 ends_all_tasks() { [[ $(tasks acme) == 0 ]]; }
 
+runs_once() { # a request whose PHP process ends in the middle
+    as 1 rm -f "$(base 1)/shared/storage/logs/cut"
+    [[ $(code 1 /cut) == 502 && $(<"$(base 1)/shared/storage/logs/cut") == x ]]
+}
+
 load_start() { # 8 visitors, half of them sending forms, and one for the site next to it
     local n
     : >"$work/go"
-    rm -f "$work"/load.* "$work/neighbour"
+    rm -f "$work"/load.* "$work/neighbour" "$work/again"
     while [[ -e $work/go ]]; do
-        code 2 /who
-        echo
+        visit 2 /who
     done >"$work/neighbour" 2>/dev/null &
     for n in 1 2 3 4 5 6 7 8; do
         while [[ -e $work/go ]]; do
-            if ((n % 2)); then code 1 /who; else code 1 /who -d "a=$n"; fi
-            echo
+            if ((n % 2)); then visit 1 /who; else visit 1 /who -d "a=$n"; fi
         done >"$work/load.$n" 2>/dev/null &
     done
 }
@@ -419,6 +450,7 @@ load_stop() { # sets $lost: how many requests did not end well
     wait
     cat "$work"/load.* >"$work/answers"
     echo "       $(wc -l <"$work/answers") requests"
+    [[ ! -e $work/again ]] || echo "       $(wc -l <"$work/again") of them asked again after a reload of Nginx"
     lost=$(grep -vcx 200 "$work/answers" || true)
     [[ $(wc -l <"$work/answers") -gt 50 ]] || lost="too few requests"
     same "blog answered all the time" "$(sort -u "$work/neighbour")" 200
@@ -454,7 +486,7 @@ left_behind() { # everything a site leaves on a server
 clean() {
     local id
     rm -f "$work/go"
-    for id in 3 9 2 1; do
+    for id in 3 {4..9} 2 1; do
         if [[ -e /var/lib/sokmo/sites/$id.json || -e /var/lib/sokmo/sites/$id.creating ]]; then remove "$id" || true; fi
     done
     if [[ -e $artifacts ]]; then stop_artifacts; fi
@@ -463,7 +495,7 @@ clean() {
 }
 
 all() {
-    local id answer pid worker processes before site_config lock version lost
+    local id answer pid worker processes mode before site_config lock version lost
     if compgen -G '/var/lib/sokmo/sites/*.json' >/dev/null; then
         echo "This server has sites. Use one you can throw away." >&2
         exit 1
@@ -512,13 +544,28 @@ all() {
     check "nor PHP" fails grep -qi php "$units/site9-web.service" "$units/site9-worker@.service" \
         "$units/site9-scheduler.service" "$(site_file site9)"
     remove 9 >/dev/null
+    # On 1 GB, the processes of a third PHP site do not fit beside those of two.
     case $((($(awk '/MemTotal/{print $2}' /proc/meminfo) / 1024 + 512) / 1024)) in
-    0 | 1) processes=4 ;;
-    2 | 3) processes=8 ;;
-    *) processes=16 ;;
+    0 | 1) processes=4 mode=ondemand ;;
+    2 | 3) processes=8 mode=static ;;
+    *) processes=16 mode=static ;;
     esac
-    same "the pool fits the memory" \
-        "$(pgrep -P "$(main_pid acme-web.service)" -c || true)" "$processes"
+    for id in 1 2 3; do
+        same "the pool of $(name "$id") fits the memory" \
+            "$(awk -F ' = ' '/^pm( |[.]max_children)/{print $2}' "$units/$(name "$id")-web.conf" | xargs)" \
+            "$mode $processes"
+    done
+    if [[ $mode == static ]]; then
+        same "and its processes run" "$(pgrep -P "$(main_pid acme-web.service)" -c || true)" "$processes"
+    fi
+    # From 6 GB on, nine sites are too few to see a change.
+    if [[ $mode == static && $(awk '/MemTotal/{print $2}' /proc/meminfo) -lt 5500000 ]]; then
+        answer=$(main_pid acme-web.service)
+        under_load "with nine PHP sites, their processes start with a visitor" more_sites ondemand 9
+        under_load "and with three they always run again" fewer_sites static 3
+        same "nothing was restarted for it" "$(main_pid acme-web.service)" "$answer"
+        same "and they run" "$(pgrep -P "$answer" -c || true)" "$processes"
+    fi
     same "its main process is the site's user" "$(ps -o user= -p "$(main_pid acme-web.service)")" acme
     systemd-analyze verify "$units"/{acme,blog}-{web.service,web.socket,scheduler.service,scheduler.timer} \
         "$units"/{acme,blog}-worker@.service >"$work/verify" 2>&1 || true
@@ -654,13 +701,13 @@ all() {
     load_stop
     same "no request was lost" "$lost" 0
     check "it is a new process" fails test "$(main_pid acme-web.service)" = "$pid"
-    # A form, because the web server may send a lost GET again.
     get 1 /slow -d a=1 >"$work/slow" &
     pid=$!
     sleep 1
     unit 1 restart web
     wait "$pid" || true
     same "a request in hand is finished first" "$(<"$work/slow")" "slow done"
+    check "one that breaks off in the middle does not run again" runs_once
 
     echo "== Stop and start"
     unit 1 stop all
@@ -730,6 +777,14 @@ all() {
     check "a dotfile" fails no_dotfile_shown
     put_back
     reload_web_server
+    if [[ $web_server == Caddy ]]; then
+        without "$site_config" 'lb_retry_match'
+        reload_web_server
+        check "a request that runs again" fails runs_once
+        put_back
+        reload_web_server
+        check "once again" runs_once
+    fi
     check "both are closed again" no_dotfile_shown
     check "both" no_php_shown
 

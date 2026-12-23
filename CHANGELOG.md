@@ -15,6 +15,13 @@ Versions of PostgreSQL and PHP now stand under each other, each with a bar for h
 shows the database that the server gets in one line, and opens the list when you want another version. For PHP, the bar also
 shows from when on a version gets security fixes only.
 
+A server can hold many more **Laravel PHP** sites. Up to a number that follows its memory, 8 sites on 4 GB, the PHP
+processes of each site always run. With more sites they start with a visitor and end after a quiet minute. **Create a site**
+says when a server has no room for one more, and suggests another. PHP also keeps more of the code of large apps ready, and
+does not look for changed files at each visit. If you run `config:cache` by hand over SSH, it now counts from the next deploy
+or restart. The app that already has a request does not get it again when it breaks off in the middle: before, Caddy repeated
+such a request for up to 10 seconds. Servers need sokmo-agent 0.15.0.
+
 With a single server, its card on the **Overview** is as high as the list of sites beside it: where the server is, how busy and
 how full it is with larger bars, and when that was measured. With two or three servers they share the height.
 
@@ -698,7 +705,13 @@ is older than the version it needs and records each update in the Diary.
 - A restore that is stopped, killed or cut off by a server restart removes what it made.
 - Deleting a site with its database also deletes its copies.
 - PostgreSQL 15 and 16 are supported.
-- Everything about Caddy is behind one interface, so that other web servers can follow. No file or command changes. A site
+- PHP sites share the memory of the server: up to a number that follows it, the processes of each always run, and with more
+  they start with a visitor. When a site comes or goes, the others follow with a reload, which loses no request.
+- PHP keeps up to 256 MB of an app's code ready, and does not look for changed files at each visit. The size counts from
+  the next restart of the site.
+- Caddy no longer sends a request again when the app broke off its answer in the middle. It still waits up to 10 seconds
+  for an app that restarts.
+- Everything about Caddy is behind one interface, so that other web servers can follow. A site
   for a web server that the server does not run is refused.
 - It can run sites on a server with Nginx: the site's file, a check of the whole configuration before each reload, and
   for an app on a port two units where visitors wait while it restarts. Nothing changes on servers with Caddy.

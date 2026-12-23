@@ -21,11 +21,12 @@
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
 		# Instead it holds each request and tries again every 250 ms for up to
 		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried; a request that reached the app is retried only when
-		# it is a GET (Caddy's default `lb_retry_match`), so a POST never runs
-		# twice. A request still waiting after 10 s gets the 502.
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		lb_retry_match expression false
 	}
 
 	# The app already sends X-Frame-Options and X-Content-Type-Options, so

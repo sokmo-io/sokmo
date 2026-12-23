@@ -346,6 +346,8 @@ export interface ServerOption {
     room?: { memory: FreeSpace | null; disk: FreeSpace | null } | null;
     /** Why it cannot run Laravel PHP sites now. */
     php_problem?: string;
+    /** It has as many Laravel PHP sites as its memory holds. */
+    php_full?: string;
     /** The PHP versions its sites run already. */
     php_versions?: string[];
 }

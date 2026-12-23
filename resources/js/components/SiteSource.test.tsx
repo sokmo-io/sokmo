@@ -246,6 +246,7 @@ it('creates a Laravel PHP site with the suggested version, and asks no port or b
     expect(view({ ...server, php_versions: [] })).toContain('The setup installs PHP 8.5 on web first');
     const old = 'The agent on web is too old for Laravel PHP sites.';
     expect(view({ ...server, php_problem: old })).toContain(old);
+    expect(view({ ...server, php_full: 'its memory holds about 6' })).toContain('its memory holds about 6');
 });
 it('offers every version when the repository could not be read', () => {
     state.selected = true;

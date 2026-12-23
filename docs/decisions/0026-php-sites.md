@@ -107,6 +107,9 @@ In this order, inside one `route`: a path with a dotfile (except `/.well-known` 
 ## 8. Small servers
 
 - **Pool:** `pm = static`: 4 processes on 1 GB, 8 on 2 GB, 16 from 4 GB. With `ondemand` or `dynamic`, 15 slow requests at once left `/up` waiting 5 to 11 seconds with room to spare; with `static` it took 0.03. The role's 31 database connections cover 16, 8 workers and the scheduler.
+- **Many sites** ([#324](https://github.com/sokmo-io/sokmo/issues/324)): processes that always run are for as many sites as fit in half of the sites' memory: 2 on 1 GB, 6 on 2 GB, 8 on 4 GB, 17 on 8 GB. From one more on, all sites use `ondemand` with the same limit. On 4 GB, 40 quiet sites with 16 fixed processes each took 2.4 GB and 1.1 GB of swap, and one busy site answered 0.5 requests a second. With `ondemand` they took 1.2 GB, and it answered 62. The agent changes the pools when a PHP site comes or goes, with a reload: 1,655 requests during 12 changes, none lost.
+- **Full:** the panel warns before a site more than three quarters of that memory can hold: 6 sites on 1 GB, 19 on 2 GB, 41 on 4 GB, 84 on 8 GB. It does not refuse, because small apps need less.
+- **OPcache:** 256 MB and 20,000 files, given to PHP-FPM on its command line, because a pool file cannot set them. A visit does not look for changed files: a release never changes, and each deploy reloads.
 - **Memory:** 8 used processes took about 50 MB together, plus what each request holds. Real apps need more; PHP's own limit is 128 MB per request.
 - **When all are busy,** requests wait, and so does `/up`. A second status socket still answers. Its queue length is always 0 on a Unix socket, so the agent reads that from `ss`. The diagnosis can then say "Every PHP process is busy".
 

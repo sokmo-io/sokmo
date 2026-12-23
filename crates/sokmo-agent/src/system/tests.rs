@@ -1890,6 +1890,43 @@ fn a_php_site_needs_its_version_and_no_removal_may_pass_it() -> Result<()> {
 }
 
 #[test]
+fn an_upgrade_gives_php_sites_the_new_pool_with_a_reload() -> Result<()> {
+    let host = Machine::default();
+    host.php.set(true);
+    crate::apply(&host, php_spec(1), &[])?;
+    let pool = "/etc/systemd/system/app-1-web.conf";
+    let new = host.config(pool)?.unwrap();
+    // As an older agent wrote it.
+    let old = new.replace("php_admin_value[opcache.validate_timestamps] = 0\n", "");
+    assert_ne!(old, new);
+    let mut record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    host.install(pool, Some(&old))?;
+    record.installed.insert(pool.into(), old.clone());
+    let reloads = |host: &Machine| {
+        let calls = host.calls.take();
+        assert!(!calls.iter().any(|call| call.contains(" restart ")), "{calls:?}");
+        calls
+            .iter()
+            .filter(|call| call.ends_with("try-reload-or-restart app-1-web.service"))
+            .count()
+    };
+
+    // What cannot be saved goes back, also in the running PHP-FPM.
+    host.calls.take();
+    host.reject.set("/var/lib/sokmo/sites/1.json");
+    assert!(reconcile(&host, &record, std::slice::from_ref(&record), None).is_err());
+    assert_eq!((host.config(pool)?, reloads(&host)), (Some(old), 2));
+
+    host.reject.set("");
+    reconcile(&host, &record, std::slice::from_ref(&record), None)?;
+    assert_eq!((host.config(pool)?, reloads(&host)), (Some(new), 1));
+    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    reconcile(&host, &record, std::slice::from_ref(&record), None)?;
+    assert_eq!(reloads(&host), 0);
+    Ok(())
+}
+
+#[test]
 fn a_new_main_domain_reaches_caddy_right_before_the_app_restarts() -> Result<()> {
     let host = Machine::default();
     let site = || sokmo_engine::agent::SiteSpec {

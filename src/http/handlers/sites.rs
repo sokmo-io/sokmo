@@ -159,6 +159,9 @@ struct ServerOption {
     /// Why it cannot run Laravel PHP sites now.
     #[serde(skip_serializing_if = "Option::is_none")]
     php_problem: Option<String>,
+    /// It has as many Laravel PHP sites as its memory holds. One more is still allowed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    php_full: Option<String>,
     /// The PHP versions that its sites run already.
     php_versions: BTreeSet<String>,
 }
@@ -465,6 +468,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             read_at: reading.map(|metric| metric.captured_at),
             room: fresh.map(Room::of),
             php_problem: php_versions::cannot_host(&server),
+            php_full: php_versions::full(&server, sites, reading.and_then(|metric| metric.mem_total_bytes)),
             php_versions: sites
                 .iter()
                 .filter(|site| site.setup_status == SetupStatus::Ok)
