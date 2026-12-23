@@ -342,6 +342,9 @@ fn explain_change(job: &JobStatus, change: &SitePhpChange) -> String {
         .map(|answer| format!(" It answered {answer}."))
         .unwrap_or_default();
     if let Some((added, removed)) = change.extensions() {
+        if !change.again().is_empty() {
+            return explain_retry(job, change, &answered);
+        }
         return explain_extensions(job, change, &answered, php_extensions::called(added.and(removed)));
     }
     match job.problem.filter(|_| change.to_settings.is_some()) {
@@ -396,6 +399,33 @@ fn explain_extensions(job: &JobStatus, change: &SitePhpChange, answered: &str, c
             "The site did not work after the change of {changed}, and going back did not work either. Check the site \
              now."
         ),
+        _ => explain(job),
+    }
+}
+
+/// After each of these the site is as it was: PHP runs without them.
+fn explain_retry(job: &JobStatus, change: &SitePhpChange, answered: &str) -> String {
+    let all = php_extensions::called(change.again());
+    let version = &change.to_version;
+    match job.problem {
+        Some(JobProblem::ExtensionsUnavailable) => format!(
+            "The server cannot install {all} for PHP {version}: the package source has no package that fits. The \
+             site is as it was."
+        ),
+        Some(JobProblem::ExtensionsNotLoaded) => format!(
+            "PHP {version} does not load the newest {all} either, so the package does not work on this server. \
+             Remove it, or try again after its next update. The site is as it was."
+        ),
+        Some(JobProblem::TrialFailed) => format!(
+            "PHP loads {all} again, but in a trial with it the health page got worse, so the live site was not \
+             touched.{answered}"
+        ),
+        Some(JobProblem::PhpUndone) => {
+            format!("The site got worse with {all}, so it runs without it again, as before.{answered}")
+        }
+        Some(JobProblem::PhpNotRestored) => {
+            format!("The site got worse with {all}, and going back did not work either. Check the site now.")
+        }
         _ => explain(job),
     }
 }
@@ -508,11 +538,21 @@ async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<Si
                 let has = site.chosen_extensions();
                 extensions = Some((has, choice));
                 let (added, removed) = (choice.on.without(has.on), has.on.without(choice.on));
-                let words: Vec<_> = [("add", added), ("remove", removed)]
-                    .into_iter()
-                    .filter(|(_, some)| !some.is_empty())
-                    .map(|(verb, some)| format!("to {verb} {}", php_extensions::told(some, choice.minutes)))
-                    .collect();
+                let words = if !choice.again.is_empty() {
+                    vec![format!("to try {} again", php_extensions::called(choice.again))]
+                } else if added.is_empty() && removed.is_empty() {
+                    let temporary = choice.on.without(choice.on.lasting());
+                    vec![format!(
+                        "to keep {} from now",
+                        php_extensions::told(temporary, choice.minutes)
+                    )]
+                } else {
+                    [("add", added), ("remove", removed)]
+                        .into_iter()
+                        .filter(|(_, some)| !some.is_empty())
+                        .map(|(verb, some)| format!("to {verb} {}", php_extensions::told(some, choice.minutes)))
+                        .collect()
+                };
                 let meta = extension_meta(has, choice);
                 (
                     None,
@@ -552,8 +592,15 @@ async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<Si
     Ok(change)
 }
 
-/// The old and the new ones, for the Diary.
+/// The old and the new ones, for the Diary. When these are the same, what else happened to them.
 fn extension_meta(has: ChosenExtensions, choice: ExtensionChoice) -> serde_json::Value {
+    if !choice.again.is_empty() {
+        return json!({ "again": php_extensions::called(choice.again) });
+    }
+    if has.on == choice.on {
+        let temporary = choice.on.without(choice.on.lasting());
+        return json!({ "longer": php_extensions::told(temporary, choice.minutes) });
+    }
     json!({
         "from": php_extensions::told(has.on, None),
         "to": php_extensions::told(choice.on, choice.minutes),
@@ -847,7 +894,14 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
         JobState::Running => {}
         JobState::Unknown if status.finished_at.is_none() => {}
         JobState::Succeeded => {
-            Box::pin(settle(id, End::Done(status.old_php))).await?;
+            if !change.again().is_empty() {
+                loaded(connection.as_ref(), server.id).await;
+            }
+            let end = End::Done {
+                old: status.old_php,
+                answers: status.health,
+            };
+            Box::pin(settle(id, end)).await?;
             return Ok(false);
         }
         JobState::Stopped => {
@@ -876,6 +930,18 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
         }
     }
     Ok(true)
+}
+
+/// Otherwise the page shows for up to an hour that PHP does not load what it loads now.
+async fn loaded(connection: Option<&Connection>, server_id: u64) {
+    let Some(connection) = connection else { return };
+    let known = match status(connection).await {
+        Ok(status) => php_extensions::remember(server_id, &status).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = known {
+        tracing::warn!(server_id, %error, "could not read which PHP extensions there are after a retry");
+    }
 }
 
 /// The panel stops counting where the column ends, long after the last line that anyone reads.
@@ -945,6 +1011,21 @@ fn words(step: JobStep, change: &SitePhpChange) -> Option<String> {
         return Some(words.to_owned());
     }
     let (from, to) = (&change.from_version, &change.to_version);
+    if !change.longer().is_empty() {
+        return None;
+    }
+    if !change.again().is_empty() {
+        let all = php_extensions::called(change.again());
+        return Some(match step {
+            JobStep::Installing => format!("Installing the newest {all} for PHP {to}"),
+            JobStep::Checking => "Looking at how the site answers now".to_owned(),
+            JobStep::Trying => format!("Trying PHP with {all} beside the running site"),
+            JobStep::Changing => "The trial worked. Giving it to the site".to_owned(),
+            JobStep::RestartingWorkers => "The site answers. Restarting the workers".to_owned(),
+            JobStep::Restoring => format!("Going back to PHP without {all}"),
+            _ => return None,
+        });
+    }
     if let Some((added, removed)) = change.extensions() {
         // Removing one installs nothing.
         let all = php_extensions::called(added);
@@ -987,6 +1068,9 @@ async fn ended(
         Some(connection) => status(connection).await.ok(),
         None => None,
     };
+    if let Some(status) = status.as_ref().filter(|_| !change.again().is_empty()) {
+        php_extensions::remember(site.server_id, status).await?;
+    }
     let version: Option<PhpVersion> = change.to_version.parse().ok();
     let installed = status
         .as_ref()
@@ -999,12 +1083,20 @@ async fn ended(
         }),
         (_, Some(wanted)) => status.as_ref().is_some_and(|status| {
             let has = status.site_extensions.iter().find(|one| one.site == site.id);
+            let until = |chosen: &ChosenExtensions| chosen.until.map(|until| until.as_second().unsigned_abs());
             has.map(|one| one.on).unwrap_or_default() == wanted.on
+                && has.is_none_or(|one| !wanted.again.iter().any(|again| one.failing.iter().any(|id| id == again.id)))
+                // A new time alone leaves the same extensions.
+                && (change.longer().is_empty()
+                    || has.and_then(|one| one.until) > change.from_extensions.as_ref().and_then(|from| until(from)))
         }),
         _ => installed.is_some_and(|php| php.sites.contains(&site.id)),
     };
     let end = if moved {
-        End::Done(None)
+        End::Done {
+            old: None,
+            answers: None,
+        }
     } else {
         let unused = installed.is_some_and(|php| php.sites.is_empty() && !php.in_use);
         End::Failed {
@@ -1018,7 +1110,11 @@ async fn ended(
 }
 
 enum End {
-    Done(Option<OldPhp>),
+    Done {
+        old: Option<OldPhp>,
+        /// What the health page still answers after a retry, when that is not 200.
+        answers: Option<u16>,
+    },
     Failed {
         reason: String,
         /// Whether the try brought the version and nothing uses it. `None` when the server did not say.
@@ -1060,20 +1156,32 @@ async fn settle(id: u64, end: End) -> laravel::Result<()> {
         };
         let mut left = None;
         let (state, error) = match end {
-            End::Done(_) if let Some(settings) = settings => {
+            End::Done { .. } if let Some(settings) = settings => {
                 let chosen = (!settings.is_default()).then_some(Json(settings));
                 update!(site { php_settings: chosen }).await?;
                 log.push(PhpLine::new(LineTone::Good, "The site has the new values"));
                 (PhpChangeState::Done, None)
             }
-            End::Done(_) if let Some(choice) = extensions => {
+            End::Done { answers, .. } if let Some(choice) = extensions => {
+                if let Some(ended) = php_extensions::ended(&site, choice.on) {
+                    php_extensions::note_end(&site, ended).await?;
+                }
                 let sent = change.sent_at.unwrap_or(change.updated_at);
                 let chosen = php_extensions::chosen(&site, choice, sent).map(Json);
                 update!(site { php_extensions: chosen }).await?;
                 log.push(PhpLine::new(LineTone::Good, "The site has the change"));
+                if let Some(status) = answers {
+                    let path = &site.health_path;
+                    let all = php_extensions::called(change.again());
+                    let words = format!(
+                        "PHP loads {all} again, but {path} still answers {status}. The site has another problem too."
+                    );
+                    log.push(PhpLine::new(LineTone::Bad, &*words));
+                    meta["reason"] = words.into();
+                }
                 (PhpChangeState::Done, None)
             }
-            End::Done(old) => {
+            End::Done { old, .. } => {
                 update!(site {
                     php_version: Some(change.to_version.as_str())
                 })

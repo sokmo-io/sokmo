@@ -1170,7 +1170,20 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         phpExt(longSite, 'many', phpHas(manyExtensions, { until: soon })),
         phpExt(longSite, 'unknown', phpHas([], { app: null })),
         phpExt(longSite, 'broken', phpHas(['imagick', 'gmp'], {}, { imagick: { failing: true } })),
+        phpExt(
+            longSite,
+            'broken-many',
+            phpHas(
+                ['imagick', 'gmp', 'soap'],
+                {},
+                { imagick: { failing: true, needed_by: [imagick.by] }, soap: { failing: true } },
+            ),
+        ),
+        phpExt(longSite, 'broken-list', phpHas(['imagick', 'gmp'], {}, { imagick: { failing: true } }), [
+            'Find an extension',
+        ]),
         phpExt(longSite, 'temporary', phpHas(['gmp', 'xdebug'], { until: soon })),
+        phpExt(longSite, 'longer', phpHas(['gmp', 'xdebug', 'pcov'], { until: soon }), ['Keep xdebug on for longer']),
         phpExt(longSite, 'add', phpHas(['gmp', 'imagick']), [], '?add=memcached'),
         phpExt(longSite, 'add-xdebug', phpHas(['gmp', 'imagick']), [], '?add=xdebug'),
         phpExt(longSite, 'add-many', phpHas(manyExtensions, { until: soon }), [], '?add=pcov,rdkafka,opentelemetry'),
@@ -1207,6 +1220,65 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                 php_extensions: phpHas(['gmp'], { app: phpAsks([imagick]) }),
             },
         },
+        ...[
+            { name: 'retrying', state: 'running', extensions: { again: ['imagick'] } },
+            { name: 'lengthening', state: 'running', extensions: { longer: ['xdebug', 'pcov'] } },
+            {
+                name: 'retry-failed',
+                state: 'failed',
+                extensions: { again: ['imagick'] },
+                error: 'PHP 8.4 does not load the newest imagick either, so the package does not work on this server. Remove it, or try again after its next update. The site is as it was.',
+            },
+        ].map(({ name, state, extensions, error = null }) => ({
+            name: `site-php-ext-${name}`,
+            path: `/sites/${longSite}/settings`,
+            props: {
+                ...phpPage({}, '8.4', {
+                    change: phpChange(state, {
+                        to: '8.4',
+                        extensions: { added: [], removed: [], ...extensions },
+                        finished_at: error && new Date().toISOString(),
+                        error,
+                    }),
+                }),
+                php_extensions: phpHas(
+                    ['imagick', 'gmp', 'xdebug', 'pcov'],
+                    { until: soon },
+                    { imagick: { failing: true } },
+                ),
+            },
+        })),
+        {
+            name: 'site-php-ext-back',
+            path: `/sites/${longSite}/settings`,
+            props: {
+                ...phpPage({}, '8.4', {
+                    note: 'PHP loads imagick again, but /up still answers 500. The site has another problem too.',
+                }),
+                php_extensions: phpHas(['imagick', 'gmp']),
+            },
+        },
+        {
+            name: 'site-php-ext-lost',
+            path: `/sites/${longSite}`,
+            props: {
+                app_news: { sha: 'a1b2c3d', live: true, php: null, extensions: [], failing: [imagick], queue: null },
+            },
+        },
+        {
+            name: 'site-php-ext-lost-many',
+            path: `/sites/${longSite}`,
+            props: {
+                app_news: {
+                    sha: 'a1b2c3d',
+                    live: true,
+                    php: null,
+                    extensions: [{ id: 'soap', name: 'soap', by: 'composer.json' }],
+                    failing: [imagick, { id: 'gmp', name: 'gmp', by: 'composer.json' }],
+                    queue: null,
+                },
+            },
+        },
         {
             name: 'site-php-ext-version',
             path: `/sites/${longSite}/settings`,
@@ -1224,7 +1296,9 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         {
             name: 'site-php-ext-news',
             path: `/sites/${longSite}`,
-            props: { app_news: { sha: 'a1b2c3d', live: true, php: null, extensions: [imagick], queue: null } },
+            props: {
+                app_news: { sha: 'a1b2c3d', live: true, php: null, extensions: [imagick], failing: [], queue: null },
+            },
         },
         {
             name: 'site-app-news',
@@ -1240,6 +1314,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                         suggested: '8.5',
                     },
                     extensions: [],
+                    failing: [],
                     queue: { workers: 1, sync: false },
                 },
             },
@@ -1522,6 +1597,32 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             },
         },
         { name: 'diary', path: '/audit' },
+        {
+            name: 'diary-php-extensions',
+            path: '/audit',
+            props: {
+                entries: [
+                    ['sokmo', 'Sokmo', 'done', { ended: 'xdebug and pcov' }],
+                    ['user', 'Alexandra Featherstone-Richardson', 'done', { longer: 'xdebug and pcov' }],
+                    ['user', 'Alexandra Featherstone-Richardson', 'started', { longer: 'xdebug for 4 hours' }],
+                    ['user', 'Alexandra Featherstone-Richardson', 'done', { again: 'imagick' }],
+                    ['user', 'Alexandra Featherstone-Richardson', 'failed', { again: 'imagick' }],
+                    ['user', 'Alexandra Featherstone-Richardson', 'started', { again: 'imagick' }],
+                ].map(([actor_type, actor_name, result, meta], index) => ({
+                    id: `90${index}`,
+                    actor_type,
+                    actor_name,
+                    action: 'site.php_extensions',
+                    target: 'customer-support-portal-staging',
+                    target_type: 'site',
+                    target_id: longSite,
+                    result,
+                    created_at: before,
+                    meta,
+                })),
+                next_page: null,
+            },
+        },
         { name: 'notifications-none', path: '/notifications', open: ['Add channel'] },
         {
             name: 'notifications',

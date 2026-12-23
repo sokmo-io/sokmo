@@ -98,6 +98,11 @@ turn off by themselves, after 5 minutes to 24 hours. Another PHP version brings 
 cannot start. When a deploy brings an app that needs an extension the site lacks, the page of the site says so. This needs
 sokmo-agent 0.15.0.
 
+When PHP does not load an extension of a site, **Try again** installs its newest package and tests it beside the running site.
+This also works while the site is down because of it, and the site never ends worse than before. When the app needs the
+extension, the page of the site says it too, with the same button. Xdebug and PCOV can get more time while they are on, and the
+Diary says when they turned off by themselves.
+
 On a phone the PHP values are a short list, and each opens a sheet with large buttons and the picture of the memory. The other
 pages of a site start higher on the screen, and the deploy buttons no longer stand over the forms.
 
@@ -831,6 +836,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   refused before anything starts, with its name.
 - Xdebug and PCOV need a time, from 5 minutes to 24 hours. The agent turns them off when it is over, also after a restart of
   the server and without the panel.
+- The same job tries extensions again that PHP does not load: it installs their newest packages over the old ones, away from
+  the running site, and turns them on after a trial. When the health page failed before, it may answer the same afterwards,
+  and the job says so. It never may answer worse.
+- More time for Xdebug and PCOV restarts nothing.
 - A package that the agent installed for an extension goes when no site uses it any more. One that a person installed stays.
 - `php status` also has the extensions of each version, installed and available, and those of each site.
 - PHP keeps up to 256 MB of an app's code ready, and does not look for changed files at each visit. The size counts from

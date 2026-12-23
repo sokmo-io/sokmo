@@ -181,16 +181,32 @@ impl<H: Host> Jobs<'_, H> {
             JobWork::RemovePhp { version } => self.packages(&mut status, |php| php.remove(*version))?,
             work @ JobWork::ChangePhp { version, .. } => {
                 let wanted = wanted(work).context("Not a change")?;
+                let change = Change::new(self.host, unit(id));
+                let again = !wanted.again.is_empty();
+                // Somebody can have repaired it since the panel asked.
+                let mut nothing = false;
+                let held = match again {
+                    true => problem(change.hold_back(&wanted).map(|some| nothing = !some))?,
+                    false => None,
+                };
                 let mut missing = Vec::new();
-                let added = self.packages(&mut status, |php| {
-                    php.install(*version)?;
-                    php.add_extensions(*version, change::wanted_extensions(self.host, &wanted)?, &mut missing)
-                })?;
+                let added = match held {
+                    None if nothing => None,
+                    None => self.packages(&mut status, |php| {
+                        php.install(*version)?;
+                        let extensions = change::wanted_extensions(self.host, &wanted)?;
+                        match again {
+                            true => php.renew_extensions(*version, extensions, &mut missing),
+                            false => php.add_extensions(*version, extensions, &mut missing),
+                        }
+                    })?,
+                    failed => failed,
+                };
                 status.missing = missing;
                 match added {
+                    None if nothing => None,
                     None => {
                         php::go_on()?;
-                        let change = Change::new(self.host, unit(id));
                         problem(change.run(&wanted, &mut |told| self.tell(&mut status, told)))?
                     }
                     failed => failed,
@@ -556,6 +572,7 @@ fn wanted(work: &JobWork) -> Option<Wanted<'_>> {
                 on: choice.on,
                 until: choice.minutes.map(|minutes| now().as_secs() + u64::from(minutes) * 60),
             }),
+            again: extensions.map(|choice| choice.again).unwrap_or_default(),
             health_path,
         }),
         _ => None,

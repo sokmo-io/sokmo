@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { Dialog } from '@/components/Dialog';
 import { control } from '@/components/Field';
 import { Icon } from '@/components/Icon';
-import { Grid, Plus, Trash, Warning, type GlyphComponent } from '@/components/icons';
+import { Grid, Plus, Refresh, Warning, type GlyphComponent } from '@/components/icons';
 import { StatusMark } from '@/components/StatusLed';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
@@ -25,6 +25,7 @@ export function ExtensionPicker({
     version,
     until,
     choose,
+    retry,
 }: {
     open: boolean;
     close: () => void;
@@ -34,6 +35,8 @@ export function ExtensionPicker({
     until?: string;
     /** Null when nothing can change now. */
     choose: ((change: Change) => void) | null;
+    /** For one that PHP does not load. */
+    retry: (id: string) => void;
 }) {
     const roomy = useRoomy();
     const [search, setSearch] = useState('');
@@ -128,6 +131,7 @@ export function ExtensionPicker({
                                             version={version}
                                             until={until}
                                             choose={choose}
+                                            retry={retry}
                                         />
                                     </li>
                                 ))}
@@ -180,18 +184,20 @@ function Choice({
     version,
     until,
     choose,
+    retry,
 }: {
     one: PhpExtension;
     missing: boolean;
     version: string;
     until?: string;
     choose: ((change: Change) => void) | null;
+    retry: (id: string) => void;
 }) {
     const can = choose && canChoose(one) && (one.on || one.available);
     const gone = canChoose(one) && !one.on && !one.available;
     const by = neededBy(one);
     const line: ReactNode = one.failing
-        ? 'PHP does not load it'
+        ? `PHP does not load it.${can ? ' Press to try again.' : ''}`
         : gone
           ? `Not there for PHP ${version}`
           : one.kind === 'temporary' && one.on && until
@@ -232,7 +238,7 @@ function Choice({
                 </span>
             )}
             {can && (!one.on || one.failing) && (
-                <Icon name={one.on ? Trash : Plus} size={16} className="shrink-0 text-fg-muted" />
+                <Icon name={one.on ? Refresh : Plus} size={16} className="shrink-0 text-fg-muted" />
             )}
         </>
     );
@@ -249,9 +255,12 @@ function Choice({
     return (
         <button
             type="button"
-            aria-haspopup="dialog"
-            aria-label={`${one.on ? 'Remove' : 'Add'} ${one.called}`}
-            onClick={() => choose(one.on ? { remove: [one.id] } : { add: [one.id] })}
+            aria-haspopup={one.failing ? undefined : 'dialog'}
+            aria-label={one.failing ? `Try ${one.called} again` : `${one.on ? 'Remove' : 'Add'} ${one.called}`}
+            onClick={() => {
+                if (one.failing) retry(one.id);
+                else choose(one.on ? { remove: [one.id] } : { add: [one.id] });
+            }}
             className={cn(look, 'ui-lift hover:border-line-strong hover:bg-hover')}
         >
             {inside}

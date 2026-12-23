@@ -35,13 +35,19 @@ export function phpWorks(php: SitePhp | null | undefined): boolean {
     return phpMoves(php) || phpRemoves(php);
 }
 
+type Changed = NonNullable<NonNullable<SitePhp['change']>['extensions']>;
+
 /** The start of a sentence about a change of extensions, such as "Adding imagick to shop". */
-function extending({ added, removed }: { added: string[]; removed: string[] }, site: string): string {
+function extending({ added, removed, again, longer }: Changed, site: string): string {
+    if (again) return `Bringing ${formatList(again)} back on ${site}`;
+    if (longer) return `Keeping ${formatList(longer)} on ${site} for longer`;
     if (added.length === 0) return `Removing ${formatList(removed)} from ${site}`;
     return `Adding ${formatList(added)} to ${site}`;
 }
 
-function notExtended({ added, removed }: { added: string[]; removed: string[] }): string {
+function notExtended({ added, removed, again, longer }: Changed): string {
+    if (again) return `${formatList(again)} ${again.length > 1 ? 'are' : 'is'} not back`;
+    if (longer) return `The time of ${formatList(longer)} did not change`;
     const names = added.length > 0 ? added : removed;
     return `${formatList(names)} ${names.length > 1 ? 'were' : 'was'} not ${added.length > 0 ? 'added' : 'removed'}`;
 }
@@ -49,7 +55,7 @@ function notExtended({ added, removed }: { added: string[]; removed: string[] })
 /** What a person has to know about the version: a change that goes on or failed, and a build for another one. */
 export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDetail; canManage: boolean }) {
     const now = useNow(60_000);
-    const { change, built_for: built, version } = php;
+    const { change, note, built_for: built, version } = php;
     const moving = phpMoves(php);
     const progress = useRef<HTMLDivElement>(null);
     useEffect(() => {
@@ -58,7 +64,7 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
     const removes = phpRemoves(php);
     const recent = now - Date.parse(change?.finished_at ?? change?.started_at ?? '') < FAILED_FOR;
     const failed = change?.state === 'failed' && (recent || removes);
-    if (!moving && !failed && !built) return null;
+    if (!moving && !failed && !built && !note) return null;
     return (
         <div ref={progress} className="flex scroll-mb-24 flex-col gap-3 text-[12.5px]">
             {change && moving && (
@@ -101,6 +107,7 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
                     <OutputLines lines={change.log} live={removes} />
                 </>
             )}
+            {note && <Banner tone="warning">{note}</Banner>}
             {built && !moving && (
                 <Banner tone="warning" title={`Your build still uses PHP ${built}`}>
                     <p>

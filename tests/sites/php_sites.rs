@@ -1649,7 +1649,8 @@ async fn a_site_gets_the_extension_and_every_other_change_keeps_it(app: Applicat
         got,
         Some(ExtensionChoice {
             on: wanted,
-            minutes: None
+            minutes: None,
+            again: PhpExtensions::none(),
         })
     );
     // The site has it when the server says so.
@@ -2163,5 +2164,339 @@ async fn the_page_lists_the_extensions_and_what_the_app_needs(app: Application) 
     let (change, _) = start(extensions(None)).await?;
     finish(&change).await?;
     assert_eq!(news().await.as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+/// The site has these, and PHP does not load `failing`.
+fn broken(site: &Site, has: &[&str], failing: &[&str]) -> String {
+    let mut status: Value = serde_json::from_str(&extension_status(Some((site.id, has)))).unwrap();
+    status["site_extensions"][0]["failing"] = json!(failing);
+    status.to_string()
+}
+
+async fn has(site: &mut Site, ids: &[&str], until: Option<Timestamp>) -> laravel::Result<()> {
+    let chosen = ChosenExtensions { on: on(ids), until };
+    update!(site {
+        php_extensions: laravel::db::Json(chosen)
+    })
+    .await?;
+    Ok(())
+}
+
+async fn knows(site: &Site, status: &str) -> laravel::Result<()> {
+    php_extensions::remember(site.server_id, &PhpStatus::parse(status).unwrap()).await
+}
+
+#[laravel::test]
+async fn an_extension_that_php_does_not_load_is_tried_again_with_one_press(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    has(&mut site, &["gmp", "imagick"], None).await?;
+    asks(
+        &site,
+        json!([{ "name": "imagick", "by": ["composer.json"], "more": 0 }, { "name": "gmp", "by": [], "more": 0 }]),
+    )
+    .await?;
+    knows(&site, &extension_status(Some((site.id, &["gmp", "imagick"])))).await?;
+    let page = async |tab: &str| {
+        let page = app
+            .get(format!("/sites/{}{tab}", site.public_id))
+            .acting_as(&owner)
+            .await;
+        page.assert_ok().assert_inertia().page().props.clone()
+    };
+    assert!(page("").await["app_news"].is_null(), "PHP loads all of them");
+
+    let again = |ids: &[&str]| json!({ "again": ids });
+    for (ask, says) in [
+        (again(&["imagick"]), "PHP loads imagick on "),
+        (again(&["soap"]), "does not have soap."),
+        (again(&["redis"]), "Sokmo does not offer one of these extensions."),
+        (
+            json!({ "again": ["imagick"], "add": ["soap"] }),
+            "Try an extension again first, and change the others after that.",
+        ),
+        (
+            json!({ "again": ["imagick"], "minutes": 60 }),
+            "Try an extension again first, and change the others after that.",
+        ),
+    ] {
+        let text = not_now(&app, &owner, &site, ask.clone()).await;
+        assert!(text.contains(says), "{ask}: {text}");
+    }
+
+    // The page of the site names it, and nobody has to look for it.
+    knows(&site, &broken(&site, &["gmp", "imagick"], &["imagick"])).await?;
+    let news = page("").await["app_news"].clone();
+    assert_eq!(
+        (&news["failing"], &news["extensions"]),
+        (
+            &json!([{ "id": "imagick", "name": "imagick", "by": "composer.json" }]),
+            &json!([])
+        )
+    );
+
+    extend(&app, &owner, &site, again(&["imagick"])).await.assert_redirect();
+    let change = page("/php").await["php"]["change"]["extensions"].clone();
+    assert_eq!(change, json!({ "added": [], "removed": [], "again": ["imagick"] }));
+    let (change, work) = start(FakeResponse::ok().stdout(broken(&site, &["gmp", "imagick"], &["imagick"]))).await?;
+    let JobWork::ChangePhp { extensions: got, .. } = work else {
+        panic!("another job")
+    };
+    let wanted = ExtensionChoice {
+        on: on(&["gmp", "imagick"]),
+        minutes: None,
+        again: on(&["imagick"]),
+    };
+    assert_eq!(got, Some(wanted));
+    let runner = FakeRunner::new();
+    runner.on_key("job.status", job("change_php", "running", "installing", json!({})));
+    let (change, _) = step(&change, &runner).await?;
+    let text = |change: &SitePhpChange| change.log.last().unwrap().text.clone();
+    assert_eq!(text(&change), "Installing the newest imagick for PHP 8.4");
+
+    // The page has another problem too. That is told, and it is no failure.
+    let runner = FakeRunner::new();
+    runner.on_key(
+        "job.status",
+        job("change_php", "succeeded", "changing", json!({ "health": 500 })),
+    );
+    runner.on_key("php.status", extensions(Some((site.id, &["gmp", "imagick"]))));
+    let (change, _) = step(&change, &runner).await?;
+    assert_eq!((change.state, change.error.clone()), (PhpChangeState::Done, None));
+    assert_eq!(
+        text(&change),
+        "PHP loads imagick again, but /up still answers 500. The site has another problem too."
+    );
+    assert!(page("/php").await["php"]["note"].is_null(), "the site is up by now");
+    let mut down = Site::find_or_fail(site.id).await?;
+    update!(down {
+        status: app::models::SiteStatus::Down
+    })
+    .await?;
+    assert_eq!(page("/php").await["php"]["note"], text(&change));
+    // The server's new answer counts at once, and the choice is the same.
+    assert!(page("").await["app_news"].is_null());
+    let now = Site::find_or_fail(site.id).await?.chosen_extensions();
+    assert_eq!(now.on, on(&["gmp", "imagick"]));
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.meta.again", "imagick")
+        .missing("entries.0.meta.to")
+        .equals("entries.1.result", "started");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_retry_that_does_not_help_says_why_and_changes_nothing(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    has(&mut site, &["imagick"], None).await?;
+    knows(&site, &broken(&site, &["imagick"], &["imagick"])).await?;
+    for (problem, words) in [
+        (
+            "extensions_unavailable",
+            "The server cannot install imagick for PHP 8.4: ",
+        ),
+        (
+            "extensions_not_loaded",
+            "PHP 8.4 does not load the newest imagick either, so the package does not work on this server.",
+        ),
+        (
+            "trial_failed",
+            "PHP loads imagick again, but in a trial with it the health page got worse, so the live site was not \
+             touched. It answered 503.",
+        ),
+        (
+            "php_undone",
+            "The site got worse with imagick, so it runs without it again",
+        ),
+        ("php_not_restored", "The site got worse with imagick, and going back"),
+    ] {
+        app.travel(1.minute());
+        extend(&app, &owner, &site, json!({ "again": ["imagick"] }))
+            .await
+            .assert_redirect();
+        let (change, _) = start(FakeResponse::ok().stdout(broken(&site, &["imagick"], &["imagick"]))).await?;
+        let runner = FakeRunner::new();
+        // The choice is the same, so only what PHP loads tells how it ended.
+        runner.on_key(
+            "php.status",
+            FakeResponse::ok().stdout(broken(&site, &["imagick"], &["imagick"])),
+        );
+        let failed = json!({ "problem": problem, "missing": ["imagick"], "health": 503 });
+        runner.on_key("job.status", job("change_php", "failed", "trying", failed));
+        let (change, _) = step(&change, &runner).await?;
+        assert_eq!(change.state, PhpChangeState::Failed);
+        let error = change.error.unwrap();
+        assert!(error.starts_with(words), "{problem}: {error}");
+    }
+
+    // The job was cut off after its work was done.
+    app.travel(1.minute());
+    extend(&app, &owner, &site, json!({ "again": ["imagick"] }))
+        .await
+        .assert_redirect();
+    let (change, _) = start(FakeResponse::ok().stdout(broken(&site, &["imagick"], &["imagick"]))).await?;
+    let runner = FakeRunner::new();
+    runner.on_key("php.status", extensions(Some((site.id, &["imagick"]))));
+    let cut = json!({ "problem": "interrupted" });
+    runner.on_key("job.status", job("change_php", "failed", "changing", cut));
+    assert_eq!(step(&change, &runner).await?.0.state, PhpChangeState::Done);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_running_time_can_be_made_longer(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    let longer = |minutes: u32| json!({ "minutes": minutes });
+    has(&mut site, &["gmp"], None).await?;
+    assert_eq!(
+        not_now(&app, &owner, &site, longer(60)).await,
+        "Choose an extension first."
+    );
+    let soon = laravel::now().plus(30.minutes()).timestamp();
+    has(&mut site, &["gmp", "xdebug"], Some(soon)).await?;
+    assert_eq!(
+        not_now(&app, &owner, &site, longer(15)).await,
+        "That ends before the time it has now. Choose a longer one."
+    );
+    extend(&app, &owner, &site, longer(240)).await.assert_redirect();
+    let status = |until: Timestamp| {
+        let mut status: Value = serde_json::from_str(&extension_status(Some((site.id, &["gmp", "xdebug"])))).unwrap();
+        status["site_extensions"][0]["until"] = json!(until.as_second());
+        FakeResponse::ok().stdout(status.to_string())
+    };
+    let (change, work) = start(status(soon)).await?;
+    let JobWork::ChangePhp { extensions: got, .. } = work else {
+        panic!("another job")
+    };
+    assert_eq!(
+        got.map(|got| (got.on, got.minutes)),
+        Some((on(&["gmp", "xdebug"]), Some(240)))
+    );
+    assert!(
+        change.log[0]
+            .text
+            .ends_with("asked to keep xdebug for 4 hours from now"),
+        "{:?}",
+        change.log[0]
+    );
+    app.get(format!("/sites/{}/php", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("php.change.extensions.longer", json!(["xdebug"]));
+    finish(&change).await?;
+    let until = change.sent_at.unwrap().plus(4.hours());
+    let now = Site::find_or_fail(site.id).await?.chosen_extensions();
+    assert_eq!((now.on, now.until), (on(&["gmp", "xdebug"]), Some(until)));
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.meta", json!({ "longer": "xdebug for 4 hours" }));
+
+    // When the job was cut off, the time on the server tells how it ended.
+    for (end, state) in [
+        (until, PhpChangeState::Failed),
+        (until.plus(20.hours()), PhpChangeState::Done),
+    ] {
+        app.travel(1.minute());
+        extend(&app, &owner, &site, longer(1440)).await.assert_redirect();
+        let (change, _) = start(status(until)).await?;
+        let runner = FakeRunner::new();
+        runner.on_key("php.status", status(end));
+        let cut = json!({ "problem": "interrupted" });
+        runner.on_key("job.status", job("change_php", "failed", "installing", cut));
+        assert_eq!(step(&change, &runner).await?.0.state, state);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_diary_says_once_that_xdebug_ended_by_itself(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    let server_id = site.server_id;
+    let upkeep = async |status: FakeResponse| {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+        );
+        runner.on_key("php.usage", FakeResponse::ok().stdout("[]"));
+        runner.on_key("php.status", status);
+        app.job(ServerUpkeep { server_id }).await.assert_succeeded();
+    };
+    let ended = async || {
+        let all = AuditLog::query()
+            .filter(AuditLog::action.eq("site.php_extensions"))
+            .get()
+            .await?;
+        let ended = all
+            .into_iter()
+            .filter_map(|entry| entry.meta?["ended"].as_str().map(str::to_owned));
+        laravel::Result::<Vec<String>>::Ok(ended.collect())
+    };
+    let until = laravel::now().plus(30.minutes()).timestamp();
+    has(&mut site, &["gmp", "pcov", "xdebug"], Some(until)).await?;
+    let both: &[&str] = &["gmp", "pcov", "xdebug"];
+    upkeep(extensions(Some((site.id, both)))).await;
+    assert!(ended().await?.is_empty());
+
+    // Its time is over. Within the hour the panel asks again, and a deploy still keeps it on there.
+    app.travel(31.minutes());
+    let mut still: Value = serde_json::from_str(&extension_status(Some((site.id, both)))).unwrap();
+    still["site_extensions"][0]["until"] = json!(until.as_second());
+    upkeep(FakeResponse::ok().stdout(still.to_string())).await;
+    assert!(ended().await?.is_empty());
+    app.travel(5.minutes());
+    upkeep(extensions(Some((site.id, &["gmp"])))).await;
+    app.travel(5.minutes());
+    upkeep(extensions(Some((site.id, &["gmp"])))).await;
+    assert_eq!(ended().await?, ["xdebug and pcov"]);
+    let now = Site::find_or_fail(site.id).await?;
+    let gmp = ChosenExtensions {
+        on: on(&["gmp"]),
+        until: None,
+    };
+    assert_eq!(now.php_extensions.map(|chosen| chosen.0), Some(gmp));
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.actor_name", "Sokmo")
+        .equals("entries.0.meta", json!({ "ended": "xdebug and pcov" }));
+
+    // A change that comes first does not hide it.
+    let mut site = Site::find_or_fail(site.id).await?;
+    let until = laravel::now().plus(5.minutes()).timestamp();
+    has(&mut site, &["gmp", "xdebug"], Some(until)).await?;
+    app.travel(6.minutes());
+    extend(&app, &owner, &site, json!({ "add": ["soap"] }))
+        .await
+        .assert_redirect();
+    let (change, _) = start(extensions(Some((site.id, &["gmp"])))).await?;
+    finish(&change).await?;
+    assert_eq!(ended().await?.len(), 2);
+    upkeep(extensions(Some((site.id, &["gmp", "soap"])))).await;
+    assert_eq!(ended().await?.len(), 2);
+
+    // Somebody who removes it before its time is no end by itself.
+    let mut site = Site::find_or_fail(site.id).await?;
+    let until = laravel::now().plus(5.hours()).timestamp();
+    has(&mut site, &["xdebug"], Some(until)).await?;
+    app.travel(61.minutes());
+    upkeep(extensions(None)).await;
+    assert_eq!(ended().await?.len(), 2);
+    assert!(Site::find_or_fail(site.id).await?.php_extensions.is_none());
     Ok(())
 }

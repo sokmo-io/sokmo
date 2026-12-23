@@ -137,7 +137,9 @@ export function PhpPanel({
 
 function done(site: string, { settings, extensions }: NonNullable<SitePhp['change']>, version: string): string {
     if (extensions) {
-        const { added, removed } = extensions;
+        const { added, removed, again, longer } = extensions;
+        if (again) return `${formatList(again)} ${again.length > 1 ? 'are' : 'is'} back on ${site}`;
+        if (longer) return `${formatList(longer)} ${longer.length > 1 ? 'have' : 'has'} more time on ${site}`;
         return added.length > 0 ? `${site} has ${formatList(added)}` : `${formatList(removed)} is off for ${site}`;
     }
     return settings ? `${site} has the new values` : `${site} runs PHP ${version}`;

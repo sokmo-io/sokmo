@@ -586,7 +586,7 @@ fn reconcile(
     }
 
     // Without the folder, the next start of PHP would come without the extensions.
-    crate::php::extensions::link(host, &site)?;
+    crate::php::extensions::link(host, &site, record.site.php_extensions_held)?;
 
     let mut updated = record.clone();
     updated.remember(&files);

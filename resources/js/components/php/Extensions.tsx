@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Icon } from '@/components/Icon';
-import { Release, Trash } from '@/components/icons';
+import { Clock, Release, Trash } from '@/components/icons';
 import { StatusMark } from '@/components/StatusLed';
 import { Tip } from '@/components/Tip';
 import { useNow } from '@/hooks/useNow';
@@ -11,12 +11,14 @@ import { useUrlState } from '@/hooks/useUrlState';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatList, formatNear, plural } from '@/lib/format';
-import { called, canChoose, failing, neededBy, toAdd } from '@/lib/phpExtensions';
+import { called, canChoose, failing, longerTimes, neededBy, toAdd } from '@/lib/phpExtensions';
 import type { MissingExtension, PhpExtension, PhpExtensions, SiteDetail } from '@/types/models';
 
 import { ChangeExtensions, type Change } from './ChangeExtensions';
 import { ExtensionMark, MarkTile } from './ExtensionMark';
 import { ExtensionPicker } from './ExtensionPicker';
+import { LongerTime } from './LongerTime';
+import { useRetry } from './useRetry';
 
 const code = 'font-mono text-[0.95em] text-fg';
 
@@ -46,6 +48,8 @@ export function Extensions({
     const roomy = useRoomy();
     const [finding, setFinding] = useState(false);
     const [change, setChange] = useState<Change | null>(null);
+    const [longer, setLonger] = useState(false);
+    const { retry, sending, refused } = useRetry(site.id);
     // The site's page links here with the ones that the app needs.
     const [asked, setAsked] = useUrlState('add', '');
     useEffect(() => {
@@ -55,6 +59,7 @@ export function Extensions({
     }, []);
     const now = useNow(60_000);
     const until = all.until && Date.parse(all.until) > now ? all.until : undefined;
+    const more = until !== undefined && longerTimes(until, now).length > 0;
     const wanted = toAdd(all);
     const add = wanted.filter((id) => all.list.some((one) => one.id === id && one.available));
     const urgent = (one: PhpExtension) => one.failing || wanted.includes(one.id);
@@ -99,7 +104,12 @@ export function Extensions({
                             by={neededBy(one) ?? all.app?.missing.find(({ id }) => id === one.id)?.by ?? null}
                             version={version}
                             choose={locked ? null : setChange}
-                            alone={add.length === 1}
+                            alone={
+                                one.failing ? failing(all).length === 1 : add.length === 1 && failing(all).length === 0
+                            }
+                            retry={() => retry([one.id])}
+                            sending={sending.includes(one.id)}
+                            refused={refused?.ids.includes(one.id) ? refused.why : undefined}
                         />
                     ))}
                     {others.map((one) => (
@@ -118,7 +128,13 @@ export function Extensions({
                     )}
                 >
                     {added.map((one) => (
-                        <Added key={one.id} one={one} until={until} choose={locked ? null : setChange} />
+                        <Added
+                            key={one.id}
+                            one={one}
+                            until={until}
+                            choose={locked ? null : setChange}
+                            longer={!locked && more && one.kind === 'temporary' ? () => setLonger(true) : null}
+                        />
                     ))}
                 </ul>
             )}
@@ -148,7 +164,14 @@ export function Extensions({
                 version={version}
                 until={until}
                 choose={locked ? null : setChange}
+                retry={(id) => {
+                    setFinding(false);
+                    retry([id]);
+                }}
             />
+            {longer && until && !locked && (
+                <LongerTime site={site} all={all} until={until} close={() => setLonger(false)} />
+            )}
             {change && (
                 <ChangeExtensions
                     site={site}
@@ -190,13 +213,20 @@ function Problem({
     version,
     choose,
     alone,
+    retry,
+    sending,
+    refused,
 }: {
     one: PhpExtension;
     by: string | null;
     version: string;
     choose: ((change: Change) => void) | null;
-    /** The only one to add, so its button is the one to press. */
+    /** The only one to add or to try again, so its button is the one to press. */
     alone: boolean;
+    retry: () => void;
+    sending: boolean;
+    /** Why the last press started nothing. */
+    refused?: string;
 }) {
     const adds = !one.on;
     return (
@@ -213,7 +243,7 @@ function Problem({
                 <Name one={one} />
                 <p className="text-[12px] leading-4 text-pretty [overflow-wrap:anywhere] text-fg-2">
                     {one.failing
-                        ? 'It is on for this site, but PHP starts without it.'
+                        ? 'It is on for this site, but PHP starts without it. Sokmo can install its newest package and test it beside the running site.'
                         : one.available
                           ? one.about
                           : `The server does not have it for PHP ${version}. Another version can have it.`}
@@ -224,17 +254,34 @@ function Problem({
                         </span>
                     )}
                 </p>
+                <p role="alert" className="text-[12px] leading-4 text-pretty text-danger-fg empty:hidden">
+                    {refused}
+                </p>
             </div>
             {choose && (one.on || one.available) && (
-                <Button
-                    variant={adds && alone ? 'primary' : 'default'}
-                    aria-haspopup="dialog"
-                    aria-label={`${adds ? 'Add' : 'Remove'} ${one.called}`}
-                    className="max-sm:col-span-2"
-                    onClick={() => choose(adds ? { add: [one.id] } : { remove: [one.id] })}
-                >
-                    {adds ? 'Add' : 'Remove'}
-                </Button>
+                <div className="flex gap-2 max-sm:col-span-2 max-sm:*:flex-1">
+                    <Button
+                        variant={adds && alone ? 'primary' : 'default'}
+                        aria-haspopup="dialog"
+                        aria-label={`${adds ? 'Add' : 'Remove'} ${one.called}`}
+                        disabled={sending}
+                        onClick={() => choose(adds ? { add: [one.id] } : { remove: [one.id] })}
+                    >
+                        {adds ? 'Add' : 'Remove'}
+                    </Button>
+                    {one.failing && (
+                        <Button
+                            variant={alone ? 'primary' : 'default'}
+                            icon="refresh"
+                            aria-label={`Try ${one.called} again`}
+                            loading={sending}
+                            loadingText="Starting…"
+                            onClick={retry}
+                        >
+                            Try again
+                        </Button>
+                    )}
+                </div>
             )}
         </li>
     );
@@ -267,10 +314,13 @@ function Added({
     one,
     until,
     choose,
+    longer,
 }: {
     one: PhpExtension;
     until?: string;
     choose: ((change: Change) => void) | null;
+    /** Null when it has no time, or no longer one is left. */
+    longer: (() => void) | null;
 }) {
     const by = neededBy(one);
     return (
@@ -292,6 +342,19 @@ function Added({
                     </span>
                 </p>
             </div>
+            {longer && (
+                <Tip text="Keep it on for longer">
+                    <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-label={`Keep ${one.called} on for longer`}
+                        onClick={longer}
+                        className="ui-press -mr-2 grid size-8 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:size-10"
+                    >
+                        <Clock size={16} aria-hidden="true" />
+                    </button>
+                </Tip>
+            )}
             {choose && (
                 <Tip text={`Remove ${one.called}`}>
                     <button

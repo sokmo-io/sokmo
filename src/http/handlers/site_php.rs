@@ -14,7 +14,8 @@ use crate::actions::php_extensions::{self, Ask};
 use crate::actions::php_leftovers::{self, Leftover};
 use crate::actions::php_versions;
 use crate::models::{
-    ExtensionReport, PhpChangeState, PhpLine, Release, Runtime, Site, SitePhpChange, SitePolicy, User,
+    ExtensionReport, LineTone, PhpChangeState, PhpLine, Release, Runtime, Site, SitePhpChange, SitePolicy, SiteStatus,
+    User,
 };
 use crate::services::github::GitHub;
 
@@ -122,7 +123,10 @@ pub struct NewPhpExtensions {
     pub add: Option<Vec<String>>,
     #[validate(max_items(55), each(max_length(32)))]
     pub remove: Option<Vec<String>>,
-    /// For Xdebug and PCOV, which end by themselves.
+    /// Those that PHP does not load: their newest packages are installed and tried.
+    #[validate(max_items(55), each(max_length(32)))]
+    pub again: Option<Vec<String>>,
+    /// For Xdebug and PCOV, which end by themselves. Alone, a new time for the ones that are on.
     #[validate(between(5, 1440))]
     pub minutes: Option<u32>,
 }
@@ -135,6 +139,7 @@ pub async fn extend(
     let ask = Ask {
         add: input.add.unwrap_or_default(),
         remove: input.remove.unwrap_or_default(),
+        again: input.again.unwrap_or_default(),
         minutes: input.minutes,
     };
     Box::pin(php_versions::extend(&user, &site, &ask)).await?;
@@ -154,6 +159,9 @@ pub struct SitePhp {
     /// The version that built the live release, when it is another one.
     #[serde(skip_serializing_if = "Option::is_none")]
     built_for: Option<String>,
+    /// What is still wrong after a retry of an extension that worked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     change: Option<Change>,
 }
@@ -196,6 +204,12 @@ struct Change {
 struct Changed {
     added: Vec<&'static str>,
     removed: Vec<&'static str>,
+    /// The site has them, and they were installed and tried again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    again: Vec<&'static str>,
+    /// The ones that only got a later end.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    longer: Vec<&'static str>,
 }
 
 impl SitePhp {
@@ -214,6 +228,13 @@ impl SitePhp {
             SitePhpChange::latest(site.id),
             php_versions::built_with(site),
         )?;
+        // The last line of the log, while the site is still down. Later it can have another reason.
+        let note = change
+            .as_ref()
+            .filter(|change| change.state == PhpChangeState::Done && site.status == SiteStatus::Down)
+            .filter(|change| change.finished_at.is_some_and(|at| at.plus(1.days()).is_future()))
+            .and_then(|change| change.log.last().filter(|line| line.tone == LineTone::Bad))
+            .map(|line| line.text.clone());
         let change = change.filter(|change| change.state != PhpChangeState::Done);
         let leftover = match &change {
             Some(change) => php_leftovers::shown(site.server_id, change).await?,
@@ -248,11 +269,14 @@ impl SitePhp {
             choices,
             problem: php_versions::cannot_change(&site.server, site),
             built_for: built_with.filter(|built| built != version.as_str()),
+            note,
             change: change.map(|change| Change {
                 // First, because the others move out of the change.
                 extensions: change.extensions().map(|(added, removed)| Changed {
                     added: added.iter().map(called).collect(),
                     removed: removed.iter().map(called).collect(),
+                    again: change.again().iter().map(called).collect(),
+                    longer: change.longer().iter().map(called).collect(),
                 }),
                 from: change.from_version,
                 to: change.to_version,

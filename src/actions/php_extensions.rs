@@ -2,17 +2,18 @@
 //! itself is one of [`super::php_versions`]. See section 13 of `docs/decisions/0026-php-sites.md`.
 
 use laravel::db::{self, Json};
-use laravel::model::{row, update};
+use laravel::model::{create, row, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
+use serde_json::json;
 use sokmo_engine::php::extensions::{EXTENSIONS, Extension, ExtensionChoice, ExtensionKind, MINUTES, PhpExtensions};
 use sokmo_engine::php::{self as engine, PhpStatus, PhpVersion};
 
 use super::php_versions;
 use crate::models::{
-    AskedExtension, AskedExtensions, ChosenExtensions, Deployment, ExtensionReport, PhpChangeState, Release, Runtime,
-    Server, ServerPhpReport, Site, SiteAppReading, SitePhpChange, short_sha,
+    ActorType, AskedExtension, AskedExtensions, AuditLog, ChosenExtensions, Deployment, ExtensionReport,
+    PhpChangeState, Release, Runtime, Server, ServerPhpReport, Site, SiteAppReading, SitePhpChange, short_sha,
 };
 use crate::services::recognise::BUILT_IN;
 use crate::services::remote::Connection;
@@ -20,19 +21,24 @@ use crate::services::remote::Connection;
 /// What a server can install changes a few times a year, and an extension breaks at most after the
 /// updates of a night. Each change of a site asks again.
 const FRESH_MINUTES: i64 = 60;
+/// A server whose clock is ahead ends Xdebug a little before its time here.
+const CLOCK_MINUTES: i64 = 5;
 
-/// Asks a server with PHP sites once an hour, and keeps its answer. An old agent is not asked.
+/// Asks a server with PHP sites once an hour, and also when the time of Xdebug or PCOV is over, and keeps
+/// its answer. An old agent is not asked.
 pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Result<()> {
     if php_versions::cannot_extend(server).is_some() {
         return Ok(());
     }
-    let php = Site::query().filter(Site::server_id.eq(server.id) & Site::runtime.eq(Runtime::Php));
+    let php = Site::server_id.eq(server.id) & Site::runtime.eq(Runtime::Php);
+    let extended = Site::query().filter(php.clone() & Site::php_extensions.is_not_null());
+    let over = extended.get().await?.iter().any(|site| ending(site, 0).is_some());
     let last: Option<Timestamp> = ServerPhpReport::query()
         .filter(ServerPhpReport::server_id.eq(server.id))
         .value(ServerPhpReport::answered_at)
         .await?;
     let old = laravel::now().minus(FRESH_MINUTES.minutes()).timestamp();
-    if last.is_some_and(|last| last > old) || !php.exists().await? {
+    if !over && (last.is_some_and(|last| last > old) || !Site::query().filter(php).exists().await?) {
         return Ok(());
     }
     let asked_at = laravel::now().timestamp();
@@ -41,13 +47,50 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     follow(server.id, &status.site_extensions, asked_at).await
 }
 
+/// The temporary extensions of a site whose time is over in so many minutes, or since long ago. The site
+/// keeps them until the server says that they are off.
+fn ending(site: &Site, minutes: i64) -> Option<PhpExtensions> {
+    let chosen = site.php_extensions.as_ref()?.0;
+    let soon = laravel::now().plus(minutes.minutes()).timestamp();
+    let temporary = chosen.on.without(chosen.on.lasting());
+    (chosen.until? <= soon && !temporary.is_empty()).then_some(temporary)
+}
+
+/// Writes into the Diary that they ended. The caller replaces the site's choice in the same transaction,
+/// so it stands there once.
+pub(super) async fn note_end(site: &Site, ended: PhpExtensions) -> laravel::Result<()> {
+    create!(AuditLog {
+        team_id: site.team_id,
+        actor_type: ActorType::Sokmo,
+        actor_name: "Sokmo",
+        action: "site.php_extensions",
+        target: &site.domain,
+        result: "succeeded",
+        meta: Some(json!({ "ended": called(ended) })),
+    })
+    .await?;
+    Ok(())
+}
+
+/// Those of a site whose time is over, when a change gives it other ones.
+pub(super) fn ended(site: &Site, next: PhpExtensions) -> Option<PhpExtensions> {
+    ending(site, 0)
+        .map(|ended| ended.without(next))
+        .filter(|ended| !ended.is_empty())
+}
+
 /// The server decides when the two differ, such as after a change whose end the panel never heard of.
 async fn follow(server_id: u64, sites: &[engine::SiteExtensions], asked_at: Timestamp) -> laravel::Result<()> {
     let has = |id: u64| {
         let known = sites.iter().find(|one| one.site == id);
         let until = known.and_then(|one| Timestamp::from_second(i64::try_from(one.until?).ok()?).ok());
         let on = known.map(|one| one.on).unwrap_or_default();
-        ChosenExtensions { on, until }.now()
+        ChosenExtensions { on, until }
+    };
+    // A deploy can keep one on for some minutes after its time. The next look asks again.
+    let differs = |site: &Site| match ending(site, 0) {
+        Some(_) => has(site.id) == has(site.id).now(),
+        None => site.chosen_extensions().on != has(site.id).now().on,
     };
     let known: Vec<u64> = sites.iter().map(|one| one.site).collect();
     let own = Site::server_id.eq(server_id) & Site::runtime.eq(Runtime::Php);
@@ -55,11 +98,7 @@ async fn follow(server_id: u64, sites: &[engine::SiteExtensions], asked_at: Time
         .filter(own & (Site::php_extensions.is_not_null() | Site::id.is_in(known)))
         .get()
         .await?;
-    for id in some
-        .iter()
-        .filter(|site| site.chosen_extensions().on != has(site.id).on)
-        .map(|site| site.id)
-    {
+    for id in some.iter().filter(|site| differs(site)).map(|site| site.id) {
         db::transaction(async |_| {
             let mut site = Site::query().lock_for_update().find_or_fail(id).await?;
             // A change that ran meanwhile knows better than this answer.
@@ -68,12 +107,20 @@ async fn follow(server_id: u64, sites: &[engine::SiteExtensions], asked_at: Time
             if changes.exists().await? {
                 return Ok(());
             }
-            let has = Some(has(id)).filter(|has| !has.on.is_empty());
+            // Somebody else can have been here since.
+            if !differs(&site) {
+                return Ok(());
+            }
+            let has = has(id).now();
+            let ended = ending(&site, CLOCK_MINUTES).map(|ended| ended.without(has.on));
+            match ended.filter(|ended| !ended.is_empty()) {
+                Some(ended) => note_end(&site, ended).await?,
+                None => tracing::warn!(site_id = id, "the server has other PHP extensions than the panel knew"),
+            }
             update!(site {
-                php_extensions: has.map(Json)
+                php_extensions: Some(has).filter(|has| !has.on.is_empty()).map(Json)
             })
             .await?;
-            tracing::warn!(site_id = id, "the server has other PHP extensions than the panel knew");
             Ok(())
         })
         .await?;
@@ -193,7 +240,9 @@ fn is(asked: &AskedExtension, extension: &Extension) -> bool {
 pub struct Ask {
     pub add: Vec<String>,
     pub remove: Vec<String>,
-    /// For how long Xdebug and PCOV are on.
+    /// Those that PHP does not load, to install and try again.
+    pub again: Vec<String>,
+    /// For how long Xdebug and PCOV are on. Alone, a new time for the ones that are on.
     pub minutes: Option<u32>,
 }
 
@@ -208,9 +257,19 @@ impl Ask {
             return Ok(Err("Only a Laravel PHP site has PHP extensions.".into()));
         };
         let named = |names: &[String]| PhpExtensions::of(names.iter().map(String::as_str)).ok();
-        let (Some(add), Some(remove)) = (named(&self.add), named(&self.remove)) else {
+        let (Some(add), Some(remove), Some(again)) = (named(&self.add), named(&self.remove), named(&self.again)) else {
             return Ok(Err("Sokmo does not offer one of these extensions.".into()));
         };
+        let alone = add.is_empty() && remove.is_empty();
+        if !again.is_empty() {
+            return Ok(match alone && self.minutes.is_none() {
+                true => retry(server, site, again, version).await?,
+                false => Err("Try an extension again first, and change the others after that.".into()),
+            });
+        }
+        if let Some(minutes) = self.minutes.filter(|_| alone) {
+            return Ok(longer(site, minutes));
+        }
         let has = site.chosen_extensions().on;
         let on = has.and(add.with_needs()).without(remove);
         if on == has {
@@ -229,9 +288,7 @@ impl Ask {
         let report = report(server.id).await?;
         if let Some(asked) = Asked::load(site).await? {
             // The temporary ones end by themselves, and the app runs without one that PHP does not load.
-            let kept = remove
-                .lasting()
-                .without(PhpExtensions::of(report.failing(site).iter().map(String::as_str)).unwrap_or_default());
+            let kept = remove.lasting().without(failing(&report, site));
             if let Some((extension, (by, _))) = kept.iter().find_map(|one| Some((one, asked.who(one)?))) {
                 let who = by.first().map_or("A package of the app", String::as_str);
                 return Ok(Err(format!("{who} needs {}, so it stays.", extension.called())));
@@ -243,12 +300,70 @@ impl Ask {
         }
         let minutes = self.minutes.filter(|_| new.temporary());
         if new.temporary() && !minutes.is_some_and(|minutes| MINUTES.contains(&minutes)) {
-            return Ok(Err("Choose a time from 5 minutes to 24 hours.".into()));
+            return Ok(Err(TIMES.into()));
         }
-        let choice = ExtensionChoice { on, minutes };
-        Ok(choice.validate().map(|()| choice).map_err(|error| error.to_string()))
+        Ok(valid(ExtensionChoice {
+            on,
+            minutes,
+            again: PhpExtensions::none(),
+        }))
     }
 }
+
+fn valid(choice: ExtensionChoice) -> Result<ExtensionChoice, String> {
+    choice.validate().map(|()| choice).map_err(|error| error.to_string())
+}
+
+async fn retry(
+    server: &Server,
+    site: &Site,
+    again: PhpExtensions,
+    version: PhpVersion,
+) -> laravel::Result<Result<ExtensionChoice, String>> {
+    let on = site.chosen_extensions().on;
+    let absent = again.without(on);
+    if !absent.is_empty() {
+        return Ok(Err(format!("{} does not have {}.", site.name, called(absent))));
+    }
+    let report = report(server.id).await?;
+    let works = again.without(failing(&report, site));
+    if !works.is_empty() {
+        return Ok(Err(format!("PHP loads {} on {} already.", called(works), site.name)));
+    }
+    Ok(match lacks(server, &report.lacking(again, version), version) {
+        Some(reason) => Err(reason),
+        None => valid(ExtensionChoice {
+            on,
+            minutes: None,
+            again,
+        }),
+    })
+}
+
+fn failing(report: &ExtensionReport, site: &Site) -> PhpExtensions {
+    PhpExtensions::of(report.failing(site).iter().map(String::as_str)).unwrap_or_default()
+}
+
+/// Another end for the temporary extensions that are on.
+fn longer(site: &Site, minutes: u32) -> Result<ExtensionChoice, String> {
+    let ChosenExtensions { on, until } = site.chosen_extensions();
+    let Some(until) = until.filter(|_| on.temporary()) else {
+        return Err("Choose an extension first.".into());
+    };
+    if !MINUTES.contains(&minutes) {
+        return Err(TIMES.into());
+    }
+    if laravel::now().plus(i64::from(minutes).minutes()).timestamp() <= until {
+        return Err("That ends before the time it has now. Choose a longer one.".into());
+    }
+    valid(ExtensionChoice {
+        on,
+        minutes: Some(minutes),
+        again: PhpExtensions::none(),
+    })
+}
+
+const TIMES: &str = "Choose a time from 5 minutes to 24 hours.";
 
 /// For the Diary, such as "gmp and xdebug for 1 hour".
 pub fn told(extensions: PhpExtensions, minutes: Option<u32>) -> String {
@@ -326,17 +441,30 @@ fn missing(asked: &AskedExtensions, on: PhpExtensions, report: &ExtensionReport,
     missing
 }
 
-/// What the app asks for and the site lacks, for the line on the site's page.
-pub(super) async fn news(site: &Site, asked: &AskedExtensions) -> laravel::Result<Vec<Missing>> {
+/// What the app asks for and the site lacks, and what it asks for and PHP does not load, for the lines on
+/// the site's page.
+pub(super) async fn news(site: &Site, asked: &AskedExtensions) -> laravel::Result<(Vec<Missing>, Vec<Missing>)> {
     let Some(version) = site.php() else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let on = site.chosen_extensions().on;
-    // Most apps lack nothing, and then the server's answer does not matter.
-    if missing(asked, on, &ExtensionReport::default(), version).is_empty() {
-        return Ok(Vec::new());
+    // Most apps need nothing special, and then the server's answer does not matter.
+    if on.is_empty() && missing(asked, on, &ExtensionReport::default(), version).is_empty() {
+        return Ok((Vec::new(), Vec::new()));
     }
-    Ok(missing(asked, on, &report(site.server_id).await?, version))
+    let report = report(site.server_id).await?;
+    let failing = failing(&report, site)
+        .iter()
+        .filter_map(|extension| {
+            let (by, _) = who(asked, extension)?;
+            Some(Missing {
+                id: Some(extension.id),
+                name: extension.called().to_owned(),
+                by: by.into_iter().next(),
+            })
+        })
+        .collect();
+    Ok((missing(asked, on, &report, version), failing))
 }
 
 /// The extensions of a site, for its PHP page.
@@ -394,7 +522,7 @@ impl SiteExtensions {
         let ChosenExtensions { on, until } = site.chosen_extensions();
         let known = report.of(version);
         let says = |list: Option<&Vec<String>>, id: &str| list.is_some_and(|list| list.iter().any(|one| one == id));
-        let failing = report.failing(site);
+        let failing = failing(&report, site);
         let list = EXTENSIONS
             .iter()
             .map(|extension| {
@@ -411,7 +539,7 @@ impl SiteExtensions {
                     available: !extension.offered()
                         || known.is_none()
                         || says(known.map(|known| &known.available), extension.id),
-                    failing: failing.iter().any(|one| one == extension.id),
+                    failing: failing.contains(extension.id),
                     needed_by,
                     needed_more,
                 }

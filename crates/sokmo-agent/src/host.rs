@@ -184,6 +184,8 @@ pub trait Host {
                 .env("LC_ALL", "C.UTF-8")
                 .env("DEBIAN_FRONTEND", "noninteractive")
                 .env("UCF_FORCE_CONFFOLD", "1")
+                // Like dpkg, bring a lost file back only when a package is installed over itself.
+                .envs(args.contains(&"--reinstall").then_some(("UCF_FORCE_CONFFMISS", "1")))
                 // Only list services that use old libraries. The next automatic update restarts them.
                 .env("NEEDRESTART_MODE", "l"),
             hear,

@@ -1450,6 +1450,13 @@ pub struct AuditDetail {
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// PHP extensions that a site already had: tried again, on for longer, or ended by themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub again: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub longer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
     /// The PHP settings that somebody changed, in words.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
@@ -1542,6 +1549,10 @@ impl AuditDetail {
             )
         });
         let person = meta.filter(|_| entry.action.starts_with("site.database_login."));
+        let extended = |key: &str| {
+            let meta = meta.filter(|_| entry.action == "site.php_extensions")?;
+            text(meta.get(key))
+        };
         let list = |key: &str| -> Vec<String> {
             let items = meta.and_then(|meta| meta[key].as_array()).into_iter().flatten();
             items.filter_map(|item| text(Some(item))).collect()
@@ -1560,6 +1571,9 @@ impl AuditDetail {
                 .and_then(|m| text(m.get("from"))),
             from: moved.and_then(|m| text(m.get("from"))),
             to: moved.and_then(|m| text(m.get("to"))),
+            again: extended("again"),
+            longer: extended("longer"),
+            ended: extended("ended"),
             domain: meta
                 .filter(|_| entry.action.starts_with("site.domain."))
                 .and_then(|m| text(m.get("domain"))),
@@ -1642,6 +1656,10 @@ fn describe(entry: &AuditLog) -> String {
             .meta
             .as_ref()
             .and_then(|meta| TeamRole::deserialize(&meta[key]).ok())
+    };
+    let extended = |key: &str| {
+        let meta = entry.meta.as_ref().filter(|_| entry.action == "site.php_extensions");
+        meta.and_then(|meta| meta[key].as_str())
     };
     let as_role = role("role").map_or_else(String::new, |role| format!(" as {}", role.with_article()));
 
@@ -1734,6 +1752,15 @@ fn describe(entry: &AuditLog) -> String {
         ("server.provision", "succeeded") => format!("finished setting up {target}."),
         ("server.provision", "failed") => format!("couldn't finish setting up {target}."),
         ("server.provision", _) => format!("is setting up {target}."),
+        (_, _) if let Some(names) = extended("ended") => {
+            format!("turned off {names} on {target}, because the time was over.")
+        }
+        (_, "started") if let Some(names) = extended("again") => format!("asked to try {names} again on {target}."),
+        (_, "failed") if let Some(names) = extended("again") => format!("couldn’t bring {names} back on {target}."),
+        (_, _) if let Some(names) = extended("again") => format!("brought {names} back on {target}."),
+        (_, "started") if let Some(names) = extended("longer") => format!("asked to keep {names} on {target}."),
+        (_, "failed") if let Some(names) = extended("longer") => format!("couldn’t keep {names} on {target}."),
+        (_, _) if let Some(names) = extended("longer") => format!("keeps {names} on {target}."),
         ("site.delete", "started") => format!("started removing the site {target}."),
         ("site.delete", "failed") => format!("couldn't remove the site {target}."),
         ("site.delete", "succeeded") if panel_only => format!("removed the site {target} from the panel only."),

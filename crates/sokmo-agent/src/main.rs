@@ -332,9 +332,12 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         spec.php_settings = old.site.php_settings;
         spec.php_extensions = old.site.php_extensions;
         spec.php_extensions_until = old.site.php_extensions_until;
+        spec.php_extensions_held = old.site.php_extensions_held;
     } else {
         ensure!(
-            spec.php_extensions.is_empty() && spec.php_extensions_until.is_none(),
+            spec.php_extensions.is_empty()
+                && spec.php_extensions_until.is_none()
+                && spec.php_extensions_held.is_empty(),
             "PHP extensions come with a job, after the site is there"
         );
     }

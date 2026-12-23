@@ -110,6 +110,8 @@ pub struct AppNews {
     pub php: Option<PhpNews>,
     /// The PHP extensions that it needs and the site does not have.
     pub extensions: Vec<Missing>,
+    /// Those that it needs and the site has, but PHP does not load.
+    pub failing: Vec<Missing>,
     pub queue: Option<QueueNews>,
 }
 
@@ -148,15 +150,15 @@ pub async fn news(site: &Site, newest: Option<u64>) -> laravel::Result<Option<Ap
         })
     });
     let asked = reading.facts.php.as_ref().and_then(|php| php.extensions.as_ref());
-    let extensions = match asked {
+    let (extensions, failing) = match asked {
         Some(asked) => php_extensions::news(site, asked).await?,
-        None => Vec::new(),
+        None => Default::default(),
     };
     let queue = (live && reading.facts.jobs_began).then(|| QueueNews {
         workers: site.workers,
         sync: environments::plain_value(site, "QUEUE_CONNECTION").as_deref() == Some("sync"),
     });
-    if php.is_none() && extensions.is_empty() && queue.is_none() {
+    if php.is_none() && extensions.is_empty() && failing.is_empty() && queue.is_none() {
         return Ok(None);
     }
     let sha: Option<String> = Release::query()
@@ -168,6 +170,7 @@ pub async fn news(site: &Site, newest: Option<u64>) -> laravel::Result<Option<Ap
         live,
         php,
         extensions,
+        failing,
         queue,
     }))
 }

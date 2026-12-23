@@ -5,14 +5,14 @@ import type { AppNews as News } from '@/types/pages';
 
 import { AppNews } from './AppNews';
 
-vi.mock('@inertiajs/react', () => ({ Link: 'a', usePage: () => ({ url: '/', props: {} }) }));
+vi.mock('@inertiajs/react', () => ({ Link: 'a', router: {}, usePage: () => ({ url: '/', props: {} }) }));
 
 const text = (news: Partial<News>, canManage = true) =>
     renderToStaticMarkup(
         <AppNews
             siteId="shop"
             canManage={canManage}
-            news={{ sha: 'a1b2c3d', live: true, php: null, extensions: [], queue: null, ...news }}
+            news={{ sha: 'a1b2c3d', live: true, php: null, extensions: [], failing: [], queue: null, ...news }}
         />,
     ).replace(/<[^>]*>/g, '');
 const php = { runs: '8.4', asked: '^8.5', blocked_by: null, suggested: '8.5' };
@@ -26,6 +26,17 @@ it('says in one line what the app asks for now', () => {
         'Release a1b2c3d began to use a queue. 1 worker runs its jobs.Open queue',
     );
     expect(text({ queue: { workers: 2, sync: true } })).toContain('QUEUE_CONNECTION is sync');
+});
+
+it('names an extension that PHP does not load, with a button that tries it again', () => {
+    const imagick = { id: 'imagick', name: 'imagick', by: 'acme/images' };
+    const gmp = { id: 'gmp', name: 'gmp', by: 'composer.json' };
+    expect(text({ failing: [imagick] })).toBe(
+        'PHP does not load the extension imagick, which the package acme/images needs. Parts of the app can fail.Try againStarting…',
+    );
+    expect(text({ failing: [imagick, gmp] }, false)).toBe(
+        'PHP does not load the extensions imagick and gmp, which release a1b2c3d needs. Parts of the app can fail.',
+    );
 });
 
 it('names the extensions that the site lacks, with a button for the ones that can be added', () => {
