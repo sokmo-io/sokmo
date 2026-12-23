@@ -438,6 +438,7 @@ runs_once() { # a request whose PHP process ends in the middle
 load_start() { # 8 visitors, half of them sending forms, and one for the site next to it
     local n
     : >"$work/go"
+    load_since=$(date +%s)
     rm -f "$work"/load.* "$work/neighbour" "$work/again"
     while [[ -e $work/go ]]; do
         visit 2 /who
@@ -449,16 +450,21 @@ load_start() { # 8 visitors, half of them sending forms, and one for the site ne
     done
 }
 load_stop() { # sets $lost: how many requests did not end well
+    local reloads again=0
     rm -f "$work/go"
     # Not in a subshell, where the visitors would not be its children.
     wait
     cat "$work"/load.* >"$work/answers"
     echo "       $(wc -l <"$work/answers") requests"
-    [[ ! -e $work/again ]] || echo "       $(wc -l <"$work/again") of them asked again after a reload of $web_server"
+    reloads=$(journalctl -u "$web_user" --since "@$load_since" -o cat --no-pager | grep -c '^Reloaded ' || true)
+    if [[ -e $work/again ]]; then
+        again=$(wc -l <"$work/again")
+        echo "       $again of them asked again, in $reloads reloads of $web_server"
+    fi
     lost=$(grep -vcx 200 "$work/answers" || true)
     [[ $(wc -l <"$work/answers") -gt 50 ]] || lost="too few requests"
-    # A web server that is gone for longer is no reload.
-    [[ ! -e $work/again || $(wc -l <"$work/again") -le 10 ]] || lost="too many asked again"
+    # Each of the 9 visitors can meet each reload once. A web server that is gone for longer is no reload.
+    ((again <= 9 * reloads)) || lost="$lost, and too many asked again"
     same "blog answered all the time" "$(sort -u "$work/neighbour")" 200
 }
 

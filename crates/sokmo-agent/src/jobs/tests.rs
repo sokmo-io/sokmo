@@ -77,7 +77,7 @@ impl Host for Server {
                 self.received.replace(Some(receive));
                 String::new()
             }
-            ("/usr/sbin/runuser", _) if input.starts_with(b"SELECT format('DROP DATABASE") => {
+            ("/usr/sbin/runuser", _) if input.starts_with(b"SELECT pg_terminate_backend") => {
                 ensure!(!self.damaged.get(), "PostgreSQL is not up yet");
                 let sql = String::from_utf8_lossy(input).into_owned();
                 self.calls.borrow_mut().push(sql);

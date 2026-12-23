@@ -610,8 +610,12 @@ fn temporary(id: &str) -> String {
 /// Removes everything this restore made, also when it was complete.
 pub fn clean(host: &impl Host, id: &str) -> Result<()> {
     let name = temporary(id);
+    // PostgreSQL goes on with a statement after the program that asked for it is gone, and nobody sees
+    // a new database before it is complete.
     let sql = format!(
-        "SELECT format('DROP DATABASE %I WITH (FORCE)', datname) FROM pg_database \
+        "SELECT pg_terminate_backend(pid, 30000) FROM pg_stat_activity \
+         WHERE query ~ '^CREATE (ROLE|DATABASE) \"{name}\"' AND pid <> pg_backend_pid();\n\
+         SELECT format('DROP DATABASE %I WITH (FORCE)', datname) FROM pg_database \
          WHERE datname = '{name}' OR shobj_description(oid, 'pg_database') LIKE 'sokmo:%:{id}' \\gexec\n\
          DROP ROLE IF EXISTS \"{name}\";\n"
     );
