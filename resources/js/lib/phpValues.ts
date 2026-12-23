@@ -139,6 +139,8 @@ export interface PhpUse {
     free: number;
     /** It does not fit, and that is what somebody chose: Sokmo's defaults alone are no reason to warn. */
     tooMuch: boolean;
+    /** The app gave a page more than this, and nothing stops it from doing so again. */
+    open: boolean;
 }
 
 /** What a choice can take of the server, or null before the server was read. */
@@ -157,6 +159,7 @@ export function phpUse(values: PhpValues, chosen: PhpSettings): PhpUse | null {
         room,
         free: room - most,
         tooMuch: most > room && most > usual.memory * usual.processes,
+        open: !hard && (phpRaised(values)?.value ?? 0) > memory,
     };
 }
 
@@ -203,4 +206,24 @@ export function phpHelp(values: PhpValues, draft: PhpSettings, key: PhpNumber): 
     }
     const fit = Math.floor(use.room / use.memory);
     return fit >= Math.max(2, values.used?.processes?.most ?? use.processes) ? { memory: next, processes: fit } : null;
+}
+
+/** What the largest page took when the app gave it more than its limit, in MB. Only the app itself can do that. */
+export function phpRaised({ used, chosen, usual, changed_at }: PhpValues): { value: number; at: string } | null {
+    const most = used && phpMost(used, 'memory');
+    if (!most || most.value <= (chosen.memory ?? usual.memory)) return null;
+    return !changed_at || Date.parse(most.at) > Date.parse(changed_at) ? most : null;
+}
+
+/** A limit above what the app gave its largest page, with room to grow. Null when that does not fit this server. */
+export function phpCap(values: PhpValues, draft: PhpSettings): PhpSettings | null {
+    const raised = phpRaised(values);
+    const cap = raised && [...better.memory, 3072, 4096].find((next) => next >= raised.value * 1.1);
+    if (!cap || cap > values.limits.max_memory[1]) return null;
+    const use = phpUse(values, { ...draft, max_memory: cap });
+    if (!use?.tooMuch) return { max_memory: cap };
+    const fit = Math.floor(use.room / use.memory);
+    return fit >= Math.max(2, values.used?.processes?.most ?? use.processes)
+        ? { max_memory: cap, processes: fit }
+        : null;
 }

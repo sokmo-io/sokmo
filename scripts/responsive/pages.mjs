@@ -591,6 +591,8 @@ const phpUsed = {
     used: phpQuiet,
     hit: { ...phpQuiet, hits: { memory: phpHit, seconds: phpHit, fields: phpHit, processes: phpHit } },
     full: { ...phpQuiet, processes: phpMost(16), hits: { processes: phpHit } },
+    raised: { ...phpQuiet, processes: phpMost(3), memory: phpMost(1412 * 1024 ** 2) },
+    'raised-little': { ...phpQuiet, memory: phpMost(143 * 1024 ** 2) },
 };
 const phpPage = (...given) => ({ ...phpSite(...given), ...phpValues() });
 const phpExt = (site, name, php_extensions, press = [], query = '') => ({
