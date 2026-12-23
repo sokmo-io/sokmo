@@ -10,6 +10,18 @@ refuses an agent version without one.
 On a window of about 1200 pixels, the columns of the list of sites and of the tokens on **Agents** stand under their own heads
 again. Before, the time of the last deploy ran into the name of the server.
 
+A repository that is not a Laravel app gets a clear answer before you choose a server: what it is, for example "This is a
+Next.js app", and what Sokmo runs.
+
+When the app is in a folder of the repository, or there are several apps, the page lists them and you choose one. Sokmo cannot
+build from a folder yet and says so. Such an app can go live with a build workflow of your own that packs only that folder.
+
+When you choose another branch, Sokmo reads the app again and keeps what you typed. One line names the values that changed
+with the branch.
+
+After each deploy Sokmo compares the app with the site. When the app now asks for another PHP version, or began to use a
+queue, the page of the site says so in one line. Sokmo changes nothing by itself.
+
 On wide screens, the card at the top of the menu of a site or a server says more at a glance. A site has its favicon or the
 mark of its language, and a line down to its server, which opens it. A server has the logo of its provider, and three bars
 for how full its processor, memory and disk are. The state sits on the corner of the mark. The list that

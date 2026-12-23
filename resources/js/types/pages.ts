@@ -527,6 +527,16 @@ export type SiteTab =
     | 'php'
     | 'settings';
 
+/** What the app asks for and the site does not give it, read after a deploy. */
+export interface AppNews {
+    sha: string;
+    /** Whether that release is the live one. */
+    live: boolean;
+    php: { runs: string; asked: string | null; blocked_by: string | null; suggested: string | null } | null;
+    /** `sync`: the app runs its jobs at once, so the workers have nothing to do. */
+    queue: { workers: number; sync: boolean } | null;
+}
+
 export interface SiteShowPageProps {
     /** The part that the address names. */
     tab: SiteTab;
@@ -535,6 +545,7 @@ export interface SiteShowPageProps {
     outage?: Outage | null;
     /** The newest build that failed on GitHub, until a good one comes after it. */
     failed_build?: FailedBuild | null;
+    app_news?: AppNews | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
     /** Whether the server's agent can follow a log, so the Logs tab gets it as one stream. */

@@ -17,7 +17,7 @@ use crate::actions::environments::PlainSettings;
 use crate::actions::php_settings::PhpValues;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
-use crate::actions::{failed_builds, php_versions, projects, site_data, sites, status_pages};
+use crate::actions::{app_readings, failed_builds, php_versions, projects, site_data, sites, status_pages};
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
 use crate::http::checks::{self, PulseStrip};
@@ -658,6 +658,10 @@ pub async fn show(
                     None => Ok(Vec::new()),
                 }
             }),
+            app_news => inertia::lazy(page.callback(async |page| {
+                let recent = recent_deployments(page.site.id).await?;
+                app_readings::news(&page.site, recent.first().map(|newest| newest.release_id)).await
+            })),
             daemons => inertia::lazy(async move || daemons(site_id).await),
             live_logs => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(crate::actions::log_sources::follows_sites(&page.with_server().await?.server))

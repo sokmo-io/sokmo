@@ -4,7 +4,9 @@
 //! [`Repository`]. A repository is written by strangers: nothing of it runs, and each text taken
 //! from it is short and plain.
 
+pub mod apps;
 mod constraint;
+mod other;
 mod php;
 mod read;
 #[cfg(test)]
@@ -16,8 +18,10 @@ use serde::Serialize;
 use serde_json::Value;
 use sokmo_engine::php::Day;
 
+pub use apps::Apps;
+use other::other_app;
 pub use php::{Php, accepted};
-pub use read::{Entry, Repository, TIME, read};
+pub use read::{Entry, Found, Repository, TIME, read, read_again};
 
 /// The files of one commit that Sokmo has looked at. Each path starts at the app's folder.
 #[derive(Default)]
@@ -197,6 +201,8 @@ pub struct Project {
     pub kind: Answer<Kind>,
     /// Without a `kind`: what is there instead.
     pub lacking: Vec<Lacking>,
+    /// Without a `kind`: the app that it is, such as `nextjs`.
+    pub other: Option<&'static str>,
     /// Without a `kind`: the language the files are in.
     pub looks_like: Option<&'static str>,
     pub laravel: Answer<String>,
@@ -259,6 +265,7 @@ pub fn recognise(files: &Files, today: Day) -> Project {
                 project.lacking.push(Lacking { file, needs });
             }
         }
+        project.other = other_app(files);
         project.looks_like = looks_like(files);
         return project;
     }

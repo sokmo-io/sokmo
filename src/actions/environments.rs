@@ -81,6 +81,14 @@ pub fn plain_settings(site: &Site) -> PlainSettings {
     settings
 }
 
+/// One setting that is no secret, whatever the file calls it.
+pub fn plain_value(site: &Site, name: &str) -> Option<String> {
+    plain(contents(site))
+        .filter(|(key, _)| key == name)
+        .last()
+        .map(|(_, value)| value)
+}
+
 fn plain(environment: &str) -> impl Iterator<Item = (String, String)> {
     environment.lines().filter_map(|line| {
         let key = environment_key(line).filter(|key| PLAIN_KEYS.contains(key))?;

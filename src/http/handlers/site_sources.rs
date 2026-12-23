@@ -53,6 +53,9 @@ pub struct Source {
     pub repository: String,
     #[validate(required, max_length(200))]
     pub branch: String,
+    /// Of an app that is not at the top.
+    #[validate(max_length(200))]
+    pub folder: Option<String>,
 }
 
 pub async fn show(
@@ -63,7 +66,12 @@ pub async fn show(
     user.authorize(SitePolicy::create, ()).await?;
     Ok(Json(
         github
-            .inspect(user.current_team_id, &query.repository, &query.branch)
+            .inspect(
+                user.current_team_id,
+                &query.repository,
+                &query.branch,
+                query.folder.as_deref(),
+            )
             .await?,
     ))
 }
