@@ -1468,6 +1468,11 @@ pub struct AuditDetail {
     /// Whether somebody looked at a database login or copied it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub how: Option<String>,
+    /// Who or what a database login is for, and whether it can `read` or `write`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
     /// How many sites went with a server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites: Option<u64>,
@@ -1536,6 +1541,7 @@ impl AuditDetail {
                     | "server.address"
             )
         });
+        let person = meta.filter(|_| entry.action.starts_with("site.database_login."));
         let list = |key: &str| -> Vec<String> {
             let items = meta.and_then(|meta| meta[key].as_array()).into_iter().flatten();
             items.filter_map(|item| text(Some(item))).collect()
@@ -1560,6 +1566,8 @@ impl AuditDetail {
             how: meta
                 .filter(|_| entry.action == "site.database_login")
                 .and_then(|m| text(m.get("how"))),
+            login: person.and_then(|m| text(m.get("login"))),
+            access: person.and_then(|m| text(m.get("access"))),
             restart: environment.and_then(|m| m["restart"].as_bool()),
             restarted: environment.and_then(|m| m["restarted"].as_bool()),
             database: meta
@@ -1791,6 +1799,24 @@ fn describe(entry: &AuditLog) -> String {
                 format!("copied the database login of {target}.")
             } else {
                 format!("looked at the database password of {target}.")
+            }
+        }
+        ("site.database_login.add" | "site.database_login.remove", result) => {
+            let meta = entry.meta.as_ref();
+            let who = meta
+                .and_then(|meta| meta["login"].as_str())
+                .unwrap_or("a person or tool");
+            let may = match meta.and_then(|meta| meta["access"].as_str()) {
+                Some("write") => "read and change",
+                _ => "read",
+            };
+            match (entry.action.as_str(), result) {
+                ("site.database_login.add", "succeeded") => {
+                    format!("made a login for {who} to {may} the database of {target}.")
+                }
+                ("site.database_login.add", _) => format!("couldn’t make a database login for {who} on {target}."),
+                (_, "succeeded") => format!("removed the database login of {who} from {target}."),
+                _ => format!("couldn’t remove the database login of {who} from {target}."),
             }
         }
         ("environment.show", _) => {

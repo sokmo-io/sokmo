@@ -236,6 +236,8 @@ const verbs: Record<string, Verb> = {
     get_env: verb('revealed a Config value on', 'reveal a Config value on'),
     'environment.reveal': verb('revealed a Config value on', 'reveal a Config value on'),
     'site.database_login': verb('looked at the database password of', 'look at the database password of'),
+    'site.database_login.add': verb('made a database login on', 'make a database login on'),
+    'site.database_login.remove': verb('removed a database login from', 'remove a database login from'),
     'environment.show': verb('made settings readable on', 'make settings readable on'),
     'server.connect.create': verb('made an install command for', 'make an install command for'),
     create_connect_command: verb('made an install command for', 'make an install command for'),
@@ -411,6 +413,17 @@ function sentence(entry: AuditEntry): string {
     }
     if (entry.action === 'site.database_login' && entry.meta?.how === 'copied') {
         return `copied the database login of ${target}.`;
+    }
+    if (entry.action.startsWith('site.database_login.') && entry.meta?.login) {
+        const { login, access } = entry.meta;
+        if (entry.action === 'site.database_login.add') {
+            return kind === 'failed'
+                ? `couldn’t make a database login for ${login} on ${target}.`
+                : `made a login for ${login} to ${access === 'write' ? 'read and change' : 'read'} the database of ${target}.`;
+        }
+        return kind === 'failed'
+            ? `couldn’t remove the database login of ${login} from ${target}.`
+            : `removed the database login of ${login} from ${target}.`;
     }
     if (entry.action === 'environment.show') {
         return `made ${entry.meta?.key ?? 'a setting'} readable on ${target}.`;

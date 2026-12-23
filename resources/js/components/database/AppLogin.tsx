@@ -38,7 +38,7 @@ function explain(error: unknown) {
 }
 
 /** Closes the window when nobody has touched the page for a while, and before the browser keeps the page. */
-function useHideWhenIdle(open: boolean, hide: () => void) {
+export function useHideWhenIdle(open: boolean, hide: () => void) {
     const latest = useRef(hide);
     latest.current = hide;
     useEffect(() => {
@@ -122,13 +122,6 @@ function LoginDetails({
     tunnel?: string | null;
     onDone: () => void;
 }) {
-    const rows: Array<[string, string]> = [
-        ['Host', login.host],
-        ['Port', String(login.port)],
-        ['Database', login.database],
-        ['User', login.user],
-        ['Password', login.password],
-    ];
     return (
         <>
             {login.tunnel && (
@@ -148,22 +141,7 @@ function LoginDetails({
                     )}
                 </div>
             )}
-            <dl className="divide-y divide-line-muted rounded-lg border border-line bg-sunken">
-                {rows.map(([name, value]) => (
-                    <div key={name} className="flex min-h-11 items-center gap-3 py-1.5 pr-2 pl-3.5">
-                        <dt className="w-[68px] shrink-0 text-[12.5px] text-fg-muted">{name}</dt>
-                        <dd className="min-w-0 flex-1 font-mono text-[12.5px] leading-5 text-fg select-all [overflow-wrap:anywhere]">
-                            {value}
-                        </dd>
-                        <CopyButton
-                            size="sm"
-                            variant="invisible"
-                            aria-label={`Copy ${name.toLowerCase()}`}
-                            value={value}
-                        />
-                    </div>
-                ))}
-            </dl>
+            <LoginRows login={login} />
             <p className="text-[12px] leading-[18px] text-fg-muted">
                 The Diary says that you looked. This window closes after 5 minutes without use.
             </p>
@@ -172,6 +150,30 @@ function LoginDetails({
                 <Button onClick={onDone}>Done</Button>
             </div>
         </>
+    );
+}
+
+/** What a database app asks for, one line each. */
+export function LoginRows({ login }: { login: AppLogin }) {
+    const rows: Array<[string, string]> = [
+        ['Host', login.host],
+        ['Port', String(login.port)],
+        ['Database', login.database],
+        ['User', login.user],
+        ['Password', login.password],
+    ];
+    return (
+        <dl className="divide-y divide-line-muted rounded-lg border border-line bg-sunken">
+            {rows.map(([name, value]) => (
+                <div key={name} className="flex min-h-11 items-center gap-3 py-1.5 pr-2 pl-3.5">
+                    <dt className="w-[68px] shrink-0 text-[12.5px] text-fg-muted">{name}</dt>
+                    <dd className="min-w-0 flex-1 font-mono text-[12.5px] leading-5 text-fg select-all [overflow-wrap:anywhere]">
+                        {value}
+                    </dd>
+                    <CopyButton size="sm" variant="invisible" aria-label={`Copy ${name.toLowerCase()}`} value={value} />
+                </div>
+            ))}
+        </dl>
     );
 }
 

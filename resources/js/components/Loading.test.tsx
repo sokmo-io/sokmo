@@ -14,6 +14,7 @@ const { answers } = vi.hoisted(() => ({ answers: [] as Array<(value: unknown) =>
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: { reload: vi.fn(), on: () => () => {} },
+    usePage: () => ({ props: {} }),
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
 }));
 vi.mock('@/lib/panelHttp', () => ({

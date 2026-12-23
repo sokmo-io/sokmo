@@ -4,6 +4,7 @@ import { confirmReason } from './confirmReason';
 
 it.each([
     ['post', '/sites/1/database/login', { purpose: 'copy' }, 'Copy the database login'],
+    ['post', '/sites/1/database/logins', undefined, 'Add a login for the database'],
     ['post', '/sites/1/environment/reveal', undefined, 'Show a hidden value'],
     ['delete', '/sites/1', undefined, 'Remove a site'],
     ['delete', 'http://panel.example.com/servers/1?force=1', undefined, 'Remove a server'],

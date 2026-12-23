@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({ request: vi.fn(), notify: vi.fn() }));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: { reload: vi.fn(), on: () => () => {} },
+    usePage: () => ({ props: {} }),
     http: { getClient: () => ({ request: mock.request }) },
 }));
 vi.mock('@/components/Toast', () => ({ notify: mock.notify }));

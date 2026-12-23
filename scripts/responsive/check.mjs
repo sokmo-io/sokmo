@@ -330,6 +330,15 @@ async function checkPage(tab, page, view, found) {
             (all.find((button) => has(button.textContent)) ?? all.find((button) => has(button.ariaLabel)))?.click();
             await new Promise((r) => setTimeout(r, 800));
         })()`);
+    if (page.send)
+        await tab.evaluate(`(async () => {
+            const field = document.querySelector('dialog[open] input:not([type=radio])');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(page.send)});
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            await new Promise((r) => setTimeout(r, 50));
+            field.form.requestSubmit();
+            await new Promise((r) => setTimeout(r, 800));
+        })()`);
     // An error takes the whole page away, and an empty page has nothing out of place.
     if (errors.length) return add('', [{ kind: 'broken', el: page.path, detail: errors[0] }]);
     if (page.seen && view.height >= 800)

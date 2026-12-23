@@ -10,7 +10,7 @@ use sokmo_engine::{
     agent::{self, RemoteDatabase},
 };
 
-use crate::models::{Server, ServerRole, ServerStatus, SetupStatus, Site, SiteDatabase};
+use crate::models::{Server, ServerRole, ServerStatus, SetupStatus, Site, SiteDatabase, SiteDatabaseLogin};
 use crate::services::{
     commands,
     remote::{Connection, Remote},
@@ -327,6 +327,11 @@ pub(super) async fn finish_revoke(site: &Site, succeeded: bool) -> laravel::Resu
         .await?;
     if succeeded {
         latest.databases().delete().await?;
+        // The server dropped them with the grant.
+        SiteDatabaseLogin::query()
+            .filter(SiteDatabaseLogin::site_id.eq(latest.id))
+            .delete()
+            .await?;
         update!(latest {
             database_network: None::<String>,
             database_revoking_at: None::<Timestamp>

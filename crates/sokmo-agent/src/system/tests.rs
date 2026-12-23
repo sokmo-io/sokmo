@@ -64,6 +64,8 @@ struct Machine {
     swap: Cell<Option<&'static str>>,
     pending: Cell<bool>,
     listen: Cell<&'static str>,
+    /// PostgreSQL refuses a pg_hba.conf with this.
+    bad_hba: Cell<Option<&'static str>>,
     foreign_role: Cell<bool>,
     preload: Cell<&'static str>,
     override_preload: Cell<bool>,
@@ -268,7 +270,17 @@ impl Host for Machine {
                     "SHOW listen_addresses;" => self.listen.get(),
                     "SHOW ssl; SHOW ssl_cert_file; SHOW ssl_key_file;" => "on",
                     _ if sql.starts_with("SELECT datname,pg_database_size") => "shop|123",
-                    _ if sql.contains("pg_hba_file_rules") => "t",
+                    _ if sql.contains("pg_hba_file_rules") => {
+                        let rules = self.config(HBA)?.unwrap_or_default();
+                        if self.bad_hba.get().is_some_and(|bad| rules.contains(bad)) {
+                            "f"
+                        } else {
+                            "t"
+                        }
+                    }
+                    // The databases that know a login.
+                    _ if sql.contains("pg_shdepend") => "shop\nshop_before_20261223_040506",
+                    _ if sql.contains(":login:") => "",
                     _ if sql.contains("SET SESSION AUTHORIZATION") => "{}",
                     _ => panic!("unexpected query"),
                 }
@@ -339,6 +351,7 @@ impl Host for Machine {
                         || sql.contains("NOLOGIN")
                         || sql.contains("ALTER SYSTEM")
                         || sql.contains("A role exists")
+                        || sql.contains("DROP DATABASE")
                 );
                 if sql.contains("sokmo:owner-2") && self.shop.get() {
                     assert!(sql.contains("rolname = 'shop_2'") && !sql.contains("rolname = 'shop'"));
@@ -1636,6 +1649,85 @@ fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> R
 }
 
 #[test]
+fn logins_for_people_come_in_the_way_of_the_app_and_go_from_every_copy() -> Result<()> {
+    use serde_json::json;
+    let host = Machine::default();
+    let site = grant("shop")["site"].clone();
+    let secret = "OnlyAnExample0123456789abcdefgh";
+    let add = |name: &str| json!({"operation":"add_login","site":site,"login":{"name":name,"access":"read","password":secret}});
+    let remove = |name: &str| json!({"operation":"remove_login","site":site,"login":{"name":name}});
+    assert!(remote(&host, add("shop_report")).is_err(), "no such database yet");
+    remote(&host, grant("shop"))?;
+    remote(&host, grant("blog"))?;
+    for bad in ["shop", "blog_report", "shop_2", "postgres", "shop_a\",\"all"] {
+        host.calls.borrow_mut().clear();
+        assert!(remote(&host, add(bad)).is_err(), "{bad}");
+        assert!(remote(&host, remove(bad)).is_err(), "{bad}");
+        assert!(host.calls.borrow().is_empty(), "{bad}");
+    }
+    remote(&host, add("shop_report"))?;
+    remote(&host, add("shop_alex"))?;
+    let rules = || host.config(HBA).unwrap().unwrap();
+    assert!(rules().contains("host \"shop\" \"shop\",\"shop_report\",\"shop_alex\" 10.8.1.4/32 scram-sha-256\n"));
+    assert!(rules().contains("host \"blog\" \"blog\" 10.8.1.4/32"));
+    // The same grant again keeps them.
+    remote(&host, grant("shop"))?;
+    assert!(rules().contains("shop_alex"));
+    // So does one that fails halfway, closes the way in and comes again.
+    host.reject.set("/usr/sbin/ufw allow");
+    assert!(remote(&host, grant("shop")).is_err());
+    assert!(!rules().contains("shop"));
+    host.reject.set("");
+    remote(&host, grant("shop"))?;
+    assert!(rules().contains("\"shop\",\"shop_report\",\"shop_alex\" 10.8.1.4/32"));
+    let state = || host.config("/var/lib/sokmo/databases.json").unwrap().unwrap();
+    assert!(!state().contains(secret));
+    {
+        let calls = host.calls.borrow();
+        assert!(!calls.iter().any(|s| s.starts_with('/') && s.contains(secret)));
+        let sql = calls.iter().find(|s| s.contains(secret)).unwrap();
+        let quiet = sql.find("SET log_min_error_statement = 'panic';").unwrap();
+        assert!(quiet < sql.find(secret).unwrap());
+    }
+
+    host.calls.borrow_mut().clear();
+    remote(&host, remove("shop_report"))?;
+    assert!(!rules().contains("shop_report") && rules().contains("shop_alex"));
+    let into: Vec<_> = host
+        .calls
+        .borrow()
+        .iter()
+        .filter(|s| s.contains("-XAtqw"))
+        .map(|s| s.rsplit(' ').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        into[..4],
+        ["postgres", "shop", "shop_before_20261223_040506", "postgres"]
+    );
+    remote(&host, remove("shop_report"))?;
+
+    // PostgreSQL does not take the new rule: the login goes again, and the others stay.
+    host.bad_hba.set(Some("shop_jo"));
+    host.calls.borrow_mut().clear();
+    assert!(remote(&host, add("shop_jo")).is_err());
+    assert!(!rules().contains("shop_jo") && rules().contains("shop_alex") && !state().contains("shop_jo"));
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains("DROP ROLE") && s.contains("shop_jo"))
+    );
+    host.bad_hba.set(None);
+
+    host.calls.borrow_mut().clear();
+    remote(&host, json!({"operation":"revoke","site":site,"drop_database":false}))?;
+    assert!(!rules().contains("shop") && !state().contains("shop_alex"));
+    assert!(host.calls.borrow().iter().any(|s| s.contains("DROP ROLE %I")));
+    assert!(remote(&host, add("shop_report")).is_err());
+    Ok(())
+}
+
+#[test]
 fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
     let host = Machine::default();
     let mut body = grant("shop");
@@ -1826,6 +1918,9 @@ fn removal_drops_only_owned_data_and_resumes_after_userdel_without_the_account()
     ] {
         assert!(history.contains(action), "{action}");
     }
+    // The logins of people hold the site's role, so they go first.
+    let logins = history.find("SELECT format('DROP ROLE %I', r.rolname)").unwrap();
+    assert!(logins < history.find("DROP ROLE IF EXISTS \"shop\"").unwrap());
     assert_eq!(history.matches("userdel shop").count(), 1);
     host.calls.borrow_mut().clear();
     crate::unregister(&host, &[], 1, true)?;

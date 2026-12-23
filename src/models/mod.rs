@@ -29,6 +29,7 @@ mod server_update;
 mod site;
 mod site_app_reading;
 mod site_database;
+mod site_database_login;
 mod site_domain_change;
 mod site_favicon;
 mod site_incident;
@@ -77,6 +78,7 @@ pub use site::{
 };
 pub use site_app_reading::{AppFacts, AskedExtension, AskedExtensions, AskedPhp, RefusedPhp, SiteAppReading};
 pub use site_database::SiteDatabase;
+pub use site_database_login::{LoginAccess, SiteDatabaseLogin};
 pub use site_domain_change::{DomainChangeState, DomainRole, SiteDomainChange};
 pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentPolicy};

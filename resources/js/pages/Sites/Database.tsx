@@ -5,6 +5,7 @@ import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { CopyConnection, ShowPassword } from '@/components/database/AppLogin';
+import { Logins } from '@/components/database/Logins';
 import { DatabaseSpace } from '@/components/database/Space';
 import { Banner } from '@/components/FormAlert';
 import { FoldedCard } from '@/components/Phone';
@@ -104,6 +105,7 @@ export function DatabasePanel({
                         user={host?.database ?? database?.role}
                         canManage={canManage}
                     />
+                    <Logins siteId={site.id} tunnel={access?.database_tunnel} canManage={canManage} />
                     <LargestTables facts={facts} loading={loading} />
                 </div>
                 {(loading || facts) && (
