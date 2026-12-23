@@ -80,6 +80,9 @@ describe('a line of "Needs a look"', () => {
             title: '3 sites on web 1 are down',
             href: '/sites?server=web%201&status=down&project=p1',
         });
+        // Without a project the page of the server has them all.
+        const team = overviewLine({ ...onOne, sites: 3, down: 3 }, (path) => path);
+        expect(team.href).toBe('/servers/w1/sites?status=down');
         expect(line({ ...onOne, sites: 3, down: 2 })).toMatchObject({
             title: '3 sites on web 1 have a problem',
             detail: '2 down',
@@ -118,10 +121,11 @@ describe('the words at the end of a server', () => {
         failing: 0,
         sites: [],
     };
-    const word = (more: Partial<MapServer>) => serverWord({ ...server, ...more });
+    const word = (more: Partial<MapServer>) => serverWord({ ...server, ...more }, (path) => path);
 
     it('says the worst that is true', () => {
-        expect(word({})).toEqual({ text: '12 up', href: '/sites?server=web-1&status=up', settled: true });
+        expect(word({})).toEqual({ text: '12 up', href: `/servers/${server.id}/sites?status=up`, settled: true });
+        expect(serverWord(server, inProject).href).toBe('/sites?server=web-1&status=up&project=p1');
         expect(word({ states: { ...none, down: 3, slow: 4, up: 5 } }).text).toBe('3 down');
         expect(word({ states: { ...none, waiting: 1, up: 5 }, failing: 1 }).text).toBe('1 problem');
         expect(word({ states: { ...none, slow: 4, up: 5 }, open_alerts: ['Disk'] }).text).toBe('1 alert');

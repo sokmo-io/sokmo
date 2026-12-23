@@ -4,8 +4,8 @@
 mod support;
 
 use app::models::{
-    Deployment, DeploymentStatus, Membership, Project, Server, ServerRole, Site, SiteDatabase, SiteStatus, Team,
-    TeamRole, User,
+    Daemon, DaemonKind, DaemonStatus, Deployment, DeploymentStatus, Membership, Project, Server, ServerRole, Site,
+    SiteDatabase, SiteStatus, Team, TeamRole, User,
 };
 use laravel::model::{create, joined, update};
 use laravel::testing::prelude::*;
@@ -216,6 +216,46 @@ async fn the_sites_are_the_rows_of_the_list_of_all_sites(app: Application) -> la
         .map(|row| row["id"].clone())
         .collect();
     assert_eq!(failed, [json!(fleet.shop.public_id)]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn stopped_queue_workers_lead_to_their_sites(app: Application) -> laravel::Result<()> {
+    let fleet = fleet().await?;
+    let stop = async |site: &Site| {
+        create!(Daemon {
+            site_id: site.id,
+            kind: DaemonKind::Worker,
+            unit_name: format!("{}-worker", site.name),
+            status: DaemonStatus::Failed,
+        })
+        .await
+    };
+    let stopped = async || {
+        let list = props(&app, &fleet.owner, &at(&fleet.web, "/sites")).await;
+        let rows = list["sites"].as_array().unwrap().clone();
+        let mut ids: Vec<_> = rows
+            .iter()
+            .filter(|row| row["worker_failed"] == json!(true))
+            .map(|row| row["id"].clone())
+            .collect();
+        ids.sort_by_key(Value::to_string);
+        ids
+    };
+    assert_eq!(stopped().await, Vec::<Value>::new());
+
+    // One of them is named, so its link can go straight to its queue.
+    stop(&fleet.shop).await?;
+    assert_eq!(stopped().await, [json!(fleet.shop.public_id)]);
+    let contents = props(&app, &fleet.owner, &at(&fleet.web, "")).await["contents"].clone();
+    assert_eq!(contents["workers_failed"], 1);
+    assert_eq!(contents["worker_failed_site"], json!(fleet.shop.public_id));
+
+    stop(&fleet.blog).await?;
+    assert_eq!(stopped().await.len(), 2);
+    let contents = props(&app, &fleet.owner, &at(&fleet.web, "")).await["contents"].clone();
+    assert_eq!(contents["workers_failed"], 2);
+    assert!(contents.get("worker_failed_site").is_none());
     Ok(())
 }
 

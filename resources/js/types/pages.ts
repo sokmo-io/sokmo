@@ -370,6 +370,8 @@ export interface ServerContents {
     workers: number;
     /** Sites whose queue workers stopped by themselves. */
     workers_failed: number;
+    /** The only one of them. */
+    worker_failed_site?: PublicId;
     backed_up: number;
     last_backup_at?: Timestamp;
     latest_deploy?: { id: PublicId; site: string; status: DeploymentStatus; at: Timestamp };

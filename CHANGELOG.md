@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A line that names a problem opens the list of exactly the sites it counts. "2 sites are down" on a server's card leads to the
+sites of that server, and "stopped on 1 site" beside the queue workers leads to the queue of that site. The list of sites has
+the filter **Queue workers stopped** for this. A short list that was opened with a filter now shows the filter, and one press
+on **All** brings back the other rows.
+
 **Servers** with a single server shows it over the whole width: how busy and how full it is, and its sites by name. Up to four
 servers stand on the page without a heading. Pointing at one of the usage charts of a server changes the numbers beside all
 four, with the time once under them, instead of opening four boxes. Fields and buttons now have the same height in the

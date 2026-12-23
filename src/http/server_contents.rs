@@ -77,6 +77,9 @@ pub struct ServerContents {
     workers: i64,
     /// Sites whose queue workers stopped by themselves.
     workers_failed: i64,
+    /// The only one of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker_failed_site: Option<Uuid>,
     /// How many of its databases are backed up on a schedule.
     backed_up: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,6 +110,7 @@ struct Counts {
     databases: i64,
     workers: i64,
     workers_failed: i64,
+    worker_failed_site: Option<Uuid>,
     backed_up: i64,
     last_backup_at: Option<Timestamp>,
     price_monthly: Option<String>,
@@ -129,6 +133,9 @@ impl ServerContents {
                     WHERE EXISTS (SELECT 1 FROM daemons d WHERE d.site_id = mine.id AND d.kind = 'worker')) AS workers,
                 (SELECT COUNT(*) FROM daemons WHERE kind = 'worker' AND status = 'failed'
                     AND site_id IN (SELECT id FROM mine)) AS workers_failed,
+                (SELECT s.public_id FROM daemons d JOIN sites s ON s.id = d.site_id
+                    WHERE d.kind = 'worker' AND d.status = 'failed' AND d.site_id IN (SELECT id FROM mine)
+                    ORDER BY d.id LIMIT 1) AS worker_failed_site,
                 (SELECT COUNT(*) FROM site_databases d JOIN backup_plans p ON p.site_id = d.site_id
                     WHERE p.next_run_at IS NOT NULL AND d.site_id IN (SELECT id FROM mine)) AS backed_up,
                 (SELECT MAX(good.finished_at) FROM mine CROSS JOIN LATERAL (
@@ -169,6 +176,7 @@ impl ServerContents {
             others,
             workers: counts.workers,
             workers_failed: counts.workers_failed,
+            worker_failed_site: counts.worker_failed_site.filter(|_| counts.workers_failed == 1),
             backed_up: counts.backed_up,
             last_backup_at: counts.last_backup_at,
             latest_deploy,

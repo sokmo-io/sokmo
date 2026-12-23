@@ -110,6 +110,13 @@ function alertWords({
     };
 }
 
+/** The sites of a server with this state: on its own page, or in the list that shows only the project of the page. */
+function sitesOn(server: { id: string; name: string }, status: string, inProject: (path: string) => string): string {
+    const all = `/sites?server=${encodeURIComponent(server.name)}&status=${status}`;
+    const list = inProject(all);
+    return list === all ? `/servers/${server.id}/sites?status=${status}` : list;
+}
+
 /** What needs a person, one line each. `inProject` keeps the project of the page in a link to a list. */
 export function overviewLine(trouble: OverviewTrouble, inProject: (path: string) => string): OverviewLine {
     switch (trouble.kind) {
@@ -147,7 +154,7 @@ export function overviewLine(trouble: OverviewTrouble, inProject: (path: string)
                 title: `${plural(sites, 'site')} on ${name} ${only ? 'are down' : 'have a problem'}`,
                 detail: only || down === 0 ? undefined : `${formatNumber(down)} down`,
                 since: trouble.since,
-                href: inProject(`/sites?server=${encodeURIComponent(name)}&status=${only ? 'down' : 'problem'}`),
+                href: sitesOn({ id: trouble.server_id, name }, only ? 'down' : 'problem', inProject),
                 several: true,
             };
         }
@@ -276,9 +283,12 @@ export function restWord({ states, unsettled }: NonNullable<OverviewMap['rest']>
 }
 
 /** What the end of a server's row says: the worst that is true, and where its number leads. */
-export function serverWord(server: MapServer): { text: string; href?: string; settled?: boolean } {
+export function serverWord(
+    server: MapServer,
+    inProject: (path: string) => string,
+): { text: string; href?: string; settled?: boolean } {
     const { states } = server;
-    const sites = (status: string) => `/sites?server=${encodeURIComponent(server.name)}&status=${status}`;
+    const sites = (status: string) => sitesOn(server, status, inProject);
     const counted = (state: OverviewSiteState) => ({
         text: `${formatNumber(states[state])} ${state}`,
         href: sites(state),
