@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use age_core::format::{FileKey, Stanza};
@@ -241,6 +242,8 @@ const NAMES: [&str; 2] = ["20261223_040506", "20261223_040507"];
 impl Fixture {
     /// A site's role and database, with the kinds of things a Laravel app has.
     fn new(name: &str) -> Self {
+        // The working folder has the name of the ID, and the tests run at the same time.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let bin = std::env::var("SOKMO_TEST_PG_BIN").expect("SOKMO_TEST_PG_BIN");
         let host = Local {
             bin,
@@ -256,8 +259,9 @@ impl Fixture {
                 owner: "owner-1".into(),
             },
             id: format!(
-                "019b4d3c-7a00-7c3e-9b1a-{:012x}",
-                std::process::id() + name.len() as u32
+                "019b4d3c-7a00-7c3e-9b1a-{:08x}{:04x}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
             ),
         };
         fixture.remove();
