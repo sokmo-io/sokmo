@@ -1,19 +1,27 @@
 //! The PostgreSQL versions a server can have, and the ownership checks shared by root setup and the helper.
 
+use crate::php::Day;
+
 /// The PostgreSQL major versions a server may run, newest first: each one that postgresql.org still
 /// repairs. `ops/provision/05-postgresql.sh` has the same list.
 pub const POSTGRES_VERSIONS: [i16; 5] = [19, 18, 17, 16, 15];
 
-/// The month of its last fixes, from <https://www.postgresql.org/support/versioning/>.
-pub fn postgres_until(version: i16) -> Option<&'static str> {
+/// The day of its last fixes, from <https://www.postgresql.org/support/versioning/>.
+pub fn postgres_until(version: i16) -> Option<Day> {
     Some(match version {
-        15 => "November 2027",
-        16 => "November 2028",
-        17 => "November 2029",
-        18 => "November 2030",
-        19 => "November 2031",
+        15 => (2027, 11, 11),
+        16 => (2028, 11, 9),
+        17 => (2029, 11, 8),
+        18 => (2030, 11, 14),
+        19 => (2031, 11, 19),
         _ => return None,
     })
+}
+
+/// What a new server can have on `today`: the versions that still get fixes, newest first.
+pub fn postgres_offered(today: Day) -> impl Iterator<Item = i16> {
+    let gets_fixes = move |version: &i16| postgres_until(*version).is_some_and(|until| today <= until);
+    POSTGRES_VERSIONS.into_iter().filter(gets_fixes)
 }
 
 /// A friendly or legacy database name.

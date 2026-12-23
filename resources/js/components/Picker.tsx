@@ -7,6 +7,7 @@ import { searchRows } from '@/lib/siteSearch';
 import { control } from './Field';
 import { PickList, type PickItem } from './PickList';
 import { FEW, openPicker, PickSurface, type PickOpen } from './PickSurface';
+import { Suggested } from './Suggested';
 
 export type PickOption = Omit<PickItem, 'current'>;
 
@@ -139,7 +140,13 @@ export function Picker({
                     )}
                 >
                     {shown ?? placeholder}
-                    {size === 'field' && chosen?.hint && <span className="text-fg-muted"> · {chosen.hint}</span>}
+                    {size === 'field' && chosen?.suggested && <Suggested className="mx-2" />}
+                    {size === 'field' && chosen?.hint && (
+                        <span className="text-fg-muted">
+                            {!chosen.suggested && ' · '}
+                            {chosen.hint}
+                        </span>
+                    )}
                 </span>
                 <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className="shrink-0 text-fg-2" />
             </button>

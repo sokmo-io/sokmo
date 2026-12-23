@@ -10,6 +10,7 @@ use laravel::time::Timestamp;
 use laravel::validation::{Field, RuleError, ValidationRule};
 use serde::{Deserialize, Serialize};
 
+use crate::actions::php_versions::today;
 use crate::models::{
     ConnectToken, MetricAlerts, Project, Runtime, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User,
     team_access,
@@ -23,29 +24,47 @@ pub const PROVISION_STEPS: [(&str, &str); 8] = sokmo_engine::PROVISION_STEPS;
 /// The PostgreSQL major versions a new server may run, newest first. Each is supported upstream
 /// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04 and 26.04 LTS.
 pub use sokmo_engine::database::POSTGRES_VERSIONS;
-use sokmo_engine::database::postgres_until;
+use sokmo_engine::database::{postgres_offered, postgres_until};
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 
 /// One of them, for a person who adds a server.
 #[derive(Serialize)]
 pub struct PostgresChoice {
     version: i16,
-    /// The month of its last fixes.
-    until: &'static str,
+    /// The month of its last fixes, such as `November 2030`.
+    until: String,
 }
 
 impl PostgresChoice {
-    pub fn all() -> Vec<Self> {
+    /// Those that still get fixes. A panel that nobody updates stops offering a version by itself.
+    pub fn offered() -> Vec<Self> {
         let choice = |version| {
+            let (year, month, _) = postgres_until(version)?;
+            let month = MONTHS.get(usize::from(month).checked_sub(1)?)?;
             Some(Self {
                 version,
-                until: postgres_until(version)?,
+                until: format!("{month} {year}"),
             })
         };
-        POSTGRES_VERSIONS.into_iter().filter_map(choice).collect()
+        postgres_offered(today()).filter_map(choice).collect()
     }
 }
 
-/// Checks that a form asks for one of [`POSTGRES_VERSIONS`], or for none.
+/// Checks that a form asks for a version that still gets fixes, or for none.
 pub struct PostgresVersion;
 
 impl ValidationRule for PostgresVersion {
@@ -54,11 +73,14 @@ impl ValidationRule for PostgresVersion {
             return Ok(());
         };
         let asked = value.as_str().or_else(|| Some(value.as_number()?.as_str()));
-        if POSTGRES_VERSIONS
-            .iter()
-            .any(|version| asked == Some(&version.to_string()))
-        {
+        let is_asked = |version: &i16| asked == Some(&version.to_string());
+        if postgres_offered(today()).any(|version| is_asked(&version)) {
             return Ok(());
+        }
+        if let Some(version) = POSTGRES_VERSIONS.iter().find(|version| is_asked(version)) {
+            return Err(field.reject(format!(
+                "PostgreSQL {version} gets no fixes any more. Choose a newer one."
+            )));
         }
         Err(field.reject("Pick PostgreSQL 15, 16, 17, 18 or 19."))
     }

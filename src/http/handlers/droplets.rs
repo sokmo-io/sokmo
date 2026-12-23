@@ -71,7 +71,7 @@ pub async fn create(
             scopes => SCOPES,
             attempt => laravel::str::uuid(),
             again,
-            postgres_versions => PostgresChoice::all(),
+            postgres_versions => PostgresChoice::offered(),
             postgres_default => POSTGRES_DEFAULT,
             missing_address => crate::actions::connect::missing_address(),
             if let Some(account) = account {

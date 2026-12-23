@@ -242,7 +242,7 @@ it('creates a Laravel PHP site with the suggested version, and asks no port or b
     const inputs = [...html.matchAll(/<input[^>]*name="php_version"[^>]*>/g)].map(([input]) => input);
     expect(inputs.map((input) => input.includes('disabled'))).toEqual([true, false, false, true]);
     expect(inputs[1]).toContain('checked');
-    expect(html).toMatch(/8\.6.*does not fit.*8\.5.*suggested.*8\.3.*no longer supported/s);
+    expect(html).toMatch(/8\.6.*does not fit.*8\.5.*Suggested.*8\.3.*no longer supported/s);
     expect(view({ ...server, php_versions: [] })).toContain('The setup installs PHP 8.5 on web first');
     const old = 'The agent on web is too old for Laravel PHP sites.';
     expect(view({ ...server, php_problem: old })).toContain(old);

@@ -14,7 +14,8 @@ function items(versions: PostgresChoice[], suggested: number): PickOption[] {
     return [...first, ...rest].map(({ version, until }) => ({
         value: String(version),
         label: String(version),
-        hint: `${version === suggested ? 'Suggested, fixes' : 'Fixes'} until ${until.replace(/^(\w{3})\w*/, '$1')}`,
+        suggested: version === suggested,
+        hint: `Fixes until ${until.replace(/^(\w{3})\w*/, '$1')}`,
     }));
 }
 

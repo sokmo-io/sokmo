@@ -24,7 +24,8 @@ to send.
 | 16 | November 2028 | Offered, needs sokmo-agent 0.15.0 |
 | 15 | November 2027 | Offered, needs sokmo-agent 0.15.0 |
 
-14 had its last release in November 2026 and is not offered. A server keeps the major version it was added with.
+14 had its last release in November 2026 and is not offered. Sokmo stops offering each version by itself on the day after
+its last fixes, also on a panel that nobody updated. A server keeps the major version it was added with.
 
 ## What is inside a release
 

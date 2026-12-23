@@ -7,6 +7,7 @@ import type { Tone } from '@/lib/status';
 
 import { control } from './Field';
 import { StatusMark } from './StatusLed';
+import { Suggested } from './Suggested';
 
 export interface PickItem {
     value: string;
@@ -24,6 +25,8 @@ export interface PickItem {
     group?: string;
     current?: boolean;
     disabled?: boolean;
+    /** The one that Sokmo suggests. */
+    suggested?: boolean;
 }
 
 /** A longer list is cut, and says so. */
@@ -260,15 +263,23 @@ export function PickList({
                                     )}
                                 >
                                     <span
-                                        title={item.label}
                                         className={cn(
-                                            sheet ? '[overflow-wrap:anywhere]' : 'truncate',
+                                            'flex min-w-0 items-center gap-2',
                                             // The name is what people read, so the hint gives way first.
                                             !sheet && item.hint && 'max-w-[calc(100%-3.75rem)] shrink-0',
-                                            item.current && 'font-medium',
                                         )}
                                     >
-                                        {item.label}
+                                        <span
+                                            title={item.label}
+                                            className={cn(
+                                                'min-w-0',
+                                                sheet ? '[overflow-wrap:anywhere]' : 'truncate',
+                                                item.current && 'font-medium',
+                                            )}
+                                        >
+                                            {item.label}
+                                        </span>
+                                        {item.suggested && <Suggested />}
                                     </span>
                                     {item.hint && (
                                         <span

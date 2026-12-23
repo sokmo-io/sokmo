@@ -2,6 +2,7 @@ mod support;
 
 use app::models::{Daemon, DaemonKind, Server, ServerRole, ServerStatus, Site, Team, TeamRole, WebServer};
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use support::SignsIn as _;
 
 #[path = "../database/migrations/2026_12_21_040002_add_role_to_servers_table.rs"]
@@ -110,6 +111,43 @@ async fn a_server_runs_the_postgresql_version_chosen_for_it(app: Application) ->
             .assert_redirect_back_with_errors(&["postgres_version"]);
     }
     assert!(Server::first_where(Server::name.eq("sg-pg-old")).await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_postgresql_version_without_fixes_is_not_offered(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let offered = async || {
+        let page = app.get("/servers/create").acting_as(&user).await;
+        let versions = page.assert_inertia().page().props["postgres_versions"].clone();
+        let versions = versions.as_array().cloned().unwrap_or_default();
+        versions
+            .iter()
+            .filter_map(|one| one["version"].as_i64())
+            .collect::<Vec<_>>()
+    };
+    let add = async |version: &'static str| {
+        app.post("/servers")
+            .acting_as(&user)
+            .from("/servers/create")
+            .form([
+                ("name", "sg-pg-late"),
+                ("ip_address", "203.0.113.32"),
+                ("provider", "custom"),
+                ("postgres_version", version),
+            ])
+            .await
+    };
+
+    // Its last day is 11 November 2027.
+    app.travel_to("2027-11-11T23:00:00Z".parse::<Timestamp>()?);
+    assert_eq!(offered().await, [19, 18, 17, 16, 15]);
+    app.travel_to("2027-11-12T01:00:00Z".parse::<Timestamp>()?);
+    assert_eq!(offered().await, [19, 18, 17, 16]);
+    add("15").await.assert_redirect_back_with_errors(&["postgres_version"]);
+    app.assert_database_empty("servers").await;
+    add("16").await.assert_redirect();
 
     Ok(())
 }

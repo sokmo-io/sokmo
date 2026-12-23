@@ -12,6 +12,7 @@ import { PartMark } from '@/components/icons/Chips';
 import { OutputLines } from '@/components/OutputLines';
 import { StatusChip } from '@/components/SettingsNav';
 import { useLookup } from '@/components/SiteSource';
+import { Suggested } from '@/components/Suggested';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
 import type { SiteDetail, SitePhp } from '@/types/models';
@@ -282,9 +283,13 @@ export function ChangePhp({ site, php, close }: { site: SiteDetail; php: SitePhp
                             value: version,
                             label: `PHP ${version}`,
                             disabled: Boolean(refused),
-                            description: refused
-                                ? `${refused.blocked_by ?? 'composer.json'} does not accept it`
-                                : words[state],
+                            description: refused ? (
+                                `${refused.blocked_by ?? 'composer.json'} does not accept it`
+                            ) : state === 'suggested' ? (
+                                <Suggested />
+                            ) : (
+                                words[state]
+                            ),
                         };
                     })}
                 />
