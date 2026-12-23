@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Servers** with a single server shows it over the whole width: how busy and how full it is, and its sites by name. Up to four
+servers stand on the page without a heading. Pointing at one of the usage charts of a server changes the numbers beside all
+four, with the time once under them, instead of opening four boxes. Fields and buttons now have the same height in the
+alert limits, the log search, the sign-in pages and "Confirm it’s you" as everywhere else.
+
 **Settings → About** links to two new pages: [what your panel sends out](docs/connections.md), with every connection to the
 outside and how to turn it off, and [what your panel keeps](docs/data.md), with how long each kind of data stays and what is
 left after a site or a person is removed. Each release now comes with a signed list of its parts, with versions and licences,

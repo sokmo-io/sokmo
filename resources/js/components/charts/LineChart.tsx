@@ -3,6 +3,7 @@ import {
     useContext,
     useEffect,
     useId,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -111,6 +112,14 @@ interface LineChartProps {
     marks?: ChartMark[];
     /** The numbers instead of the drawing. */
     table?: boolean;
+    /** The reading at the pointer stands beside the chart instead of in a box over it. Its time stands on the axis. */
+    onStop?: (reading: StopReading | null) => void;
+}
+
+export interface StopReading {
+    /** Nothing when nobody measured. */
+    value?: number;
+    high?: number;
 }
 
 /** A point in a path, to a tenth of a pixel. */
@@ -224,6 +233,7 @@ export function LineChart({
     gap,
     marks = [],
     table = false,
+    onStop,
 }: LineChartProps) {
     const [box, width] = useWidth<HTMLDivElement>();
     const svgRef = useRef<SVGSVGElement>(null);
@@ -295,6 +305,20 @@ export function LineChart({
         tell(own);
         return () => tell(null);
     }, [tell, own]);
+
+    const elsewhere = hover === null && stops.length > 0 ? (together?.at ?? null) : null;
+    const stop =
+        elsewhere === null
+            ? hover === null
+                ? null
+                : stops[hover]
+            : stops.reduce((near, each) => (Math.abs(each.x - elsewhere) < Math.abs(near.x - elsewhere) ? each : near));
+    const shown = stop ? `${stop.point?.v} ${stop.point?.hi}` : null;
+    useLayoutEffect(() => {
+        const { v, hi } = stop?.point ?? {};
+        onStop?.(stop && { value: v ?? undefined, high: hi ?? undefined });
+        // oxlint-disable-next-line react-hooks/exhaustive-deps
+    }, [onStop, shown]);
 
     const readings = points.flatMap((p) => [p.v, p.lo, p.hi]).filter((v): v is number => Number.isFinite(v));
     const least = Math.max(threshold?.value ?? 0, yAtLeast ?? 0);
@@ -398,15 +422,12 @@ export function LineChart({
         setHover(nearest);
     }
 
-    const elsewhere = hover === null && stops.length > 0 ? (together?.at ?? null) : null;
-    const stop =
-        elsewhere === null
-            ? hover === null
-                ? null
-                : stops[hover]
-            : stops.reduce((near, each) => (Math.abs(each.x - elsewhere) < Math.abs(near.x - elsewhere) ? each : near));
     const hv = stop?.point?.v;
     const tipLeft = stop ? x(stop.x) : 0;
+    /** Half of the time's box. */
+    const room = ((stop?.time.length ?? 0) * CHARACTER) / 2 + 7;
+    const timeAt = Math.max(room - 6, Math.min(tipLeft, width - room));
+    const showsTime = Boolean(stop && onStop && width > 0);
 
     return (
         <div className={cn('relative min-w-0', className)}>
@@ -615,7 +636,7 @@ export function LineChart({
                             {threshold.label}
                         </span>
                     )}
-                    {stop && (
+                    {stop && !onStop && (
                         <Tooltip
                             delay={0}
                             className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 w-max max-w-[min(100%,200px)] nums rounded-md border border-line-strong bg-overlay px-2 py-1.5 text-[11.5px] leading-tight whitespace-normal text-fg shadow-popover"
@@ -635,16 +656,28 @@ export function LineChart({
                 </div>
                 {axis === 'time' && (
                     <div aria-hidden="true" className="nums relative mt-1.5 h-3.5 text-[11px] text-fg-subtle">
+                        {showsTime && (
+                            <span
+                                data-time=""
+                                className="absolute -top-1 z-10 -translate-x-1/2 rounded-md border border-line-strong bg-overlay px-1.5 py-0.5 leading-4 whitespace-nowrap text-fg"
+                                style={{ left: timeAt }}
+                            >
+                                {stop?.time}
+                            </span>
+                        )}
                         {width > 0 &&
                             timed &&
                             timeLabels(clock, plot, width).map((time) => {
                                 const iso = new Date(time).toISOString();
                                 const midnight = formatTime(iso) === '00:00';
+                                const left = ((time - clock.from) / (clock.to - clock.from)) * plot;
+                                // The box would leave half of it.
+                                if (showsTime && Math.abs(left - timeAt) < room + 3.5 * CHARACTER) return null;
                                 return (
                                     <span
                                         key={time}
                                         className="absolute -translate-x-1/2 leading-3 whitespace-nowrap"
-                                        style={{ left: ((time - clock.from) / (clock.to - clock.from)) * plot }}
+                                        style={{ left }}
                                     >
                                         {midnight ? formatDate(iso) : formatTime(iso)}
                                     </span>

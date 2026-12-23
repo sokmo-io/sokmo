@@ -76,7 +76,6 @@ export function PasskeyButton({
             <Button
                 variant={primary ? 'primary' : 'default'}
                 icon="token"
-                size="lg"
                 disabled={disabled}
                 loading={busy}
                 onClick={() => void signIn(false)}

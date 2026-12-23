@@ -11,6 +11,7 @@ import {
     TableToggle,
     type LinePoint,
     type LineTone,
+    type StopReading,
 } from '@/components/charts';
 import { Icon } from '@/components/Icon';
 import { meterTone } from '@/components/Meters';
@@ -228,6 +229,8 @@ function Level({
     tone: Tone;
 }) {
     const points = view.points(pick);
+    const [stop, setStop] = useState<StopReading | null>(null);
+    const then = view.chart.table ? null : stop;
     const enough = points.filter((point) => typeof point.v === 'number').length >= 2;
     const peak = enough ? peakOf(view.readings?.(pick) ?? points) : null;
     const format = of?.format ?? formatPercent;
@@ -247,12 +250,12 @@ function Level({
                     : 'grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-y-1 py-2.5 md:grid-cols-[8.5rem_minmax(0,1fr)_7rem]',
             )}
         >
-            <div className="min-w-0">
+            <div className="relative min-w-0">
                 <h3 className="flex items-center gap-1.5 text-ui text-fg-muted">
                     <Icon name={icon} size={14} className="shrink-0" />
                     {name}
                 </h3>
-                <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2">
+                <p className={cn('mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-2', then && 'opacity-0')}>
                     <span
                         className={cn(
                             'display nums text-[22px] leading-8',
@@ -263,6 +266,15 @@ function Level({
                     </span>
                     {amount && <span className="nums text-ui text-fg-muted">{amount}</span>}
                 </p>
+                {then && (
+                    <p
+                        aria-hidden="true"
+                        className="display nums absolute bottom-0 left-0 text-[22px] leading-8 whitespace-nowrap text-fg"
+                        style={{ top: '1.25rem' }}
+                    >
+                        {then.value === undefined ? 'No data' : format(then.value)}
+                    </p>
+                )}
             </div>
             {enough ? (
                 <LineChart
@@ -284,6 +296,7 @@ function Level({
                     tone={lineTone[tone]}
                     threshold={near ? { value: most!, tone: 'bad' } : undefined}
                     format={format}
+                    onStop={setStop}
                 />
             ) : (
                 <NoTrend view={view} />
@@ -294,7 +307,17 @@ function Level({
                     view.chart.table ? 'mt-auto' : 'md:col-span-1 md:flex-col md:items-stretch md:text-right',
                 )}
             >
-                <p className="nums min-w-0">{says || highest}</p>
+                <p className="nums relative min-w-0">
+                    <span className={cn(then?.high !== undefined && 'opacity-0')}>{says || highest}</span>
+                    {then?.high !== undefined && (
+                        <span
+                            aria-hidden="true"
+                            className="absolute top-0 left-0 whitespace-nowrap text-fg md:right-0 md:left-auto"
+                        >
+                            Highest {format(then.high)}
+                        </span>
+                    )}
+                </p>
                 {alert && (
                     <span className={cn('nums', view.chart.table ? 'ml-auto' : 'max-md:ml-auto')}>
                         {near && (

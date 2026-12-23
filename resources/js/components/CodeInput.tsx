@@ -48,6 +48,7 @@ export function CodeInput({
         <div
             role="group"
             aria-label="Authenticator code"
+            data-tall
             className={cn('flex items-center gap-1.5 sm:gap-2', invalid && 'otp-error')}
         >
             {digits.map((digit, index) => (
