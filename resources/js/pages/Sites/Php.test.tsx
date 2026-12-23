@@ -253,7 +253,23 @@ it('names the worst limit that visitors ran into, and sets values that help', ()
 
     // A change after the last hit makes it old news.
     show({ used: { ...used, hits }, changed_at: ago(2) });
-    expect(text()).not.toContain('ran out of memory');
+    expect(text()).not.toContain('14 requests');
+    expect(text()).toContain('No request ran out of memory or time since the values changed 2 min ago');
+});
+
+it('says in one sentence that all is well, and only then', () => {
+    const well = 'ran out of memory or time';
+    show({ used });
+    expect(text()).toContain('None of the 1,200 requests since');
+    expect(text()).toContain(well);
+    show({ used: { ...used, requests: 1 } });
+    expect(text()).toContain('No request since');
+    show({ used: { ...used, requests: 0 } });
+    expect(text()).not.toContain(well);
+    show();
+    expect(text()).not.toContain(well);
+    show({ used: { ...used, hits: { processes: { count: 2, last: ago(5) } } } });
+    expect(text()).not.toContain(well);
 });
 
 it('tells people who may not change values only what happened', () => {
