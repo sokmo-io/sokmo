@@ -409,6 +409,33 @@ export interface PhpSettings {
     fields?: number;
 }
 
+interface PhpMost {
+    most: number;
+    at: Timestamp;
+}
+
+interface PhpHit {
+    count: number;
+    last: Timestamp;
+}
+
+/** What the PHP of a site really used in the last days. Memory and upload in bytes, times in milliseconds. */
+export interface PhpUsed {
+    read_at: Timestamp;
+    since: Timestamp;
+    requests: number;
+    /** Processes that run now. */
+    running?: number;
+    memory?: PhpMost;
+    processes?: PhpMost;
+    upload?: PhpMost;
+    /** Without waiting for the database. Only this counts for the limit. */
+    seconds?: PhpMost;
+    slowest?: PhpMost;
+    /** How often a request ran into the limit. */
+    hits: { memory?: PhpHit; processes?: PhpHit; seconds?: PhpHit; fields?: PhpHit };
+}
+
 export interface PhpValues {
     chosen: PhpSettings;
     /** What applies without a choice. The processes follow the memory of the server. */
@@ -427,6 +454,10 @@ export interface PhpValues {
     neighbours: number;
     /** Why nothing can change now. */
     problem?: string;
+    /** Missing until the server said it once. */
+    used?: PhpUsed;
+    /** When the values changed last. */
+    changed_at?: Timestamp;
     /** What the last change replaced. */
     before?: { settings: PhpSettings; actor: string; at: Timestamp | null };
 }

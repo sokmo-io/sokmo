@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::actions::deployments::{Actor, SiteBusy};
 use app::actions::{deployments, environments, php_versions};
-use app::jobs::SetUpSite;
+use app::jobs::{ServerUpkeep, SetUpSite};
 use app::models::{
     AccessToken, AuditLog, LineTone, Membership, PHP_PROGRAM, PhpChangeState, PhpLeftover, Release, Runtime, Server,
-    ServerMetric, SetupStatus, Site, SitePhpChange, Team, TeamRole, TokenScope, Trigger, User,
+    ServerMetric, SetupStatus, Site, SitePhpChange, SitePhpUsage, Team, TeamRole, TokenScope, Trigger, User,
 };
 use app::services::github::GitHub;
 use app::services::ssh_keys;
@@ -1299,5 +1299,121 @@ async fn the_panel_reads_which_versions_the_live_release_accepts(app: Applicatio
         "{}",
         read.url
     );
+    Ok(())
+}
+
+/// What an agent answers about one site, 10 minutes after the largest page.
+fn used(site: u64, more: Value) -> Value {
+    let mut report = json!({
+        "site": site, "read_at": 10_000_000, "running": 3, "since": 9_990_000, "requests": 1200,
+        "memory": { "most": 62 * 1024 * 1024, "at": 9_999_400 },
+        "busy": { "most": 5, "at": 9_999_400 },
+        "work": { "most": 1200, "at": 9_999_400 },
+        "slowest": { "most": 4200, "at": 9_999_400 },
+    });
+    for (key, value) in more.as_object().unwrap() {
+        report[key] = value.clone();
+    }
+    report
+}
+
+/// One upkeep of the server. How often it was asked what PHP used.
+async fn upkeep(app: &Application, server_id: u64, agent: &str, answer: Value) -> usize {
+    let runner = support::FakeRemote::new().install(app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout(format!("sokmo-agent {agent} protocol 1 configured")),
+    );
+    runner.on_key("php.usage", FakeResponse::ok().stdout(answer.to_string()));
+    app.job(ServerUpkeep { server_id }).await.assert_succeeded();
+    runner.keys().iter().filter(|key| *key == "php.usage").count()
+}
+
+#[laravel::test]
+async fn the_page_shows_what_php_really_used(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    app.freeze_time();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let (_, other_team) = support::owner().await?;
+    let elsewhere = live(&other_team, "0.15.0").await?;
+    let page = format!("/sites/{}/php", site.public_id);
+    app.get(&page)
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .missing("php_values.used");
+
+    // The clock of the server is years behind, so only the distances count.
+    let now = laravel::now().timestamp();
+    let answer = json!([
+        used(site.id, json!({ "out_of_memory": { "count": 3, "last": 9_999_940 } })),
+        used(elsewhere.id, json!({})),
+        used(999_999, json!({})),
+    ]);
+    assert_eq!(upkeep(&app, site.server_id, "0.15.0", answer).await, 1);
+    assert_eq!(
+        SitePhpUsage::query().pluck::<_, u64>(SitePhpUsage::site_id).await?,
+        [site.id]
+    );
+    let props = app
+        .get(&page)
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .page()
+        .props
+        .clone();
+    let shown = &props["php_values"]["used"];
+    let at = |value: &Value| value.as_str().unwrap().parse::<Timestamp>().unwrap();
+    assert_eq!(at(&shown["read_at"]).as_second(), now.as_second());
+    assert_eq!(shown["memory"]["most"], json!(62 * 1024 * 1024));
+    assert_eq!(at(&shown["memory"]["at"]).as_second(), now.as_second() - 600);
+    assert_eq!(shown["processes"]["most"], json!(5));
+    assert_eq!(shown["running"], json!(3));
+    assert_eq!(shown["seconds"]["most"], json!(1200));
+    assert_eq!(shown["slowest"]["most"], json!(4200));
+    assert_eq!(shown["hits"]["memory"]["count"], json!(3));
+    assert_eq!(at(&shown["hits"]["memory"]["last"]).as_second(), now.as_second() - 60);
+    assert!(shown.get("upload").is_none() && shown["hits"].get("fields").is_none());
+
+    // The next answer takes the place of this one.
+    let answer = json!([used(site.id, json!({ "requests": 1300 }))]);
+    upkeep(&app, site.server_id, "0.15.0", answer).await;
+    assert_eq!(SitePhpUsage::query().count().await?, 1);
+    let props = app
+        .get(&page)
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .page()
+        .props
+        .clone();
+    assert_eq!(props["php_values"]["used"]["requests"], json!(1300));
+    assert!(props["php_values"]["used"]["hits"].get("memory").is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_an_agent_that_counts_is_asked_about_php(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let mut site = live(&team, "0.14.0").await?;
+    let answer = json!([used(site.id, json!({}))]);
+    assert_eq!(upkeep(&app, site.server_id, "0.14.0", answer.clone()).await, 0);
+
+    // An answer that is no list changes nothing, and the other work of the upkeep goes on.
+    on_agent(site.server_id, "0.15.0").await?;
+    assert_eq!(
+        upkeep(&app, site.server_id, "0.15.0", json!({ "error": "no" })).await,
+        1
+    );
+    assert_eq!(SitePhpUsage::query().count().await?, 0);
+
+    update!(site { runtime: Runtime::Rust }).await?;
+    assert_eq!(upkeep(&app, site.server_id, "0.15.0", answer).await, 0);
     Ok(())
 }

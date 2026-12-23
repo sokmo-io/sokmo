@@ -2,6 +2,7 @@
 
 pub mod room;
 pub mod settings;
+pub mod usage;
 
 use std::fmt;
 use std::str::FromStr;

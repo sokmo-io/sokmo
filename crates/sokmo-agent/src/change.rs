@@ -376,6 +376,10 @@ fn trial_pool(site: &SiteTarget, pool: &str) -> Result<String> {
             format!("/run/{slug}-web/status.sock"),
             format!("/run/{slug}-trial/status.sock"),
         ),
+        (
+            format!("/run/{slug}-web/requests.log"),
+            format!("/run/{slug}-trial/requests.log"),
+        ),
     ] {
         ensure!(trial.contains(&live), "The pool has no {live}");
         trial = trial.replace(&live, &own);

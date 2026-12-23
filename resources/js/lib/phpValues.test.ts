@@ -2,7 +2,7 @@ import { expect, it } from 'vite-plus/test';
 
 import type { PhpValues } from '@/types/models';
 
-import { nextPhp, phpChanged, phpUse, withPhp } from './phpValues';
+import { nextPhp, phpChanged, phpHelp, phpHit, phpMost, phpUse, withPhp } from './phpValues';
 
 const usual: PhpValues['usual'] = {
     memory: 128,
@@ -45,4 +45,48 @@ it('warns about memory only when somebody chose too much', () => {
 it('has no picture before the server was read', () => {
     expect(phpUse({ ...values, memory: null }, {})).toBeNull();
     expect(phpUse({ ...values, usual: { ...usual, processes: null } }, {})).toBeNull();
+});
+
+const at = '2026-12-22T04:00:00Z';
+const used = (more: object = {}, hits: object = {}): PhpValues =>
+    ({
+        ...values,
+        limits: {
+            memory: [32, 2048],
+            processes: [1, 64],
+            upload: [1, 2048],
+            seconds: [5, 3600],
+            fields: [100, 100_000],
+        },
+        used: { read_at: at, since: at, requests: 9, processes: { most: 5, at }, ...more, hits },
+    }) as unknown as PhpValues;
+
+it('gives the most that was used in the unit of the value', () => {
+    const { used: seen } = used({ memory: { most: 62 * 1024 ** 2, at }, seconds: { most: 1500, at } });
+    expect(phpMost(seen!, 'memory')).toEqual({ value: 62, at });
+    expect(phpMost(seen!, 'seconds')?.value).toBe(1.5);
+    expect(phpMost(seen!, 'processes')?.value).toBe(5);
+    expect(phpMost(seen!, 'upload')).toBeNull();
+});
+
+it('forgets a limit that was hit before the values changed', () => {
+    const hit = { count: 3, last: at };
+    const seen = used({}, { memory: hit });
+    expect(phpHit(seen, 'memory')).toEqual(hit);
+    expect(phpHit(seen, 'seconds')).toBeNull();
+    expect(phpHit({ ...seen, changed_at: '2026-12-22T03:59:00Z' }, 'memory')).toEqual(hit);
+    expect(phpHit({ ...seen, changed_at: '2026-12-22T04:01:00Z' }, 'memory')).toBeNull();
+});
+
+it('suggests what helps and fits the server', () => {
+    // 16 with 192 MB do not fit, 14 do, and no more than 5 were busy.
+    expect(phpHelp(used(), {}, 'memory')).toEqual({ memory: 192, processes: 14 });
+    expect(phpHelp(used({ processes: { most: 15, at } }), {}, 'memory')).toBeNull();
+    expect(phpHelp(used({ processes: undefined }), {}, 'memory')).toBeNull();
+    expect(phpHelp({ ...used(), memory: { total: 7937, kept: 1500 } }, {}, 'memory')).toEqual({ memory: 192 });
+    expect(phpHelp(used(), {}, 'processes')).toEqual({ processes: 21 });
+    expect(phpHelp({ ...used(), chosen: { memory: 256 } }, { memory: 256 }, 'processes')).toBeNull();
+    expect(phpHelp(used(), {}, 'seconds')).toEqual({ seconds: 60 });
+    expect(phpHelp({ ...used(), chosen: { seconds: 600 } }, { seconds: 600 }, 'seconds')).toBeNull();
+    expect(phpHelp(used(), {}, 'fields')).toEqual({ fields: 2500 });
 });

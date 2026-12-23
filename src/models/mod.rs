@@ -31,6 +31,7 @@ mod site_domain_change;
 mod site_favicon;
 mod site_incident;
 mod site_php_change;
+mod site_php_usage;
 mod ssh_key;
 mod status_page;
 mod storage_connection;
@@ -74,6 +75,7 @@ pub use site_domain_change::{DomainChangeState, DomainRole, SiteDomainChange};
 pub use site_favicon::{FaviconVersion, SiteFavicon};
 pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentPolicy};
 pub use site_php_change::{PhpChangeState, PhpLeftover, PhpLine, SitePhpChange};
+pub use site_php_usage::SitePhpUsage;
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};
 pub use status_page::{
     DomainState, ImageKind, ImageVersion, PageLayout, PageLink, PageTheme, StatusPage, StatusPageImage,

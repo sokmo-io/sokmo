@@ -1,4 +1,4 @@
-import type { PhpSettings, PhpValues } from '@/types/models';
+import type { PhpSettings, PhpUsed, PhpValues } from '@/types/models';
 
 import { formatMemory, formatNumber } from './format';
 
@@ -79,4 +79,49 @@ export function phpUse({ usual, memory: server }: PhpValues, chosen: PhpSettings
         free: room - most,
         tooMuch: most > room && most > usual.memory * usual.processes,
     };
+}
+
+/** The most that was used, in the unit of the value. */
+export function phpMost(used: PhpUsed, key: PhpNumber): { value: number; at: string } | null {
+    if (key === 'fields') return null;
+    const most = used[key];
+    if (!most) return null;
+    const unit = { memory: 1024 ** 2, upload: 1024 ** 2, seconds: 1000, processes: 1 }[key];
+    return { value: most.most / unit, at: most.at };
+}
+
+/** How often a request ran into this limit. What happened before the values changed says nothing about them. */
+export function phpHit({ used, changed_at }: PhpValues, key: PhpNumber) {
+    const hit = key === 'upload' ? undefined : used?.hits[key];
+    return hit && (!changed_at || Date.parse(hit.last) > Date.parse(changed_at)) ? hit : null;
+}
+
+const better: Record<PhpNumber, number[]> = {
+    memory: [128, 192, 256, 384, 512, 768, 1024, 1536, 2048],
+    processes: [2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64],
+    upload: [],
+    seconds: [30, 60, 120, 300, 600],
+    fields: [1000, 2500, 5000, 10_000, 20_000],
+};
+
+/** The next sensible value above this one, or null when a bigger number is no answer any more. */
+const betterPhp = (key: PhpNumber, value: number, [, most]: [number, number]) =>
+    better[key].find((next) => next > value && next <= most) ?? null;
+
+/**
+ * What would help a site that ran into this limit, or null when nothing does on this server. More memory for each may
+ * mean fewer processes, but never fewer than were busy at once.
+ */
+export function phpHelp(values: PhpValues, draft: PhpSettings, key: PhpNumber): PhpSettings | null {
+    const now = values.chosen[key] ?? values.usual[key];
+    const next = now === null ? null : betterPhp(key, now, values.limits[key]);
+    if (next === null) return null;
+    const use = phpUse(values, { ...draft, [key]: next });
+    if (!use?.tooMuch || (key !== 'memory' && key !== 'processes')) return { [key]: next };
+    if (key === 'processes') {
+        const fit = Math.floor(use.room / use.memory);
+        return fit > now! ? { processes: fit } : null;
+    }
+    const fit = Math.floor(use.room / next);
+    return fit >= Math.max(2, values.used?.processes?.most ?? use.processes) ? { memory: next, processes: fit } : null;
 }

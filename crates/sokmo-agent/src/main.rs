@@ -10,6 +10,7 @@ mod release;
 mod remote_db;
 mod system;
 mod updates;
+mod usage;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;

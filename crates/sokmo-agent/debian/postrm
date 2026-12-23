@@ -18,6 +18,11 @@ if [ "${1:-}" = purge ]; then
         rm -f /etc/systemd/system/sokmo-php-repair.service
         systemctl daemon-reload
     fi
+    if [ -f /etc/systemd/system/sokmo-php-usage.timer ]; then
+        systemctl disable --now sokmo-php-usage.timer
+        rm -f /etc/systemd/system/sokmo-php-usage.timer /etc/systemd/system/sokmo-php-usage.service
+        systemctl daemon-reload
+    fi
     rm -f /etc/apt/apt.conf.d/55sokmo-updates
     # `php` is then the newest installed version again, as Debian has it.
     if [ -f /usr/lib/sokmo-php ]; then update-alternatives --remove php /usr/lib/sokmo-php; fi

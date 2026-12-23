@@ -335,6 +335,25 @@ const phpValues = (more = {}) => ({
         ...more,
     },
 });
+const phpMost = (most) => ({ most, at: before });
+const phpQuiet = {
+    read_at: before,
+    since: before,
+    requests: 48_210,
+    running: 16,
+    memory: phpMost(62 * 1024 ** 2),
+    processes: phpMost(5),
+    upload: phpMost(38 * 1024 ** 2),
+    seconds: phpMost(1200),
+    slowest: phpMost(54_200),
+    hits: {},
+};
+const phpHit = { count: 128_430, last: before };
+const phpUsed = {
+    used: phpQuiet,
+    hit: { ...phpQuiet, hits: { memory: phpHit, seconds: phpHit, fields: phpHit, processes: phpHit } },
+    full: { ...phpQuiet, processes: phpMost(16), hits: { processes: phpHit } },
+};
 const phpPage = (...given) => ({ ...phpSite(...given), ...phpValues() });
 const phpChange = (state, more) => ({
     from: '8.4',
@@ -671,6 +690,12 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                 }),
             },
         },
+        ...Object.entries(phpUsed).map(([name, used]) => ({
+            name: `site-php-${name}`,
+            path: `/sites/${longSite}/settings`,
+            press: name === 'hit' ? ['Set to 192'] : undefined,
+            props: { ...phpSite({}, '8.5'), ...phpValues({ used }) },
+        })),
         {
             name: 'site-php-values-moving',
             path: `/sites/${longSite}/settings`,

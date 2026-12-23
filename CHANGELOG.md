@@ -16,6 +16,10 @@ one form. Beside them stands the memory of the server, with what this site can t
 that fits. Sokmo tries new values beside the running site first, as it does for a new version: visitors get them only when the
 health page answers, and no request is lost. The old values are one press away. This needs sokmo-agent 0.15.0.
 
+The page also shows what the site really used in the last 7 days: the largest page, the most processes that were busy at once,
+the largest upload and the slowest request, each inside the line of its limit. When visitors ran into a limit, it says how
+often and when, and suggests values that help and still fit the server.
+
 On a phone the PHP values are a short list, and each opens a sheet with large buttons and the picture of the memory. The other
 pages of a site start higher on the screen, and the deploy buttons no longer stand over the forms.
 
@@ -730,6 +734,9 @@ is older than the version it needs and records each update in the Diary.
   for an app that restarts.
 - Everything about Caddy is behind one interface, so that other web servers can follow. A site
   for a web server that the server does not run is refused.
+- `php usage` says what the PHP of each site used in the last 7 days, and which limits requests ran into. PHP-FPM writes one
+  short line for each request to memory, without an address or a name, and every 5 minutes the agent turns them into a few
+  numbers for the day.
 - When a job is killed while it writes a file, nothing stays behind: the half file has the name of the real one in its name, and
   goes with the next write or with the site.
 - It can run sites on a server with Nginx: the site's file, a check of the whole configuration before each reload, and

@@ -31,6 +31,55 @@ pub struct Page<'a> {
 /// The HTTP status of the page. `owner` is who must own the socket, for one in a folder that the
 /// site can write to.
 pub fn status(socket: &str, owner: Option<u32>, page: &Page, limit: Duration) -> Result<u16> {
+    let public = format!("{}/{PUBLIC}", page.release);
+    let script = format!("{public}/{ENTRY}");
+    let name = format!("/{ENTRY}");
+    let answer = get(
+        socket,
+        owner,
+        &[
+            ("GATEWAY_INTERFACE", "CGI/1.1"),
+            ("SERVER_SOFTWARE", "sokmo-agent"),
+            ("SERVER_PROTOCOL", "HTTP/1.1"),
+            ("SERVER_NAME", page.domain),
+            ("SERVER_PORT", "443"),
+            ("REQUEST_SCHEME", "https"),
+            ("HTTPS", "on"),
+            ("REMOTE_ADDR", "127.0.0.1"),
+            ("REQUEST_METHOD", "GET"),
+            ("REQUEST_URI", page.path),
+            ("QUERY_STRING", ""),
+            ("DOCUMENT_ROOT", &public),
+            ("DOCUMENT_URI", &name),
+            ("SCRIPT_NAME", &name),
+            ("SCRIPT_FILENAME", &script),
+            ("HTTP_HOST", page.domain),
+            ("HTTP_USER_AGENT", "sokmo-agent"),
+        ],
+        limit,
+    )?;
+    http_status(&answer)
+}
+
+/// The numbers of PHP-FPM itself, as JSON.
+pub fn fpm_status(socket: &str, owner: u32, limit: Duration) -> Result<String> {
+    let answer = get(
+        socket,
+        Some(owner),
+        &[
+            ("REQUEST_METHOD", "GET"),
+            ("SCRIPT_NAME", "/status"),
+            ("SCRIPT_FILENAME", "/status"),
+            ("QUERY_STRING", "json"),
+        ],
+        limit,
+    )?;
+    let text = String::from_utf8(answer)?;
+    let (_, json) = text.split_once("\r\n\r\n").context("An answer without headers")?;
+    Ok(json.to_owned())
+}
+
+fn get(socket: &str, owner: Option<u32>, params: &[(&str, &str)], limit: Duration) -> Result<Vec<u8>> {
     let give_up = Instant::now() + limit;
     // Connecting has no time limit of its own, and waits while the server's queue is full. A thread
     // that still waits ends with the process.
@@ -42,7 +91,7 @@ pub fn status(socket: &str, owner: Option<u32>, page: &Page, limit: Duration) ->
         .map_err(anyhow::Error::from)
         .flatten()
         .with_context(|| format!("No answer on {socket}"))?;
-    ask(stream, page, give_up)
+    ask(stream, params, give_up)
 }
 
 /// A site could put a link to another program's socket there, between any check and the connection.
@@ -70,30 +119,9 @@ fn connect(socket: &str, _: Option<u32>) -> Result<UnixStream> {
     Ok(UnixStream::connect(socket)?)
 }
 
-fn ask(mut stream: UnixStream, page: &Page, give_up: Instant) -> Result<u16> {
-    let public = format!("{}/{PUBLIC}", page.release);
-    let script = format!("{public}/{ENTRY}");
-    let name = format!("/{ENTRY}");
+fn ask(mut stream: UnixStream, values: &[(&str, &str)], give_up: Instant) -> Result<Vec<u8>> {
     let mut params = Vec::new();
-    for (key, value) in [
-        ("GATEWAY_INTERFACE", "CGI/1.1"),
-        ("SERVER_SOFTWARE", "sokmo-agent"),
-        ("SERVER_PROTOCOL", "HTTP/1.1"),
-        ("SERVER_NAME", page.domain),
-        ("SERVER_PORT", "443"),
-        ("REQUEST_SCHEME", "https"),
-        ("HTTPS", "on"),
-        ("REMOTE_ADDR", "127.0.0.1"),
-        ("REQUEST_METHOD", "GET"),
-        ("REQUEST_URI", page.path),
-        ("QUERY_STRING", ""),
-        ("DOCUMENT_ROOT", &public),
-        ("DOCUMENT_URI", &name),
-        ("SCRIPT_NAME", &name),
-        ("SCRIPT_FILENAME", &script),
-        ("HTTP_HOST", page.domain),
-        ("HTTP_USER_AGENT", "sokmo-agent"),
-    ] {
+    for (key, value) in values {
         for text in [key, value] {
             // The long form is allowed for every length.
             params.extend((u32::try_from(text.len())? | 1 << 31).to_be_bytes());
@@ -120,7 +148,7 @@ fn ask(mut stream: UnixStream, page: &Page, give_up: Instant) -> Result<u16> {
             STDOUT if answer.len() < HEADERS => answer.extend(body),
             END => {
                 ensure!(body.get(4) == Some(&0), "PHP-FPM refused the request");
-                return http_status(&answer);
+                return Ok(answer);
             }
             _ => {}
         }
@@ -191,7 +219,8 @@ mod tests {
         if !open {
             theirs.shutdown(std::net::Shutdown::Write).unwrap();
         }
-        let status = ask(ours, &page("/x"), Instant::now() + limit);
+        let status =
+            ask(ours, &[("REQUEST_URI", "/x")], Instant::now() + limit).and_then(|answer| http_status(&answer));
         drop(theirs);
         status
     }

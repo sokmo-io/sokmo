@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import type { PhpValues, SiteDetail, SitePhp } from '@/types/models';
+import type { PhpUsed, PhpValues, SiteDetail, SitePhp } from '@/types/models';
 
 import { PhpPanel } from './Php';
 
@@ -129,4 +129,52 @@ it('opens each value in a sheet on a phone', () => {
     expect(document.querySelector('dialog[open]')).toBeNull();
     expect(text()).toContain('was 128 MB');
     expect(button('Review and save')).toBeDefined();
+});
+
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+const used: PhpUsed = {
+    read_at: ago(1),
+    since: ago(6 * 1440),
+    requests: 1200,
+    running: 4,
+    memory: { most: 62 * 1024 ** 2, at: ago(90) },
+    processes: { most: 5, at: ago(30) },
+    seconds: { most: 1200, at: ago(30) },
+    slowest: { most: 4200, at: ago(30) },
+    hits: {},
+};
+
+it('says what was really used beside each value', () => {
+    show({ used });
+    expect(text()).toContain('62 of 128 MB for the largest page');
+    expect(text()).toContain('5 of 16 busy at once');
+    expect(text()).toContain('1.2 of 30 s of work. The slowest took 4.2 s with waiting');
+    expect(text()).toContain('At most 5 of them were busy at once, 4 running now.');
+    // Nothing is known about uploads yet, so the row still says what the value does.
+    expect(text()).toContain('most since');
+    expect(document.querySelector('[role=alert]')).toBeNull();
+});
+
+it('names the worst limit that visitors ran into, and sets values that help', () => {
+    const hits = { memory: { count: 14, last: ago(5) }, fields: { count: 1, last: ago(60) } };
+    show({ used: { ...used, hits } });
+    expect(text()).toContain('14 requests ran out of memory');
+    expect(text()).toContain('14 requests needed more');
+    expect(text()).toContain('1 form lost fields');
+    expect(text()).not.toContain('had more fields than PHP reads');
+    press('Set to 192');
+    expect(text()).toContain('Save the new value to try it');
+    press('Review and save');
+    press('Try and save');
+    expect(put.mock.calls[0]![1]).toEqual({ memory: 192, processes: 14 });
+
+    // A change after the last hit makes it old news.
+    show({ used: { ...used, hits }, changed_at: ago(2) });
+    expect(text()).not.toContain('ran out of memory');
+});
+
+it('tells people who may not change values only what happened', () => {
+    show({ used: { ...used, hits: { seconds: { count: 1, last: ago(5) } } } }, false);
+    expect(text()).toContain('1 request took too long, and PHP stopped it');
+    expect(button('Set to')).toBeUndefined();
 });

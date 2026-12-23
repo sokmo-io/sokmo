@@ -129,7 +129,8 @@ The create page already recognises such an app (`src/services/recognise`). The v
 6. **A sample app and the guide,** run on both Ubuntu versions.
 7. **Diagnosis:** every process busy, wrong PHP version, missing extension.
 8. **Values per site** (section 11).
-9. Later: **Octane,** and **Horizon** after #49.
+9. **What was really used** (section 12).
+10. Later: **Octane,** and **Horizon** after #49.
 
 The first release is slices 1 to 7. Slices 1 to 5 are done, and the create page offers PHP. [Pitu](https://github.com/sokmo-io/pitu/issues/39) can serve Octane sites first, over HTTP. For FPM it needs a FastCGI client and the rules of section 7.
 
@@ -143,3 +144,24 @@ Six values can differ for each site ([#316](https://github.com/sokmo-io/sokmo/is
 - **Too much memory is said, not refused.** The page counts processes × memory against the room that sites have on the server (section 8). Few apps use all of it at once. The defaults alone never warn.
 - **For web pages only.** Workers, the scheduler and the terminal have no memory or time limit from here.
 - **Not offered:** the time zone, because Laravel sets its own from `config/app.php`. OPcache and JIT, because a pool file cannot change them. `open_basedir`, because it costs 18 to 30% of the speed and each site has its own Linux user already.
+
+## 12. What was really used
+
+A limit is only a good one beside the number that the app needs. So the page shows the most of the last 7 days inside the line of each limit ([#316](https://github.com/sokmo-io/sokmo/issues/316)).
+
+| Way | Why not, or why |
+|---|---|
+| Code in the app or an extension that measures | Changes how the app runs, and has to follow every PHP version |
+| PHP-FPM's status page alone | Knows how many processes are busy, but the memory of a request only from PHP 8.4, and only of the last one of each process |
+| The log of the web server | Knows sizes and times, not memory or PHP's own work, and has addresses of visitors |
+| **PHP-FPM's own access log, in memory, counted and emptied every 5 minutes** (chosen) | Has time, processor, memory and size of every request on every version, and needs nothing in the app |
+
+- **One line for each request has four numbers,** and never an address, a name or a visitor. It stands in `/run`, which is memory, for at most 5 minutes. What stays is a few numbers for each day, for 7 days, in `/var/lib/sokmo/php-usage.json`.
+- **It costs little:** about 0.01 ms of processor time and 21 bytes for each request (PHP 8.5, 40,000 requests with and without it, in turns). A site with 1,000 requests a second holds about 6 MB until the next count.
+- **The time limit counts PHP's own work,** not waiting for a database. So the page shows both: the work beside the limit, and how long the slowest request took.
+- **Busy processes** come from the status page, which keeps the highest number since PHP-FPM started. It can be older than 7 days, and the page shows its date.
+- **Limits that stopped a request** come from PHP's own messages in the journal: memory, time and form fields. That all processes were busy stands there too when they start on demand. When they always run, PHP-FPM never writes it, so the agent compares the highest number with the number of processes. An app that writes the same error to the same log does not count twice.
+- **Only what happened since the values changed counts** for the warning. The suggestion takes the next sensible value. When more memory does not fit the server, it also takes fewer processes, but never fewer than were busy at once.
+- **The panel keeps one row for each site,** the newest answer. It does not grow. It asks with the check that runs every 5 minutes.
+- **The folder belongs to the site,** so the agent follows no link there and reads only a file of the site's user. A site can falsify its own numbers, and nobody else's.
+- **Not counted:** uploads that the web server refuses, and up to 5 minutes when the server restarts.
