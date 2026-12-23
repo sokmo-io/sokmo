@@ -255,12 +255,15 @@ it('lets a person choose between the apps of a repository', () => {
     const inside: Record<string, Detection> = { 'apps/shop': laravel('13.4.0', php('8.5')), 'services/api': rust };
     mock.detection = (at: string) => inside[at] ?? folders(shop, api, web);
     draw();
-    expect(box.textContent).toContain('Choose the app for this site');
-    expect(radio('apps/web').disabled).toBe(true);
+    expect(box.textContent).toContain('Which app is this site for?');
+    expect(box.textContent).toContain('Laravel for Rust in services/');
+    expect(box.querySelector('input[value="apps/web"]')).toBeNull();
+    expect(box.textContent).toMatch(/not a Laravel app:.*Next\.js apps\/web/);
     expect(box.textContent).not.toContain('Create site');
     act(() => radio('apps/shop').click());
     expect(box.textContent).toContain('Laravel 13.4');
     expect(box.textContent).toContain('It has to pack only apps/shop.');
+    expect((box.querySelector('input[name="name"]') as HTMLInputElement | null)?.value).toBe('shop');
     expect(box.textContent).toContain('only one of these apps can be live');
     expect(box.textContent).toContain('Create site');
     // The other branch has the folder too.

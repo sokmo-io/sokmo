@@ -226,6 +226,23 @@ const apps = {
     more: 14,
     unread: false,
 };
+const manyApps = [
+    'admin',
+    'apps/api',
+    'apps/billing',
+    'apps/customer-support',
+    'apps/shop',
+    'apps/warehouse',
+    'legacy/shop',
+    'services/invoices',
+    'services/notifications',
+    'services/search',
+    'services/stock',
+].map((folder, index) => ({
+    folder,
+    kind: ['laravel_php', 'laravel_php', 'laravel_rust', 'laravel_go'][index % 4],
+    other: null,
+}));
 const oneApp = { runtime: null, apps: { list: [shopApp], more: 0, unread: false } };
 const plainPhp = {
     ...phpApp,
@@ -340,13 +357,16 @@ const repositories = [
     chosen('unread', { ...app, kind: missing, lacking: [], unread: ['composer.json'] }, { runtime: null }),
     chosen('no-laravel', noApp, { runtime: null, apps: { ...apps, list: apps.list.filter((one) => !one.kind) } }),
     chosen('apps', noApp, { runtime: null, apps }),
+    chosen('apps-two', noApp, { runtime: null, apps: { list: manyApps.slice(0, 2), more: 0, unread: false } }),
+    chosen('apps-four', noApp, { runtime: null, apps: { list: manyApps.slice(0, 4), more: 1, unread: false } }),
+    chosen('apps-eleven', noApp, { runtime: null, apps: { list: manyApps, more: 0, unread: false } }),
     chosen('folder-no-workflow', noApp, oneApp, { others: { 'folder=': phpInside } }),
     chosen(
         'folder',
         noApp,
         { runtime: null, apps },
         {
-            press: [shopApp.folder],
+            press: ['shop'],
             others: { 'folder=': { ...phpInside, workflow: true, workflow_file: 'deploy-the-shop.yml' } },
         },
     ),

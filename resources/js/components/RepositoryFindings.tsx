@@ -303,21 +303,85 @@ function AppMark({ app, size }: { app: Pick<FolderApp, 'kind' | 'other'>; size?:
     return app.other ? <OtherMark app={app.other} size={size} /> : null;
 }
 
-const appRow = 'grid grid-cols-[1rem_1.25rem_minmax(0,1fr)] items-center gap-x-2.5 rounded-md px-2 py-2';
+/** The last part of a folder is what people call the app. The rest only says where it is. */
+function placeOf(folder: string) {
+    const cut = folder.lastIndexOf('/');
+    return { name: folder.slice(cut + 1), above: folder.slice(0, cut + 1) };
+}
 
-function AppName({ app, mixed }: { app: FolderApp; mixed: boolean }) {
-    return (
-        <span className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
-            <span className={cn('text-[12.5px] leading-5 font-medium', app.kind ? 'text-fg' : 'text-fg-muted')}>
-                {app.kind ? appName(app.kind) : app.other && otherApps[app.other]}
-                {mixed && !app.kind && <span className="font-normal"> · not a Laravel app</span>}
-            </span>
-            <code className="min-w-0 text-[11.5px] leading-4 [overflow-wrap:anywhere] text-fg-muted">{app.folder}</code>
-        </span>
+/** Rows without a hole: three beside each other, and what is left of them shared by two. */
+function tileSpan(index: number, count: number) {
+    const left = count % 3;
+    const inPairs = count < 5 && count !== 3 ? count : left === 1 ? 4 : left;
+    const last = index === count - 1;
+    return cn(
+        last && count % 2 === 1 ? 'sm:col-span-6' : 'sm:col-span-3',
+        count > 1 && (index >= count - inPairs ? 'lg:col-span-3' : 'lg:col-span-2'),
     );
 }
 
-/** The apps in the folders of a repository. One that Sokmo cannot run stands there too, and cannot be chosen. */
+function AppTile({
+    app,
+    checked,
+    onChange,
+    alone,
+    className,
+}: {
+    app: FolderApp;
+    checked: boolean;
+    onChange: () => void;
+    alone: boolean;
+    className: string;
+}) {
+    const { name, above } = placeOf(app.folder);
+    return (
+        <label
+            className={cn(
+                'ui-lift grid min-w-0 cursor-pointer grid-cols-[2.5rem_minmax(0,1fr)_auto] content-start items-center gap-3 rounded-lg border border-line bg-subtle p-3 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted',
+                'has-focus-visible:outline-2 has-focus-visible:outline-accent-fg',
+                className,
+            )}
+        >
+            <span className="grid size-10 place-items-center rounded-lg border border-line-muted bg-surface">
+                <AppMark app={app} size={24} />
+            </span>
+            <span className={cn('grid min-w-0 gap-0.5', !alone && 'sm:order-3 sm:col-span-3')}>
+                <span className="text-[13.5px] leading-5 font-semibold [overflow-wrap:anywhere] text-fg">{name}</span>
+                <span className="text-[12px] leading-4 [overflow-wrap:anywhere] text-fg-muted">
+                    {app.kind && appName(app.kind)}
+                    {above && (
+                        <>
+                            {' in '}
+                            <code className="text-[11.5px]">{above}</code>
+                        </>
+                    )}
+                </span>
+            </span>
+            <input
+                type="radio"
+                name="folder"
+                value={app.folder}
+                checked={checked}
+                onChange={onChange}
+                className={cn('size-4 focus-visible:outline-none', !alone && 'sm:col-start-3 sm:mr-1')}
+            />
+        </label>
+    );
+}
+
+/** An app that Sokmo cannot run: its mark, its name and where it is. */
+function OtherAppChip({ app }: { app: FolderApp }) {
+    return (
+        <li className="flex min-w-0 items-center gap-2 rounded-full border border-line py-1 pr-3 pl-2 text-[12px] leading-4 text-fg-2">
+            <AppMark app={app} size={16} />
+            <span className="min-w-0 [overflow-wrap:anywhere]">
+                {app.other && otherApps[app.other]} <code className="text-[11.5px] text-fg-muted">{app.folder}</code>
+            </span>
+        </li>
+    );
+}
+
+/** The apps in the folders of a repository, one to choose. Those that Sokmo cannot run stand below them. */
 export function FolderAppList({
     apps,
     more,
@@ -329,56 +393,51 @@ export function FolderAppList({
     value: string | null;
     onChange: (folder: string) => void;
 }) {
+    const ours = apps.filter((app) => app.kind);
+    const others = apps.filter((app) => !app.kind);
+    const left = more > 0 && (more === 1 ? 'One more folder was' : `${more} more folders were`) + ' not checked.';
     return (
-        <fieldset className="min-w-0 border-t border-line px-4 py-3">
-            <legend className="float-left mb-1.5 text-[12.5px] font-medium text-fg">
-                {apps.length === 1 ? 'The app is in a folder' : 'Choose the app for this site'}
-            </legend>
-            <div className="clear-both grid gap-0.5 rounded-lg border border-line p-1">
-                {apps.map((app) => (
-                    <label
-                        key={app.folder}
-                        className={cn(
-                            appRow,
-                            'cursor-pointer transition-colors duration-[120ms] hover:bg-hover has-checked:bg-accent-muted has-disabled:cursor-not-allowed has-disabled:hover:bg-transparent pointer-coarse:min-h-11',
-                            'has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-(--color-ring)',
-                        )}
-                    >
-                        <input
-                            type="radio"
-                            name="folder"
-                            value={app.folder}
+        <div className="grid min-w-0 gap-4 border-t border-line px-4 py-4">
+            <fieldset className="min-w-0">
+                <legend className="mb-2 text-[13px] font-medium text-fg">
+                    {ours.length === 1 ? 'The app is in a folder' : 'Which app is this site for?'}
+                </legend>
+                <div className="grid gap-2 sm:grid-cols-6">
+                    {ours.map((app, index) => (
+                        <AppTile
+                            key={app.folder}
+                            app={app}
                             checked={value === app.folder}
-                            disabled={!app.kind}
                             onChange={() => onChange(app.folder)}
-                            className="size-4 shrink-0 accent-accent-fg focus-visible:outline-none"
+                            alone={ours.length === 1}
+                            className={tileSpan(index, ours.length)}
                         />
-                        <AppMark app={app} size={18} />
-                        <AppName app={app} mixed />
-                    </label>
-                ))}
-            </div>
-            {more > 0 && (
-                <p className="mt-2 text-xs leading-relaxed text-fg-muted">
-                    Sokmo did not look into {more === 1 ? 'one more folder' : `${more} more folders`}.
-                </p>
+                    ))}
+                </div>
+            </fieldset>
+            {others.length > 0 && (
+                <div className="grid gap-2">
+                    <p className="text-[12px] leading-4 text-fg-muted">
+                        Also in this repository, but not {others.length === 1 ? 'a Laravel app' : 'Laravel apps'}:
+                    </p>
+                    <ul className="flex min-w-0 flex-wrap gap-1.5">
+                        {others.map((app) => (
+                            <OtherAppChip key={app.folder} app={app} />
+                        ))}
+                    </ul>
+                </div>
             )}
-        </fieldset>
+            {left && <p className="text-[12px] leading-4 text-fg-muted">{left}</p>}
+        </div>
     );
 }
 
 /** The same apps when Sokmo can run none of them. */
 export function OtherAppList({ apps }: { apps: FolderApp[] }) {
     return (
-        <ul className="grid gap-0.5 border-t border-line px-2 py-2">
+        <ul className="flex min-w-0 flex-wrap gap-1.5 border-t border-line px-4 py-4">
             {apps.map((app) => (
-                <li
-                    key={app.folder}
-                    className="grid grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-x-3 px-2 py-1.5"
-                >
-                    <AppMark app={app} size={18} />
-                    <AppName app={app} mixed={false} />
-                </li>
+                <OtherAppChip key={app.folder} app={app} />
             ))}
         </ul>
     );
