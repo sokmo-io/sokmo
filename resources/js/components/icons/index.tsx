@@ -473,6 +473,14 @@ export const Command = glyph(
 export const Filter = glyph('Filter', <path d="M1.5 2.5h13v1.75l-5 5V13l-3 1V9.25l-5-5Z" {...tint} />);
 export const Sort = glyph('Sort', <path d="M5 13.5v-11m-3 3 3-3 3 3m3-3v11m-3-3 3 3 3-3" />);
 
+export const Eye = glyph(
+    'Eye',
+    <>
+        <path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5Z" />
+        <circle cx="8" cy="8" r="2" />
+    </>,
+);
+
 export const Copy = glyph(
     'Copy',
     <>

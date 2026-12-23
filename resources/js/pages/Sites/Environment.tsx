@@ -7,7 +7,7 @@ import { HttpCancelledError } from '@inertiajs/core';
 import { http, router, useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent } from 'react';
 
-import { ChevronRight, Lock, Plus, glyph } from '@/components/icons';
+import { ChevronRight, Eye, Lock, Plus } from '@/components/icons';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
 import { notify } from '@/components/Toast';
@@ -40,14 +40,6 @@ function defaultType(key: string, value: string): KeyType {
     const credentials = name.endsWith('_URL') && /:\/\/[^/?#]*@/.test(value);
     return sensitive.test(name) || name === 'DATABASE_URL' || name === 'REDIS_URL' || credentials ? 'secret' : 'config';
 }
-
-const Eye = glyph(
-    'Eye',
-    <>
-        <path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5Z" />
-        <circle cx="8" cy="8" r="2" />
-    </>,
-);
 
 const columns: Array<Column<EnvKey>> = [
     { key: 'key', label: 'Key', width: 'minmax(0, 1fr)', value: (entry) => entry.key },

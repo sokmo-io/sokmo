@@ -268,6 +268,7 @@ export default function SitesShow({
     database,
     database_choice,
     database_host,
+    database_disk,
     queue_status,
     worker_states,
     domains,
@@ -881,7 +882,14 @@ export default function SitesShow({
                             <CardHeader title="No database" description="This site has no managed database." />
                         </Card>
                     ) : (
-                        <DatabasePanel siteId={site.id} database={database} access={ssh_access} host={database_host} />
+                        <DatabasePanel
+                            site={site}
+                            database={database}
+                            disk={database_disk}
+                            access={ssh_access}
+                            host={database_host}
+                            canManage={can_manage}
+                        />
                     )
                 ) : tab === 'backups' ? (
                     <BackupsPanel

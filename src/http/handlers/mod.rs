@@ -53,6 +53,7 @@ pub mod sessions;
 pub mod settings;
 pub mod site_backups;
 pub mod site_branches;
+pub mod site_database_logins;
 pub mod site_deployments;
 pub mod site_domains;
 pub mod site_environments;

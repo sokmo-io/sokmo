@@ -779,6 +779,8 @@ export interface McpTool {
 
 /** What a denied or failed agent call recorded. */
 export interface AuditMeta {
+    /** Whether somebody looked at a database login or copied it. */
+    how?: 'shown' | 'copied';
     /** Whom an invitation is for: only for owners and admins. */
     email?: string;
     role?: string;

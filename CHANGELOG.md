@@ -7,6 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The page **Database** of a site shows how the app gets in: the app, its database and the login between them, which Sokmo made.
+Owners and admins can look at the password with **Show password**, or take the whole login with **Copy connection** for a
+database app on their computer. Both ask for your password or passkey again when you confirmed it a while ago, and each look
+is in the Diary. The page also shows how much of the server's disk the database takes, how many of its 31 connections are busy,
+and the largest tables as bars.
+
 When a repository has no build workflow, Sokmo writes one for the app it found: with its PHP version and extensions, its
 package manager and Node.js version, the name of its program, and without a frontend when there is none. A button opens the
 file in the editor of GitHub, where you commit it or start a pull request. Sokmo itself still only reads your repositories. The
