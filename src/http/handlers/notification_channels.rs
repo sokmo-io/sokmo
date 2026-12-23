@@ -1,4 +1,5 @@
 use laravel::config::Section;
+use laravel::db;
 use laravel::inertia;
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -111,31 +112,35 @@ pub async fn store(
     let (secrets, target) = destination.into_secrets(input.kind, None, settings.allow_private_urls)?;
     let signing_secret = secrets.signing_secret().map(str::to_owned);
 
-    let channel = create!(Channel {
-        team_id: user.current_team_id,
-        kind: input.kind,
-        name: &input.name,
-        target,
-        secrets,
-        events: input.events,
-        next_digest_at: rules.next_digest(&laravel::now())?,
-        min_severity: rules.min_severity,
-        time_zone: rules.time_zone,
-        quiet_from: rules.quiet_from,
-        quiet_until: rules.quiet_until,
-        quiet_holds_down: rules.quiet_holds_down,
-        digest_at: rules.digest_at,
-        escalate_after: rules.escalate_after,
-    })
-    .await?;
+    let channel = db::transaction(async |_| {
+        let channel = create!(Channel {
+            team_id: user.current_team_id,
+            kind: input.kind,
+            name: &input.name,
+            target,
+            secrets,
+            events: input.events,
+            next_digest_at: rules.next_digest(&laravel::now())?,
+            min_severity: rules.min_severity,
+            time_zone: rules.time_zone,
+            quiet_from: rules.quiet_from,
+            quiet_until: rules.quiet_until,
+            quiet_holds_down: rules.quiet_holds_down,
+            digest_at: rules.digest_at,
+            escalate_after: rules.escalate_after,
+        })
+        .await?;
 
-    AuditLog::user(
-        &user,
-        "notification_channel.create",
-        &channel.name,
-        "succeeded",
-        Some(json!({ "type": channel.kind })),
-    )
+        AuditLog::user(
+            &user,
+            "notification_channel.create",
+            &channel.name,
+            "succeeded",
+            Some(json!({ "type": channel.kind })),
+        )
+        .await?;
+        Ok(channel)
+    })
     .await?;
 
     if let Some(secret) = signing_secret {

@@ -10,7 +10,8 @@ pub struct FetchFavicon {
     pub site: Site,
 }
 
-#[job(name = "sites.fetch-favicon", queue = "background", tries = 1, timeout = 30.seconds(), unique)]
+// Longer than the 4-minute checks that may run first on this queue, plus its own 30 seconds.
+#[job(name = "sites.fetch-favicon", queue = "background", tries = 1, timeout = 30.seconds(), unique_for = 15.minutes())]
 impl FetchFavicon {
     fn unique_id(&self) -> u64 {
         self.site.id

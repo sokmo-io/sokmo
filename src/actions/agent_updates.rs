@@ -13,6 +13,7 @@ use sokmo_engine::agent;
 use crate::models::{ActorType, AuditLog, Runtime, Server, Site};
 use crate::services::commands::capture;
 use crate::services::remote::Connection;
+use crate::support::writes::once;
 
 /// How long after a failed update the panel tries again.
 const RETRY_AFTER_MINUTES: i64 = 60;
@@ -242,7 +243,7 @@ async fn reconcile(
 }
 
 async fn record(server: &Server, action: &str, succeeded: bool, meta: serde_json::Value) -> laravel::Result<()> {
-    create!(AuditLog {
+    once(create!(AuditLog {
         team_id: server.team_id,
         actor_type: ActorType::Sokmo,
         actor_name: "Sokmo",
@@ -250,7 +251,7 @@ async fn record(server: &Server, action: &str, succeeded: bool, meta: serde_json
         target: &server.name,
         result: if succeeded { "succeeded" } else { "failed" },
         meta: Some(meta),
-    })
+    }))
     .await?;
     Ok(())
 }

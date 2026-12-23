@@ -284,6 +284,24 @@ async fn a_server_error_is_retried_with_backoff(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
+async fn a_message_that_is_queued_twice_is_sent_once(app: Application) -> laravel::Result<()> {
+    let channel = webhook_channel(WEBHOOK_URL).await?;
+    let delivery = pending(&channel).await?;
+    let http = client::fake().with(WEBHOOK_URL, 503).with("*", 500);
+    let job = || DeliverNotification {
+        delivery: delivery.clone(),
+    };
+
+    app.job(job()).await.assert_released_after(30.seconds());
+    app.job(job()).await.assert_succeeded();
+    http.assert_sent_count(1);
+    // Its own next attempt still counts.
+    app.job(job()).attempt(2).await.assert_released_after(2.minutes());
+    http.assert_sent_count(2);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_refused_request_is_not_retried(app: Application) -> laravel::Result<()> {
     let channel = webhook_channel(WEBHOOK_URL).await?;
     let delivery = pending(&channel).await?;

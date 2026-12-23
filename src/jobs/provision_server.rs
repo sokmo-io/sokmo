@@ -14,6 +14,7 @@ use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server,
 use crate::notifications;
 use crate::services::remote::Remote;
 use crate::services::step_log::{self, StepSink};
+use crate::support::writes::once;
 
 /// Provisions a server with the 8 scripts in `ops/provision`, as `root`.
 ///
@@ -152,7 +153,7 @@ impl ProvisionServer {
             }
         };
 
-        create!(AuditLog {
+        once(create!(AuditLog {
             team_id: server.team_id,
             actor_type: ActorType::Sokmo,
             actor_name: "Sokmo",
@@ -160,7 +161,7 @@ impl ProvisionServer {
             target: &server.name,
             result,
             meta,
-        })
+        }))
         .await?;
 
         notifications::provision_finished(&server, &outcome).await;
@@ -258,14 +259,14 @@ impl ProvisionSteps {
                 }
                 Some(_) => {}
                 None => {
-                    create!(ProvisionStep {
+                    once(create!(ProvisionStep {
                         server_id: server.id,
                         position,
                         key,
                         label,
                         command: format!("bash ops/provision/{position:02}-…"),
                         status,
-                    })
+                    }))
                     .await?;
                 }
             }

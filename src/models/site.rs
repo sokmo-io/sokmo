@@ -46,6 +46,8 @@ pub struct Site {
     #[default]
     #[serde(skip)]
     pub removal_claimed: bool,
+    /// The run that took the removal from the queue.
+    pub removal_claim_id: Option<Uuid>,
     #[default]
     #[serde(skip)]
     pub drop_database: bool,

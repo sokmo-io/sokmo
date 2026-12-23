@@ -14,6 +14,7 @@ use url::{Host, Url};
 use crate::models::OAuthClient;
 use crate::notifications::{is_local_name, is_public_ip};
 use crate::services::dns::Resolver;
+use crate::support::writes::once;
 
 const DOCUMENT_LIMIT: usize = 64 * 1024;
 
@@ -63,12 +64,12 @@ impl Metadata {
             Ok(name) => name,
             Err(error) => return Ok(Err(error)),
         };
-        let client = create!(OAuthClient {
+        let client = once(create!(OAuthClient {
             client_id: format!("dcr_{}", laravel::str::random(40)),
             kind: "dcr",
             name,
             redirect_uris: json!(self.redirect_uris),
-        })
+        }))
         .await?;
         Ok(Ok(client))
     }

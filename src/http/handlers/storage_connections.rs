@@ -105,24 +105,28 @@ pub async fn store(
         Box::pin(storage::try_out(&checked, &resolver)).await?;
     }
 
-    let connection = create!(StorageConnection {
-        team_id: user.current_team_id,
-        name: input.name.trim(),
-        endpoint: checked.endpoint,
-        region: checked.region,
-        bucket: checked.bucket,
-        prefix: checked.prefix,
-        keys: checked.keys,
-        tested_at: (!input.save_anyway).then(|| laravel::now().timestamp()),
+    let connection = db::transaction(async |_| {
+        let connection = create!(StorageConnection {
+            team_id: user.current_team_id,
+            name: input.name.trim(),
+            endpoint: checked.endpoint,
+            region: checked.region,
+            bucket: checked.bucket,
+            prefix: checked.prefix,
+            keys: checked.keys,
+            tested_at: (!input.save_anyway).then(|| laravel::now().timestamp()),
+        })
+        .await?;
+        AuditLog::user(
+            &user,
+            "storage.create",
+            &connection.name,
+            "succeeded",
+            Some(json!({ "endpoint": connection.endpoint, "bucket": connection.bucket })),
+        )
+        .await?;
+        Ok(connection)
     })
-    .await?;
-    AuditLog::user(
-        &user,
-        "storage.create",
-        &connection.name,
-        "succeeded",
-        Some(json!({ "endpoint": connection.endpoint, "bucket": connection.bucket })),
-    )
     .await?;
 
     if input.save_anyway {

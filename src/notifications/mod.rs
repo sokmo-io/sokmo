@@ -22,9 +22,12 @@ mod outages;
 mod rules;
 mod transport;
 
+use laravel::db;
 use laravel::model::create;
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::support::writes::once;
 
 pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSettings};
 pub use config::NotificationSettings;
@@ -34,11 +37,11 @@ pub use digest::send_digests;
 pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
     FailedBackups, backups_failed, backups_missing, backups_recovered, metric_notice, restore_tests_failed,
-    restore_tests_passed, server_down, server_recovered,
+    restore_tests_passed, scheduler_status, server_down, server_recovered,
 };
 pub use events::{
-    deploy_finished, deploy_start_failed, environment_failed, provision_finished, scheduler_status, site_down,
-    site_recovered, site_removal_failed, test_message,
+    deploy_finished, deploy_start_failed, environment_failed, provision_finished, site_down, site_recovered,
+    site_removal_failed, test_message,
 };
 pub use heartbeat::{PanelHeartbeat, heartbeat_url, send_heartbeat};
 pub use held::release_held;
@@ -282,25 +285,22 @@ pub async fn notify_quietly(notice: Notice) {
 
 /// Writes the delivery and queues the job that sends it.
 pub async fn deliver(channel: &Channel, event: EventType, message: &Message) -> laravel::Result<Delivery> {
-    let delivery = create!(Delivery {
-        team_id: channel.team_id,
-        channel,
-        event,
-        title: truncate(&message.title, 250),
-        message,
+    once(async {
+        let delivery = create!(Delivery {
+            team_id: channel.team_id,
+            channel,
+            event,
+            title: truncate(&message.title, 250),
+            message,
+        })
+        .await?;
+        let job = DeliverNotification {
+            delivery: delivery.clone(),
+        };
+        db::after_commit(async move || job.enqueue().await).await?;
+        Ok(delivery)
     })
-    .await?;
-
-    let job = DeliverNotification {
-        delivery: delivery.clone(),
-    };
-    if laravel::db::in_transaction()? {
-        laravel::db::after_commit(async move || job.enqueue().await).await?;
-    } else {
-        job.dispatch().await?;
-    }
-
-    Ok(delivery)
+    .await
 }
 
 /// The panel's address for a path such as `/sites/4`.

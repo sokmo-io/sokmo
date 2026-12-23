@@ -7,12 +7,16 @@ use laravel::time::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::notifications::{Channel, EventType, Message, NotificationSettings, transport};
+use crate::support::writes::once;
 
 /// How many times a delivery is tried before it counts as failed.
 pub const MAX_ATTEMPTS: u32 = 5;
 
 /// How many deliveries each channel keeps; older ones are pruned as new ones finish.
 const KEPT_PER_CHANNEL: u64 = 100;
+
+/// A message that waits longer than this for its first attempt is queued again.
+const UNQUEUED_AFTER_MINUTES: i64 = 10;
 
 /// One message on its way to one channel, with how its latest attempt went.
 #[model(table = "notification_deliveries")]
@@ -95,6 +99,17 @@ impl DeliverNotification {
 
         let number = attempt.number();
         let attempts = i16::try_from(number).unwrap_or(i16::MAX);
+        // The queue can hold the same message twice. In a transaction, so a lost answer is an error
+        // and the next attempt sends it.
+        let claimed = once(update!(Delivery::query()
+            .filter(Delivery::id.eq(delivery.id) & Delivery::attempts.lt(attempts))
+            .filter(Delivery::status.is_in([DeliveryStatus::Pending, DeliveryStatus::Retrying])) {
+            attempts,
+        }))
+        .await?;
+        if claimed == 0 {
+            return Ok(());
+        }
 
         let outcome = match unreachable {
             Some(failure) => Err(failure),
@@ -157,9 +172,16 @@ impl DeliverNotification {
     }
 }
 
+/// Queues the messages that never reached the queue: the push failed, or the answer to the commit was
+/// lost and with it the push that waits for it.
 pub(crate) async fn retry_unqueued() -> laravel::Result<()> {
     // Once a channel has been tried, the job owns its retries.
-    let unqueued = Delivery::query().filter(Delivery::status.eq(DeliveryStatus::Retrying) & Delivery::attempts.eq(0));
+    let forgotten = Delivery::status.eq(DeliveryStatus::Pending)
+        & Delivery::updated_at.lt(laravel::now().minus(UNQUEUED_AFTER_MINUTES.minutes()).timestamp())
+        & Delivery::created_at.gt(laravel::now().minus(1.days()).timestamp());
+    let unqueued = Delivery::query()
+        .filter(Delivery::attempts.eq(0))
+        .filter(Delivery::status.eq(DeliveryStatus::Retrying) | forgotten);
     for mut delivery in unqueued.clone().order_by(Delivery::id).limit(100).get().await? {
         if update!(unqueued.clone().filter(Delivery::id.eq(delivery.id)) { status: DeliveryStatus::Pending }).await?
             == 1

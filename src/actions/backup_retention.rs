@@ -16,6 +16,7 @@ use crate::models::{ActorType, AuditLog, Backup, BackupStatus, StorageConnection
 use crate::services::object_storage::{Bucket, StorageError};
 use crate::services::public_http::Resolver;
 use crate::support::counted;
+use crate::support::writes::once;
 
 /// The good backups of a site that always stay, however old they are.
 const ALWAYS_KEPT: i64 = 3;
@@ -178,7 +179,7 @@ async fn record(team_id: u64, mut domains: Vec<String>) -> laravel::Result<()> {
     let count = domains.len() as u64;
     domains.sort_unstable();
     domains.dedup();
-    create!(AuditLog {
+    once(create!(AuditLog {
         team_id,
         actor_type: ActorType::Sokmo,
         actor_name: "Sokmo",
@@ -186,7 +187,7 @@ async fn record(team_id: u64, mut domains: Vec<String>) -> laravel::Result<()> {
         target: counted(count, "old backup"),
         result: "succeeded",
         meta: Some(json!({ "names": domains })),
-    })
+    }))
     .await?;
     Ok(())
 }

@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+When the panel loses its connection to its database for a moment, a deploy, backup, PHP change or removal that was just
+starting goes on, an alert is not lost or sent twice, and saving a form once makes one server or channel. A server whose
+agent updates and key repairs had stopped for that reason gets them again. Sign-in limits count one IPv6 network as one
+visitor. The panel now runs on Laravel for Rust 0.5.
+
 **Change PHP version** knows which versions the app that is live accepts. It reads them from `composer.json` and
 `composer.lock` when the dialog opens, and a version that the app or one of its packages refuses cannot be chosen and says
 which one it is. Before, such a version was installed and tried first, and then refused. The progress of a change comes into

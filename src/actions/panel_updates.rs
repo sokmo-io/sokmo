@@ -18,6 +18,7 @@ use crate::jobs::StartPanelUpdate;
 use crate::models::{ActorType, AuditLog, PanelRelease, PanelUpdate, PanelUpdateStatus, Team, TeamRole, User};
 use crate::services::panel_updater::{Answer, PanelUpdater, Report, ReportState};
 use crate::support::version::Version;
+use crate::support::writes::won;
 
 pub const REPOSITORY: &str = "sokmo-io/sokmo";
 
@@ -301,14 +302,21 @@ pub async fn running_jobs() -> laravel::Result<u64> {
 
 /// Hands the version to the updater.
 pub(crate) async fn hand_over(run: &mut PanelUpdate, updater: &PanelUpdater) -> laravel::Result<()> {
+    let claim = laravel::str::uuid7();
     let claimed = update!(PanelUpdate::query()
         .filter(PanelUpdate::id.eq(run.id) & PanelUpdate::status.eq(PanelUpdateStatus::Waiting)) {
         status: PanelUpdateStatus::Running,
         step: None::<String>,
+        claim_id: Some(claim),
         started_at: laravel::now(),
     })
     .await?;
-    if claimed == 0 {
+    if !won(
+        claimed,
+        PanelUpdate::query().filter(PanelUpdate::id.eq(run.id) & PanelUpdate::claim_id.eq(claim)),
+    )
+    .await?
+    {
         return Ok(());
     }
     *run = PanelUpdate::find_or_fail(run.id).await?;

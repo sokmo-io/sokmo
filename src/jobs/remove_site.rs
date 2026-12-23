@@ -10,6 +10,7 @@ use crate::actions::{agent_updates, backups, databases, restores};
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
 use crate::services::{commands, public_http::Resolver, remote::Remote};
+use crate::support::writes::won;
 
 #[derive(Queueable)]
 pub struct RemoveSite {
@@ -25,14 +26,21 @@ impl RemoveSite {
 impl RemoveSite {
     async fn handle(self, remote: Inject<dyn Remote>, resolver: Inject<Resolver>) -> laravel::Result<()> {
         // Start the timeout clock again on claim. A delayed delivery cannot claim a retry.
+        let claim = laravel::str::uuid7();
         let claimed = update!(Site::query()
             .filter(Site::id.eq(self.site_id) & Site::removal_id.eq(self.removal_id))
             .filter(Site::removal_claimed.eq(false) & Site::removing_at.is_not_null()) {
             removal_claimed: true,
+            removal_claim_id: Some(claim),
             removing_at: laravel::now(),
         })
         .await?;
-        if claimed == 0 {
+        if !won(
+            claimed,
+            Site::query().filter(Site::id.eq(self.site_id) & Site::removal_claim_id.eq(claim)),
+        )
+        .await?
+        {
             return Ok(());
         }
         let site = Site::find_or_fail(self.site_id).await?;

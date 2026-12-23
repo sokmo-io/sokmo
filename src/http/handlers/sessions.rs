@@ -10,7 +10,7 @@ use crate::http::handlers::two_factor_challenges::{self, PendingLogin};
 use crate::models::User;
 use crate::services::trusted_devices;
 
-/// Sign-in attempts per email and client IP.
+/// Sign-in attempts per email and client IP. One IPv6 customer has a whole /64, so that counts as one.
 const LOGIN_PER_CLIENT: Limit = Limit::per_minute(5);
 
 /// Sign-in attempts per email from all IPs together. Someone who fails this often on purpose
@@ -47,7 +47,7 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
     // limits do not tell which emails have accounts.
     let email = form.email.trim();
     let keys = [
-        (format!("login:{email}|{}", request.ip()), LOGIN_PER_CLIENT),
+        (format!("login:{email}|{}", request.ip_network()), LOGIN_PER_CLIENT),
         (format!("login-email:{email}"), LOGIN_PER_EMAIL),
     ];
     for (key, limit) in &keys {

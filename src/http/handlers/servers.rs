@@ -296,18 +296,22 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     let project = Project::resolve(user.current_team_id, input.project_id).await?;
     let keys = ssh_keys::generate(&format!("sokmo@{}", input.name))?;
-    let server = create!(Server {
-        team_id: user.current_team_id,
-        project_id: project.id,
-        size_label: input.size_label.as_deref().unwrap_or_default(),
-        ssh_private_key: &keys.private_key,
-        ssh_public_key: &keys.public_key,
-        postgres_version: input.postgres_version.unwrap_or(POSTGRES_DEFAULT),
-        ..&input
+    let server = db::transaction(async |_| {
+        let server = create!(Server {
+            team_id: user.current_team_id,
+            project_id: project.id,
+            size_label: input.size_label.as_deref().unwrap_or_default(),
+            ssh_private_key: &keys.private_key,
+            ssh_public_key: &keys.public_key,
+            postgres_version: input.postgres_version.unwrap_or(POSTGRES_DEFAULT),
+            ..&input
+        })
+        .await?;
+
+        AuditLog::user(&user, "server.create", &server.name, "succeeded", None).await?;
+        Ok(server)
     })
     .await?;
-
-    AuditLog::user(&user, "server.create", &server.name, "succeeded", None).await?;
 
     inertia::flash(
         "success",

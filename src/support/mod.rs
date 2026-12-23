@@ -7,6 +7,7 @@ pub mod status;
 pub mod status_assets;
 pub mod user_agent;
 pub mod version;
+pub(crate) mod writes;
 
 /// "1 second", "20 seconds".
 pub fn seconds(count: u64) -> String {

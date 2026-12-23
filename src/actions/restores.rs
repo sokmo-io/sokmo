@@ -30,6 +30,7 @@ use crate::services::jobs;
 use crate::services::public_http::Resolver;
 use crate::services::remote::Remote;
 use crate::support::counted;
+use crate::support::writes::won;
 
 /// The server reads the backup with this link, also after breaks.
 const LINK_VALID: Duration = Duration::from_secs(24 * 60 * 60);
@@ -589,7 +590,13 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore)
     })
     .await
     .map_err(unexpected)?;
-    if saved == 0 {
+    if !won(
+        saved,
+        BackupRestore::query().filter(BackupRestore::id.eq(id) & BackupRestore::job_id.eq(job)),
+    )
+    .await
+    .map_err(unexpected)?
+    {
         return Ok(false);
     }
     let answer = match jobs::start(&ssh, &request).await {

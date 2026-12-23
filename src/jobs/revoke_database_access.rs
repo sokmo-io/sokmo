@@ -7,6 +7,7 @@ use sokmo_engine::agent::DatabaseIdentity;
 use crate::actions::databases;
 use crate::models::{ActorType, AuditLog, Server};
 use crate::services::remote::Remote;
+use crate::support::writes::once;
 
 /// Closes a removed site's access on its database server. The site's row is already gone, so the
 /// job carries what it needs. The database itself stays.
@@ -41,7 +42,7 @@ impl RevokeDatabaseAccess {
 
 impl RevokeDatabaseAccess {
     pub(crate) async fn record(&self, result: &str) -> laravel::Result<()> {
-        create!(AuditLog {
+        once(create!(AuditLog {
             team_id: self.team_id,
             actor_type: ActorType::Sokmo,
             actor_name: "Sokmo",
@@ -49,7 +50,7 @@ impl RevokeDatabaseAccess {
             target: &self.domain,
             result,
             meta: json!({"server": self.server, "database": self.database.name}),
-        })
+        }))
         .await?;
         Ok(())
     }

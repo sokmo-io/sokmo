@@ -286,7 +286,9 @@ pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
     }
 
     let domain = site.domain.clone();
-    SetUpSite { site }.dispatch().await?;
+    if (SetUpSite { site }).dispatch().await?.is_none() {
+        invalid!(setup => "A setup of this site is queued already. If it does not start, try again in an hour.");
+    }
     AuditLog::user(user, "site.setup", &domain, "queued", None).await?;
 
     Ok(())
