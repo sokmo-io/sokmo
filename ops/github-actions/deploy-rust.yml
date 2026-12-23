@@ -10,6 +10,7 @@
 #   <BINARY_NAME>        the release binary
 #   public/              with the Vite build in public/build/
 #   resources/views/     the views the binary renders at runtime
+#   lang/                only when the app has translations
 #   bootstrap/ssr/       only when the app builds for server-side rendering
 #   .sokmo-built-with    the version that built it, for the deploy page in Sokmo
 #
@@ -89,6 +90,7 @@ jobs:
                   # A hot file points every page at a Vite dev server.
                   rm -f "$release/public/hot"
                   cp -a resources/views "$release/resources/views"
+                  if [ -d lang ]; then cp -a lang "$release/lang"; fi
                   if [ -d bootstrap/ssr ]; then
                       mkdir -p "$release/bootstrap"
                       cp -a bootstrap/ssr "$release/bootstrap/ssr"

@@ -102,7 +102,7 @@ The slug, folder, units, Unix user, database, port, releases and backups keep th
 
 ```
 /home/<user>/<site>/
-  releases/<sha>/        binary, public/, resources/views/ (Rust only)
+  releases/<sha>/        binary, public/, resources/views/ and lang/ (Rust only)
   current -> releases/<sha>
   shared/.env            mode 600
   shared/storage/        linked into every release

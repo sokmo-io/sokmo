@@ -86,7 +86,7 @@ Other names can redirect to the domain too, such as the one the site had before.
 ```
 {{base_dir}}/
   releases/<folder>/.sokmo-release  contains <sha>-<artifact-id> or the legacy <sha>
-  releases/<folder>/{{binary}}       plus public/ (and resources/views/ for Rust)
+  releases/<folder>/{{binary}}       plus public/ (and resources/views/ and lang/ for Rust)
   releases/<folder>/storage -> {{base_dir}}/shared/storage
   releases/<folder>/.env    -> {{base_dir}}/shared/.env
   current -> releases/<folder>
