@@ -63,6 +63,7 @@ struct Machine {
     joined: Cell<bool>,
     swap: Cell<Option<&'static str>>,
     pending: Cell<bool>,
+    unused: Cell<Option<bool>>,
     listen: Cell<&'static str>,
     /// PostgreSQL refuses a pg_hba.conf with this.
     bad_hba: Cell<Option<&'static str>>,
@@ -333,6 +334,13 @@ impl Host for Machine {
                 assert!(sql.contains("pg_ident_file_mappings") && sql.contains("pg_hba_file_rules"));
                 if self.invalid_peer.get() { "f" } else { "t" }
             }
+            ("/usr/sbin/runuser", _) if args.contains(&"-XAtq") && call.contains("pg_stat_activity") => {
+                if self.unused.get().context("no answer")? {
+                    "t"
+                } else {
+                    "f"
+                }
+            }
             ("/usr/sbin/runuser", _) if args.contains(&"-XAtq") => {
                 if self.pending.get() {
                     "t"
@@ -519,6 +527,20 @@ fn a_server_without_sites_restarts_postgres_with_the_new_settings() -> Result<()
     let history = host.calls.borrow().join("\n");
     assert!(history.find("18 main reload").unwrap() < history.find("18 main restart").unwrap());
     assert!(!host.pending.get());
+    Ok(())
+}
+
+#[test]
+fn a_database_server_restarts_postgres_by_itself_only_while_nobody_uses_it() -> Result<()> {
+    for unused in [Some(true), Some(false), None] {
+        let host = Machine::default();
+        host.unused.set(unused);
+        configure_server(&host, ProvisionRole::Database, Ok((Vec::new(), None)));
+        let restarted = host.calls.borrow().iter().any(|call| call.contains("main restart"));
+        assert_eq!(restarted, unused == Some(true), "{unused:?}");
+        assert_eq!(host.pending.get(), !restarted);
+        assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+    }
     Ok(())
 }
 

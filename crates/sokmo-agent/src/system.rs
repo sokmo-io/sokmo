@@ -474,7 +474,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     if role.needs("postgresql") {
         report.step(
             "PostgreSQL",
-            tune_postgres(host, empty && role != ProvisionRole::Database),
+            tune_postgres(host, empty, role == ProvisionRole::Database),
         );
     }
     if role == ProvisionRole::Database {
@@ -537,10 +537,11 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     }
 }
 
-fn tune_postgres(host: &impl Host, empty: bool) -> Result<()> {
+fn tune_postgres(host: &impl Host, empty: bool, shared: bool) -> Result<()> {
     postgres_config::configure(host, &Tuning::detect(host)?)?;
-    // With sites, the owner chooses when to interrupt connections.
-    if empty && postgres_config::pending(host)? {
+    // With sites, the owner chooses when to interrupt connections. A database server does not know
+    // the sites of other servers, so there PostgreSQL itself has to be unused.
+    if empty && postgres_config::pending(host)? && (!shared || postgres_config::unused(host).unwrap_or(false)) {
         postgres_config::restart(host)?;
         println!("PostgreSQL restarted with the new settings");
     }
