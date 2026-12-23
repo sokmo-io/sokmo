@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+On a server with Nginx, each new site gets its certificate within seconds. Before, it could wait a minute for it when the site
+was added shortly after another one, and its first deploy failed.
+
 A new server can have PostgreSQL 15, 16, 17, 18 or 19. Sokmo suggests 18, and the list shows until when each version gets
 fixes. 15 and 16 need sokmo-agent 0.15.0. On the day after its last fixes, a version is no longer offered, also on a panel
 that was not updated. What Sokmo suggests, and what is new, has the same badge everywhere.
