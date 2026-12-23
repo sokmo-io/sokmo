@@ -9,7 +9,7 @@ pub const PER_MINUTE: i64 = 60;
 /// people open during an outage must not write there for each of them, so this counts in memory.
 #[middleware]
 pub async fn limit_status_visitors(request: Request, next: Next) -> laravel::Result<Response> {
-    let key = format!("status-visitor:{}", request.ip());
+    let key = format!("status-visitor:{}", request.ip_network());
     let sent = cache::store("memory")?.increment_or_add(&key, 1, 1.minute()).await?;
     if sent > PER_MINUTE {
         return Err(laravel::abort(429).with_header("retry-after", "60"));

@@ -820,6 +820,14 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
     app.post(&setup).acting_as(&owner).await.assert_redirect_to(&path);
     queue.assert_pushed_times::<SetUpSite>(1);
     queue.assert_pushed_where::<SetUpSite>(|job| job.queue() == "high" && job.site.id == site.id);
+    // The first one still waits, so nothing new is queued and the Diary does not say so.
+    app.post(&setup)
+        .acting_as(&owner)
+        .await
+        .assert_invalid_messages(&[("setup", "queued already")]);
+    queue.assert_pushed_times::<SetUpSite>(1);
+    let queued = AuditLog::query().filter(AuditLog::result.eq("queued"));
+    assert_eq!(queued.count().await?, 1);
     app.delete(&path)
         .signed_in_as(&owner)
         .form(confirm)

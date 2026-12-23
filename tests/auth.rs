@@ -156,6 +156,30 @@ async fn login_attempts_are_throttled_per_email_and_ip(app: Application) -> lara
     Ok(())
 }
 
+/// One customer has a whole IPv6 network, so another address in it is not another client.
+#[laravel::test]
+async fn login_attempts_from_one_ipv6_network_count_together(app: Application) -> laravel::Result<()> {
+    let user = User::factory().with_role(TeamRole::Owner).create().await?;
+    let attempt = |ip: std::net::Ipv6Addr, password: &'static str| {
+        app.post("/login")
+            .with_ip(ip)
+            .form([("email", user.email.as_str()), ("password", password)])
+    };
+
+    for host in 1..=5 {
+        attempt([0x2001, 0xdb8, 0, 1, 0, 0, 0, host].into(), "wrong-password")
+            .await
+            .assert_invalid_messages(&[("email", "do not match our records")]);
+    }
+    attempt([0x2001, 0xdb8, 0, 1, 9, 9, 9, 9].into(), "password")
+        .await
+        .assert_invalid_messages(&[("email", "Too many login attempts")]);
+    attempt([0x2001, 0xdb8, 0, 2, 0, 0, 0, 1].into(), "password")
+        .await
+        .assert_authenticated_as(&user);
+    Ok(())
+}
+
 /// Guessing one account from many IPs hits a per-email limit of 20 an hour. A client already
 /// throttled on its own does not use that limit up, and a real sign-in does not reset it.
 #[laravel::test]

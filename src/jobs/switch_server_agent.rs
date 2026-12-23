@@ -6,6 +6,7 @@ use serde_json::json;
 use crate::actions::server_agents;
 use crate::models::{ActorType, AuditLog, Server};
 use crate::services::remote::Remote;
+use crate::support::writes::once;
 
 #[derive(Queueable)]
 pub struct SwitchServerAgent {
@@ -65,7 +66,7 @@ impl SwitchServerAgent {
                 ("failed", json!({"reason":reason}))
             }
         };
-        create!(AuditLog {
+        once(create!(AuditLog {
             team_id: server.team_id,
             actor_type: ActorType::Sokmo,
             actor_name: "Sokmo",
@@ -73,7 +74,7 @@ impl SwitchServerAgent {
             target: &server.name,
             result,
             meta,
-        })
+        }))
         .await?;
         Ok(())
     }

@@ -74,7 +74,7 @@ fn error(code: &str) -> Response {
 }
 
 async fn throttle(request: &Request, bucket: &str, limit: Limit) -> laravel::Result<Option<Response>> {
-    let key = format!("oauth:{bucket}:{}", request.ip());
+    let key = format!("oauth:{bucket}:{}", request.ip_network());
     Ok(rate_limit::attempt(&key, limit).await?.err().map(|limited| {
         let seconds = std::time::Duration::from(limited.retry_after()).as_secs().max(1);
         (

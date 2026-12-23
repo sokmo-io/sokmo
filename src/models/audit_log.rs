@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::models::{Team, User};
+use crate::support::writes::once;
 
 /// One line of the team's diary: who did what to which target, and how it ended...
 #[model]
@@ -53,7 +54,7 @@ impl AuditLog {
         result: &str,
         meta: Option<Value>,
     ) -> laravel::Result<AuditLog> {
-        create!(AuditLog {
+        once(create!(AuditLog {
             team_id,
             actor_type: ActorType::User,
             actor_name: &user.name,
@@ -61,7 +62,7 @@ impl AuditLog {
             target,
             result,
             meta,
-        })
+        }))
         .await
     }
 }

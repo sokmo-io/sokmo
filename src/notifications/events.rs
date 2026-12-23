@@ -264,7 +264,7 @@ pub fn site_recovered(site: &Site, down_for: Option<Duration>) -> Notice {
     }
 }
 
-pub async fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Timestamp>) {
+pub(crate) fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Timestamp>) -> Notice {
     let (title, text, severity) = if stopped {
         let last = match last_run_at {
             Some(at) => format!("The scheduler last ran at {}.", at.strftime("%H:%M UTC on %Y-%m-%d")),
@@ -283,7 +283,7 @@ pub async fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Ti
         )
     };
 
-    notify_quietly(Notice {
+    Notice {
         team_id: site.team_id,
         event: EventType::SchedulerStopped,
         also: None,
@@ -294,8 +294,7 @@ pub async fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<Ti
             url: Some(panel_url(&format!("/sites/{}/logs?source=scheduler", site.public_id))),
             facts: vec![Fact::new("Site", site.domain.as_str())],
         },
-    })
-    .await;
+    }
 }
 
 /// The alert when Sokmo cannot reach a server. `down` holds the domains of its sites that fail too.

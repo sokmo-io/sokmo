@@ -112,7 +112,7 @@ The app starts from `current/`. The official guides tell you to start the binary
 
 ## Deploy steps
 
-These follow `docs/deployment.md` in laravel-rust 0.4.0 and go.laravel.com 0.4.0.
+These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0.
 
 1. Download the artifact into `releases/<sha>/`.
 2. Link `shared/.env` and `shared/storage/` into it.

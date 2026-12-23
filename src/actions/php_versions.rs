@@ -23,6 +23,7 @@ use crate::models::{
 use crate::services::remote::{Connection, Remote};
 use crate::services::{commands, jobs};
 use crate::support::counted;
+use crate::support::writes::won;
 
 /// How long a server may say that it does not know a job that was just sent.
 const ARRIVAL_MINUTES: i64 = 3;
@@ -408,7 +409,13 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
     })
     .await
     .map_err(unexpected)?;
-    if saved == 0 {
+    if !won(
+        saved,
+        SitePhpChange::query().filter(SitePhpChange::id.eq(id) & SitePhpChange::job_id.eq(job)),
+    )
+    .await
+    .map_err(unexpected)?
+    {
         return Ok(());
     }
     match jobs::start(&connection, &jobs::change_php(&job.to_string(), site, version)).await {

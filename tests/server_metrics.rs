@@ -1161,6 +1161,61 @@ async fn upkeep_needs_a_remote_reply_and_only_one_copy_per_server(app: Applicati
     Ok(())
 }
 
+/// The queue can lose the end of a job, and its lock with it.
+#[laravel::test]
+async fn a_lock_that_was_left_behind_ends_after_the_job_would_have(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let site = Site::factory().create().await?;
+    let upkeep = || ServerUpkeep {
+        server_id: site.server_id,
+    };
+    let favicon = || app::jobs::FetchFavicon { site: site.clone() };
+    assert!(upkeep().dispatch().await?.is_some() && favicon().dispatch().await?.is_some());
+
+    app.travel(14.minutes());
+    assert!(favicon().dispatch().await?.is_none());
+    app.travel(2.minutes());
+    assert!(favicon().dispatch().await?.is_some());
+    // Three hours behind a server setup, and its own 55 minutes.
+    app.travel(219.minutes());
+    assert!(upkeep().dispatch().await?.is_none());
+    app.travel(6.minutes());
+    assert!(upkeep().dispatch().await?.is_some());
+    Ok(())
+}
+
+#[path = "../database/migrations/2026_12_23_000440_end_locks_without_an_end.rs"]
+mod end_locks;
+
+#[laravel::test]
+async fn an_upgrade_removes_only_the_locks_that_never_end(_app: Application) -> laravel::Result<()> {
+    use laravel::db;
+    use laravel::time::Timestamp;
+
+    let now = laravel::now().timestamp();
+    for (key, ends) in [
+        ("sokmo_cache_laravel:unique:14:servers.upkeep:7", Timestamp::MAX),
+        (
+            "sokmo_cache_laravel:unique:14:servers.upkeep:8",
+            now + std::time::Duration::from_secs(14_400),
+        ),
+        ("sokmo_cache_deploy:7", Timestamp::MAX),
+    ] {
+        db::query!("INSERT INTO cache_locks (key, owner, expiration) VALUES ({key}, 'worker', {ends})")
+            .statement()
+            .await?;
+    }
+
+    db::transaction(async |tx| end_locks::migrate(tx).await).await?;
+
+    let left: Vec<String> = db::table("cache_locks").order_by("key").pluck("key").await?;
+    assert_eq!(
+        left,
+        ["sokmo_cache_deploy:7", "sokmo_cache_laravel:unique:14:servers.upkeep:8"]
+    );
+    Ok(())
+}
+
 #[laravel::test(app = support::unavailable_queue)]
 async fn a_failed_upkeep_dispatch_keeps_the_snapshot(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);

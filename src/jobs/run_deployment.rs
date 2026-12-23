@@ -22,6 +22,7 @@ use crate::services::public_http::Resolver;
 use crate::services::remote::{Connection, Remote};
 use crate::services::step_log::{self, StepSink};
 use crate::support::redact::Redactor;
+use crate::support::writes::{once, won};
 
 /// Runs a queued deploy or rollback on the site's server with the `sokmo-engine` crate.
 ///
@@ -46,14 +47,21 @@ impl RunDeployment {
         config: Section<Sokmo>,
     ) -> laravel::Result<()> {
         // Claim the deployment so a duplicate dispatch does nothing...
+        let claim = laravel::str::uuid7();
         let claimed = update!(Deployment::query()
             .filter(Deployment::id.eq(self.deployment.id) & Deployment::status.eq(DeploymentStatus::Queued)) {
             status: DeploymentStatus::Running,
+            claim_id: Some(claim),
             started_at: laravel::now(),
         })
         .await?;
 
-        if claimed == 0 {
+        if !won(
+            claimed,
+            Deployment::query().filter(Deployment::claim_id.eq(claim) & Deployment::id.eq(self.deployment.id)),
+        )
+        .await?
+        {
             return Ok(());
         }
 
@@ -445,7 +453,7 @@ async fn record(deployment: &Deployment, release: &Release, is_rollback: bool, e
         _ => "failed",
     };
 
-    create!(AuditLog {
+    once(create!(AuditLog {
         team_id: deployment.team_id,
         actor_type: ActorType::Sokmo,
         actor_name: "Sokmo",
@@ -461,7 +469,7 @@ async fn record(deployment: &Deployment, release: &Release, is_rollback: bool, e
             "findings": deployment.findings,
             "restored_healthy": deployment.restored_healthy,
         }),
-    })
+    }))
     .await?;
 
     Ok(())

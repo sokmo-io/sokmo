@@ -12,6 +12,7 @@ use crate::models::{
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
+use crate::support::writes::once;
 
 /// Puts a new site on its server: the PHP version of a Laravel PHP site, a PostgreSQL role and
 /// database, the systemd units, the Caddy site block, the scheduler's timer, and the first `shared/.env`.
@@ -81,7 +82,7 @@ impl SetUpSite {
             }
         };
 
-        create!(AuditLog {
+        once(create!(AuditLog {
             team_id: site.team_id,
             actor_type: ActorType::Sokmo,
             actor_name: "Sokmo",
@@ -89,7 +90,7 @@ impl SetUpSite {
             target: &site.domain,
             result,
             meta,
-        })
+        }))
         .await?;
 
         Ok(())
@@ -307,11 +308,11 @@ async fn create_database(connection: &Connection, site: &mut Site) -> laravel::R
         )));
     }
 
-    create!(SiteDatabase {
+    once(create!(SiteDatabase {
         site: &*site,
         name: &name,
         username: &name,
-    })
+    }))
     .await?;
 
     let url = format!("postgres://{name}:{password}@127.0.0.1:5432/{name}");

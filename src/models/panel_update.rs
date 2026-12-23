@@ -1,5 +1,6 @@
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,8 @@ pub struct PanelUpdate {
     /// Deploys and setups are held back and must be let go again.
     #[default]
     pub queues_paused: bool,
+    /// The run that asked the updater.
+    pub claim_id: Option<Uuid>,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,

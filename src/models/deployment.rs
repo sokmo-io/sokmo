@@ -30,6 +30,8 @@ pub struct Deployment {
     pub cause: Option<String>,
     pub findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
     pub restored_healthy: Option<bool>,
+    /// The run that took it from the queue.
+    pub claim_id: Option<Uuid>,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,

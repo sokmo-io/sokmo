@@ -1,5 +1,6 @@
 //! "I am on it": somebody looks into an outage, so Sokmo does not tell a second channel.
 
+use laravel::db;
 use laravel::inertia;
 use laravel::prelude::*;
 use serde_json::json;
@@ -11,8 +12,15 @@ pub async fn store(Authenticated(user): Authenticated<User>, mut outage: Outage)
     user.authorize(OutagePolicy::react, &outage).await?;
     outage.load((Outage::site, Outage::server)).await?;
 
-    if outage.react(&user).await? {
-        record(&user, &outage, "outage.react").await?;
+    let taken = db::transaction(async |_| {
+        let taken = outage.react(&user).await?;
+        if taken {
+            record(&user, &outage, "outage.react").await?;
+        }
+        Ok(taken)
+    })
+    .await?;
+    if taken {
         inertia::flash("success", "You are on it. Sokmo tells nobody else about this outage.")?;
     } else {
         inertia::flash("error", "Somebody is on it already, or it is over.")?;
@@ -24,8 +32,15 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, mut outage: Outag
     user.authorize(OutagePolicy::react, &outage).await?;
     outage.load((Outage::site, Outage::server)).await?;
 
-    if outage.withdraw().await? {
-        record(&user, &outage, "outage.withdraw").await?;
+    let withdrawn = db::transaction(async |_| {
+        let withdrawn = outage.withdraw().await?;
+        if withdrawn {
+            record(&user, &outage, "outage.withdraw").await?;
+        }
+        Ok(withdrawn)
+    })
+    .await?;
+    if withdrawn {
         inertia::flash("success", "Nobody is on it now. Sokmo may tell the next channel.")?;
     } else {
         inertia::flash("error", "Nobody was on it, or it is over.")?;

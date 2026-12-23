@@ -1,14 +1,16 @@
 //! Turning the minute-by-minute `/up` checks into incidents: one alert when a site has failed
 //! enough checks in a row, and one message when it answers again.
 
+use laravel::db;
 use laravel::model::{BelongsTo, create, model, update};
 use laravel::time::Timestamp;
 
 use crate::actions::server_alerts;
 use crate::models::Site;
 use crate::notifications::{
-    NotificationSettings, Subject, notify_quietly, notify_with, outage_ended, outage_failed, site_down, site_recovered,
+    NotificationSettings, Subject, notify, notify_with, outage_ended, outage_failed, site_down, site_recovered,
 };
+use crate::support::writes::once;
 
 /// A site's run of failed checks, and whether the team has been told it is down.
 #[model(table = "site_monitors")]
@@ -31,8 +33,9 @@ pub struct SiteMonitor {
 /// Records one check of `site` (`status_code` 0 means no answer) and sends the down or recovered
 /// message when the check starts or ends an incident. A site that fails because its server is down
 /// stays quiet: the server's own alert covers it. Each write is conditional, so a second
-/// check of the same answer never sends the same message twice. Errors are logged, not returned:
-/// the remaining sites still get checked.
+/// check of the same answer never sends the same message twice. The state is saved with its message
+/// or not at all, so the next check tries both again. Errors are logged, not returned: the
+/// remaining sites still get checked.
 pub async fn observe(site: &Site, status_code: i32) {
     if let Err(error) = record(site, status_code).await {
         tracing::error!(%error, site.id = site.id, "could not record the site's incident state");
@@ -42,7 +45,7 @@ pub async fn observe(site: &Site, status_code: i32) {
 async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     let monitor = match SiteMonitor::first_where(SiteMonitor::site_id.eq(site.id)).await? {
         Some(monitor) => monitor,
-        None => create!(SiteMonitor { site_id: site.id }).await?,
+        None => once(create!(SiteMonitor { site_id: site.id })).await?,
     };
     let this_site = SiteMonitor::query().filter(SiteMonitor::site_id.eq(site.id));
 
@@ -58,35 +61,38 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
             return Ok(());
         }
 
-        let recovered = update!(this_site.filter(SiteMonitor::down_since.is_not_null()) {
-            consecutive_failures: 0,
-            failing_since: None::<Timestamp>,
-            down_since: None::<Timestamp>,
+        return db::transaction(async |_| {
+            keep(site).await?;
+            let recovered = update!(this_site.filter(SiteMonitor::down_since.is_not_null()) {
+                consecutive_failures: 0,
+                failing_since: None::<Timestamp>,
+                down_since: None::<Timestamp>,
+            })
+            .await?;
+            if recovered == 1 {
+                let down_for = monitor
+                    .failing_since
+                    .or(monitor.down_since)
+                    .map(|since| laravel::now().timestamp().duration_since(since).unsigned_abs());
+                let told = outage_ended(Subject::Site(site)).await?;
+                Box::pin(notify_with(site_recovered(site, down_for), &told)).await?;
+            }
+            Ok(())
         })
-        .await?;
-        if recovered == 1 {
-            let down_for = monitor
-                .failing_since
-                .or(monitor.down_since)
-                .map(|since| laravel::now().timestamp().duration_since(since).unsigned_abs());
-            let told = outage_ended(Subject::Site(site)).await?;
-            Box::pin(notify_with(site_recovered(site, down_for), &told)).await?;
-        }
-
-        return Ok(());
+        .await;
     }
 
     let failing_since = match monitor.failing_since {
         Some(since) if monitor.consecutive_failures > 0 => {
-            update!(this_site.clone() { consecutive_failures += 1 }).await?;
+            once(update!(this_site.clone() { consecutive_failures += 1 })).await?;
             since
         }
         _ => {
             let now = laravel::now().timestamp();
-            update!(this_site.clone() {
+            once(update!(this_site.clone() {
                 consecutive_failures += 1,
                 failing_since: now,
-            })
+            }))
             .await?;
             server_alerts::check_soon(site).await?;
             now
@@ -102,22 +108,29 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     if failures < threshold || server_alerts::explains(site, failing_since).await? {
         return Ok(());
     }
-    let opened = update!(this_site
-        .filter(SiteMonitor::down_since.is_null())
-        .filter(SiteMonitor::consecutive_failures.ge(threshold)) {
-        down_since: laravel::now(),
+    db::transaction(async |_| {
+        keep(site).await?;
+        let opened = update!(this_site
+            .filter(SiteMonitor::down_since.is_null())
+            .filter(SiteMonitor::consecutive_failures.ge(threshold)) {
+            down_since: laravel::now(),
+        })
+        .await?;
+        if opened == 1 {
+            outage_failed(Subject::Site(site), failing_since).await?;
+            let failures = u32::try_from(failures).unwrap_or(u32::MAX);
+            Box::pin(notify(site_down(site, failures, status_code))).await?;
+        }
+        Ok(())
     })
-    .await?;
+    .await
+}
 
-    if opened == 1 {
-        outage_failed(Subject::Site(site), failing_since).await?;
-        notify_quietly(site_down(
-            site,
-            u32::try_from(failures).unwrap_or(u32::MAX),
-            status_code,
-        ))
-        .await;
-    }
-
+/// Takes the site before its monitor, as a removal does, so the two cannot wait for each other.
+async fn keep(site: &Site) -> laravel::Result<()> {
+    let id = i64::try_from(site.id)?;
+    db::query!("SELECT id FROM sites WHERE id = {id} FOR KEY SHARE")
+        .statement()
+        .await?;
     Ok(())
 }

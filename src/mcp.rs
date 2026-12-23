@@ -30,6 +30,7 @@ use crate::models::{
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction};
 use crate::support::redact::Redactor;
+use crate::support::writes::once;
 
 type Result<T> = std::result::Result<T, PanelError>;
 
@@ -1336,7 +1337,7 @@ impl AuditSink for Audit {
                     AuditOutcome::Succeeded | AuditOutcome::Denied => None,
                 };
 
-                create!(AuditLog {
+                once(create!(AuditLog {
                     team_id,
                     actor_type: ActorType::Agent,
                     actor_name: &entry.actor_name,
@@ -1359,7 +1360,7 @@ impl AuditSink for Audit {
                             "ip": call.ip,
                         },
                     }),
-                })
+                }))
                 .await?;
 
                 Ok(())

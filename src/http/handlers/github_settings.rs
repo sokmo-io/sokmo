@@ -6,6 +6,7 @@
 //! 3. The code is exchanged for the app's ID, private key and secrets, stored encrypted.
 //! 4. The owner installs the app on chosen repositories; GitHub sends them to `installed`.
 
+use laravel::db;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
 use laravel::model::{create, update};
@@ -181,24 +182,28 @@ pub async fn callback(
         return fail("GitHub returned no webhook secret, so Sokmo could not verify deliveries.");
     };
 
-    let existing = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id)).await?;
-    if let Some(existing) = existing {
-        existing.delete().await?;
-    }
-    let app = create!(GitHubApp {
-        team_id: user.current_team_id,
-        app_id: credentials.id,
-        slug: credentials.slug.as_deref(),
-        name: &credentials.name,
-        client_id: credentials.client_id.as_deref(),
-        html_url: &credentials.html_url,
-        client_secret: credentials.client_secret.expose(),
-        webhook_secret: webhook_secret.expose(),
-        private_key: credentials.pem.expose(),
+    let app = db::transaction(async |_| {
+        let existing = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id)).await?;
+        if let Some(existing) = existing {
+            existing.delete().await?;
+        }
+        let app = create!(GitHubApp {
+            team_id: user.current_team_id,
+            app_id: credentials.id,
+            slug: credentials.slug.as_deref(),
+            name: &credentials.name,
+            client_id: credentials.client_id.as_deref(),
+            html_url: &credentials.html_url,
+            client_secret: credentials.client_secret.expose(),
+            webhook_secret: webhook_secret.expose(),
+            private_key: credentials.pem.expose(),
+        })
+        .await?;
+
+        AuditLog::user(&user, "github.register", &app.name, "succeeded", None).await?;
+        Ok(app)
     })
     .await?;
-
-    AuditLog::user(&user, "github.register", &app.name, "succeeded", None).await?;
     inertia::flash(
         "success",
         format!("{} is registered. Install it on your repositories.", app.name),

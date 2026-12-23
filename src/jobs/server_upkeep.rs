@@ -13,8 +13,9 @@ pub struct ServerUpkeep {
 }
 
 // Two agent checks (upkeep and the keys' own retry) can each take 18 minutes with SSH grace.
-// Allow another 15 minutes for key writes. Uniqueness includes time spent in the queue.
-#[job(name = "servers.upkeep", queue = "maintenance", tries = 1, timeout = 55.minutes(), unique)]
+// Allow another 15 minutes for key writes. The lock also covers a 3-hour server setup that runs first;
+// this queue runs one job at a time, so a longer wait cannot start two at once either.
+#[job(name = "servers.upkeep", queue = "maintenance", tries = 1, timeout = 55.minutes(), unique_for = 4.hours())]
 impl ServerUpkeep {
     fn unique_id(&self) -> u64 {
         self.server_id

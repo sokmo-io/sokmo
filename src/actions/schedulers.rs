@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use laravel::db;
 use laravel::model::update;
 use laravel::time::Timestamp;
 
@@ -56,17 +57,20 @@ async fn record(site: &Site, daemon: &Daemon, report: Heartbeat, now: Timestamp)
         Some(at) => row.filter(Daemon::stopped_at.eq(at)),
         None => row.filter(Daemon::stopped_at.is_null()),
     };
-    let changed = update!(row {
-        last_run_at,
-        last_run_failed: report.failed.or(daemon.last_run_failed),
-        checked_at: now,
-        silent_checks,
-        stopped_at,
-    })
-    .await?;
+    db::transaction(async |_| {
+        let changed = update!(row {
+            last_run_at,
+            last_run_failed: report.failed.or(daemon.last_run_failed),
+            checked_at: now,
+            silent_checks,
+            stopped_at,
+        })
+        .await?;
 
-    if changed == 1 && stopped_at.is_some() != daemon.stopped_at.is_some() {
-        notifications::scheduler_status(site, stopped_at.is_some(), last_run_at).await;
-    }
-    Ok(())
+        if changed == 1 && stopped_at.is_some() != daemon.stopped_at.is_some() {
+            notifications::notify(notifications::scheduler_status(site, stopped_at.is_some(), last_run_at)).await?;
+        }
+        Ok(())
+    })
+    .await
 }

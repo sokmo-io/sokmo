@@ -10,6 +10,7 @@ use crate::actions::incidents;
 use crate::models::{ANSWER_DAYS, DomainChangeState, HealthCheck, PULSE_LENGTH, Site, SiteDomainChange, SiteStatus};
 use crate::notifications;
 use crate::services::remote::Remote;
+use crate::support::writes::once;
 
 type Answer = Result<HealthResponse, HealthError>;
 
@@ -114,10 +115,11 @@ async fn record_answer(site: &Site, answer: Answer) -> laravel::Result<i32> {
 }
 
 /// Keeps the pulse, the calendar and the hours in step: one statement, so a restart leaves all of them or none.
+/// It adds to counters, so it must not be sent twice.
 async fn record(site_id: u64, status_code: i32, response_ms: Option<i32>) -> laravel::Result<()> {
     let site_id = i64::try_from(site_id)?;
     let checked_at = laravel::now().timestamp();
-    db::query!(
+    let query = db::query!(
         "WITH recorded AS (
             INSERT INTO health_checks (site_id, status_code, response_ms, checked_at)
             VALUES ({site_id}, {status_code}, {response_ms}, {checked_at})
@@ -137,9 +139,8 @@ async fn record(site_id: u64, status_code: i32, response_ms: Option<i32>) -> lar
         ON CONFLICT (site_id, hour) DO UPDATE SET
             checks = site_answer_hours.checks + 1,
             times = site_answer_hours.times || EXCLUDED.times"
-    )
-    .statement()
-    .await?;
+    );
+    once(query.statement()).await?;
     Ok(())
 }
 

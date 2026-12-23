@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::actions::site_keys;
 use crate::models::{AuditLog, Site, SiteSshKey, SshKey, SshKeyPolicy, User, parse_public_key};
 use crate::services::remote::Remote;
+use crate::support::writes::once;
 
 /// The most keys one person may keep.
 const MAX_KEYS: u64 = 20;
@@ -92,12 +93,12 @@ pub(super) async fn insert(user: &User, input: NewSshKey) -> laravel::Result<Ssh
         invalid!(public_key => "You already added this key.");
     }
 
-    create!(SshKey {
+    once(create!(SshKey {
         user_id: user.id,
         name: input.name.trim(),
         public_key: parsed.line,
         fingerprint: parsed.fingerprint,
-    })
+    }))
     .await
 }
 

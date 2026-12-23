@@ -27,6 +27,7 @@ use crate::services::jobs;
 use crate::services::object_storage::{Bucket, StorageError};
 use crate::services::public_http::Resolver;
 use crate::services::remote::Remote;
+use crate::support::writes::won;
 
 /// How long the signatures of the parts work. A job ends long before that.
 const SIGNED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
@@ -411,7 +412,13 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
     })
     .await
     .map_err(unexpected)?;
-    if running == 0 {
+    if !won(
+        running,
+        Backup::query().filter(Backup::id.eq(id) & Backup::job_id.eq(job_id)),
+    )
+    .await
+    .map_err(unexpected)?
+    {
         clean_up(resolver, id).await.map_err(unexpected)?;
         return Ok(());
     }
