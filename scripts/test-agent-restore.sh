@@ -415,7 +415,12 @@ all() {
     restore good "$(copy restored)" "$(printf '0a%.0s' {1..16})"
     refused "another key" backup_key 60
     cp "$store/good.age" "$store/changed.age"
-    printf 'x' | dd of="$store/changed.age" bs=1 seek=$(($(stat -c %s "$store/good.age") - 100000)) conv=notrunc status=none
+    # The opposite of what is there: a fixed letter would be the same byte once in 256 backups.
+    local at byte
+    at=$(($(stat -c %s "$store/good.age") - 100000))
+    byte=$(od -An -tu1 -j "$at" -N 1 "$store/good.age")
+    printf '%b' "\\0$(printf '%o' $((byte ^ 255)))" | dd of="$store/changed.age" bs=1 seek="$at" conv=notrunc status=none
+    check "one byte is another one now" fails cmp -s "$store/good.age" "$store/changed.age"
     restore changed "$(copy restored)"
     refused "one byte changed near the end" backup_damaged 300
 

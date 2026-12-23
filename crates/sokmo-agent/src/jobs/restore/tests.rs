@@ -201,9 +201,16 @@ fn a_file_that_is_cut_off_or_changed_or_for_another_key_is_never_whole() {
     for cut in [whole - 1, whole / 2, 300, 40] {
         assert_eq!(damaged(&object[..cut], cut), Err(JobProblem::BackupDamaged), "{cut}");
     }
-    let mut changed = object.clone();
-    changed[whole / 2] ^= 1;
-    assert_eq!(damaged(&changed, whole), Err(JobProblem::BackupDamaged));
+    // One byte in every part of the file, down to the last one.
+    for from_the_end in (1..200_000).step_by(9_973) {
+        let mut changed = object.clone();
+        changed[whole - from_the_end] ^= 1;
+        assert_eq!(
+            damaged(&changed, whole),
+            Err(JobProblem::BackupDamaged),
+            "{from_the_end}"
+        );
+    }
     let other = "0a".repeat(16);
     assert_eq!(read(&object, &other, whole, vec![]).0, Err(JobProblem::BackupKey));
 }
