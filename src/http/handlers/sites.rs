@@ -16,6 +16,7 @@ use tokio::sync::OnceCell;
 use crate::actions::environments::PlainSettings;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
+use crate::actions::php_usage::PhpLimit;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::{app_readings, failed_builds, php_versions, projects, site_data, sites, status_pages};
@@ -664,6 +665,12 @@ pub async fn show(
             app_news => inertia::lazy(page.callback(async |page| {
                 let recent = recent_deployments(page.site.id).await?;
                 app_readings::news(&page.site, recent.first().map(|newest| newest.release_id)).await
+            })),
+            php_limit => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Overview) {
+                    return Ok(None);
+                }
+                PhpLimit::load(&page.site).await
             })),
             daemons => inertia::lazy(async move || daemons(site_id).await),
             live_logs => inertia::lazy(page.callback(async |page| {

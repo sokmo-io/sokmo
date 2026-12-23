@@ -7,6 +7,7 @@ use serde::Serialize;
 use sokmo_engine::agent;
 use sokmo_engine::php::usage::{self, Peak, SiteUsage, Times, USAGE_AGENT};
 
+use super::php_settings;
 use crate::models::{Runtime, Server, Site, SitePhpUsage};
 use crate::services::commands::capture_data;
 use crate::services::remote::Connection;
@@ -69,6 +70,37 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
         .await?;
     }
     Ok(())
+}
+
+/// Requests that PHP ended in the last days, for the site's first page. Only the worst limit.
+#[derive(Serialize)]
+pub struct PhpLimit {
+    of: &'static str,
+    #[serde(flatten)]
+    hit: Hit,
+}
+
+impl PhpLimit {
+    /// `None` when no request ran into a limit since the values changed.
+    pub async fn load(site: &Site) -> laravel::Result<Option<Self>> {
+        if site.runtime != Runtime::Php {
+            return Ok(None);
+        }
+        let Some(used) = PhpUsed::load(site.id).await? else {
+            return Ok(None);
+        };
+        let hits = [("memory", used.hits.memory), ("seconds", used.hits.seconds)];
+        if hits.iter().all(|(_, hit)| hit.is_none()) {
+            return Ok(None);
+        }
+        let changed_at = php_settings::last_change(site.id)
+            .await?
+            .and_then(|change| change.finished_at);
+        Ok(hits.into_iter().find_map(|(of, hit)| {
+            hit.filter(|hit| changed_at.is_none_or(|changed| hit.last > changed))
+                .map(|hit| Self { of, hit })
+        }))
+    }
 }
 
 /// For the PHP page. All times are by the panel's clock.

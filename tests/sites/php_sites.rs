@@ -13,6 +13,7 @@ use app::models::{
 };
 use app::services::github::GitHub;
 use app::services::ssh_keys;
+use laravel::db::Json;
 use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
@@ -1429,6 +1430,57 @@ async fn the_page_shows_what_php_really_used(app: Application) -> laravel::Resul
         .clone();
     assert_eq!(props["php_values"]["used"]["requests"], json!(1300));
     assert!(props["php_values"]["used"]["hits"].get("memory").is_none());
+    Ok(())
+}
+
+/// What the first page of a site says about requests that PHP ended.
+async fn limit(app: &Application, owner: &User, site: &Site, tab: &str) -> Value {
+    let page = app
+        .get(format!("/sites/{}{tab}", site.public_id))
+        .acting_as(owner)
+        .await;
+    page.assert_ok().assert_inertia().page().props["php_limit"].clone()
+}
+
+#[laravel::test]
+async fn the_first_page_names_the_worst_limit_until_the_values_change(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    app.freeze_time();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    assert_eq!(limit(&app, &owner, &site, "").await, Value::Null);
+
+    let hit = |count: u32| json!({ "count": count, "last": 9_999_940 });
+    // Busy processes only make a visitor wait, so they belong to the PHP page.
+    let answer = json!([used(site.id, json!({ "full": hit(9) }))]);
+    upkeep(&app, site.server_id, "0.15.0", answer).await;
+    assert_eq!(limit(&app, &owner, &site, "").await, Value::Null);
+
+    let answer = json!([used(site.id, json!({ "out_of_time": hit(7) }))]);
+    upkeep(&app, site.server_id, "0.15.0", answer).await;
+    assert_eq!(limit(&app, &owner, &site, "").await["of"], json!("seconds"));
+
+    let answer = json!([used(site.id, json!({ "out_of_time": hit(7), "out_of_memory": hit(3) }))]);
+    upkeep(&app, site.server_id, "0.15.0", answer).await;
+    let shown = limit(&app, &owner, &site, "").await;
+    assert_eq!((&shown["of"], &shown["count"]), (&json!("memory"), &json!(3)));
+    assert_eq!(limit(&app, &owner, &site, "/logs").await, Value::Null);
+
+    // What happened before the values changed says nothing about the new ones.
+    create!(SitePhpChange {
+        site_id: site.id,
+        actor: "Alex",
+        from_version: "8.5",
+        to_version: "8.5",
+        state: PhpChangeState::Done,
+        to_settings: Some(Json(PhpSettings {
+            memory: Some(256),
+            ..PhpSettings::default()
+        })),
+        finished_at: laravel::now().timestamp(),
+    })
+    .await?;
+    assert_eq!(limit(&app, &owner, &site, "").await, Value::Null);
     Ok(())
 }
 

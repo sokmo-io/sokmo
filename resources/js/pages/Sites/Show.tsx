@@ -25,7 +25,7 @@ import { Ident } from '@/components/Ident';
 import { Time } from '@/components/Time';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { FirstDeploy } from '@/components/FirstDeploy';
-import { AppNews } from '@/components/AppNews';
+import { AppNews, RanOut } from '@/components/AppNews';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
 import { Menu } from '@/components/Menu';
@@ -281,6 +281,7 @@ export default function SitesShow({
     outage,
     failed_build,
     app_news,
+    php_limit,
 }: SiteShowPageProps) {
     const canManage = can_manage === true;
     const canRemove = ssh_access?.agent || site.server_unreachable;
@@ -342,6 +343,7 @@ export default function SitesShow({
         'outage',
         'failed_build',
         'app_news',
+        'php_limit',
         'fleet',
     ]);
 
@@ -415,6 +417,7 @@ export default function SitesShow({
             'outage',
             'failed_build',
             'app_news',
+            'php_limit',
             'fleet',
             'answers_day',
             ...(answerView.prop ? [answerView.prop] : []),
@@ -801,6 +804,8 @@ export default function SitesShow({
                     {site.removal_error}
                 </Banner>
             )}
+
+            {php_limit && tab === 'overview' && <RanOut siteId={site.id} limit={php_limit} />}
 
             {app_news && tab === 'overview' && <AppNews siteId={site.id} news={app_news} canManage={canManage} />}
 
