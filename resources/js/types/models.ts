@@ -13,6 +13,7 @@ export type PublicId = string;
 export type Timestamp = string;
 
 export type ServerRole = 'app_database' | 'app' | 'database';
+export type WebServer = 'caddy' | 'nginx';
 export type ServerStatus = 'waiting' | 'provisioning' | 'ready' | 'failed';
 export type ServerProvider = (typeof import('@/components/icons/Chips').providerChoices)[number];
 export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting';
@@ -26,7 +27,7 @@ export type LogKind = 'info' | 'warn' | 'err' | 'ok';
 export type DaemonKind = 'web' | 'worker' | 'scheduler';
 /** The daemons POST /sites/{site}/restart accepts; without one, both restart. */
 export type RestartableDaemon = Extract<DaemonKind, 'web' | 'worker'>;
-/** Whether the site's units, Caddy block, timer and database are on the server yet. */
+/** Whether the site's units, web server file, timer and database are on the server yet. */
 export type SetupStatus = 'pending' | 'running' | 'ok' | 'failed';
 
 /** A site's last 24 health checks in a list. It says only what differs from a 200 every minute. */
@@ -266,6 +267,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     host_key_trusted_at?: Timestamp | null;
     /** The PostgreSQL major version it runs, such as 18. */
     postgres_version?: number;
+    /** What serves its sites; null on a server without sites. */
+    web_server?: WebServer | null;
 }
 
 export interface ProvisionStep {
@@ -321,6 +324,7 @@ export interface SiteRow {
 export interface ServerOption {
     project_id?: PublicId;
     role?: 'app_database' | 'app';
+    web_server?: WebServer;
     private_ip_address?: string | null;
     taken_names?: string[];
     taken_slugs?: string[];

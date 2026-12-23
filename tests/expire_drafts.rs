@@ -12,7 +12,7 @@ fn panel() -> Application {
 }
 
 async fn draft(user: &User) -> laravel::Result<Server> {
-    let command = connect::draft(user, None, None, None, Default::default(), None).await?;
+    let command = connect::draft(user, None, None, None, Default::default(), Default::default(), None).await?;
     Server::query()
         .filter(Server::public_id.eq(command.id))
         .first_or_fail()

@@ -117,7 +117,7 @@ export function SiteSettingsFields({ domain, value, onChange, errors, disabled, 
         <div className="flex flex-col gap-5">
             <ChipsField
                 label="Aliases"
-                hint="Other domains that serve the same app, like shop.example.net. Point their DNS at the server too; Caddy gets a certificate for each."
+                hint="Other domains that serve the same app, like shop.example.net. Point their DNS at the server too; each gets its own certificate."
                 items={value.aliases}
                 onChange={(next) => set('aliases', next)}
                 max={MAX_ALIASES}
@@ -156,7 +156,7 @@ export function SiteSettingsFields({ domain, value, onChange, errors, disabled, 
                     domain
                         ? toApex
                             ? `Visitors to ${counterpart} land on ${domain}, with the same path. Point both at the server.`
-                            : `Visitors to ${counterpart} land on ${domain}, with the same path. Point both at the server; Caddy gets a certificate for each.`
+                            : `Visitors to ${counterpart} land on ${domain}, with the same path. Point both at the server; each gets its own certificate.`
                         : 'Type the domain first. Visitors to its www (or bare) twin then land on it.'
                 }
                 checked={value.www_redirect}

@@ -127,8 +127,26 @@ it('shows the price before it creates one droplet with the same attempt', () => 
         region: 'nyc3',
         size: 's-1vcpu-1gb',
         image: 'ubuntu-26-04-x64',
+        web_server: 'caddy',
         price_monthly: '5.0',
     });
+});
+
+it('keeps the web server when a failed droplet is made again', () => {
+    const again = {
+        server_id: 'one',
+        name: 'sg-prod-1',
+        role: 'app' as const,
+        web_server: 'nginx' as const,
+        postgres_version: 18,
+        region: 'nyc3',
+        image: 'ubuntu-26-04-x64',
+    };
+    const picked = () => document.querySelector<HTMLInputElement>('input[name="web_server"]:checked')?.value;
+    act(() => root.render(<CreateDroplet {...props} again={again} />));
+    expect(picked()).toBe('nginx');
+    act(() => document.querySelector<HTMLInputElement>('input[name="role"][value="database"]')!.click());
+    expect(picked()).toBeUndefined();
 });
 
 it('only offers sizes the region has, and drops a choice it lacks', () => {

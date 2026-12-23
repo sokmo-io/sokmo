@@ -259,11 +259,25 @@ async fn a_certificate_is_only_for_a_published_page_whose_record_is_right(app: A
     ] {
         assert_eq!(ask(other).await, 404, "{other}");
     }
+    // The same answer for all names at once, for a web server that cannot ask one by one.
+    let all = async || {
+        let response = app
+            .get("/internal/certificates?all=1")
+            .header("host", "127.0.0.1:8000")
+            .await;
+        response.assert_ok();
+        response.text()
+    };
+    assert_eq!(all().await, DOMAIN);
     update!(page { published: false }).await?;
     assert_eq!(ask(DOMAIN).await, 404);
+    assert_eq!(all().await, "");
     update!(page { published: true }).await?;
 
     // Nobody outside can ask, whatever they write in the headers.
+    for host in [PANEL, DOMAIN, "127.0.0.1:8000"] {
+        at(&app, host, "/internal/certificates?all=1").await.assert_not_found();
+    }
     let url = format!("/internal/certificates?domain={DOMAIN}");
     for host in [PANEL, DOMAIN, "127.0.0.1:8000"] {
         at(&app, host, &url).await.assert_not_found();

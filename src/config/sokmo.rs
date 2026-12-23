@@ -5,7 +5,7 @@ use sokmo_engine::DeployOptions;
 /// Sokmo's own settings.
 #[derive(Debug, Clone, Section)]
 pub struct Sokmo {
-    /// The email address Caddy gives Let's Encrypt on new servers (`SOKMO_ACME_EMAIL`)...
+    /// The email address that new servers give Let's Encrypt (`SOKMO_ACME_EMAIL`)...
     #[env("SOKMO_ACME_EMAIL")]
     pub acme_email: Option<String>,
 

@@ -1,0 +1,281 @@
+//! Choosing the web server of a new server, and what reaches the server.
+
+mod support;
+
+use app::jobs::ProvisionServer;
+use app::models::{ConnectToken, ProvisionStep, Server, ServerRole, ServerStatus, User, WebServer};
+use app::services::ssh_keys;
+use laravel::model::update;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+use sokmo_engine::FakeResponse;
+
+fn panel() -> Application {
+    app::testing::configure()
+        .with_env("APP_URL", "https://panel.test")
+        .create()
+}
+
+async fn ask(app: &Application, user: &User, draft: Value) -> TestResponse {
+    app.post("/servers/connect").acting_as(user).json(&draft).await
+}
+
+/// The path of the install command in an answer of the panel.
+fn path(command: &Value) -> String {
+    let command = command["command"].as_str().unwrap();
+    let (_, path) = command.split_once("https://panel.test").unwrap();
+    path.strip_suffix(" | sudo bash").unwrap().to_owned()
+}
+
+async fn script(app: &Application, path: &str) -> String {
+    app.get(path).header("x-forwarded-proto", "https").await.text()
+}
+
+fn report(agent: Value) -> Value {
+    json!({"hostname":"web-1","ipv4":"203.0.113.4","ipv6":null,"ports":[22],
+        "host_key":ssh_keys::generate("").unwrap().public_key.trim(),"root_keys":[],"ram_mb":2048,"cpus":2,
+        "disk_mb":20480,"free_mb":4096,"ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,
+        "mirrors":true,"agent":agent,"root_login":true,"installed":agent != "too_old"})
+}
+
+#[laravel::test(app = panel)]
+async fn a_new_server_gets_the_web_server_that_was_picked(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let saved = async || Server::first_where(Server::team_id.eq(team.id)).await?.or_abort(404);
+
+    ask(&app, &user, json!({})).await.assert_ok();
+    assert_eq!(
+        saved().await?.web_server,
+        WebServer::Caddy,
+        "Caddy unless another is picked"
+    );
+
+    let nginx = ask(&app, &user, json!({ "web_server": "nginx" })).await;
+    nginx.assert_ok();
+    let server = saved().await?;
+    assert_eq!(server.web_server, WebServer::Nginx);
+    assert!(script(&app, &path(&nginx.json())).await.contains("web_server='nginx'"));
+
+    // A new command, also after the first one has expired, is for the same choice.
+    app.travel(61.minutes());
+    let renewed = app
+        .post(format!("/servers/{}/connect", server.public_id))
+        .acting_as(&user)
+        .json(json!({}))
+        .await;
+    renewed.assert_ok();
+    assert!(
+        script(&app, &path(&renewed.json()))
+            .await
+            .contains("web_server='nginx'")
+    );
+    assert_eq!(saved().await?.web_server, WebServer::Nginx);
+
+    // A server without sites has none, whatever the form sent.
+    let database = ask(&app, &user, json!({ "role": "database", "web_server": "nginx" })).await;
+    database.assert_ok();
+    let server = saved().await?;
+    assert_eq!(
+        (server.role, server.web_server),
+        (ServerRole::Database, WebServer::Caddy)
+    );
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.web_server", Value::Null);
+
+    for wrong in [json!("apache"), json!("NGINX"), json!(1)] {
+        ask(&app, &user, json!({ "web_server": wrong }))
+            .await
+            .assert_invalid(&["web_server"]);
+    }
+    assert_eq!(Server::query().count().await?, 1);
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn the_choice_can_change_until_the_setup_starts(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let command = ask(&app, &user, json!({ "web_server": "nginx" })).await.json();
+    let server = Server::first_where(Server::team_id.eq(team.id)).await?.or_abort(404)?;
+    let url = format!("/servers/{}", server.public_id);
+    let edit = |role: &str, web_server: Option<&str>| {
+        let mut data = json!({ "name": server.name, "ip_address": server.ip_address, "ssh_port": 22, "role": role });
+        if let Some(name) = web_server {
+            data["web_server"] = json!(name);
+        }
+        app.put(&url).acting_as(&user).json(&data)
+    };
+
+    // A form that says nothing about it leaves it alone.
+    edit("app", None).await.assert_redirect_to(&url);
+    assert_eq!(Server::find_or_fail(server.id).await?.web_server, WebServer::Nginx);
+    edit("app", Some("caddy")).await.assert_redirect_to(&url);
+    assert_eq!(Server::find_or_fail(server.id).await?.web_server, WebServer::Caddy);
+    // The command from before still works, and now checks for Caddy.
+    assert!(ConnectToken::for_server(server.id).await?.is_some());
+    assert!(script(&app, &path(&command)).await.contains("web_server='caddy'"));
+
+    for status in [ServerStatus::Provisioning, ServerStatus::Failed, ServerStatus::Ready] {
+        update!(Server::query().filter(Server::id.eq(server.id)) { status }).await?;
+        edit("app", Some("nginx")).await.assert_invalid(&["web_server"]);
+    }
+    assert_eq!(Server::find_or_fail(server.id).await?.web_server, WebServer::Caddy);
+    Ok(())
+}
+
+#[laravel::test(app = panel)]
+async fn an_agent_that_is_too_old_stops_the_setup_before_it_starts(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (user, _) = support::owner().await?;
+    let command = ask(&app, &user, json!({ "web_server": "nginx" })).await.json();
+    let send = |agent: Value| {
+        app.post(format!("{}/report", path(&command)))
+            .header("x-forwarded-for", "203.0.113.4")
+            .header("x-forwarded-proto", "https")
+            .json(report(agent))
+    };
+    let answer = send(json!("too_old")).await;
+    answer.assert_ok();
+    // The same command works again once the agent is there.
+    assert_eq!(
+        answer.json(),
+        json!({ "proceed": false, "connected": false, "retryable": true })
+    );
+    let page = app
+        .get(format!("/servers/{}", command["id"].as_str().unwrap()))
+        .acting_as(&user)
+        .await;
+    page.assert_inertia()
+        .equals("server.status", "waiting")
+        .equals(
+            "server.connection.failures",
+            json!(["The web server you picked needs Sokmo agent 0.15.0, which is not released yet. Pick Caddy under Server options, or run the command again later."]),
+        );
+    queue.assert_nothing_pushed();
+
+    send(json!("newest")).await.assert_status(422);
+    Ok(())
+}
+
+async fn nginx_server(role: ServerRole) -> laravel::Result<Server> {
+    let mut server = Server::factory().provisioning(0).create().await?;
+    update!(server {
+        role,
+        web_server: WebServer::Nginx,
+        console_access: true,
+        ssh_public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests sokmo@test"),
+    })
+    .await?;
+    Ok(server)
+}
+
+#[laravel::test]
+async fn the_setup_installs_nginx_and_a_retry_keeps_it(app: Application) -> laravel::Result<()> {
+    let agent = || FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured");
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "provision.nginx",
+        FakeResponse::exit(3).stderr("[err] Nginx is not running."),
+    );
+    let server = nginx_server(ServerRole::App).await?;
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
+
+    let steps = ProvisionStep::query()
+        .filter(ProvisionStep::server_id.eq(server.id))
+        .order_by(ProvisionStep::position)
+        .pluck(ProvisionStep::label)
+        .await?;
+    assert_eq!(steps[6], "Install Nginx");
+    for command in runner.history() {
+        assert!(command.script.contains(" SOKMO_WEB_SERVER='nginx' "), "{}", command.key);
+        assert_ne!(command.key, "provision.caddy");
+    }
+
+    let retry = support::FakeRemote::new().install(&app);
+    retry.on_key("agent.version", agent());
+    let mut failed = Server::find_or_fail(server.id).await?;
+    assert_eq!((failed.status, failed.provision_step), (ServerStatus::Failed, 6));
+    update!(failed {
+        status: ServerStatus::Provisioning
+    })
+    .await?;
+    app.job(ProvisionServer::new(failed)).await.assert_succeeded();
+    assert_eq!(
+        retry.keys(),
+        [
+            "provision.nginx",
+            "provision.agent",
+            "agent.version",
+            "agent.retire_key"
+        ]
+    );
+    assert!(retry.history()[1].script.contains(" SOKMO_WEB_SERVER='nginx' "));
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(
+        (server.status, server.web_server),
+        (ServerStatus::Ready, WebServer::Nginx)
+    );
+    Ok(())
+}
+
+/// The scripts ask for the version that the panel needs before it gives such a server a site.
+#[test]
+fn the_scripts_and_the_panel_agree_on_the_oldest_agent() {
+    let (major, minor, patch) = sokmo_engine::agent::WEB_SERVER_AGENT;
+    let script = include_str!("../ops/provision/01-connect.sh");
+    let number = major * 1_000_000 + minor * 1_000 + patch;
+    assert!(script.contains(&format!("n[3] >= {number})")));
+    assert!(script.contains(&format!("needs Sokmo agent {major}.{minor}.{patch}, which")));
+}
+
+/// A droplet, or a server added by its address, has no report. Its first step finds out.
+#[laravel::test]
+async fn the_first_step_ends_the_setup_when_the_agent_is_too_old(app: Application) -> laravel::Result<()> {
+    let reason = "Nginx needs Sokmo agent 0.15.0, which is not released yet. Nothing was changed on this server. Retry later, or add the server again with Caddy.";
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "provision.connect",
+        FakeResponse::exit(2).stderr(format!("[err] {reason}")),
+    );
+    let server = nginx_server(ServerRole::AppDatabase).await?;
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
+    assert_eq!(runner.keys(), ["provision.connect"]);
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!((server.status, server.provision_step), (ServerStatus::Failed, 0));
+    assert!(server.provision_error.unwrap().contains(reason));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_that_cannot_be_reached_at_step_7_names_its_own_web_server(app: Application) -> laravel::Result<()> {
+    support::FakeRemote::new()
+        .refusing("Permission denied (publickey).")
+        .install(&app);
+    let mut server = nginx_server(ServerRole::App).await?;
+    update!(server { provision_step: 6 }).await?;
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
+    let log = app::models::AuditLog::first_where(app::models::AuditLog::action.eq("server.provision"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(serde_json::to_value(&log.meta)?["step"], "nginx");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_site_knows_the_web_server_of_each_server(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    for (name, web_server) in [("a-caddy", WebServer::Caddy), ("b-nginx", WebServer::Nginx)] {
+        let mut server = Server::factory().recycle(&team).create().await?;
+        update!(server { name, web_server }).await?;
+    }
+    app.get("/sites/create")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("servers.0.web_server", "caddy")
+        .equals("servers.1.web_server", "nginx");
+    Ok(())
+}

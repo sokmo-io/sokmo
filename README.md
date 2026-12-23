@@ -31,7 +31,7 @@
 ## Why Sokmo
 
 - **Made for Laravel.** Laravel for Rust and Laravel for Go today, Laravel PHP next. Sokmo knows how each one builds, migrates, runs its queue workers and scheduler, and answers its `/up` health check.
-- **Your own servers, no Docker.** Any x86-64 server on Ubuntu 24.04 or 26.04 LTS: DigitalOcean, Hetzner, AWS or your own. Apps run under systemd behind Caddy, with PostgreSQL on the same machine or on a separate database server.
+- **Your own servers, no Docker.** Any x86-64 server on Ubuntu 24.04 or 26.04 LTS: DigitalOcean, Hetzner, AWS or your own. Apps run under systemd behind Caddy or Nginx, with PostgreSQL on the same machine or on a separate database server.
 - **Deploys that check themselves.** Every release is checked on `/up` once it is live. If the check fails, Sokmo puts the last good release back and tells you why.
 - **Ready for coding agents.** A built-in [MCP](https://modelcontextprotocol.io) server lets Claude Code, Codex and other agents read logs, check queues, deploy and roll back. They connect with the URL and a browser sign-in, and every call is recorded.
 - **Secure by default.** Each site runs as its own Unix user. The panel's only root access is a small, signed agent. Owners and admins sign in with a passkey or a second factor.
@@ -41,7 +41,7 @@
 **Servers**
 - Connect a server with one install command. Sokmo detects the provider, checks the machine, and confirms you can still log in before it turns password login off.
 - Or let Sokmo create a droplet in your own DigitalOcean account. You pick the region and size and see the monthly price first; the droplet then connects itself.
-- Eight repeatable setup steps: packages, a locked-down login account, key-only SSH, PostgreSQL 17, 18 or 19 with automatic minor updates, a firewall with fail2ban, Caddy with automatic HTTPS, and the Sokmo agent.
+- Eight repeatable setup steps: packages, a locked-down login account, key-only SSH, PostgreSQL 17, 18 or 19 with automatic minor updates, a firewall with fail2ban, Caddy or Nginx with automatic HTTPS, and the Sokmo agent.
 - Server roles: **App + database** on one machine, or separate **App** and **Database** servers on a private network.
 - Per-server alerts for sustained high CPU load, high memory use and low disk space, with a message on recovery.
 
@@ -117,7 +117,7 @@ CI runs all of these, plus ShellCheck on the server scripts and `systemd-analyze
 | `crates/sokmo-agent` | The root agent installed on every server |
 | `crates/sokmo-mcp` | The MCP server and its tools |
 | `crates/sokmo-github` | The GitHub App client for artifacts and webhooks |
-| `ops/` | Setup scripts, health checks, and systemd and Caddy templates |
+| `ops/` | Setup scripts, health checks, and systemd, Caddy and Nginx templates |
 | `design/` | The logo, the icon set and this banner (the website lives in [sokmo-io/website](https://github.com/sokmo-io/website)) |
 
 ## Roadmap

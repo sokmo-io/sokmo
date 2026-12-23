@@ -891,6 +891,13 @@ async fn connect_commands_require_admin_and_return_an_expiry() {
         "wget -qO- https://panel.test/connect/example | sudo bash"
     );
     assert!(command["expires_at"].is_string());
+
+    for (web_server, refused) in [("nginx", false), ("apache", true)] {
+        let arguments = json!({ "web_server": web_server });
+        let request = call(503, "create_connect_command", arguments);
+        let (_, body) = post(&fixture.service, Some("sokmo_admin"), request).await;
+        assert_eq!(body["result"]["isError"] == true, refused, "{body}");
+    }
 }
 
 #[tokio::test]

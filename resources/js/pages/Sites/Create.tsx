@@ -1,4 +1,4 @@
-import { runtimeName } from '@/components/icons/Chips';
+import { partName, runtimeName } from '@/components/icons/Chips';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { useForm, usePage } from '@inertiajs/react';
@@ -327,6 +327,7 @@ export default function SitesCreate({
     const suggested = roomiest(
         form.data.project_id ? suitable.filter((one) => one.project_id === form.data.project_id) : suitable,
     );
+    const mixed = new Set(servers.map((one) => one.web_server)).size > 1;
     const listedServers = suggested ? [suggested, ...servers.filter((one) => one !== suggested)] : servers;
     const waiting = source.loading && !source.data && !byHand;
     const fields = !waiting && !found.length;
@@ -889,6 +890,7 @@ export default function SitesCreate({
                                                                     : server.sites !== undefined &&
                                                                       plural(server.sites, 'site')
                                                                 : (serverState[server.status ?? ''] ?? server.status),
+                                                            mixed && server.web_server && partName(server.web_server),
                                                             showProject &&
                                                                 projects.find((p) => p.id === server.project_id)?.name,
                                                         ]

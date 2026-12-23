@@ -142,8 +142,8 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
                 to_json(&panel.create_site(caller, input).await?)
             }
             ToolName::CreateConnectCommand => {
-                let NoArguments {} = parse(arguments)?;
-                to_json(&panel.create_connect_command(caller).await?)
+                let input: crate::NewServer = parse(arguments)?;
+                to_json(&panel.create_connect_command(caller, input).await?)
             }
             ToolName::ListServers => {
                 let NoArguments {} = parse(arguments)?;

@@ -21,7 +21,8 @@ if [[ ${1:-} == stubs ]]; then
     useradd() { touch "$ROOT/user"; }
     chown() { :; }
     sleep() { :; }
-    caddy() { [[ ! -f $ROOT/caddy-fails ]] || { echo bad; return 1; }; }
+    caddy() { [[ ! -f $ROOT/config-fails ]] || { echo bad; return 1; }; }
+    nginx() { [[ ! -f $ROOT/config-fails ]] || { printf 'nginx: [emerg] bad\nnginx: test failed\n'; return 1; }; }
     install() {
         local args=()
         while (($# > 0)); do
@@ -95,7 +96,7 @@ if [[ ${1:-} == stubs ]]; then
                 [[ -e $ROOT/ready ]]
                 ;;
             reload) [[ ! -f $ROOT/reload-fails ]] ;;
-            is-active) [[ -f $ROOT/running/sokmo-web.service ]] ;;
+            is-active) [[ -f $ROOT/running/${!#} ]] ;;
             show) echo 4242 ;;
             *) ;;
         esac
@@ -167,7 +168,7 @@ gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Te
 patch_scripts() {
     mkdir -p "$1"
     sed -E -e 's|^# ops/update\.sh reads this file.*|source "$SELF" stubs|' \
-        -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/needrestart|usr/local/lib|var/lib/sokmo|var/backups|home/|proc/)#$ROOT/\1#g' \
+        -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/nginx|etc/needrestart|usr/local/lib|var/lib/sokmo|var/backups|home/|proc/)#$ROOT/\1#g' \
         -e 's#/root/#$ROOT/root/#g' ops/install.sh >"$1/install.sh"
     grep -q '^source "$SELF" stubs$' "$1/install.sh"
     cp ops/update.sh "$1/"
@@ -187,10 +188,14 @@ build() {
     mkdir -p "$dir"/{public,resources/views,ops/provision} "$dist"
     cp "$work"/ops/*.sh "$dir/ops/"
     # `hold` keeps an update in its prepare step.
-    for step in 01-connect 02-packages 05-postgresql 06-firewall 07-caddy; do
+    for step in 01-connect 02-packages 05-postgresql 06-firewall 07-caddy 07-nginx; do
         echo 'while [ -e "$ROOT/hold" ]; do sleep 0.05; done' >"$dir/ops/provision/$step.sh"
     done
-    echo 'printf %s "$SOKMO_TLS_ASK" >"$ROOT/tls-ask"' >>"$dir/ops/provision/07-caddy.sh"
+    for step in caddy nginx; do
+        echo 'printf "%s %s" "${0##*/}" "$SOKMO_TLS_ASK" >"$ROOT/web-step"; touch "$ROOT/running/'$step'.service"' >>"$dir/ops/provision/07-$step.sh"
+    done
+    # The first step must know both: which agent the server would need, and that it gets none.
+    echo 'printf "%s %s" "$SOKMO_WEB_SERVER" "$SOKMO_WITHOUT_AGENT" >"$ROOT/first-step"' >>"$dir/ops/provision/01-connect.sh"
     echo "$2" >"$dir/status"
     echo "$1" >"$dir/public/name"
     cat >"$dir/sokmo" <<'BIN'
@@ -221,7 +226,7 @@ pack() { # pack <name> <version>: archive, checksums and signature
 fresh() {
     use "$1"
     mkdir -p "$root"/{build,dist,root,home,running,pg,usr/local/lib,var/{lib,backups},proc/{4242,sys/kernel/random}} \
-        "$root"/etc/{systemd/system,cron.d,caddy/sites,needrestart/conf.d}
+        "$root"/etc/{systemd/system,cron.d,caddy/sites,nginx/sites,needrestart/conf.d}
     gpg --batch --export >"$root/release-key.gpg"
     echo 11111111-2222-3333-4444-555555555555 >"$root/proc/sys/kernel/random/boot_id"
     build good 200
@@ -243,7 +248,8 @@ alone() { (set -m; "$@" 2>&1 & wait $!); } 2>/dev/null
 install_panel() {
     rm -f "$root/stopped" "$root/commands"
     ARCHIVE=$1 STOP_SIGNAL=${2:-} STOP_AT=${3:-0} \
-        alone bash "$work/ops/install.sh" --version "${VERSION:-v1.0.0}" --domain "${DOMAIN:-panel.example.com}" >"$root/log" 2>&1
+        alone bash "$work/ops/install.sh" --version "${VERSION:-v1.0.0}" --domain "${DOMAIN:-panel.example.com}" \
+        ${WEB:+--web-server "$WEB"} >"$root/log" 2>&1
 }
 panel() { printf '%s/home/sokmo-panel/panel' "$root"; }
 name() { sed -n "s/^# Sokmo //p" "$root/dist/$1/SHA256SUMS" | tr '\n' -; tail -n 1 "$root/dist/$1/SHA256SUMS" | cut -c1-12; }
@@ -487,10 +493,10 @@ if install_panel good && install_panel no-start; then die "no-start was accepted
 serves good "same build again"
 site=$root/etc/caddy/sites/sokmo-panel.caddy
 [[ $(grep -cE '^https?:// \{$' "$site") == 2 ]] || die "no blocks for the domains of status pages"
-[[ $(cat "$root/tls-ask") == http://127.0.0.1:8000/internal/certificates ]] || die "the Caddy step was not told where to ask"
+[[ $(cat "$root/web-step") == "07-caddy.sh http://127.0.0.1:8000/internal/certificates" ]] || die "the Caddy step was not told where to ask"
 # As an installation from before the domains of status pages has it.
 printf 'panel.example.com {\n\treverse_proxy 127.0.0.1:8000\n}\n' >"$work/old.caddy"
-for failure in caddy-fails reload-fails; do
+for failure in config-fails reload-fails; do
     cp "$work/old.caddy" "$site"
     touch "$root/$failure"
     if install_panel rebuilt; then die "$failure was ignored"; fi
@@ -515,6 +521,68 @@ done
 serves build-7 "prune"
 [[ $(cat "$(panel)/shared/.env") == "$env" ]] || die ".env changed during upgrades"
 echo "ok: keeps five releases and .env"
+
+# --- The web server
+record=$root/var/lib/sokmo-installer/web-server
+[[ $(cat "$record") == caddy && $(cat "$root/first-step") == "caddy 1" ]] || die "the default is not Caddy"
+rm "$root/web-step"
+if WEB=nginx install_panel good; then die "a panel behind Caddy took Nginx"; fi
+grep -q 'This panel runs behind Caddy' "$root/log" || die "wrong refusal"
+[[ ! -e $root/web-step ]] || die "a refused choice still changed the server"
+serves build-7 "a refused web server"
+# An installation from before there was a choice has no record.
+rm "$record"
+if WEB=nginx install_panel good; then die "an old panel took Nginx"; fi
+install_panel rebuilt || die "an old panel"
+[[ $(cat "$record") == caddy ]] || die "an old panel is not on record as Caddy"
+
+fresh "$work/nginx"
+if WEB=apache install_panel good; then die "an unknown web server was accepted"; fi
+grep -q -- '--web-server must be caddy or nginx: apache' "$root/log" || die "wrong refusal"
+touch "$root/running/caddy.service"
+if WEB=nginx install_panel good; then die "Nginx was installed beside Caddy"; fi
+grep -q 'Caddy already runs on this server' "$root/log" || die "wrong refusal"
+[[ ! -e $root/first-step && ! -e $root/web-step ]] || die "a refused install changed the server"
+rm "$root/running/caddy.service"
+WEB=nginx install_panel good || die "an install with Nginx"
+[[ $(cat "$root/web-step") == "07-nginx.sh http://127.0.0.1:8000/internal/certificates" && $(cat "$root/first-step") == "nginx 1" ]] ||
+    die "the Nginx steps: $(cat "$root/web-step"), $(cat "$root/first-step")"
+site=$root/etc/nginx/sites/sokmo-panel.conf
+[[ ! -e $root/etc/caddy/sites/sokmo-panel.caddy && $(grep -c '^    server_name panel\.example\.com;$' "$site") == 1 ]] || die "no Nginx site"
+if grep -q "$root" <(sed "s#$root/var/lib/sokmo-certificates/www##" "$site"); then die "another path in the Nginx site"; fi
+grep -qF 'return 308 https://$host$request_uri;' "$site" || die "a variable of Nginx was filled in by the shell"
+printf 'server { listen 443; }\n' >"$work/old.conf"
+for failure in config-fails reload-fails; do
+    cp "$work/old.conf" "$site"
+    touch "$root/$failure"
+    if install_panel rebuilt; then die "$failure was ignored"; fi
+    serves rebuilt "$failure after a healthy start"
+    cmp -s "$work/old.conf" "$site" || die "$failure did not bring the old Nginx file back"
+    rm "$root/$failure"
+done
+if WEB=caddy install_panel rebuilt; then die "a panel behind Nginx took Caddy"; fi
+grep -q 'This panel runs behind Nginx' "$root/log" || die "wrong refusal"
+rm "$root/web-step"
+build new 200 v1.1.0
+update_panel new v1.1.0 || die "an update behind Nginx"
+status_is succeeded health v1.1.0 "an update behind Nginx"
+[[ $(cat "$root/web-step") == 07-nginx.sh* ]] || die "the update forgot Nginx"
+grep -q 'server_name panel.example.com;' "$site" || die "the update did not write the Nginx site"
+
+# A first install that stopped can still take the other one.
+fresh "$work/changed-mind"
+touch "$root/psql-fails"
+if WEB=nginx install_panel good; then die "psql failure ignored"; fi
+rm "$root/psql-fails" "$root/running/nginx.service"
+install_panel good || die "a rerun without the option"
+[[ $(cat "$root/web-step") == 07-nginx.sh* ]] || die "the rerun forgot the choice"
+fresh "$work/changed-mind-2"
+touch "$root/psql-fails"
+if WEB=nginx install_panel good; then die "psql failure ignored"; fi
+rm "$root/psql-fails" "$root/running/nginx.service"
+WEB=caddy install_panel good || die "another web server before the first install was done"
+[[ $(cat "$root/var/lib/sokmo-installer/web-server") == caddy && -f $root/etc/caddy/sites/sokmo-panel.caddy ]] || die "not Caddy"
+echo "ok: Nginx on request, kept by updates, never beside or instead of another web server"
 
 # --- The updater
 updatable "$work/update"

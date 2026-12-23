@@ -10,6 +10,7 @@ import { ProviderMark, providerChoices, providerName } from '@/components/icons/
 import { MoveToProject } from '@/components/MoveToProject';
 import { Picker } from '@/components/Picker';
 import { RoleChoices } from '@/components/ServerRole';
+import { WebServerChoices } from '@/components/WebServer';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import type { ServerDetail } from '@/types/models';
 
@@ -19,6 +20,7 @@ export function EditServer({ server, manual = false, size }: { server: ServerDet
     const roleOnly = waiting && !manual && server.ip_address === '0.0.0.0';
     const form = useForm({
         role: server.role,
+        web_server: server.web_server ?? ('caddy' as const),
         name: server.name,
         provider: server.provider,
         ip_address: manual && server.ip_address === '0.0.0.0' ? '' : server.ip_address,
@@ -34,7 +36,7 @@ export function EditServer({ server, manual = false, size }: { server: ServerDet
     return (
         <>
             <Button variant="default" size={size} onClick={() => setOpen(true)}>
-                {manual ? 'Enter server details' : roleOnly ? 'Edit role' : waiting ? 'Edit' : 'Edit provider'}
+                {manual ? 'Enter server details' : roleOnly ? 'Edit setup' : waiting ? 'Edit' : 'Edit provider'}
             </Button>
             <Dialog open={open} title="Edit server" onClose={close} locked={form.processing}>
                 <form
@@ -58,6 +60,13 @@ export function EditServer({ server, manual = false, size }: { server: ServerDet
                             value={form.data.role}
                             onChange={(role) => form.setData('role', role)}
                             error={form.errors.role}
+                        />
+                    )}
+                    {waiting && form.data.role !== 'database' && (
+                        <WebServerChoices
+                            value={form.data.web_server}
+                            onChange={(webServer) => form.setData('web_server', webServer)}
+                            error={form.errors.web_server}
                         />
                     )}
                     {!roleOnly && (

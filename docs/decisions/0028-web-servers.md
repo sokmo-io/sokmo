@@ -1,6 +1,6 @@
 # 0028: One interface for web servers
 
-2026-12-23. For [#291](https://github.com/sokmo-io/sokmo/issues/291). Nginx ([#52](https://github.com/sokmo-io/sokmo/issues/52)) and Pitu ([#292](https://github.com/sokmo-io/sokmo/issues/292)) come later, as choices beside Caddy.
+2026-12-23. For [#291](https://github.com/sokmo-io/sokmo/issues/291). Nginx ([#52](https://github.com/sokmo-io/sokmo/issues/52)) is a choice beside Caddy when a server is added. Pitu ([#292](https://github.com/sokmo-io/sokmo/issues/292)) comes later.
 
 **Decision.** Everything Sokmo knows about a web server is behind `WebServer`, an enum in `crates/sokmo-engine/src/web_server.rs`, with one module for each web server. At first that was only Caddy. Nginx came next ([decision 0029](0029-nginx.md)). A server has one web server, chosen when it is set up. No file and no command on a server changed.
 
@@ -51,7 +51,7 @@ Two things have no method on purpose:
 
 ## What stays per server
 
-- **The choice.** `servers.web_server` in the panel, `caddy` for all that exist. On the server the agent reads `/var/lib/sokmo/web_server.json`; without that file it is Caddy. Step 8 writes it, as it does for the role, and only for another web server.
+- **The choice.** `servers.web_server` in the panel, `caddy` for all that exist. A person picks it in **Add a server**, and can still change it while the server waits for its set-up. A server without sites has none: its value stays `caddy` and no page shows it. On the server the agent reads `/var/lib/sokmo/web_server.json`; without that file it is Caddy. Step 8 writes it, as it does for the role, and only for another web server.
 - **The tuning.** `tune` works on the server's main file and leaves what others put there.
 - **No change later.** A server that has sites cannot change its web server. That needs its own plan for certificates and downtime.
 
@@ -60,7 +60,7 @@ Two things have no method on purpose:
 - A request names the web server only when it is not Caddy. Agents before 0.15.0 refuse fields they do not know, so they keep working with this panel, and saved records stay the same.
 - An agent that gets no name takes Caddy. It refuses a name it does not know, and one that is not the web server of its server.
 - If `web_server.json` has an unknown name, the agent leaves the web server and the sites alone and reports it.
-- A server with another web server needs agent 0.15.0 or later. The panel checks it before anything of a site goes to that server, and says so.
+- A server with another web server needs agent 0.15.0 or later. The panel checks it before anything of a site goes to that server, and says so. A new server is checked before anything changes on it ([decision 0029](0029-nginx.md#an-agent-that-is-too-old)).
 
 ## How we know nothing changed
 

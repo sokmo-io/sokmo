@@ -38,7 +38,7 @@ pub fn configure() -> ApplicationBuilder {
             errors.dont_flash(["access_key", "secret_key", "api_token", "value", "entries"]);
         })
         .with_middleware(|middleware, _| {
-            // The panel runs behind a proxy on the same machine (Caddy in production, a tunnel such
+            // The panel runs behind a proxy on the same machine (a web server in production, a tunnel such
             // as cloudflared in development). Trusting loopback lets it see the client's real IP
             // and the https:// scheme, so redirects and URLs it builds stay on https.
             middleware.trust_proxies(["127.0.0.1", "::1"]);

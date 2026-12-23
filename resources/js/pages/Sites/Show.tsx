@@ -1029,7 +1029,7 @@ export default function SitesShow({
                                     {setupStatus === 'ok' && canManage && (
                                         <div className="flex flex-col gap-2 border-t border-line-muted px-4 py-3">
                                             <p className="text-xs leading-normal text-fg-muted">
-                                                Reapply the current service units and Caddy configuration.
+                                                Reapply the current service units and web server configuration.
                                             </p>
                                             <FormAlert messages={[setupError, pageErrors?.setup]} />
                                             <Button
@@ -1397,7 +1397,7 @@ interface SetupBannerProps {
     canManage: boolean;
 }
 
-/** Where the site's units, Caddy block, timer and database are, until they are all on the server. */
+/** Where the site's units, web server file, timer and database are, until they are all on the server. */
 function SetupBanner({
     hasDatabase,
     php,

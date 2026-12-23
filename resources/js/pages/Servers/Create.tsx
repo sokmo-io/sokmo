@@ -1,9 +1,10 @@
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
-import { BrandMark, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
+import { BrandMark, partName, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
 import { RoleChoices } from '@/components/ServerRole';
+import { WebServerChoices } from '@/components/WebServer';
 import { ServerSource } from '@/components/ServerSource';
-import type { ServerRole } from '@/types/models';
+import type { ServerRole, WebServer } from '@/types/models';
 import { Icon } from '@/components/Icon';
 import type { ReactNode } from 'react';
 import { FormLayout, Context } from '@/layouts/FormLayout';
@@ -30,11 +31,19 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
     const { projects = [] } = usePage().props;
     const wanted = useQueryParam('project');
     const form = useHttp<
-        { project_id?: string; role: ServerRole; name: string; provider?: string; postgres_version: number },
+        {
+            project_id?: string;
+            role: ServerRole;
+            web_server: WebServer;
+            name: string;
+            provider?: string;
+            postgres_version: number;
+        },
         InstallCommand
     >({
         project_id: projects.find((p) => p.id === wanted)?.id ?? projects[0]?.id,
         role: 'app_database',
+        web_server: 'caddy',
         name: '',
         // Left out until one is picked: the install command then reads it from the machine.
         provider: undefined,
@@ -92,7 +101,12 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
                                       ]
                                     : []),
                                 ...(form.data.role !== 'database'
-                                    ? [{ mark: <BrandMark name="caddy" />, text: 'Caddy with automatic HTTPS' }]
+                                    ? [
+                                          {
+                                              mark: <BrandMark name={form.data.web_server} />,
+                                              text: `${partName(form.data.web_server)} with automatic HTTPS`,
+                                          },
+                                      ]
                                     : []),
                                 { mark: <Icon name="agent" size={16} />, text: 'The Sokmo agent' },
                             ]}
@@ -138,6 +152,13 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
                             onChange={(role) => form.setData('role', role)}
                             error={form.errors.role}
                         />
+                        {form.data.role !== 'database' && (
+                            <WebServerChoices
+                                value={form.data.web_server}
+                                onChange={(webServer) => form.setData('web_server', webServer)}
+                                error={form.errors.web_server}
+                            />
+                        )}
                         <fieldset>
                             <legend className="mb-2 flex w-full flex-wrap items-baseline justify-between gap-x-2 text-[12.5px] font-medium text-fg">
                                 Where is it hosted?

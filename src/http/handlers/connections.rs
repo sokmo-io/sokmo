@@ -1,5 +1,7 @@
 use crate::actions::connect::{self, Report};
-use crate::models::{AccessToken, ConnectToken, Provider, Server, ServerPolicy, ServerRole, ServerStatus, User};
+use crate::models::{
+    AccessToken, ConnectToken, Provider, Server, ServerPolicy, ServerRole, ServerStatus, User, WebServer,
+};
 use crate::services::remote::Remote;
 use crate::services::ssh_keys;
 use laravel::container::Inject;
@@ -16,6 +18,8 @@ pub struct Draft {
     provider: Option<Provider>,
     #[serde(default)]
     role: ServerRole,
+    #[serde(default)]
+    web_server: WebServer,
     #[validate(between(17, 19))]
     postgres_version: Option<i16>,
 }
@@ -30,6 +34,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid
         input.postgres_version,
         input.provider,
         input.role,
+        input.web_server,
         input.project_id,
     ))
     .await?;
@@ -99,6 +104,7 @@ pub async fn show(Params(secret): Params<String>, request: Request) -> laravel::
         request.ip(),
         &server.public_id.to_string(),
         server.ssh_public_key.as_deref().or_abort(404)?,
+        server.web_server,
     )?;
     Ok(script
         .with_header("content-type", "text/x-shellscript")
@@ -106,7 +112,14 @@ pub async fn show(Params(secret): Params<String>, request: Request) -> laravel::
         .with_header("x-content-type-options", "nosniff"))
 }
 
-fn render(panel: &str, secret: &str, source: IpAddr, id: &str, key: &str) -> laravel::Result<String> {
+fn render(
+    panel: &str,
+    secret: &str,
+    source: IpAddr,
+    id: &str,
+    key: &str,
+    web_server: WebServer,
+) -> laravel::Result<String> {
     if !valid_secret(secret) || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return Err(laravel::abort(404));
     }
@@ -123,6 +136,7 @@ fn render(panel: &str, secret: &str, source: IpAddr, id: &str, key: &str) -> lar
         .replace("@TOKEN@", secret)
         .replace("@SOURCE@", &source.to_string())
         .replace("@SERVER@", id)
+        .replace("@WEB_SERVER@", web_server.engine().as_str())
         .replace("@KEY@", &format!("{key} sokmo@bootstrap")))
 }
 
@@ -211,12 +225,13 @@ mod tests {
         let source = IpAddr::from([203, 0, 113, 9]);
         let key = ssh_keys::generate("$(touch bad)").unwrap();
         let panel = connect::validated_origin("https://panel.test:8443/").unwrap();
-        let script = render(&panel, &secret, source, "abc-123", &key.public_key).unwrap();
+        let script = render(&panel, &secret, source, "abc-123", &key.public_key, WebServer::Nginx).unwrap();
+        assert!(script.contains("web_server='nginx'"));
         assert!(script.contains(&format!("endpoint=\"$panel_url/connect/{secret}\"")));
         assert!(script.contains("server_url='https://panel.test:8443/servers/abc-123'"));
         assert!(script.contains("source_ip='203.0.113.9'"));
         assert!(!script.contains("touch bad") && !script.contains("PRIVATE KEY"));
-        assert!(render(&panel, "';id;", source, "abc-123", &key.public_key).is_err());
+        assert!(render(&panel, "';id;", source, "abc-123", &key.public_key, WebServer::Caddy).is_err());
         for url in [
             "http://panel.test",
             "https://panel.test/$(id)",
@@ -288,6 +303,7 @@ mod tests {
             "203.0.113.9".parse().unwrap(),
             "abc-123",
             &panel,
+            WebServer::Caddy,
         )
         .unwrap()
         .replace("/root/.ssh", "./.ssh")
@@ -322,12 +338,17 @@ curl() {
     case "$*" in
         *--data-binary*) cat > report; cat <&3 > url; printf '{"connected":%s,"retryable":true}' "$installed" ;;
         *'-K -') cat >/dev/null ;;
+        *https://apt.sokmo.io/*) packages ;;
         *)
             for arg do last=$arg; done
             echo "$last" >> requests
             case "$*" in *"--proto =http,https"*) ;; *) return 1 ;; esac
             [ "$last" != "$DOWN" ] ;;
     esac
+}
+packages() {
+    [ -n "$AGENT" ] || return 1
+    printf 'Package: sokmo-agent\nVersion: %s\n\nPackage: sokmo-agent\nVersion: 0.9.0\n\nPackage: other\nVersion: 9.0.0\n' "$AGENT"
 }
 if [ "$CLIENT" = wget ]; then
     command() { [ "$*" = "-v wget" ]; }
@@ -336,6 +357,7 @@ if [ "$CLIENT" = wget ]; then
     wget() {
         for arg do last=$arg; done
         case "$last" in
+            https://apt.sokmo.io/*) packages; return ;;
             https://*|http://*) echo "$last" >> requests; return 0 ;;
         esac
         case "$*" in *'--max-redirect=0 -i -'*) ;; *) return 1 ;; esac
@@ -353,10 +375,10 @@ if [ "$CLIENT" = wget ]; then
     }
 fi
 "#;
-        for (version, codename, shell, client, login, ram, down) in [
-            ("22.04", "jammy", "sh", "curl", "yes", 961, ""),
-            ("25.10", "questing", "bash", "curl", "yes", 961, ""),
-            ("24.04", "noble", "sh", "curl", "no", 961, ""),
+        for (version, codename, shell, client, login, ram, down, web_server, agent) in [
+            ("22.04", "jammy", "sh", "curl", "yes", 961, "", "caddy", ""),
+            ("25.10", "questing", "bash", "curl", "yes", 961, "", "caddy", ""),
+            ("24.04", "noble", "sh", "curl", "no", 961, "", "caddy", ""),
             (
                 "24.04",
                 "noble",
@@ -365,6 +387,8 @@ fi
                 "yes",
                 961,
                 "https://user:password@backup.test/ubuntu/dists/noble/Release",
+                "caddy",
+                "",
             ),
             (
                 "26.04",
@@ -374,11 +398,28 @@ fi
                 "yes",
                 961,
                 "https://user:password@backup.test/ubuntu/dists/resolute-updates/Release",
+                "caddy",
+                "",
             ),
-            ("24.04", "noble", "sh", "curl", "yes", 899, ""),
-            ("24.04", "noble", "bash", "wget", "yes", 961, ""),
-            ("26.04", "resolute", "bash", "curl", "yes", 961, ""),
-            ("26.04", "resolute", "sh", "wget", "prohibit-password", 900, ""),
+            ("24.04", "noble", "sh", "curl", "yes", 899, "", "caddy", ""),
+            // Only another web server than Caddy asks for the agent.
+            ("24.04", "noble", "bash", "curl", "yes", 961, "", "nginx", "0.14.9"),
+            ("26.04", "resolute", "sh", "curl", "yes", 961, "", "nginx", ""),
+            ("24.04", "noble", "bash", "wget", "yes", 961, "", "caddy", ""),
+            ("26.04", "resolute", "bash", "curl", "yes", 961, "", "caddy", ""),
+            (
+                "26.04",
+                "resolute",
+                "sh",
+                "wget",
+                "prohibit-password",
+                900,
+                "",
+                "caddy",
+                "",
+            ),
+            ("26.04", "resolute", "sh", "curl", "yes", 961, "", "nginx", "0.15.0"),
+            ("24.04", "noble", "sh", "wget", "yes", 961, "", "nginx", "1.0.0"),
         ] {
             let os = format!(
                 "ID=ubuntu\nVERSION_ID=\"{version}\"\nVERSION_CODENAME={codename}\nPRETTY_NAME=\"Ubuntu {version}\"\n"
@@ -425,13 +466,21 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
                 .env("CLIENT", client)
                 .env("LOGIN", login)
                 .env("DOWN", down)
-                .args(["-c", &format!("{commands}\n{script}")])
+                .env("AGENT", agent)
+                .args([
+                    "-c",
+                    &format!(
+                        "{commands}\n{}",
+                        script.replace("web_server='caddy'", &format!("web_server='{web_server}'"))
+                    ),
+                ])
                 .output()
                 .unwrap();
             let output = String::from_utf8_lossy(&result.stdout);
             assert!(!output.contains(&secret) && !String::from_utf8_lossy(&result.stderr).contains(&secret));
             let supported = matches!(version, "24.04" | "26.04");
-            let passed = supported && login != "no" && ram >= 900 && down.is_empty();
+            let agent_ok = web_server == "caddy" || matches!(agent, "0.15.0" | "1.0.0");
+            let passed = supported && login != "no" && ram >= 900 && down.is_empty() && agent_ok;
             assert!(output.contains("Ubuntu 24.04 or 26.04"));
             assert_eq!(result.status.success(), passed, "{output} {:?}", result.stderr);
             if ram >= 900 {
@@ -474,6 +523,19 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
                     ["Cannot reach apt mirror https://backup.test/ubuntu."]
                 );
             }
+            if !agent_ok {
+                assert!(output.contains("[fail] Sokmo agent for this web server. "), "{output}");
+                let reason = if agent.is_empty() {
+                    "Cannot read apt.sokmo.io, where the Sokmo agent comes from. Check the network and DNS."
+                } else {
+                    "The web server you picked needs Sokmo agent 0.15.0, which is not released yet. Pick Caddy under Server options, or run the command again later."
+                };
+                assert_eq!(report.failures(), [reason]);
+            }
+            assert_eq!(
+                output.contains("Sokmo agent for this web server"),
+                web_server != "caddy"
+            );
             assert_eq!(report.failures().is_empty(), passed);
             let report = serde_json::to_value(&report).unwrap();
             assert_eq!(report["provider"], "digitalocean");

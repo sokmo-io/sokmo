@@ -17,6 +17,7 @@
 #   test-agent-php-sites.sh <caddy|nginx> all     every check, about 25 minutes
 #   test-agent-php-sites.sh <caddy|nginx> clean   remove what the checks made; PHP itself stays
 set -Eeuo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 agent=/usr/sbin/sokmo-agent
 units=/etc/systemd/system
@@ -267,7 +268,7 @@ serve_artifacts() {
     local root=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
     install -d -m 755 "$artifacts"
     if [[ $web_server == Nginx ]]; then
-        "${0%/*}/test-authority.sh" start {artifacts,acme,www.acme,blog,www.blog,news,www.news}.internal
+        "$here/test-authority.sh" start {artifacts,acme,www.acme,blog,www.blog,news,www.news}.internal
         cat >"$(site_file artifacts)" <<EOF
 server {
     listen 127.0.0.1:8101 ssl;
@@ -297,7 +298,7 @@ EOF
     wait_for 30 curl -s -o /dev/null https://artifacts.internal:8101/
 }
 stop_artifacts() {
-    if [[ $web_server == Nginx ]]; then "${0%/*}/test-authority.sh" stop; fi
+    if [[ $web_server == Nginx ]]; then "$here/test-authority.sh" stop; fi
     sed -i '/# sokmo-phpsites$/d' /etc/hosts
     rm -rf "$artifacts"
     rm -f "$trusted" "$(site_file artifacts)"

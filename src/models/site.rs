@@ -29,7 +29,7 @@ pub struct Site {
     #[default]
     pub project_id: u64,
     pub name: String,
-    /// Immutable folder, unit and Caddy file stem.
+    /// Immutable stem of the folder, the units and the web server's file.
     pub slug: String,
     pub domain: String,
     pub user_name: Option<String>,
@@ -92,12 +92,12 @@ pub struct Site {
     /// Encrypted until managed access has been revoked. An empty replacement removes the key.
     #[serde(skip)]
     pub pending_database_url: Option<Encrypted<String>>,
-    /// Whether the units, Caddy block, timer and database are on the server yet...
+    /// Whether the units, web server file, timer and database are on the server yet...
     #[default]
     pub setup_status: SetupStatus,
     pub setup_started_at: Option<Timestamp>,
     pub setup_error: Option<String>,
-    /// Other domains Caddy serves the app on. The health check stays on `domain`...
+    /// Other domains that serve the app. The health check stays on `domain`...
     #[default]
     pub aliases: Json<Vec<String>>,
     /// Other domains that send visitors to `domain`...

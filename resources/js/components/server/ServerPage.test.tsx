@@ -30,6 +30,7 @@ vi.mock('@inertiajs/react', async (original) => ({
 const server: ServerDetail = {
     id: 'one',
     role: 'app_database',
+    web_server: 'caddy',
     name: 'web',
     ip_address: '203.0.113.8',
     ssh_port: 22,
@@ -288,4 +289,8 @@ it('says what a server carries and what it is made of', () => {
     const empty = page('overview', 0, { contents: { ...contents, databases: 0, workers: 0 }, sites: [] });
     expect(empty.querySelector('#contents-title')?.textContent).toBe('This server');
     expect(empty.querySelector('[aria-label="The machine"]')?.textContent).toContain('Web serverCaddy');
+    const nginx = page('overview', 0, { contents, server: { ...server, web_server: 'nginx' } });
+    expect(nginx.querySelector('[aria-label="The machine"]')?.textContent).toContain('Web serverNginx');
+    const none = page('overview', 0, { contents, server: { ...server, role: 'database', web_server: null } });
+    expect(none.querySelector('[aria-label="The machine"]')?.textContent).not.toContain('Web server');
 });

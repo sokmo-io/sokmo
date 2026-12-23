@@ -14,12 +14,13 @@ import { PageHeader } from '@/components/PageHeader';
 import { RoleChoices } from '@/components/ServerRole';
 import { ServerSource } from '@/components/ServerSource';
 import { Time } from '@/components/Time';
+import { WebServerChoices } from '@/components/WebServer';
 import { Skeleton } from '@/components/Skeleton';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { memory, price, specs } from '@/lib/droplets';
-import type { ServerRole } from '@/types/models';
+import type { ServerRole, WebServer } from '@/types/models';
 import type { CreateDropletPageProps, DropletSize } from '@/types/pages';
 import { named, Picker } from '@/components/Picker';
 
@@ -33,6 +34,7 @@ interface DropletForm {
     image: string;
     price_monthly: string;
     role: ServerRole;
+    web_server: WebServer;
     postgres_version: number;
 }
 
@@ -174,6 +176,7 @@ function Order({
         image: again?.image ?? '',
         price_monthly: '',
         role: again?.role ?? 'app_database',
+        web_server: again?.web_server ?? 'caddy',
         postgres_version: again?.postgres_version ?? postgres_default,
     });
     const { data, errors } = form;
@@ -288,6 +291,13 @@ function Order({
                     )}
                 </Field>
                 <RoleChoices value={data.role} onChange={(role) => set('role', role)} error={errors.role} />
+                {data.role !== 'database' && (
+                    <WebServerChoices
+                        value={data.web_server}
+                        onChange={(webServer) => set('web_server', webServer)}
+                        error={errors.web_server}
+                    />
+                )}
                 {!catalog && (
                     <p role="status" className="sr-only">
                         Loading regions and sizes from DigitalOcean…

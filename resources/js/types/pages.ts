@@ -48,6 +48,7 @@ import type {
     SiteRow,
     SiteStatus,
     SiteUnit,
+    WebServer,
     SiteIncident,
     DnsTarget,
     StatusPageDetail,
@@ -319,6 +320,7 @@ export interface CreateDropletPageProps {
         server_id: PublicId;
         name: string;
         role: ServerRole;
+        web_server: WebServer;
         postgres_version: number;
         region: string;
         image: string;

@@ -2,7 +2,7 @@ use super::droplets::{self, Reporter};
 use super::server_addresses;
 use crate::models::{
     AccessToken, ActorType, AuditLog, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project, Provider, Server,
-    ServerRole, ServerStatus, SshKey, Team, TeamRole, User, parse_public_key,
+    ServerRole, ServerStatus, SshKey, Team, TeamRole, User, WebServer, parse_public_key,
 };
 use crate::notifications::is_public_ip;
 use crate::services::remote::Remote;
@@ -83,6 +83,7 @@ pub async fn draft(
     postgres_version: Option<i16>,
     provider: Option<Provider>,
     role: ServerRole,
+    web_server: WebServer,
     project_id: Option<Uuid>,
 ) -> laravel::Result<Command> {
     laravel::db::transaction(async |_| {
@@ -110,6 +111,7 @@ pub async fn draft(
             update!(server {
                 name,
                 role,
+                web_server: web_server.on(role),
                 provider: provider.unwrap_or(server.provider),
                 postgres_version: postgres_version.unwrap_or(server.postgres_version),
             })
@@ -122,6 +124,7 @@ pub async fn draft(
             team_id: user.current_team_id,
             project_id: project.id,
             role,
+            web_server: web_server.on(role),
             name: name.unwrap_or("new-server"),
             provider: provider.unwrap_or_default(),
             ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
@@ -295,6 +298,16 @@ pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<
     Ok(())
 }
 
+/// Whether the package source has the agent that the chosen web server needs. Asked only for one
+/// that the first agents do not know.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AgentOffer {
+    Ok,
+    TooOld,
+    Unreachable,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Report {
@@ -323,6 +336,8 @@ pub(crate) struct Report {
     mirrors: bool,
     #[serde(default)]
     failed_mirrors: Vec<String>,
+    #[serde(default)]
+    agent: Option<AgentOffer>,
     root_login: bool,
     installed: bool,
 }
@@ -480,6 +495,9 @@ impl Report {
         );
         checks.push(("Memory", state(self.ram_mb >= 900)));
         checks.push(("Ubuntu mirrors", state(self.mirrors && self.failed_mirrors.is_empty())));
+        if let Some(offer) = self.agent {
+            checks.push(("Sokmo agent for this web server", state(offer == AgentOffer::Ok)));
+        }
         let installed = if !self.installed && checks.iter().any(|(_, status)| *status == Failed) {
             Skipped
         } else {
@@ -515,6 +533,20 @@ impl Report {
         }
         for uri in &self.failed_mirrors {
             failures.push(format!("Cannot reach apt mirror {uri}."));
+        }
+        match self.agent {
+            None | Some(AgentOffer::Ok) => {}
+            Some(AgentOffer::TooOld) => {
+                let (major, minor, patch) = sokmo_engine::agent::WEB_SERVER_AGENT;
+                failures.push(format!(
+                    "The web server you picked needs Sokmo agent {major}.{minor}.{patch}, which is not released yet. Pick Caddy under Server options, or run the command again later."
+                ));
+            }
+            Some(AgentOffer::Unreachable) => {
+                failures.push(
+                    "Cannot read apt.sokmo.io, where the Sokmo agent comes from. Check the network and DNS.".to_owned(),
+                );
+            }
         }
         if failures.is_empty() && !self.installed {
             failures.push("Check permissions on /root/.ssh.".to_owned());
