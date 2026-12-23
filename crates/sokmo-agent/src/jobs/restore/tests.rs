@@ -532,6 +532,34 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     assert_eq!(fixture.left(), [live]);
 }
 
+/// What closes the connections works in one statement, which goes on without the program.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_switch_that_is_cut_off_closes_no_more_connections() {
+    let fixture = Fixture::new("cut");
+    let live = &fixture.database.name;
+    let mut closer = fixture.restore().close_connections(live, "sokmo_5r_none").unwrap();
+    let works = || {
+        let sql = format!(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = '{}' AND state = 'active'",
+            temporary(&fixture.id)
+        );
+        fixture.sql("postgres", &sql)
+    };
+    let started = std::time::Instant::now();
+    while works() != "1" {
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    closer.kill().unwrap();
+    closer.wait().unwrap();
+    assert_eq!(works(), "1");
+
+    end_work(&fixture.host, &fixture.id).unwrap();
+    assert_eq!(works(), "0");
+    assert_eq!(fixture.sql(live, "SELECT pg_sleep(0.3), 'whole'"), "|whole");
+}
+
 /// PostgreSQL goes on with a statement when the program that asked for it is gone, and nobody sees a new
 /// database before it is complete.
 #[test]
@@ -562,7 +590,11 @@ fn a_restore_that_stops_while_its_database_is_made_leaves_none() {
          WHERE query LIKE 'BEGIN; LOCK%{name} is held%' AND wait_event = 'PgSleep' AND pid <> pg_backend_pid();"
     );
     wait(&holds, "1");
-    let mut made = psql(&format!("CREATE DATABASE \"{name}\" TEMPLATE template0"));
+    let mut made = Command::new(format!("{}/psql", fixture.host.bin))
+        .args(["-XAtqd", "postgres", "-c", &named(&fixture.id), "-c"])
+        .arg(format!("CREATE DATABASE \"{name}\" TEMPLATE template0"))
+        .spawn()
+        .unwrap();
     let making = format!(
         "SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'CREATE DATABASE \"{name}\"%' AND pid <> pg_backend_pid();"
     );

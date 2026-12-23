@@ -496,7 +496,7 @@ all() {
     serve works
 
     echo "== A switch that is killed, at 15 moments"
-    local moment bad=0
+    local moment bad=0 busy=0
     for moment in $(seq 1 15); do
         name=$(copy restored)
         restore good "$name"
@@ -506,6 +506,7 @@ all() {
         sleep "$(printf '0.%03d' $((moment * 30)))"
         kill_job "$id"
         answer=$(ended "$id" 60 | field state)
+        [[ $(sql "select count(*) from pg_stat_activity where application_name like 'sokmo\_restore\_%'" postgres) == 0 ]] || busy=$((busy + 1))
         # Either both names changed or neither did, and the answer says which.
         if exists "$old"; then
             [[ $answer == succeeded ]] && exists "$db" && ! exists "$name" || bad=$((bad + 1))
@@ -518,6 +519,7 @@ all() {
         ended "$id" 60 >/dev/null
     done
     check "it happened or it did not, and it said which" is "$bad" 0
+    check "and PostgreSQL did nothing more for it" is "$busy" 0
     check "only the site's database is left" is "$(databases)" "$before"
 
     site_goes_away
