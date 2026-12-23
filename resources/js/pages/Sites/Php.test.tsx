@@ -257,6 +257,26 @@ it('names the worst limit that visitors ran into, and sets values that help', ()
     expect(text()).toContain('No request ran out of memory or time since the values changed 2 min ago');
 });
 
+it('suggests a limit when the app gives its pages more memory by itself', () => {
+    const raised = { ...used, memory: { most: 400 * 1024 ** 2, at: ago(90) } };
+    show({ used: raised });
+    expect(text()).toContain('The app gave a page 400 MB');
+    expect(text()).toContain('400 MB for the largest page');
+    expect(text()).not.toContain('400 of 128 MB');
+    expect(text()).toContain('Fits with 128 MB for each, but the app gave a page more');
+    press('Set to 512');
+    expect(text()).toContain('Save the new value to try it');
+    press('Review and save');
+    press('Try and save');
+    expect(put.mock.calls[0]![1]).toEqual({ max_memory: 512, processes: 5 });
+
+    // Older PHP has no such limit, and one that is there needs no suggestion.
+    show({ used: raised, max_memory_since: '8.5' });
+    expect(text()).not.toContain('The app gave a page');
+    show({ used: raised, chosen: { max_memory: 512 } });
+    expect(text()).not.toContain('The app gave a page');
+});
+
 it('says in one sentence that all is well, and only then', () => {
     const well = 'ran out of memory or time';
     show({ used });

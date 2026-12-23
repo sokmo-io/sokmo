@@ -7,10 +7,12 @@ import {
     maxMemory,
     nextPhp,
     phpChanges,
+    phpCap,
     phpHelp,
     phpHit,
     phpMost,
     phpNumbers,
+    phpRaised,
     phpUse,
     withMore,
     withPhp,
@@ -128,6 +130,7 @@ const used = (more: object = {}, hits: object = {}): PhpValues =>
             upload: [1, 2048],
             seconds: [5, 3600],
             fields: [100, 100_000],
+            max_memory: [32, 4096],
         },
         used: { read_at: at, since: at, requests: 9, processes: { most: 5, at }, ...more, hits },
     }) as unknown as PhpValues;
@@ -160,4 +163,23 @@ it('suggests what helps and fits the server', () => {
     expect(phpHelp(used(), {}, 'seconds')).toEqual({ seconds: 60 });
     expect(phpHelp({ ...used(), chosen: { seconds: 600 } }, { seconds: 600 }, 'seconds')).toBeNull();
     expect(phpHelp(used(), {}, 'fields')).toEqual({ fields: 2500 });
+});
+
+it('suggests a limit when the app gives a page more memory than the limit says', () => {
+    const page = (mb: number, at = '2026-12-23T10:00:00Z') => used({ memory: { most: mb * 1024 ** 2, at } });
+    expect(phpRaised(page(128))).toBeNull();
+    expect(phpRaised(page(143))?.value).toBe(143);
+    // What a page took before the values changed says nothing about them.
+    expect(phpRaised({ ...page(143), changed_at: '2026-12-23T11:00:00Z' })).toBeNull();
+    const large = { total: 63_000, kept: 1500 };
+    expect(phpCap({ ...page(143), memory: large }, {})).toEqual({ max_memory: 192 });
+    // With room to grow: 250 of 256 MB would be the next page that fails.
+    expect(phpCap({ ...page(250), memory: large }, {})).toEqual({ max_memory: 384 });
+    // No fewer processes than were busy at once.
+    const quiet = { ...page(143), memory: { total: 3915, kept: 1176 } };
+    quiet.used = { ...quiet.used!, processes: { most: 5, at: '2026-12-23T10:00:00Z' } };
+    expect(phpCap(quiet, {})).toEqual({ max_memory: 192, processes: 14 });
+    quiet.used = { ...quiet.used, processes: { most: 15, at: '2026-12-23T10:00:00Z' } };
+    expect(phpCap(quiet, {})).toBeNull();
+    expect(phpCap({ ...page(4000), memory: large }, {})).toBeNull();
 });

@@ -3,7 +3,7 @@ import { Banner } from '@/components/FormAlert';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
-import { phpHelp, phpHit, phpMost, sayPhp, type PhpNumber } from '@/lib/phpValues';
+import { phpCap, phpHelp, phpHit, phpMost, phpRaised, sayPhp, type PhpNumber } from '@/lib/phpValues';
 import type { PhpSettings, PhpUsed, PhpValues, SiteDetail } from '@/types/models';
 
 /** What the colours of the lines mean. */
@@ -33,6 +33,14 @@ export function UsedWords({ of, value, values }: { of: PhpNumber; value: number;
     const hit = phpHit(values, of);
     const most = phpMost(used, of);
     const stopped = hit && of !== 'processes';
+    if (of === 'memory' && most && most.value > value && !hit) {
+        return (
+            <span>
+                <b className="num font-medium text-fg-2">{sayPhp(of, Math.ceil(most.value))}</b> for the largest page,{' '}
+                <Time at={most.at} />
+            </span>
+        );
+    }
     const shown = most && (
         <>
             <b className="num font-medium text-fg-2">{of === 'processes' ? most.value : amount(most.value)}</b> of{' '}
@@ -76,8 +84,9 @@ export function UsedWords({ of, value, values }: { of: PhpNumber; value: number;
 
 const seconds = (ms: number) => `${amount(ms / 1000)}\u00A0s`;
 
-const words = ({ memory, processes, ...others }: PhpSettings) =>
+const words = ({ memory, max_memory, processes, ...others }: PhpSettings) =>
     [
+        max_memory && sayPhp('memory', max_memory),
         memory && sayPhp('memory', memory),
         processes && plural(processes, 'process', 'processes'),
         others.seconds && sayPhp('seconds', others.seconds),
@@ -104,7 +113,7 @@ export function LimitNews({
 }) {
     const of = LIMITS.find((key) => phpHit(values, key));
     const hit = of && phpHit(values, of);
-    if (!of || !hit) return null;
+    if (!of || !hit) return <Raised values={values} draft={draft} set={set} />;
     const now = values.chosen[of] ?? values.usual[of] ?? 0;
     const help = phpHelp(values, draft, of);
     const waits = (draft[of] ?? 0) > now;
@@ -157,6 +166,47 @@ export function LimitNews({
                           fields: ' A higher limit will not help.',
                       }[of]
                     : ''}
+        </Banner>
+    );
+}
+
+/** The app gives its pages more memory than the limit says. From PHP 8.5 a second limit can end that. */
+function Raised({
+    values,
+    draft,
+    set,
+}: {
+    values: PhpValues;
+    draft: PhpSettings;
+    set: ((values: PhpSettings) => void) | null;
+}) {
+    const raised = phpRaised(values);
+    if (!raised || values.max_memory_since || values.chosen.max_memory) return null;
+    const cap = phpCap(values, draft);
+    const waits = Boolean(draft.max_memory);
+    return (
+        <Banner
+            tone="info"
+            title={`The app gave a page ${sayPhp('memory', Math.ceil(raised.value))}`}
+            actions={
+                set &&
+                cap &&
+                !waits && (
+                    <Button variant="default" onClick={() => set(cap)}>
+                        Set to {words(cap)}
+                    </Button>
+                )
+            }
+        >
+            Each page has {sayPhp('memory', values.chosen.memory ?? values.usual.memory)}, but the app raised that for
+            itself <Time at={raised.at} />.
+            {waits
+                ? ' Save the new value to try it.'
+                : !cap
+                  ? ' A limit with room for that page does not fit this server.'
+                  : cap.processes
+                    ? ` A limit protects the server. At most ${values.used?.processes?.most} processes were ever busy at once.`
+                    : ' A limit with room for that page protects the server.'}
         </Banner>
     );
 }

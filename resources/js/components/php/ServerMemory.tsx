@@ -60,7 +60,7 @@ function layersOf(site: string, { memory, neighbours }: PhpValues, use: PhpUse):
 
 /** The sum, and whether it fits. */
 function MemorySum({ use, others, className }: { use: PhpUse; others: number; className?: string }) {
-    const { memory, processes, most, free, tooMuch } = use;
+    const { memory, processes, most, free, tooMuch, open } = use;
     return (
         <div className="flex flex-col gap-1.5">
             <p className="num flex flex-wrap items-baseline gap-x-2 text-[19px] leading-7 tracking-[-0.03em] text-fg">
@@ -72,14 +72,16 @@ function MemorySum({ use, others, className }: { use: PhpUse; others: number; cl
             </p>
             <p className={cn('flex items-start gap-1.5 text-[12.5px] leading-[18px] text-fg-2', className)}>
                 <span className="grid h-[18px] place-items-center">
-                    <StatusMark tone={tooMuch ? 'warn' : free < 0 ? 'neutral' : 'ok'} size={9} />
+                    <StatusMark tone={tooMuch ? 'warn' : free < 0 || open ? 'neutral' : 'ok'} size={9} />
                 </span>
                 <span>
                     {free < 0
                         ? `If all ${processes} need that much at once, ${megabytes(-free)} are missing. The server then stops processes${others ? ', also those of your other sites' : ''}.`
-                        : others
-                          ? `Fits, also when all are busy. Your ${plural(others, 'other site')} share the rest.`
-                          : 'Fits, also when all are busy.'}
+                        : open
+                          ? `Fits with ${megabytes(memory)} for each, but the app gave a page more.`
+                          : others
+                            ? `Fits, also when all are busy. Your ${plural(others, 'other site')} share the rest.`
+                            : 'Fits, also when all are busy.'}
                 </span>
             </p>
         </div>
