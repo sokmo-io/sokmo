@@ -614,6 +614,8 @@ is older than the version it needs and records each update in the Diary.
 - `journal <site> <kind> <lines> follow [cursor]` follows a site's log for the panel. It says when the cursor is no longer
   in the journal, and ends when its connection ends, when nobody reads it, and after 30 minutes in any case.
 - `db remote` on a database server reads the queue of a Laravel PHP site too, whose tables have other columns.
+- A server restart during a change of the PHP version is reported as a change that was cut off. It said that going back
+  did not work, although the site was back on its old version after the restart.
 
 ### 0.14.0 — 2026-12-23
 

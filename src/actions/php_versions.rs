@@ -489,7 +489,15 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
             return Ok(false);
         }
         JobState::Failed | JobState::Unknown => {
-            Box::pin(ended(connection.as_ref(), &change, site, explain(&status))).await?;
+            let reason = if status.problem == Some(JobProblem::Interrupted) {
+                format!(
+                    "The change was cut off, for example by a server restart. The site keeps PHP {}. Try again.",
+                    change.from_version
+                )
+            } else {
+                explain(&status)
+            };
+            Box::pin(ended(connection.as_ref(), &change, site, reason)).await?;
             return Ok(false);
         }
     }

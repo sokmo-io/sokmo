@@ -20,6 +20,7 @@ struct Server {
     received: RefCell<Option<Receiver<Vec<u8>>>>,
     /// Reading the sites fails, and with it putting one back.
     damaged: Cell<bool>,
+    shuts_down: Cell<bool>,
 }
 
 impl Host for Server {
@@ -55,6 +56,10 @@ impl Host for Server {
         self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
         Ok(match (program, args[0]) {
             (SYSTEMCTL, "show") => format!("{}\n", self.state.get()),
+            (SYSTEMCTL, "is-system-running") => {
+                let state = if self.shuts_down.get() { "stopping" } else { "running" };
+                format!("{state}\n")
+            }
             (SYSTEMCTL, "stop") => {
                 self.state.set("inactive");
                 String::new()
@@ -104,6 +109,7 @@ impl Fixture {
             pipes,
             received: RefCell::default(),
             damaged: Cell::new(false),
+            shuts_down: Cell::new(false),
         };
         Self { server, dir }
     }
@@ -511,6 +517,37 @@ fn a_change_that_was_cut_off_puts_the_site_back_before_it_reports() {
         let repaired = calls.iter().any(|call| call.contains("--configure -a"));
         assert_eq!(repaired, step == JobStep::Installing);
     }
+}
+
+#[test]
+fn a_server_that_shuts_down_is_not_a_site_that_stays_broken() {
+    let fixture = Fixture::new();
+    let jobs = fixture.jobs();
+    let id = id(NEW, 1);
+    let mut status = job(fixture.start(&id).unwrap());
+    status.kind = JobKind::ChangePhp;
+    status.step = JobStep::Changing;
+    jobs.write(&mut status).unwrap();
+    fixture
+        .server
+        .cgroup
+        .replace(format!("0::/system.slice/{}\n", unit(&id)));
+    fixture.server.shuts_down.set(true);
+    // Nothing starts any more, so every check of the change fails too.
+    for problem in [JobProblem::TrialFailed, JobProblem::PhpNotRestored] {
+        assert_eq!(
+            jobs.cause(&status, Some(problem)).unwrap(),
+            Some(JobProblem::Interrupted)
+        );
+    }
+    assert_eq!(jobs.cause(&status, None).unwrap(), None);
+    fixture.server.damaged.set(true);
+    jobs.finish(&id, "signal").unwrap();
+    let status = job(jobs.status(&id).unwrap());
+    assert_eq!(
+        (status.state, status.problem),
+        (JobState::Failed, Some(JobProblem::Interrupted))
+    );
 }
 
 #[test]
