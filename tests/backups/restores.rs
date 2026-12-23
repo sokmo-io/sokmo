@@ -397,6 +397,20 @@ async fn a_switch_waits_for_nothing(app: Application) -> laravel::Result<()> {
     assert_eq!(restores::deploys_since(&ready).await?.len(), 1);
     Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
 
+    // Nor while the environment changes, for example with a new password for the database.
+    let mut site = Site::find_or_fail(it.world.site.id).await?;
+    update!(site {
+        environment_pending_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    let (restore, _) = Box::pin(it.advance(&server(AGENT))).await?;
+    assert!(restore.status == RestoreStatus::Ready && restore.error.is_some());
+    update!(site {
+        environment_pending_at: None
+    })
+    .await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+
     // A switch that finds something in the way does not come later as a surprise.
     let mut server_row = Server::find_or_fail(it.world.site.server_id).await?;
     update!(server_row { switching_agent: true }).await?;

@@ -67,7 +67,7 @@ pub fn choices() -> serde_json::Value {
 }
 
 /// Why this server cannot run what needs `minimum` of its agent. `what` begins the sentence.
-fn agent_refusal(server: &Server, what: &str, minimum: AgentVersion) -> Option<String> {
+pub(super) fn agent_refusal(server: &Server, what: &str, minimum: AgentVersion) -> Option<String> {
     let name = &server.name;
     let (major, minor, patch) = minimum;
     if !server.on_agent() {

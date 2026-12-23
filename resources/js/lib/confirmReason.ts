@@ -12,6 +12,7 @@ type Rule = [method: string, address: RegExp, icon: IconSource, text: string];
 const RULES: Rule[] = [
     ['post', /^\/sites\/[^/]+\/environment\/reveal$/, 'env', 'Show a hidden value'],
     ['post', /^\/sites\/[^/]+\/environment\/settings$/, 'env', 'Change sensitive settings of the app'],
+    ['post', /^\/sites\/[^/]+\/database\/password$/, 'database', 'Give the app a new database password'],
     ['post', /^\/sites\/[^/]+\/database\/logins$/, 'database', 'Add a login for the database'],
     ['delete', /^\/sites\/[^/]+$/, Trash, 'Remove a site'],
     ['delete', /^\/servers\/[^/]+$/, Trash, 'Remove a server'],

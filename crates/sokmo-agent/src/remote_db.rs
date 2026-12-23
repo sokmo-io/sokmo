@@ -224,7 +224,7 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
     };
     host.save(STATE, &serde_json::to_vec(&grants)?)?;
     let ca = public.then(|| public_listener(host, address)).transpose()?;
-    postgres(host, &format!("{UNLOGGED}{sql}"))?;
+    postgres(host, &sql)?;
     // Persist before opening access so a retry can always finish cleanup.
     grants[index].access = Access::Active;
     host.save(STATE, &serde_json::to_vec(&grants)?)?;

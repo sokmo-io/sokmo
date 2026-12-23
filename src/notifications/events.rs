@@ -28,6 +28,23 @@ pub async fn environment_failed(site: &Site, reason: &str) {
     .await;
 }
 
+/// The app may be without its database, which its health page does not always say.
+pub async fn database_password_stuck(site: &Site, reason: &str) {
+    notify_quietly(Notice {
+        team_id: site.team_id,
+        event: EventType::EnvironmentFailed,
+        also: None,
+        message: Message {
+            title: format!("The database password of {} is not back yet", site.name),
+            text: reason.to_owned(),
+            severity: Severity::Danger,
+            url: Some(panel_url(&format!("/sites/{}/database", site.public_id))),
+            facts: vec![Fact::new("Site", &site.domain)],
+        },
+    })
+    .await;
+}
+
 pub async fn site_removal_failed(site: &Site, reason: &str) {
     notify_quietly(Notice {
         team_id: site.team_id,

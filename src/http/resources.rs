@@ -1819,6 +1819,11 @@ fn describe(entry: &AuditLog) -> String {
                 _ => format!("couldn’t remove the database login of {who} from {target}."),
             }
         }
+        ("site.database_password", result) => match result {
+            "started" => format!("asked for a new database password for {target}."),
+            "failed" => format!("couldn’t give the database of {target} a new password. The old one stays."),
+            _ => format!("gave the database of {target} a new password."),
+        },
         ("environment.show", _) => {
             let key = entry.meta.as_ref().and_then(|meta| meta["key"].as_str());
             format!("made {} readable on {target}.", key.unwrap_or("a setting"))

@@ -17,6 +17,11 @@ database app on their computer. Both ask for your password or passkey again when
 is in the Diary. The page also shows how much of the server's disk the database takes, how many of its 31 connections are busy,
 and the largest tables as bars.
 
+The **Database** page of a site has a button **New password** for owners and admins. Sokmo makes a new password for the login
+of the app, sets it in PostgreSQL and in the environment, and restarts the app. When the app does not answer with it, the old
+password comes back in both places and the page says why. When the database is on the same server as the app, that server
+needs sokmo-agent 0.15.0.
+
 When a repository has no build workflow, Sokmo writes one for the app it found: with its PHP version and extensions, its
 package manager and Node.js version, the name of its program, and without a frontend when there is none. A button opens the
 file in the editor of GitHub, where you commit it or start a pull request. Sokmo itself still only reads your repositories. The
@@ -811,6 +816,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - A restore that is stopped, killed or cut off by a server restart removes what it made.
 - Deleting a site with its database also deletes its copies.
 - PostgreSQL 15 and 16 are supported.
+- When `db create` sets the password of a site's database, the statement never gets into the log of PostgreSQL, also when it is
+  slow or fails. It could before, when it took more than half a second. Database servers already worked this way.
 - PHP sites share the memory of the server: up to a number that follows it, the processes of each always run, and with more
   they start with a visitor. When a site comes or goes, the others follow with a reload, which loses no request.
 - The job that changes the PHP version also changes six values of a site: memory, processes, when they run, uploads, time and

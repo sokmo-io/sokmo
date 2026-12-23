@@ -1,3 +1,4 @@
+mod change_database_password;
 mod change_main_domain;
 mod change_site_php;
 mod check_live_release;
@@ -24,6 +25,7 @@ mod start_panel_update;
 mod switch_server_agent;
 mod sync_site_keys;
 
+pub use change_database_password::ChangeDatabasePassword;
 pub use change_main_domain::ChangeMainDomain;
 pub use change_site_php::ChangeSitePhp;
 pub use check_live_release::CheckLiveRelease;
@@ -73,6 +75,7 @@ mod tests {
     #[test]
     fn site_actions_server_maintenance_and_polling_have_dedicated_queues() {
         for job in [
+            ChangeDatabasePassword::options(),
             CreateDroplet::options(),
             DeployWorkflowRun::options(),
             PushEnvironment::options(),

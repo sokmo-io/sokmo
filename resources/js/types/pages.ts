@@ -541,6 +541,17 @@ export interface AppNews {
     queue: { workers: number; sync: boolean } | null;
 }
 
+/** The last new password of the app's own database login, while it still says something. */
+export interface PasswordChange {
+    id: number;
+    state: 'queued' | 'running' | 'undoing' | 'done' | 'kept';
+    /** Why the old password stays. */
+    error: string | null;
+    /** The old password could not go back yet, because a server is away. */
+    waiting: boolean;
+    at: string;
+}
+
 export interface SiteShowPageProps {
     /** The part that the address names. */
     tab: SiteTab;
@@ -596,6 +607,7 @@ export interface SiteShowPageProps {
     database_choice?: 'local' | 'server' | 'none';
     /** Null when Sokmo looks after no database of this site. */
     database_logins?: DatabaseLogins | null;
+    database_login_change?: PasswordChange | null;
     database_host?: {
         id: string;
         name: string;

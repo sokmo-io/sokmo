@@ -42,13 +42,21 @@ pub fn database_name(site_id: u64) -> String {
 /// as the `postgres` superuser. The role carries `owner` in its comment, so a second run for the same
 /// site carries on where the first stopped, while a role or database of that name that Sokmo did not
 /// make for this site stops the setup instead of being taken over.
+///
+/// Even a slow or failed password statement stays out of the server's log.
 pub fn database_sql(name: &str, password: &str, owner: &str) -> Result<String, &'static str> {
     if password.is_empty() || !password.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err("The database password must be letters and digits.");
     }
     let guard = ownership_sql(name, owner, true)?;
     let sql = format!(
-        r#"{guard}
+        r#"SET log_statement = 'none';
+SET log_min_duration_statement = -1;
+SET log_min_duration_sample = -1;
+SET log_min_error_statement = 'panic';
+SET pg_stat_statements.track = 'none';
+SET password_encryption = 'scram-sha-256';
+{guard}
 ALTER ROLE "{name}" WITH LOGIN PASSWORD '{password}';
 SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\gexec
 REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;

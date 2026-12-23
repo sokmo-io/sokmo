@@ -50,7 +50,7 @@ pub async fn app_login(user: &User, site: &Site, purpose: LoginUse) -> laravel::
     Ok(Some(login))
 }
 
-fn read(site: &Site) -> Option<AppLogin> {
+pub(super) fn read(site: &Site) -> Option<AppLogin> {
     if site.database == "none" {
         return None;
     }
