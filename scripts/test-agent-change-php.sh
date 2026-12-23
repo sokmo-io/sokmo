@@ -1083,6 +1083,10 @@ crash() {
     set_up
     printf '%s\n' "$before" >/root/sokmo-proof.before
     check "the repair waits for the next start" systemctl is-enabled --quiet sokmo-php-repair.service
+    pack fffffff shows_values
+    check "a release that shows its values is deployed" deploy 1 fffffff
+    sleep 41
+    check "acme gets values of its own" gives_well '{"memory":192,"seconds":60}'
     check "acme changes to 8.5" changes_well 1 8.5
     check "and back" changes_well 1 8.4
     check "blog gets Xdebug for 5 minutes" gets_well 2 xdebug 5
@@ -1103,6 +1107,7 @@ after() {
         "journalctl -b -u sokmo-php-repair.service --no-pager | grep -q 'Finished\|Deactivated'"
     whole 1 8.4
     whole 2 8.4
+    same "acme still has its values" "$(values_of 1)" "192M 60 1000 64M"
     check "the time of Xdebug ends" wait_for 480 fails loads blog-web.service xdebug
     lacks_extension 2 xdebug
     check "and its package goes" wait_for 150 test ! -e /var/lib/sokmo/php-extensions.json
