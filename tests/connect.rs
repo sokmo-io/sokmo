@@ -611,6 +611,7 @@ async fn a_changed_host_key_consumes_the_retry_and_preserves_the_pin(app: Applic
 #[laravel::test(app=panel)]
 async fn the_second_address_comes_from_the_report_and_goes_with_an_edit(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
+    support::FakeRemote::new().install(&app);
     for (source, reported, second) in [
         ("203.0.113.4", json!("2001:db8::1"), Some("2001:db8::1")),
         ("2001:db8::1", json!("2001:db8::1"), Some("203.0.113.4")),
@@ -664,6 +665,56 @@ async fn the_second_address_comes_from_the_report_and_goes_with_an_edit(app: App
             (None, None, None)
         );
     }
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_server_that_calls_over_ipv6_is_kept_at_an_address_the_panel_reaches(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (v4, v6) = ("203.0.113.4", "2001:db8::1");
+    for (source, reported, answers, main, tried) in [
+        (v6, json!(v4), true, v6, vec![v6]),
+        (v6, json!(v4), false, v4, vec![v6]),
+        // There is nothing to choose.
+        (v6, Value::Null, false, v6, vec![]),
+        (v4, json!(v4), false, v4, vec![]),
+    ] {
+        let mut remote = support::FakeRemote::new();
+        remote.answers = Some(answers);
+        let seen = remote.tried.clone();
+        remote.install(&app);
+        let (user, _) = support::owner().await?;
+        let (server, url) = command(&app, &user).await?;
+        let mut body = report();
+        body["ipv4"] = reported;
+        app.post(format!("{url}/report"))
+            .header("x-forwarded-for", source)
+            .header("x-forwarded-proto", "https")
+            .json(body.clone())
+            .await
+            .assert_ok();
+        let saved = Server::find_or_fail(server.id).await?;
+        let other = if main == v4 { json!(v6) } else { body["ipv4"].clone() };
+        assert_eq!(saved.ip_address.to_string(), main);
+        assert_eq!(json!(saved.second_ip_address), other);
+        assert_eq!(saved.host_key.as_deref(), body["host_key"].as_str());
+        let seen: Vec<_> = seen.lock().unwrap().iter().map(ToString::to_string).collect();
+        assert_eq!(seen, tried);
+    }
+
+    // Only a valid command makes the panel try an address.
+    let remote = support::FakeRemote::new();
+    let seen = remote.tried.clone();
+    remote.install(&app);
+    app.post(format!("/connect/{}/report", "a".repeat(48)))
+        .header("x-forwarded-for", v6)
+        .header("x-forwarded-proto", "https")
+        .json(report())
+        .await
+        .assert_status(404);
+    assert!(seen.lock().unwrap().is_empty());
     Ok(())
 }
 

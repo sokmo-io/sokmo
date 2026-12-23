@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A server with both IPv4 and IPv6 connects when the panel has no IPv6 of its own. Behind a proxy such a server can call the
+panel over IPv6, and the panel kept that address and then could not sign in. It now tries the address first and uses the
+IPv4 one when nothing answers. While a server is set up, the checks that passed fold into one line, so the live output is on
+the first screen, and the step that runs grows on the clock beside the others.
+
 Sokmo tests your backups by itself. Once a week, at a quiet hour, it restores the newest backup of each site with a schedule
 into a temporary database on the server, checks every table, counts the rows and removes it again. The site is not touched.
 Its **Backups** tab says when a test last passed, what it found, how long it took and how the last 8 weeks went. A backup that does

@@ -204,6 +204,15 @@ impl app::services::remote::Remote for FakeRemote {
         self.tried.lock().unwrap().push(address);
         self.answers
     }
+
+    async fn reaches(&self, address: std::net::SocketAddr) -> bool {
+        assert!(
+            !laravel::db::in_transaction().unwrap(),
+            "network check inside a transaction"
+        );
+        self.tried.lock().unwrap().push(address.ip());
+        self.answers.unwrap_or(true)
+    }
 }
 
 /// The team's GitHub App, signed with a throwaway RSA key from `tests/fixtures`.
