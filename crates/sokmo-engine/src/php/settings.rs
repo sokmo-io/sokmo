@@ -4,6 +4,8 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
+use super::PhpVersion;
+use super::more::PhpMore;
 use super::room::PhpPool;
 use crate::ValidationError;
 
@@ -17,6 +19,21 @@ pub const UPLOAD: RangeInclusive<u16> = 1..=2048;
 pub const SECONDS: RangeInclusive<u16> = 5..=3600;
 /// Fields that PHP reads from one form.
 pub const FIELDS: RangeInclusive<u32> = 100..=100_000;
+/// Megabytes that an app can give one of its requests by itself. Never less than it has anyway.
+pub const MAX_MEMORY: RangeInclusive<u16> = 32..=4096;
+/// The first PHP that has such a limit. Without it an app can take as much as it wants.
+pub const MAX_MEMORY_SINCE: PhpVersion = PhpVersion::V8_5;
+
+/// The functions of PHP that start a program on the server.
+pub const COMMANDS: [&str; 7] = [
+    "exec",
+    "shell_exec",
+    "system",
+    "passthru",
+    "popen",
+    "proc_open",
+    "pcntl_exec",
+];
 
 /// What applies while nobody chose a value. Memory, time and fields are PHP's own.
 pub const DEFAULT_MEMORY: u16 = 128;
@@ -59,6 +76,15 @@ pub struct PhpSettings {
     /// See [`FIELDS`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fields: Option<u32>,
+    /// See [`MAX_MEMORY`]. It waits while the site runs a PHP before [`MAX_MEMORY_SINCE`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_memory: Option<u16>,
+    /// Web pages cannot use [`COMMANDS`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub block_commands: bool,
+    /// See [`MORE`](super::more::MORE).
+    #[serde(skip_serializing_if = "PhpMore::is_empty")]
+    pub more: PhpMore,
 }
 
 impl PhpSettings {
@@ -76,7 +102,10 @@ impl PhpSettings {
             && within(self.processes, &PROCESSES)
             && within(self.upload, &UPLOAD)
             && within(self.seconds, &SECONDS)
-            && within(self.fields, &FIELDS);
+            && within(self.fields, &FIELDS)
+            && within(self.max_memory, &MAX_MEMORY)
+            && self.max_memory.is_none_or(|most| most >= self.memory())
+            && self.more.valid();
         if valid {
             Ok(())
         } else {
@@ -92,28 +121,39 @@ impl PhpSettings {
         }
     }
 
+    /// Megabytes for one request.
+    pub fn memory(&self) -> u16 {
+        self.memory.unwrap_or(DEFAULT_MEMORY)
+    }
+
     /// Megabytes of the largest upload, for PHP and for the web server.
     pub fn upload(&self) -> u16 {
         self.upload.unwrap_or(DEFAULT_UPLOAD)
     }
 
-    /// The lines of PHP-FPM's pool file that a choice adds. The app can still raise these limits while
-    /// it runs, as many packages for exports do.
-    pub fn directives(&self) -> String {
+    /// The lines of PHP-FPM's pool file that a choice adds. The app can still raise its memory, time and
+    /// fields while it runs, as many packages for exports do.
+    pub fn directives(&self, version: PhpVersion) -> String {
+        let most = self.max_memory.filter(|_| version >= MAX_MEMORY_SINCE);
+        let memory = self.memory.or(most.map(|_| self.memory()));
         let lines = [
-            self.memory.map(|megabytes| format!("memory_limit] = {megabytes}M")),
-            self.seconds.map(|seconds| format!("max_execution_time] = {seconds}")),
-            self.fields.map(|fields| format!("max_input_vars] = {fields}")),
+            memory.map(|megabytes| format!("php_value[memory_limit] = {megabytes}M\n")),
+            // PHP-FPM sets the last line first, and this one also moves the limit for one request. So it
+            // has to stand below that.
+            most.map(|megabytes| format!("php_value[max_memory_limit] = {megabytes}M\n")),
+            self.seconds
+                .map(|seconds| format!("php_value[max_execution_time] = {seconds}\n")),
+            self.fields
+                .map(|fields| format!("php_value[max_input_vars] = {fields}\n")),
+            self.block_commands
+                .then(|| format!("php_admin_value[disable_functions] = {}\n", COMMANDS.join(","))),
+            Some(self.more.directives()),
         ];
-        let lines: Vec<_> = lines
-            .into_iter()
-            .flatten()
-            .map(|line| format!("php_value[{line}\n"))
-            .collect();
+        let lines: String = lines.into_iter().flatten().collect();
         if lines.is_empty() {
-            return String::new();
+            return lines;
         }
-        format!("; Chosen on the PHP page of the site.\n{}", lines.concat())
+        format!("; Chosen on the PHP page of the site.\n{lines}")
     }
 }
 
@@ -128,6 +168,9 @@ mod tests {
         upload: Some(200),
         seconds: Some(120),
         fields: Some(5000),
+        max_memory: None,
+        block_commands: false,
+        more: PhpMore::empty(),
     };
 
     #[test]
@@ -139,7 +182,10 @@ mod tests {
         let none = PhpSettings::default();
         assert!(none.is_default() && !ALL.is_default());
         assert_eq!(serde_json::to_string(&none).unwrap(), "{}");
-        assert_eq!((none.pool(usual), none.upload(), &*none.directives()), (usual, 64, ""));
+        assert_eq!(
+            (none.pool(usual), none.upload(), &*none.directives(PhpVersion::V8_5)),
+            (usual, 64, "")
+        );
         assert_eq!(
             ALL.pool(usual),
             PhpPool {
@@ -148,12 +194,54 @@ mod tests {
             }
         );
         assert_eq!(
-            ALL.directives(),
+            ALL.directives(PhpVersion::V8_5),
             "; Chosen on the PHP page of the site.\nphp_value[memory_limit] = 256M\n\
              php_value[max_execution_time] = 120\nphp_value[max_input_vars] = 5000\n"
         );
         let text = serde_json::to_string(&ALL).unwrap();
         assert_eq!(serde_json::from_str::<PhpSettings>(&text).unwrap(), ALL);
+    }
+
+    #[test]
+    fn a_hard_limit_stands_below_the_usual_one_and_only_where_php_has_it() {
+        let hard = PhpSettings {
+            max_memory: Some(512),
+            ..PhpSettings::default()
+        };
+        assert!(hard.validate().is_ok());
+        let lines = "; Chosen on the PHP page of the site.\nphp_value[memory_limit] = 128M\nphp_value[max_memory_limit] = 512M\n";
+        assert_eq!(hard.directives(PhpVersion::V8_5), lines);
+        assert_eq!(hard.directives(PhpVersion::V8_6), lines);
+        assert_eq!(hard.directives(PhpVersion::V8_4), "");
+        for (memory, most, valid) in [
+            (None, 127, false),
+            (None, 128, true),
+            (Some(512), 256, false),
+            (Some(64), 64, true),
+        ] {
+            let settings = PhpSettings {
+                memory,
+                max_memory: Some(most),
+                ..PhpSettings::default()
+            };
+            assert_eq!(settings.validate().is_ok(), valid, "{settings:?}");
+        }
+    }
+
+    #[test]
+    fn commands_and_more_values_are_chosen_like_the_others() {
+        let text = r#"{"block_commands":true,"more":{"max_file_uploads":50}}"#;
+        let settings: PhpSettings = serde_json::from_str(text).unwrap();
+        assert!(settings.validate().is_ok() && !settings.is_default());
+        assert_eq!(serde_json::to_string(&settings).unwrap(), text);
+        assert_eq!(
+            settings.directives(PhpVersion::V8_3),
+            "; Chosen on the PHP page of the site.\n\
+             php_admin_value[disable_functions] = exec,shell_exec,system,passthru,popen,proc_open,pcntl_exec\n\
+             php_value[max_file_uploads] = 50\n"
+        );
+        let wrong = serde_json::from_str::<PhpSettings>(r#"{"more":{"max_file_uploads":0}}"#).unwrap();
+        assert_eq!(wrong.validate(), Err(ValidationError::PhpSettings));
     }
 
     #[test]

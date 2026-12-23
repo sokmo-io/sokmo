@@ -5,12 +5,45 @@ use std::ops::RangeInclusive;
 
 use laravel::time::Timestamp;
 use serde::Serialize;
+use sokmo_engine::php::PhpVersion;
+use sokmo_engine::php::more::{MORE, MoreSetting};
 use sokmo_engine::php::room::{PhpRoom, sites_memory};
 use sokmo_engine::php::settings::{self as values, PhpSettings, PhpStart};
 
 use super::php_usage::PhpUsed;
 use super::php_versions;
 use crate::models::{PhpChangeState, Runtime, Server, ServerMetric, Site, SitePhpChange};
+
+/// Why these values cannot be tried, although each of them is a number from its field.
+pub fn refused(from: PhpSettings, to: PhpSettings, version: PhpVersion) -> Option<String> {
+    let since = values::MAX_MEMORY_SINCE;
+    if version < since && to.max_memory.is_some() && from.max_memory.is_none() {
+        return Some(format!(
+            "The most memory a request may ask for needs PHP {since} or later."
+        ));
+    }
+    if to.max_memory.is_some_and(|most| most < to.memory()) {
+        return Some("A request may ask for no less memory than it has anyway.".into());
+    }
+    let (setting, _) = to
+        .more
+        .all()
+        .find(|(setting, chosen)| chosen.is_some_and(|value| !setting.takes(value)))?;
+    Some(format!(
+        "{} takes {} to {}.",
+        setting.name,
+        say_more(setting, setting.least),
+        say_more(setting, setting.most)
+    ))
+}
+
+fn say_more(setting: &MoreSetting, value: u32) -> String {
+    match (setting.switch, value) {
+        (true, 1) => "on".into(),
+        (_, 0) => "off".into(),
+        _ => format!("{value} {}", setting.unit).trim_end().to_owned(),
+    }
+}
 
 /// What differs, in words, such as "memory for one request from 128 MB to 256 MB".
 pub fn changed(from: PhpSettings, to: PhpSettings) -> Vec<String> {
@@ -32,6 +65,29 @@ pub fn changed(from: PhpSettings, to: PhpSettings) -> Vec<String> {
         (from != to).then(|| format!("{name} from {} to {}", say(&from), say(&to)))
     }
     const AUTOMATIC: &str = "automatic";
+    let most = |settings: PhpSettings| settings.max_memory.map_or("off".into(), |most| format!("{most} MB"));
+    let commands = |settings: PhpSettings| if settings.block_commands { "blocked" } else { "allowed" };
+    let mut more = Vec::new();
+    if from.max_memory != to.max_memory {
+        more.push(format!(
+            "most memory a request may ask for from {} to {}",
+            most(from),
+            most(to)
+        ));
+    }
+    if from.block_commands != to.block_commands {
+        more.push(format!(
+            "system commands from web pages from {} to {}",
+            commands(from),
+            commands(to)
+        ));
+    }
+    for ((setting, old), (_, new)) in from.more.all().zip(to.more.all()) {
+        if old != new {
+            let say = |chosen: Option<u32>| say_more(setting, chosen.unwrap_or(setting.usual));
+            more.push(format!("{} from {} to {}", lower(setting.name), say(old), say(new)));
+        }
+    }
     let start = |start: Option<PhpStart>| {
         start.map(|start| match start {
             PhpStart::Ready => "always",
@@ -52,7 +108,16 @@ pub fn changed(from: PhpSettings, to: PhpSettings) -> Vec<String> {
     ]
     .into_iter()
     .flatten()
+    .chain(more)
     .collect()
+}
+
+fn lower(name: &str) -> String {
+    name.chars()
+        .take(1)
+        .flat_map(char::to_lowercase)
+        .chain(name.chars().skip(1))
+        .collect()
 }
 
 /// The values of a site, for its PHP page.
@@ -63,6 +128,13 @@ pub struct PhpValues {
     /// What applies without a choice.
     usual: Usual,
     limits: Limits,
+    /// The first PHP version with a hard limit for memory, when the site runs an older one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_memory_since: Option<PhpVersion>,
+    /// The functions that a site can lose for its web pages.
+    commands: [&'static str; 7],
+    /// The values that few apps need.
+    more: &'static [MoreSetting],
     /// `None` until the server was read once.
     memory: Option<Memory>,
     /// The other sites on the server, which share its memory.
@@ -98,6 +170,7 @@ struct Limits {
     upload: [u32; 2],
     seconds: [u32; 2],
     fields: [u32; 2],
+    max_memory: [u32; 2],
 }
 
 /// In MiB.
@@ -122,9 +195,9 @@ fn ends<T: Copy + Into<u32>>(range: RangeInclusive<T>) -> [u32; 2] {
 impl PhpValues {
     /// `None` for a site that is not Laravel PHP.
     pub async fn load(site: &Site) -> laravel::Result<Option<Self>> {
-        if site.runtime != Runtime::Php || site.php().is_none() {
+        let Some(version) = site.php().filter(|_| site.runtime == Runtime::Php) else {
             return Ok(None);
-        }
+        };
         let others = Site::query().filter(Site::server_id.eq(site.server_id) & Site::id.ne(site.id));
         let (memory, neighbours, php_neighbours, last, used) = laravel::task::try_join!(
             total_memory(&site.server),
@@ -151,7 +224,11 @@ impl PhpValues {
                 upload: ends(values::UPLOAD),
                 seconds: ends(values::SECONDS),
                 fields: ends(values::FIELDS),
+                max_memory: ends(values::MAX_MEMORY),
             },
+            max_memory_since: Some(values::MAX_MEMORY_SINCE).filter(|since| version < *since),
+            commands: values::COMMANDS,
+            more: &MORE,
             memory: memory.map(|total| Memory {
                 total,
                 kept: total.saturating_sub(sites_memory(total).1),
@@ -219,5 +296,41 @@ mod tests {
             ["memory for one request from 256 MB to 128 MB"]
         );
         assert!(changed(some, some).is_empty());
+
+        let more = |text| serde_json::from_str::<PhpSettings>(text).unwrap();
+        let some = more(
+            r#"{"max_memory":512,"block_commands":true,"more":{"request_terminate_timeout":300,"allow_url_fopen":0}}"#,
+        );
+        assert_eq!(
+            changed(none, some),
+            [
+                "most memory a request may ask for from off to 512 MB",
+                "system commands from web pages from allowed to blocked",
+                "end a request after from off to 300 s",
+                "open web addresses like files from on to off",
+            ]
+        );
+        let other = more(r#"{"more":{"request_terminate_timeout":60}}"#);
+        assert_eq!(changed(some, other)[2], "end a request after from 300 s to 60 s");
+    }
+
+    #[test]
+    fn what_cannot_work_is_refused_with_its_reason() {
+        let no = |text, version| refused(PhpSettings::default(), serde_json::from_str(text).unwrap(), version);
+        let hard = r#"{"max_memory":512}"#;
+        assert_eq!(no(hard, PhpVersion::V8_5), None);
+        assert!(no(hard, PhpVersion::V8_4).unwrap().contains("needs PHP 8.5 or later"));
+        // It was chosen on a newer version, and waits for the next one.
+        let kept: PhpSettings = serde_json::from_str(hard).unwrap();
+        let other = PhpSettings {
+            seconds: Some(60),
+            ..kept
+        };
+        assert_eq!(refused(kept, other, PhpVersion::V8_4), None);
+        assert!(no(r#"{"max_memory":64}"#, PhpVersion::V8_5).is_some());
+        assert_eq!(
+            no(r#"{"more":{"max_file_uploads":501}}"#, PhpVersion::V8_3).unwrap(),
+            "Files in one upload takes 1 to 500."
+        );
     }
 }

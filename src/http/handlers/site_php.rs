@@ -1,7 +1,11 @@
+use std::collections::BTreeMap;
+
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sokmo_engine::php::more::PhpMore;
 use sokmo_engine::php::settings::{PhpSettings, PhpStart};
 use sokmo_engine::php::{PhpDates, PhpState, PhpVersion};
 
@@ -73,6 +77,11 @@ pub struct NewPhpSettings {
     pub seconds: Option<u16>,
     #[validate(between(100, 100_000))]
     pub fields: Option<u32>,
+    #[validate(between(32, 4096))]
+    pub max_memory: Option<u16>,
+    pub block_commands: Option<bool>,
+    /// By the names of PHP. The engine has the list of them, with their ranges.
+    pub more: Option<BTreeMap<String, u32>>,
 }
 
 pub async fn choose(
@@ -80,6 +89,9 @@ pub async fn choose(
     site: Site,
     Valid(input): Valid<NewPhpSettings>,
 ) -> laravel::Result<Redirect> {
+    let Ok(more) = PhpMore::try_from(input.more.unwrap_or_default()) else {
+        invalid!(more => "Sokmo does not offer one of these PHP settings.");
+    };
     let settings = PhpSettings {
         memory: input.memory,
         processes: input.processes,
@@ -90,6 +102,9 @@ pub async fn choose(
         upload: input.upload,
         seconds: input.seconds,
         fields: input.fields,
+        max_memory: input.max_memory,
+        block_commands: input.block_commands.unwrap_or_default(),
+        more,
     };
     Box::pin(php_versions::choose(&user, &site, settings)).await?;
     Ok(redirect!(super::sites::show, &site, "php"))

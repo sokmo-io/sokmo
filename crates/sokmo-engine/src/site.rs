@@ -219,7 +219,11 @@ impl SiteTemplates {
         let when_php = |text| if site.php.is_some() { text } else { "" };
         let version = site.php.map_or("", |version| version.as_str());
         let processes = php_pool.map(|usual| site.php_settings.pool(usual).directives());
-        let chosen = site.php_settings.directives();
+        let chosen = site
+            .php
+            .map(|version| site.php_settings.directives(version))
+            .unwrap_or_default();
+        let max_requests = site.php_settings.more.max_requests().to_string();
         let upload = site.php_settings.upload().to_string();
         let mut values = vec![
             ("site", slug),
@@ -239,6 +243,7 @@ impl SiteTemplates {
             ("web_server", self.web_server.name()),
             ("web_server_user", self.web_server.user()),
             ("chosen", chosen.as_str()),
+            ("max_requests", max_requests.as_str()),
             ("upload", upload.as_str()),
         ];
         values.extend(site_values.iter().map(|(name, value)| (*name, value.as_str())));

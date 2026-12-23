@@ -499,6 +499,9 @@ async fn possible(
             if settings == site.chosen_php() {
                 return Ok(Err(format!("{} has these values already.", site.name)));
             }
+            if let Some(reason) = php_settings::refused(site.chosen_php(), settings, from) {
+                return Ok(Err(reason));
+            }
             (from, cannot_choose(server, site))
         }
     };

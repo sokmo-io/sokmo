@@ -1,16 +1,18 @@
-import type { PhpSettings, PhpUsed, PhpValues } from '@/types/models';
+import type { PhpMore, PhpSettings, PhpUsed, PhpValues } from '@/types/models';
 
 import { formatMemory, formatNumber } from './format';
 
 /** The values that are a number. */
 export type PhpNumber = 'memory' | 'processes' | 'upload' | 'seconds' | 'fields';
 
-interface About {
+export interface About {
     name: string;
     /** As PHP calls it, for whoever knows the name from there. */
     ini: string;
     unit: string;
     step: number;
+    /** Set when 0 turns it off, to the number that comes first after that. */
+    fromOff?: number;
 }
 
 export const phpNumbers: Record<PhpNumber, About> = {
@@ -23,15 +25,87 @@ export const phpNumbers: Record<PhpNumber, About> = {
 export const START = { name: 'Keep processes ready', ini: 'pm' };
 export const startWords = { ready: 'Always', needed: 'When needed' };
 
-const keys = [...(Object.keys(phpNumbers) as PhpNumber[]), 'start'] as const;
+export const COMMANDS = { name: 'Block system commands', ini: 'disable_functions' };
 
-export const sayPhp = (key: PhpNumber, value: number) =>
-    `${formatNumber(value)}${phpNumbers[key].unit && `\u00A0${phpNumbers[key].unit}`}`;
+/** What an app may give one request by itself. After "Off" comes twice what each request has anyway. */
+export const maxMemory = (memory: number, most: number): About => ({
+    name: 'Most memory a request may ask for',
+    ini: 'max_memory_limit',
+    unit: 'MB',
+    step: 64,
+    fromOff: Math.min(most, memory * 2),
+});
+
+export const aboutMore = ({ name, ini, unit, step, from_off }: PhpMore): About => ({
+    name,
+    ini,
+    unit,
+    step,
+    fromOff: from_off ?? undefined,
+});
+
+export const isOff = (about: About, value: number) => value === 0 && about.fromOff !== undefined;
+
+export const sayValue = (about: About, value: number) =>
+    isOff(about, value) ? 'Off' : `${formatNumber(value)}${about.unit && `\u00A0${about.unit}`}`;
+
+export const sayPhp = (key: PhpNumber, value: number) => sayValue(phpNumbers[key], value);
 
 export const megabytes = (mb: number) => formatMemory(mb * 1024 ** 2);
 
-/** The values that differ between two choices. */
-export const phpChanged = (from: PhpSettings, to: PhpSettings) => keys.filter((key) => from[key] !== to[key]);
+/** What differs between two choices, in words. */
+export function phpChanges(
+    { usual, more }: Pick<PhpValues, 'usual' | 'more'>,
+    from: PhpSettings,
+    to: PhpSettings,
+): Array<{ key: string; name: string; was: string; now: string }> {
+    const memory = maxMemory(0, 0);
+    const lines: Array<[key: string, name: string, say: (settings: PhpSettings) => string]> = [
+        ...(Object.keys(phpNumbers) as PhpNumber[]).map((key): (typeof lines)[number] => [
+            key,
+            phpNumbers[key].name,
+            (settings) => {
+                const value = settings[key] ?? usual[key];
+                return value === null ? 'Automatic' : sayPhp(key, value);
+            },
+        ]),
+        ['max_memory', memory.name, ({ max_memory }) => sayValue(memory, max_memory ?? 0)],
+        [
+            'start',
+            START.name,
+            (settings) => {
+                const start = settings.start ?? usual.start;
+                return start ? startWords[start] : 'Automatic';
+            },
+        ],
+        ['block_commands', COMMANDS.name, ({ block_commands }) => (block_commands ? 'On' : 'Off')],
+        ...more.map((one): (typeof lines)[number] => [
+            one.ini,
+            one.name,
+            (settings) => {
+                const value = settings.more?.[one.ini] ?? one.usual;
+                return one.switch ? (value ? 'On' : 'Off') : sayValue(aboutMore(one), value);
+            },
+        ]),
+    ];
+    return lines
+        .map(([key, name, say]) => ({ key, name, was: say(from), now: say(to) }))
+        .filter(({ was, now }) => was !== now);
+}
+
+/** A request may never ask for less than it has anyway. */
+export function fitPhp(settings: PhpSettings, usual: PhpValues['usual']): PhpSettings {
+    const memory = settings.memory ?? usual.memory;
+    return settings.max_memory && settings.max_memory < memory ? { ...settings, max_memory: memory } : settings;
+}
+
+/** With another of the values that few apps need. */
+export function withMore(settings: PhpSettings, { ini, usual }: PhpMore, value: number): PhpSettings {
+    const { more, ...rest } = settings;
+    const { [ini]: _, ...others } = more ?? {};
+    const all = value === usual ? others : { ...others, [ini]: value };
+    return Object.keys(all).length > 0 ? { ...rest, more: all } : rest;
+}
 
 /** With another value. One that is the default anyway is no choice, so the site follows the default. */
 export function withPhp<K extends keyof PhpSettings>(
@@ -41,17 +115,20 @@ export function withPhp<K extends keyof PhpSettings>(
     usual: PhpValues['usual'],
 ): PhpSettings {
     const { [key]: _, ...rest } = settings;
-    return value === undefined || value === usual[key] ? (rest as PhpSettings) : { ...rest, [key]: value };
+    const standard = key in usual ? usual[key as keyof typeof usual] : undefined;
+    return fitPhp(value === undefined || value === standard ? rest : { ...rest, [key]: value }, usual);
 }
 
 /** The next value for − and +, on the steps between the ends. */
-export function nextPhp(key: PhpNumber, value: number, up: boolean, [least, most]: [number, number]): number {
-    const { step } = phpNumbers[key];
+export function nextPhp(about: About, value: number, up: boolean, [least, most]: [number, number]): number {
+    const { step, fromOff } = about;
+    if (fromOff !== undefined && (up ? value === 0 : value <= least)) return up ? fromOff : 0;
     const next = up ? (Math.floor(value / step) + 1) * step : (Math.ceil(value / step) - 1) * step;
     return Math.max(least, Math.min(most, next));
 }
 
 export interface PhpUse {
+    /** The most that one request can get. */
     memory: number;
     processes: number;
     /** What the site takes when every process needs all it may have, in MiB. */
@@ -65,9 +142,11 @@ export interface PhpUse {
 }
 
 /** What a choice can take of the server, or null before the server was read. */
-export function phpUse({ usual, memory: server }: PhpValues, chosen: PhpSettings): PhpUse | null {
+export function phpUse(values: PhpValues, chosen: PhpSettings): PhpUse | null {
+    const { usual, memory: server } = values;
     if (!server || usual.processes === null) return null;
-    const memory = chosen.memory ?? usual.memory;
+    const hard = values.max_memory_since ? 0 : (chosen.max_memory ?? 0);
+    const memory = Math.max(chosen.memory ?? usual.memory, hard);
     const processes = chosen.processes ?? usual.processes;
     const most = memory * processes;
     const room = server.total - server.kept;
@@ -122,6 +201,6 @@ export function phpHelp(values: PhpValues, draft: PhpSettings, key: PhpNumber): 
         const fit = Math.floor(use.room / use.memory);
         return fit > now! ? { processes: fit } : null;
     }
-    const fit = Math.floor(use.room / next);
+    const fit = Math.floor(use.room / use.memory);
     return fit >= Math.max(2, values.used?.processes?.most ?? use.processes) ? { memory: next, processes: fit } : null;
 }

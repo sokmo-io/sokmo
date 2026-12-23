@@ -20,6 +20,7 @@
 #        sokmo-agent configure
 #        ./test-agent-change-php.sh all      every check but the restart of the server, about 25 minutes
 #        ./test-agent-change-php.sh values   memory, processes, uploads and the other values, about 8 minutes
+#        ./test-agent-change-php.sh more     system commands, the hard memory limit and the other settings, about 6 minutes
 #        ./test-agent-change-php.sh usage    the numbers of what PHP used, about 5 minutes
 #        ./test-agent-change-php.sh crash    leaves a site in the middle of a change and restarts the server
 #        ./test-agent-change-php.sh after    once it is back: the site must be whole again. Then it cleans up.
@@ -543,6 +544,118 @@ values() {
     result
 }
 
+# What a page can do, and what PHP says about the settings that few apps need.
+powers() {
+    local page
+    # shellcheck disable=SC2016
+    page='if (str_starts_with($_SERVER["REQUEST_URI"], "/more/")) {
+        [, , $what, $much] = explode("/", $_SERVER["REQUEST_URI"]);
+        if ($what === "command") { echo exec("echo it ran"); }
+        if ($what === "memory") { @ini_set("memory_limit", $much); echo ini_get("memory_limit"); }
+        if ($what === "take") { @ini_set("memory_limit", "2G"); $x = str_repeat("x", $much << 20); echo "done"; }
+        if ($what === "wait") { sleep($much); echo "done"; }
+        if ($what === "files") { echo count($_FILES); }
+        if ($what === "all") { echo implode(" ", array_map("ini_get", ["default_socket_timeout", "max_file_uploads",
+            "output_buffering", "pcre.backtrack_limit", "allow_url_fopen", "zend.exception_ignore_args"])); }
+        exit; }'
+    { head -n 1 public/index.php; echo "$page"; tail -n +2 public/index.php; } >"$work/index" && cat "$work/index" >public/index.php
+}
+# Its health page starts a program.
+needs_a_command() {
+    powers
+    sed -i "2i if (\$_SERVER['REQUEST_URI'] === '/up') { exec('true'); }" public/index.php
+}
+got_files() { # <how many>: how many of them arrive
+    local each files=()
+    echo x >"$work/upload"
+    for ((each = 0; each < $1; each++)); do files+=(-F "f$each=@$work/upload"); done
+    get 1 /more/files/0 "${files[@]}"
+}
+
+more() {
+    local id='' answer='' before='' usual chosen all pid
+    exec 3>&1
+    trap clean EXIT
+    set_up
+    pack abababa powers
+    check "a release with pages that try things is deployed" deploy 1 abababa
+    sleep 41
+    usual="60 20 4096 1000000 1 1"
+    chosen="90 40 0 5000000 0 0"
+    all='{"block_commands":true,"more":{"default_socket_timeout":90,"max_file_uploads":40,"output_buffering":0,"pcre.backtrack_limit":5000000,"allow_url_fopen":0,"zend.exception_ignore_args":0,"pm.max_requests":500,"request_terminate_timeout":30}}'
+    same "the defaults are the ones on the page" "$(get 1 /more/all/0)" "$usual"
+    same "a page can start a program" "$(get 1 /more/command/0)" "it ran"
+    same "20 of 30 files arrive" "$(got_files 30)" 20
+
+    echo "== What is refused at once"
+    for settings in '{"max_memory":64}' '{"max_memory":5000}' '{"more":{"error_log":1}}' '{"more":{"max_file_uploads":501}}' \
+        '{"more":{"max_file_uploads":"9\nuser=root"}}' '{"block_commands":"exec"}'; do
+        refuses_at_once "$settings" "nvalid" 1 8.4
+    done
+    settings=''
+
+    echo "== Commands and the other settings, under load"
+    pid=$(main_pid acme-worker@1.service)
+    loaded
+    check "acme gets them" gives_well "$all"
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "PHP has them" "$(get 1 /more/all/0)" "$chosen"
+    same "30 files arrive" "$(got_files 30)" 30
+    check "the pool file has the number of requests" grep -qx 'pm.max_requests = 500' "$units/acme-web.conf"
+    same "a page can start no program" "$(code 1 /more/command/0)" 500
+    same "the terminal can" "$(as 1 php8.4 -r 'echo exec("echo it ran");')" "it ran"
+    same "the worker went on" "$(main_pid acme-worker@1.service)" "$pid"
+    check "a page that waits too long is ended" test "$(code 1 /more/wait/60 -m 55)" -ge 500
+    same "blog can still start one" "$(grep -c disable_functions "$units/blog-web.conf" || true)" 0
+    whole 1 8.4
+
+    echo "== A site that needs a command, found by the trial"
+    check "back to the defaults" gives_well '{}'
+    pack cdcdcdc needs_a_command
+    check "a release that starts a program is deployed" deploy 1 cdcdcdc
+    sleep 41
+    pid=$(main_pid acme-web.service)
+    loaded
+    gives '{"block_commands":true}'
+    unloaded
+    same "no request was lost" "$lost" 0
+    same "the trial finds it" "$(field problem <<<"$answer")" trial_failed
+    same "PHP was not touched" "$(main_pid acme-web.service)" "$pid"
+    same "a page can still start a program" "$(get 1 /more/command/0)" "it ran"
+    whole 1 8.4
+
+    echo "== The hard limit for memory"
+    check "a good release is deployed" deploy 1 abababa
+    sleep 41
+    same "without it a page takes what it wants" "$(get 1 /more/take/300)" "done"
+    check "it is stored on 8.4" gives_well '{"max_memory":256}'
+    check "but not written there" fails grep -q max_memory_limit "$units/acme-web.conf"
+    same "so a page still takes it" "$(get 1 /more/take/300)" "done"
+    check "acme changes to 8.5" changes_well 1 8.5
+    check "now it is written" grep -qx 'php_value\[max_memory_limit\] = 256M' "$units/acme-web.conf"
+    # The first request of a process and a later one: the limit for one request must not move.
+    for _ in 1 2 3; do same "a page that asks for nothing has 128 MB" "$(get 1 /more/memory/128M)" 128M; done
+    same "a page gets 256 MB" "$(get 1 /more/memory/256M)" 256M
+    same "one that asks for 512 MB gets 256 MB" "$(get 1 /more/memory/512M)" 256M
+    same "and so does one that asks for all there is" "$(get 1 /more/memory/-1)" 256M
+    same "300 MB fail" "$(code 1 /more/take/300)" 500
+    whole 1 8.5
+
+    echo "== All back"
+    check "to the defaults" gives_well '{}' 8.4
+    same "PHP has them" "$(get 1 /more/all/0) $(got_files 30) $(get 1 /more/command/0)" "$usual 20 it ran"
+    same "a page takes what it wants" "$(get 1 /more/take/300)" "done"
+    check "nothing is left in the pool file" fails grep -q 'Chosen on the PHP page' "$units/acme-web.conf"
+    whole 1 8.4
+    check "acme is removed" remove 1
+    check "blog is removed" remove 2
+    stop_artifacts
+    job remove 8.5 >/dev/null
+    same "nothing is left" "$(left_behind)" "$before"
+    result
+}
+
 result() {
     echo
     if ((failures)); then
@@ -707,6 +820,7 @@ after() {
 case "${1:-}" in
 all) all ;;
 values) values ;;
+more) more ;;
 usage) usage ;;
 crash) crash ;;
 after) after ;;

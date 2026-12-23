@@ -475,7 +475,6 @@ async fn only_an_admin_chooses_values_and_only_ones_that_make_sense(app: Applica
     }
     let (stranger, _) = support::owner().await?;
     choose(&app, &stranger, &site, more.clone()).await.assert_not_found();
-    app.travel(1.minute());
     for wrong in [
         json!({ "memory": 31 }),
         json!({ "memory": 2049 }),
@@ -485,7 +484,15 @@ async fn only_an_admin_chooses_values_and_only_ones_that_make_sense(app: Applica
         json!({ "fields": 99 }),
         json!({ "start": "sometimes" }),
         json!({ "memory": "128\nuser = root" }),
+        json!({ "max_memory": 5000 }),
+        json!({ "block_commands": "exec" }),
+        json!({ "more": { "error_log": 1 } }),
+        json!({ "more": { "max_file_uploads": 501 } }),
+        json!({ "more": { "max_file_uploads": "20\nuser = root" } }),
+        // The site runs PHP 8.4, which has no such limit.
+        json!({ "max_memory": 512 }),
     ] {
+        app.travel(1.minute());
         choose(&app, &owner, &site, wrong).await.assert_status(422);
     }
     app.travel(1.minute());
@@ -533,6 +540,12 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
         .equals("php_values.usual.processes", 16)
         .equals("php_values.usual.start", "ready")
         .equals("php_values.limits.memory", json!([32, 2048]))
+        .equals("php_values.max_memory_since", "8.5")
+        .equals("php_values.commands.5", "proc_open")
+        .has_count("php_values.more", 8)
+        .equals("php_values.more.1.ini", "max_file_uploads")
+        .equals("php_values.more.1.usual", 20)
+        .missing("php_values.more.1.form")
         .equals("php_values.memory.total", 3891)
         .equals("php_values.neighbours", 0)
         .missing("php_values.problem")
@@ -548,7 +561,10 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
         &app,
         &owner,
         &site,
-        json!({ "memory": 256, "processes": 8, "start": "needed" }),
+        json!({
+            "memory": 256, "processes": 8, "start": "needed", "block_commands": true,
+            "more": { "max_file_uploads": 50, "pm.max_requests": 500 }
+        }),
     )
     .await
     .assert_redirect_to(&page);
@@ -563,6 +579,8 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
         memory: Some(256),
         processes: Some(8),
         start: Some(PhpStart::Needed),
+        block_commands: true,
+        more: serde_json::from_value(json!({ "max_file_uploads": 50, "pm.max_requests": 500 })).unwrap(),
         ..PhpSettings::default()
     };
     assert!(matches!(
@@ -587,7 +605,10 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
     let changed = json!([
         "memory for one request from 128 MB to 256 MB",
         "processes from automatic to 8",
-        "processes ready from automatic to when needed"
+        "processes ready from automatic to when needed",
+        "system commands from web pages from allowed to blocked",
+        "files in one upload from 20 to 50",
+        "requests for one process from 1000 to 500"
     ]);
     app.get("/audit")
         .acting_as(&owner)
@@ -615,6 +636,11 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
     step(&version, &runner).await?;
     let now = Site::find_or_fail(site.id).await?;
     assert_eq!((now.php(), now.chosen_php()), (Some(PhpVersion::V8_5), wanted));
+    app.get(&page)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .missing("php_values.max_memory_since");
     app.get("/audit")
         .acting_as(&owner)
         .await

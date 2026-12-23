@@ -410,6 +410,29 @@ export interface PhpSettings {
     upload?: number;
     seconds?: number;
     fields?: number;
+    /** What an app may give one request by itself. */
+    max_memory?: number;
+    /** Web pages cannot start programs on the server. */
+    block_commands?: true;
+    /** Values of `PhpValues.more`, by the names of PHP. */
+    more?: Record<string, number>;
+}
+
+/** One value that few apps need. */
+export interface PhpMore {
+    /** As PHP calls it. */
+    ini: string;
+    name: string;
+    about: string;
+    unit: string;
+    /** 0 is off and 1 is on. */
+    switch: boolean;
+    least: number;
+    most: number;
+    step: number;
+    usual: number;
+    /** Set when 0 turns it off, to the number that comes first after that. */
+    from_off: number | null;
 }
 
 interface PhpMost {
@@ -450,7 +473,12 @@ export interface PhpValues {
         seconds: number;
         fields: number;
     };
-    limits: Record<'memory' | 'processes' | 'upload' | 'seconds' | 'fields', [number, number]>;
+    limits: Record<'memory' | 'processes' | 'upload' | 'seconds' | 'fields' | 'max_memory', [number, number]>;
+    /** The first PHP version with `max_memory`, when the site runs an older one. */
+    max_memory_since?: string;
+    /** The functions that `block_commands` takes away. */
+    commands: string[];
+    more: PhpMore[];
     /** In MB, and null until the server was read once. `kept`: for the system and the database. */
     memory: { total: number; kept: number } | null;
     /** The other sites on the server. */
