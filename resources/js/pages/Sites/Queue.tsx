@@ -173,7 +173,7 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
                                 columns={queueColumns}
                                 stack="36rem"
                                 sorting={sorting}
-                                onSort={setSorting}
+                                onSort={status.queues.length > 1 ? setSorting : undefined}
                             >
                                 {sortRows(status.queues, queueColumns, sorting).map((row) => (
                                     <Row key={status.queues.indexOf(row)} className={queueRow}>
@@ -311,7 +311,7 @@ function QueuesLoading({ queues }: { queues: string[] }) {
                     columns={queueColumns}
                     stack="36rem"
                     sorting={UNSORTED}
-                    onSort={() => {}}
+                    onSort={queues.length > 1 ? () => {} : undefined}
                 >
                     {queues.map((queue) => (
                         <Row key={queue} className={queueRow}>

@@ -201,7 +201,7 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
     support::assert_page_hides(
         &app,
         &user,
-        &format!("/sites/{}?tab=environment", site.public_id),
+        &format!("/sites/{}/environment", site.public_id),
         &["c2VydmVyLWdlbmVyYXRlZC1rZXk"],
     )
     .await

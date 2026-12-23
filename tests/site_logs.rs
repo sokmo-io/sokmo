@@ -32,7 +32,7 @@ async fn viewers_read_redacted_instance_logs_and_continue_after_the_last_entry(
     })
     .await?;
     let units = site.target()?.worker_units();
-    let url = format!("/sites/{}/logs?source=worker", site.public_id);
+    let url = format!("/sites/{}/logs/lines?source=worker", site.public_id);
     runner.on_script(
         "200 json",
         FakeResponse::ok()
@@ -70,7 +70,7 @@ async fn site_logs_default_to_web_and_bound_the_redacted_tail(app: Application) 
     let runner = support::FakeRemote::new().install(&app);
     let (user, team) = support::owner().await?;
     let (site, _) = support::site_with_releases(&team, 1).await?;
-    let url = format!("/sites/{}/logs", site.public_id);
+    let url = format!("/sites/{}/logs/lines", site.public_id);
     runner.on_script(
         "-web",
         FakeResponse::ok()
@@ -100,9 +100,9 @@ async fn logs_reject_guests_other_teams_and_invalid_filters_before_connecting(ap
     let (user, team) = support::member(TeamRole::Viewer).await?;
     let site = Site::factory().recycle(&team).create().await?;
     let other = Site::factory().create().await?;
-    let url = format!("/sites/{}/logs", site.public_id);
+    let url = format!("/sites/{}/logs/lines", site.public_id);
     app.get(&url).await.assert_redirect();
-    app.get(format!("/sites/{}/logs", other.public_id))
+    app.get(format!("/sites/{}/logs/lines", other.public_id))
         .acting_as(&user)
         .await
         .assert_not_found();

@@ -7,8 +7,8 @@ import type { SiteStatus } from '@/types/models';
  *   healthy   a solid dot (muted green)
  *   moving    a ring with its top half filled (blue), turning once every 1.6 s
  *   failing   a diamond (red)
- *   warning   two half-discs, the logo's shape, as a rollback (amber)
- *   finished  the same two half-discs in graphite
+ *   warning   a triangle (amber)
+ *   finished  a check (graphite)
  *   waiting   an empty ring
  */
 
@@ -54,11 +54,24 @@ export function StatusMark({ tone, size = 10, pulse, label, className }: StatusM
                 </>
             )}
             {tone === 'bad' && <path d="M6 1 11 6 6 11 1 6Z" fill="currentColor" />}
-            {(tone === 'done' || tone === 'warn') && (
-                <>
-                    <path d="M3.4 5.4A3.8 3.8 0 0 1 11 5.4Z" fill="none" stroke="currentColor" strokeWidth="1.2" />
-                    <path d="M1 6.6H8.6A3.8 3.8 0 0 1 1 6.6Z" fill="currentColor" />
-                </>
+            {tone === 'warn' && (
+                <path
+                    d="M6 2.2 10.3 9.8H1.7Z"
+                    fill="currentColor"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                    strokeLinejoin="round"
+                />
+            )}
+            {tone === 'done' && (
+                <path
+                    d="M2.2 6.4 4.8 9 9.8 3.4"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
             )}
             {tone === 'neutral' && (
                 <circle cx="6" cy="6" r="3.75" fill="none" stroke="currentColor" strokeWidth="1.5" />

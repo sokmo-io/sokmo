@@ -429,6 +429,8 @@ export interface SiteDetail {
     workers?: number;
     /** Queues in priority order; empty means the default queue. */
     queues?: string[];
+    /** What somebody has to look at. The menu of the site marks the part that has it. */
+    to_look_at?: { deploy: boolean; backup: boolean; restore_test: boolean; worker: boolean };
 }
 
 /** What a domain of a site does besides being the main one. */

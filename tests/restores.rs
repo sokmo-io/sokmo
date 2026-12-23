@@ -467,7 +467,7 @@ async fn only_owners_and_admins_restore_and_the_page_says_where_it_stands(app: A
     }
     assert_eq!(it.latest().await?.status, RestoreStatus::Live);
 
-    app.get(format!("/sites/{}?tab=backups", it.world.site.public_id))
+    app.get(format!("/sites/{}/backups", it.world.site.public_id))
         .acting_as(&deployer)
         .await
         .assert_inertia()

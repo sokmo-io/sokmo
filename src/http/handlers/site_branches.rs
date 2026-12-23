@@ -72,5 +72,5 @@ pub async fn update(
     })
     .await?;
     inertia::flash("success", format!("{} deploys from {} now.", site.name, site.branch))?;
-    Ok(redirect!(super::sites::show, &site))
+    Ok(redirect!(super::sites::show, &site, "settings"))
 }

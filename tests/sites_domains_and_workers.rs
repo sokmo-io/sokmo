@@ -187,7 +187,7 @@ async fn renaming_a_site_records_its_domain_in_the_diary_without_running_setup(
             .acting_as(&user)
             .json(json!({"name": "  new-site  ", "slug": "new-site"}))
             .await
-            .assert_redirect_to(&url);
+            .assert_redirect_to(format!("{url}/settings"));
     }
     let saved = Site::find_or_fail(site.id).await?;
     assert_eq!(saved.name, "new-site");
@@ -225,7 +225,7 @@ async fn saving_the_settings_sets_the_site_up_again(app: Application) -> laravel
             "queues": ["emails"],
         }))
         .await
-        .assert_redirect_to(format!("/sites/{}", site.public_id));
+        .assert_redirect_to(format!("/sites/{}/settings", site.public_id));
 
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.aliases.0, ["shop.example.net"]);
@@ -471,7 +471,7 @@ async fn reserved_ports_are_refused_and_old_settings_can_be_corrected(app: Appli
         .acting_as(&user)
         .json(json!({"port": 8102}))
         .await
-        .assert_redirect_to(url);
+        .assert_redirect_to(format!("{url}/settings"));
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.port, 8102);
     sokmo_engine::agent::apply(None, site.public_id.to_string(), &site.target()?, Default::default())?;

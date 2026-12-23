@@ -567,8 +567,8 @@ export function EnvironmentPanel({
             {saved && (
                 <Banner
                     role="status"
-                    tone="warning"
-                    title="Environment saved"
+                    tone={live ? 'warning' : 'info'}
+                    title={live ? 'Restart the site to use the new environment' : 'Environment saved'}
                     actions={
                         live &&
                         (canManage || deploy) && (

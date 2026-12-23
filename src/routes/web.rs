@@ -169,12 +169,12 @@ pub fn routes(route: &mut Router) {
         route.get("/sites/create/source", site_sources::show);
         route.get("/sites/create/dns", site_sources::records::show);
         route.post("/sites", sites::store);
-        route.get("/sites/{site}", sites::show);
+        route.get("/sites/{site}/{tab?}", sites::show);
         route
             .get("/sites/{site}/favicon", site_favicons::show)
             .without_middleware::<crate::http::middleware::HandleInertiaRequests>();
         route
-            .get("/sites/{site}/logs", site_logs::index)
+            .get("/sites/{site}/logs/lines", site_logs::index)
             .middleware(Throttle::per_minute(60).bucket("site-logs"));
         route
             .get("/sites/{site}/logs/stream", site_log_streams::show)
@@ -205,7 +205,6 @@ pub fn routes(route: &mut Router) {
         route.post("/sites/{site}/restart", site_restarts::store);
         route.post("/sites/{site}/setup", site_setups::store);
         route.delete("/sites/{site}/ssh-keys/{ssh_key}", site_ssh_keys::destroy);
-        route.get("/sites/{site}/environment", site_environments::edit);
         route.post("/sites/{site}/environment", site_environments::update);
         route.post(
             "/sites/{site}/environment/apply",

@@ -609,7 +609,7 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
     };
     try {
         act(() => root.render(<Show {...props} />));
-        expect(container.querySelector('a[href="/sites/web?tab=database"]')?.textContent).toBe('Shop');
+        expect(container.querySelector('a[href="/sites/web/database"]')?.textContent).toBe('Shop');
         expect(container.textContent).toContain('shop_2');
         expect(container.querySelector('a[href="/servers/app"]')?.textContent).toBe('app-1');
         expect(container.textContent).toContain('Private network');

@@ -2,7 +2,7 @@ import { markDeploys, passed as ok, type ChartCheck } from '@/lib/health';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
-import { ExternalLink } from '@/components/icons';
+import { ChevronRight, ExternalLink } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
 import { useLayoutEffect, useEffect, useRef, useState, type FormEvent } from 'react';
 
@@ -27,6 +27,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { FirstDeploy } from '@/components/FirstDeploy';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
+import { PartPicker } from '@/components/PartPicker';
 import { OutputText } from '@/components/deploy/OutputText';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { SiteDomainsCard } from '@/components/SiteDomains';
@@ -43,7 +44,6 @@ import { useChangedKeys } from '@/hooks/useChanges';
 import { useListMotion } from '@/hooks/useListMotion';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
-import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { useUrlState } from '@/hooks/useUrlState';
 import {
     formatDuration,
@@ -56,6 +56,7 @@ import {
     shortSha,
 } from '@/lib/format';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
+import { siteParts, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
 import { siteStory } from '@/lib/siteStory';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { BackupsPanel } from '@/pages/Sites/Backups';
@@ -65,6 +66,7 @@ import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
 import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, type StatusLook } from '@/lib/status';
 import { releaseLook } from '@/components/Release';
+import { ReleaseTrack, servingDeploy } from '@/components/ReleaseTrack';
 import { SshAccessCard } from '@/components/SshAccessCard';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
@@ -77,7 +79,7 @@ import type {
     RestartableDaemon,
     SiteDetail,
 } from '@/types/models';
-import type { SiteShowPageProps } from '@/types/pages';
+import type { SiteShowPageProps, SiteTab } from '@/types/pages';
 import { named, Picker } from '@/components/Picker';
 
 function daemonLook(daemon: Daemon): StatusLook {
@@ -155,6 +157,7 @@ const isRestartTarget = (value: string): value is RestartTarget => Object.hasOwn
 const code = 'rounded-sm bg-hover px-1 py-px font-mono text-meta text-fg';
 
 export default function SitesShow({
+    tab,
     site,
     deployments,
     daemons,
@@ -191,11 +194,13 @@ export default function SitesShow({
     const canManage = can_manage === true;
     const canRemove = ssh_access?.agent || site.server_unreachable;
     const canDeploy = can_deploy === true && !site.removing;
-    const switcher = useSiteSwitcher(site);
+    const switcher = useSiteSwitcher(site, tab);
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [busy, setBusy] = useState(false);
     const [rollback, setRollback] = useState<SiteShowPageProps['rollback_target']>(null);
     const [dirty, setDirty] = useState(false);
+    /** On a phone the header has one line of facts, and the others when this is on. */
+    const [facts, setFacts] = useState(false);
     const [actionErrors, setActionErrors] = useState<Record<string, string | undefined>>({});
     const [settingUp, setSettingUp] = useState(false);
     const [setupError, setSetupError] = useState<string | null>(null);
@@ -294,12 +299,11 @@ export default function SitesShow({
 
     const actionMessages = actionErrorKeys.map((key) => actionErrors[key] ?? pageErrors?.[key]);
 
-    const [tab, setTab] = useUrlState('tab', 'overview');
-    const openTab = siteTabs.find((value) => value === tab) ?? 'overview';
+    const openTab = (to: SiteTab, query = '') => router.visit(siteTabHref(site.id, to) + query, siteTabVisit(to));
     const answerView = useAnswerRange(answers_day);
     // Between deploys only the health checks move, once a minute.
     useLivePoll(
-        !working && openTab === 'overview',
+        !working && tab === 'overview',
         60_000,
         [
             'pulse',
@@ -361,7 +365,6 @@ export default function SitesShow({
             if (!rollback_target) setActionErrors({ release_id: 'No previous healthy release is available.' });
             setRollback(rollback_target);
         } else if (confirm?.startsWith('restart-') && canDeploy) {
-            setTab('overview');
             const target = confirm.slice('restart-'.length);
             if (canRestart && isRestartTarget(target)) setRestartAsk(target);
         }
@@ -378,7 +381,7 @@ export default function SitesShow({
         group: 'This site',
         enabled: canDeploy && !environmentPending && !deploying && !busy && !dirty && Boolean(rollback_target),
     });
-    useHotkey('e', () => setTab('environment'), {
+    useHotkey('e', () => openTab('environment'), {
         description: 'Environment',
         group: 'This site',
     });
@@ -431,92 +434,100 @@ export default function SitesShow({
                         switcher,
                     },
                 ]}
-                truncateTitle
-                title={
-                    <span className="flex min-w-0 items-center gap-3.5">
-                        <span
-                            aria-hidden="true"
-                            className="grid size-[42px] shrink-0 place-items-center rounded-[9px] border border-line-strong/70 bg-subtle text-fg-2 max-sm:hidden"
-                        >
-                            <SiteMark site={site} size={20} />
-                        </span>
-                        <span className="min-w-0 sm:truncate" title={site.name}>
-                            {site.name}
-                        </span>
-                    </span>
-                }
+                title={site.name}
+                part={siteTabLabel(tab)}
+                address={<SiteAddress site={site} className="text-[13px]" />}
                 badge={
-                    <>
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
                         {environmentPending && <StatusPill tone="info">Environment pending</StatusPill>}
                         <StatusPill tone={siteLook.tone}>
                             {siteLook.label}
                             {lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : ''}
                         </StatusPill>
-                    </>
+                        {tab === 'overview' && <SiteAddress site={site} className="text-[12.5px] lg:hidden" />}
+                    </span>
                 }
                 description={
-                    <div className="flex min-w-0 flex-col gap-1 sm:pl-14">
-                        <a
-                            href={`https://${site.domain}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={`Open ${site.domain} in a new tab`}
-                            className="tap-compact inline-flex max-w-full items-center gap-1.5 self-start pointer-coarse:my-2 pointer-coarse:py-1.5 text-fg-muted underline-offset-4 hover:text-fg hover:underline pointer-coarse:min-h-7"
-                        >
-                            <span className="min-w-0 sm:truncate">{site.domain}</span>
-                            <ExternalLink size={13} aria-hidden="true" className="shrink-0" />
-                            <span className="sr-only"> (opens in a new tab)</span>
-                        </a>
-                        <span className="flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted pointer-coarse:gap-y-2 pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center">
-                            <RuntimeChip runtime={site.runtime} builtWith={site.built_with} className="text-[11.5px]" />
-                            {site.server_name && (
-                                <span className="inline-flex max-w-full min-w-0 max-lg:flex-wrap items-center gap-1.5">
-                                    {site.server_id ? (
-                                        <Link
-                                            href={`/servers/${site.server_id}`}
-                                            className="tap-compact inline-flex items-center text-fg-2 pointer-coarse:-my-1.5 pointer-coarse:py-1.5 hover:text-accent-fg hover:underline"
-                                        >
-                                            {site.server_name}
-                                        </Link>
-                                    ) : (
-                                        <span className="text-fg-2">{site.server_name}</span>
-                                    )}
-                                    {site.server_ip && (
-                                        <Ident kind="ip" value={site.server_ip} ssh className="text-fg-muted" />
-                                    )}
-                                </span>
-                            )}
-                            {site.release_sha && (
-                                <span className="inline-flex items-center gap-1.5">
-                                    {site.status === 'up' ? 'serving' : 'current'}
-                                    <Ident
-                                        kind="sha"
-                                        value={site.release_sha}
-                                        display={
-                                            shortSha(site.release_sha) +
-                                            (site.release_id && site.repeated_releases?.includes(site.release_id)
-                                                ? ` #${site.release_id}`
-                                                : '')
-                                        }
-                                        repo={site.repository}
-                                        href={liveDeploy && `/deployments/${liveDeploy.id}`}
-                                        className="text-fg"
+                    tab === 'overview' && (
+                        <div className="flex min-w-0 flex-col gap-1 pointer-coarse:gap-2">
+                            <span
+                                id="site-facts"
+                                className={cn(
+                                    'flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px] text-fg-muted pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center',
+                                    !facts && 'max-sm:[&_[data-more]]:hidden',
+                                )}
+                            >
+                                <RuntimeChip
+                                    runtime={site.runtime}
+                                    runs={site.php_version}
+                                    builtWith={site.built_with}
+                                    className="text-[11.5px]"
+                                />
+                                {site.server_name && (
+                                    <span className="inline-flex max-w-full min-w-0 max-lg:flex-wrap items-center gap-1.5">
+                                        {site.server_id ? (
+                                            <Link
+                                                href={`/servers/${site.server_id}`}
+                                                className="tap-compact inline-flex items-center text-fg-2 pointer-coarse:-my-1.5 pointer-coarse:py-1.5 hover:text-accent-fg hover:underline"
+                                            >
+                                                {site.server_name}
+                                            </Link>
+                                        ) : (
+                                            <span className="text-fg-2">{site.server_name}</span>
+                                        )}
+                                        {site.server_ip && (
+                                            <span data-more="" className="contents">
+                                                <Ident kind="ip" value={site.server_ip} ssh className="text-fg-muted" />
+                                            </span>
+                                        )}
+                                    </span>
+                                )}
+                                <button
+                                    type="button"
+                                    aria-expanded={facts}
+                                    aria-controls="site-facts"
+                                    onClick={() => setFacts(!facts)}
+                                    className="group ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-md font-sans text-[12.5px] font-medium hover:text-fg pointer-coarse:min-h-11 sm:hidden"
+                                >
+                                    Details
+                                    <ChevronRight
+                                        size={12}
+                                        aria-hidden="true"
+                                        className="ui-chevron shrink-0 group-aria-expanded:rotate-90"
                                     />
-                                </span>
-                            )}
-                            {site.repository && (
-                                <span className="min-w-0 [overflow-wrap:anywhere]">
-                                    {site.repository}
-                                    {site.branch ? `@${site.branch}` : ''}
-                                </span>
-                            )}
-                            {site.port && <span>port {site.port}</span>}
-                        </span>
-                    </div>
+                                </button>
+                                {site.release_sha && (
+                                    <span data-more="" className="inline-flex items-center gap-1.5">
+                                        {site.status === 'up' ? 'serving' : 'current'}
+                                        <Ident
+                                            kind="sha"
+                                            value={site.release_sha}
+                                            display={
+                                                shortSha(site.release_sha) +
+                                                (site.release_id && site.repeated_releases?.includes(site.release_id)
+                                                    ? ` #${site.release_id}`
+                                                    : '')
+                                            }
+                                            repo={site.repository}
+                                            href={liveDeploy && `/deployments/${liveDeploy.id}`}
+                                            className="text-fg"
+                                        />
+                                    </span>
+                                )}
+                                {site.repository && (
+                                    <span data-more="" className="min-w-0 [overflow-wrap:anywhere]">
+                                        {site.repository}
+                                        {site.branch ? `@${site.branch}` : ''}
+                                    </span>
+                                )}
+                                {site.port && <span data-more="">port {site.port}</span>}
+                            </span>
+                        </div>
+                    )
                 }
                 // On a phone these stay at the bottom of the screen. Beside backups, "Roll back" would read as one of data.
                 actionsClassName={
-                    dirty || openTab === 'backups'
+                    dirty || tab === 'backups'
                         ? 'max-lg:hidden'
                         : canDeploy && !beforeFirst
                           ? 'site-actions'
@@ -548,7 +559,7 @@ export default function SitesShow({
                                 </span>
                                 <Button
                                     // One primary button a page: the banner's step comes first.
-                                    variant={story?.step && openTab === 'overview' ? 'default' : 'primary'}
+                                    variant={story?.step && tab === 'overview' ? 'default' : 'primary'}
                                     icon="rocket"
                                     title={withShortcut('Deploy now', 'd')}
                                     aria-keyshortcuts={ariaKeys('d')}
@@ -570,14 +581,16 @@ export default function SitesShow({
                 <SiteStoryBanner
                     story={story}
                     siteId={site.id}
-                    thin={openTab !== 'overview'}
+                    thin={tab !== 'overview'}
                     // #224, part 2: `said` takes the last line of the app's own log here, once the deploy engine keeps it.
                     onRollback={() => setRollback(rollback_target)}
-                    onRestartWeb={() => setRestartAsk('web')}
-                    onAppLog={() => {
-                        setLogSource('web');
-                        setTab('logs');
-                    }}
+                    onRestartWeb={() =>
+                        // Its result, and any error, show under Processes.
+                        tab === 'overview'
+                            ? setRestartAsk('web')
+                            : router.visit(`${siteTabHref(site.id, 'overview')}?confirm=restart-web`)
+                    }
+                    onAppLog={() => (tab === 'logs' ? setLogSource('web') : openTab('logs'))}
                     meta={
                         outage && (
                             <>
@@ -640,28 +653,40 @@ export default function SitesShow({
                 />
             )}
 
-            <SiteTabs tab={openTab} onTab={setTab} releases={deployments.length} />
+            <PartPicker name={site.name} tab={tab} parts={siteParts(site)} visit={siteTabVisit} />
 
-            <div
-                role="tabpanel"
-                id="site-panel"
-                aria-labelledby={`site-tab-${openTab}`}
-                className="flex min-w-0 flex-col gap-3.5"
-            >
+            <div className="flex min-w-0 flex-col gap-3.5">
                 {tab === 'deployments' ? (
                     <section aria-labelledby="deploys-title" className="flex flex-col">
-                        <h2 id="deploys-title" className="sr-only">
-                            Deployments
-                        </h2>
                         {deployments.length === 0 ? (
-                            emptyDeploys
+                            <>
+                                <h2 id="deploys-title" className="sr-only">
+                                    Releases
+                                </h2>
+                                {emptyDeploys}
+                            </>
                         ) : (
-                            <ReleaseLineage
-                                deployments={deployments}
-                                liveRelease={site.release_id}
-                                repeated={site.repeated_releases}
-                                repo={site.repository}
-                            />
+                            <Card>
+                                <CardHeader
+                                    id="deploys-title"
+                                    title="Releases"
+                                    icon="release"
+                                    beside
+                                    description={releases_kept ? `keeps ${releases_kept}` : undefined}
+                                />
+                                <ReleaseTrack
+                                    deployments={deployments}
+                                    liveRelease={site.release_id}
+                                    down={site.status === 'down'}
+                                />
+                                <ReleaseLineage
+                                    down={site.status === 'down'}
+                                    deployments={deployments}
+                                    liveRelease={site.release_id}
+                                    repeated={site.repeated_releases}
+                                    repo={site.repository}
+                                />
+                            </Card>
                         )}
                     </section>
                 ) : tab === 'logs' ? (
@@ -749,7 +774,7 @@ export default function SitesShow({
                         keys={env_keys.length}
                         canManage={canManage}
                         canDeploy={canDeploy}
-                        onEnvironment={() => setTab('environment')}
+                        onEnvironment={() => openTab('environment')}
                         onDeploy={() => previewDeploy(site.id)}
                     />
                 ) : (
@@ -852,18 +877,23 @@ export default function SitesShow({
                                                 }
                                                 actions={
                                                     deployments.length > 5 ? (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setTab('deployments')}
+                                                        <Link
+                                                            href={siteTabHref(site.id, 'deployments')}
+                                                            {...siteTabVisit('deployments')}
                                                             className="rounded-sm text-accent-fg hover:underline"
                                                         >
                                                             All {plural(deployments.length, 'deploy')}
-                                                        </button>
+                                                        </Link>
                                                     ) : undefined
                                                 }
                                             />
-                                            <DeployDurations deployments={deployments} />
+                                            <ReleaseTrack
+                                                deployments={deployments}
+                                                liveRelease={site.release_id}
+                                                down={site.status === 'down'}
+                                            />
                                             <ReleaseLineage
+                                                down={site.status === 'down'}
                                                 deployments={deployments.slice(0, 5)}
                                                 liveRelease={site.release_id}
                                                 repeated={site.repeated_releases}
@@ -942,10 +972,9 @@ export default function SitesShow({
                                                             <div className="col-span-2">
                                                                 <SchedulerDetail
                                                                     daemon={daemon}
-                                                                    onOpenLog={() => {
-                                                                        setLogSource('scheduler');
-                                                                        setTab('logs');
-                                                                    }}
+                                                                    onOpenLog={() =>
+                                                                        openTab('logs', '?source=scheduler')
+                                                                    }
                                                                 />
                                                             </div>
                                                         )}
@@ -1051,11 +1080,7 @@ export default function SitesShow({
                         icon="restart"
                         loading={restarting !== null}
                         loadingText="Restarting…"
-                        onClick={() => {
-                            // Its result, and any error, show under Processes.
-                            setTab('overview');
-                            restart(lastAsk.current);
-                        }}
+                        onClick={() => restart(lastAsk.current)}
                     >
                         Restart
                     </Button>
@@ -1074,80 +1099,24 @@ export default function SitesShow({
     );
 }
 
-const siteTabs = [
-    'overview',
-    'deployments',
-    'logs',
-    'environment',
-    'database',
-    'backups',
-    'queue',
-    'settings',
-] as const;
-type SiteTab = (typeof siteTabs)[number];
-
-/** The active tab is kept in the URL (?tab=). */
-function SiteTabs({ tab, onTab, releases }: { tab: SiteTab; onTab: (tab: SiteTab) => void; releases: number }) {
-    const tabs: Array<{ value: SiteTab; label: string; count?: number; keys?: string }> = [
-        { value: 'overview', label: 'Overview' },
-        { value: 'deployments', label: 'Deployments', count: releases },
-        { value: 'logs', label: 'Logs' },
-        { value: 'environment', label: 'Environment', keys: 'e' },
-        { value: 'database', label: 'Database' },
-        { value: 'backups', label: 'Backups' },
-        { value: 'queue', label: 'Queue' },
-        { value: 'settings', label: 'Settings' },
-    ];
-    const base =
-        'tap-compact focus-inset relative -mb-px flex h-10 max-lg:h-[46px] pointer-coarse:h-[46px] max-lg:min-w-11! shrink-0 items-center justify-center gap-1.5 border-b-2 px-1 text-[12.5px] whitespace-nowrap transition-colors duration-[120ms]';
-    const row = useRef<HTMLDivElement>(null);
-    const roving = useRovingFocus(tab);
-    // On a phone the row scrolls sideways: keep the open tab in view, also when the page opens on it.
-    useEffect(() => {
-        const active = row.current?.querySelector<HTMLElement>('[aria-selected="true"]');
-        if (!active || !row.current) return;
-        const { left, right } = active.getBoundingClientRect();
-        const box = row.current.getBoundingClientRect();
-        if (left < box.left || right > box.right) {
-            row.current.scrollTo({
-                left: row.current.scrollLeft + (left - box.left) - (box.width - (right - left)) / 2,
-                behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-            });
-        }
-    }, [tab]);
+/** The address of a site, opened in a new tab. */
+function SiteAddress({ site, className }: { site: SiteDetail; className?: string }) {
     return (
-        // On narrow screens the tabs scroll sideways.
-        <div
-            ref={row}
-            {...roving.row}
-            role="tablist"
-            aria-label="Site sections"
-            className="-mx-3.5 flex gap-5 overflow-x-auto border-b border-line px-3.5 [scrollbar-width:none] sm:mx-0 sm:px-0"
+        <a
+            href={`https://${site.domain}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={`Open ${site.domain} in a new tab`}
+            className={cn(
+                'tap-compact inline-flex max-w-full min-w-0 items-center gap-2 text-fg-muted underline-offset-4 hover:text-fg hover:underline pointer-coarse:min-h-7 pointer-coarse:py-1.5',
+                className,
+            )}
         >
-            {tabs.map((t) => (
-                <button
-                    key={t.value}
-                    {...roving.item(t.value)}
-                    type="button"
-                    role="tab"
-                    id={`site-tab-${t.value}`}
-                    aria-selected={tab === t.value}
-                    aria-controls="site-panel"
-                    onClick={() => onTab(t.value)}
-                    className={cn(
-                        base,
-                        tab === t.value
-                            ? 'border-accent-fg font-medium text-fg'
-                            : 'border-transparent text-fg-muted hover:text-fg',
-                    )}
-                >
-                    <span className="trim-text">{t.label}</span>
-                    {t.count !== undefined && t.count > 0 && (
-                        <span className="trim-text num text-[11px] text-fg-subtle">{t.count}</span>
-                    )}
-                </button>
-            ))}
-        </div>
+            {site.favicon_url && <SiteMark site={site} size={16} />}
+            <span className="min-w-0 max-lg:[overflow-wrap:anywhere] lg:-my-1 lg:truncate lg:py-1">{site.domain}</span>
+            <ExternalLink size={13} aria-hidden="true" className="shrink-0" />
+            <span className="sr-only"> (opens in a new tab)</span>
+        </a>
     );
 }
 
@@ -1169,17 +1138,18 @@ const releaseColumns: Array<Column<DeploymentRow>> = [
 function ReleaseLineage({
     deployments,
     liveRelease,
+    down,
     repeated,
 }: {
     deployments: SiteShowPageProps['deployments'];
     liveRelease?: number | null;
+    /** The site is down. */
+    down: boolean;
     repeated?: number[];
     repo?: string | null;
 }) {
-    const liveId = deployments.find(
-        (d) => (d.status === 'succeeded' || d.status === 'failed') && liveRelease === d.release_id,
-    )?.id;
-    const looks = deployments.map((deployment) => releaseLook(deployment, deployment.id === liveId));
+    const liveId = servingDeploy(deployments, liveRelease)?.id;
+    const looks = deployments.map((deployment) => releaseLook(deployment, deployment.id === liveId, down));
     const changed = useChangedKeys(Object.fromEntries(deployments.map(({ id }, i) => [id, looks[i].word])));
     const list = useListMotion<HTMLDivElement>(deployments.map(({ id }) => id));
     return (
@@ -1195,6 +1165,7 @@ function ReleaseLineage({
                                 'items-center gap-y-1 py-2.5 transition-colors duration-[120ms] hover:bg-hover',
                                 '@max-[36rem]:grid @max-[36rem]:grid-cols-[auto_minmax(0,1fr)_auto]',
                                 columnsFrom['36rem'],
+                                'last:rounded-b-[7px]',
                                 state === 'live' && 'bg-subtle shadow-[inset_2px_0_0_var(--color-accent-fg)]',
                             )}
                         >
@@ -1756,51 +1727,5 @@ function SiteKpis({
                 }
             />
         </section>
-    );
-}
-
-/** How long each recent deploy took, as bars (failed ones in red). */
-function DeployDurations({ deployments }: { deployments: DeploymentRow[] }) {
-    const timed = deployments
-        .filter((d) => typeof d.duration_ms === 'number' && d.duration_ms > 0)
-        .slice(0, 20)
-        .reverse();
-    if (timed.length < 2) return null;
-    const avg = timed.reduce((s, d) => s + (d.duration_ms ?? 0), 0) / timed.length;
-    return (
-        <div className="flex items-end gap-4 px-4 pb-2">
-            <div className="shrink-0 pb-1">
-                <p className="lbl">Deploy time</p>
-                <p className="num mt-1.5 text-[15px] font-medium text-fg">
-                    {formatDuration(avg)}
-                    <small className="ml-1 text-[11px] font-normal text-fg-subtle">avg</small>
-                </p>
-            </div>
-            <Bars
-                className="min-w-0 flex-1"
-                height={36}
-                gap={4}
-                barMax={18}
-                label={`Deploy time of the last ${timed.length} deploys, ${formatDuration(avg)} on average`}
-                format={formatDuration}
-                data={timed.map((d) => ({
-                    id: d.id,
-                    label: shortSha(d.sha),
-                    detail: `${shortSha(d.sha)} · ${deploymentLook(d).label}`,
-                    parts: [
-                        {
-                            value: d.duration_ms ?? 0,
-                            tone:
-                                d.status === 'succeeded'
-                                    ? ('neutral' as const)
-                                    : d.status === 'running'
-                                      ? ('info' as const)
-                                      : ('bad' as const),
-                            name: 'took',
-                        },
-                    ],
-                }))}
-            />
-        </div>
     );
 }

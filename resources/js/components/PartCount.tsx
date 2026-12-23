@@ -1,6 +1,6 @@
 import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
-import type { PartCount as Count } from '@/lib/serverParts';
+import type { PartCount as Count } from '@/lib/placeParts';
 
 export function PartCount({ count }: { count: Count }) {
     return (

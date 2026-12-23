@@ -254,7 +254,7 @@ it('names each site at once when there are only a few', async () => {
     expect(commands().filter((id) => id?.startsWith('asks-'))).toEqual([]);
     type('logs shop');
     key('Enter');
-    expect(visit).toHaveBeenCalledWith('/sites/shop?tab=logs');
+    expect(visit).toHaveBeenCalledWith('/sites/shop/logs');
 });
 
 it('offers a viewer only what a viewer may open', async () => {
@@ -304,7 +304,7 @@ it('stays open while the page under it polls, and closes when a visit starts', a
 });
 
 function Crumb({ id, server }: { id: string; server: string }) {
-    const switcher = useSiteSwitcher({ id, server_id: server });
+    const switcher = useSiteSwitcher({ id, server_id: server }, 'logs');
     return switcher ? <CrumbSwitcher {...switcher} /> : null;
 }
 

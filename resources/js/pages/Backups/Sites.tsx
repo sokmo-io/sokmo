@@ -422,7 +422,7 @@ const SiteLine = memo(function SiteLine({ site, canSet, server, picked, onPick, 
                 )}
                 <span className="flex min-w-0 flex-col gap-0.5">
                     {picked === undefined ? (
-                        <Link href={`/sites/${site.id}?tab=backups`} title={site.name} className={nameLine}>
+                        <Link href={`/sites/${site.id}/backups`} title={site.name} className={nameLine}>
                             {site.name}
                         </Link>
                     ) : (

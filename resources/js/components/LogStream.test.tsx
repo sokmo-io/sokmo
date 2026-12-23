@@ -224,7 +224,7 @@ it('puts older lines in front without changing the numbers', async () => {
     mock.request.mockResolvedValue({ status: 200, data: JSON.stringify({ lines: tail }), headers: {} });
     await press(/^Load more$/);
     await pass(10);
-    expect(mock.request.mock.calls[0][0].url).toBe('/sites/shop/logs?source=web&lines=450');
+    expect(mock.request.mock.calls[0][0].url).toBe('/sites/shop/logs/lines?source=web&lines=450');
     expect(text()).toContain('449 lines');
     expect(document.querySelector(`[data-line="${first}"]`)?.textContent).toContain(said(301));
     expect(document.querySelector(`[data-line="${Number(first) - 1}"]`)?.textContent).toContain(said(300));

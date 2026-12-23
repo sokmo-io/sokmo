@@ -64,5 +64,5 @@ pub async fn update(
     })
     .await?;
     inertia::flash("success", format!("Sokmo checks {path} from now on."))?;
-    Ok(redirect!(super::sites::show, &site))
+    Ok(redirect!(super::sites::show, &site, "settings"))
 }

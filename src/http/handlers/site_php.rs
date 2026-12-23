@@ -45,7 +45,7 @@ pub async fn update(
     Valid(input): Valid<NewPhpVersion>,
 ) -> laravel::Result<Redirect> {
     Box::pin(php_versions::change(&user, &site, &input.version)).await?;
-    Ok(redirect!(super::sites::show, &site))
+    Ok(redirect!(super::sites::show, &site, "settings"))
 }
 
 /// The PHP version of a site and what it can change to.

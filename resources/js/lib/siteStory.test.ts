@@ -142,9 +142,10 @@ describe('the banner of a site', () => {
     it('starts with the good news when a rollback worked', () => {
         const told = story({ latest: { ...failed, status: 'rolled_back', restored_healthy: true } });
         expect(told).toMatchObject({
-            tone: 'warn',
+            tone: 'ok',
             title: 'The site is up on b7e21d0.',
             facts: ['e19c3f4 failed at “Health check”, so Sokmo put b7e21d0 back.'],
+            news: { tone: 'warn', text: 'e19c3f4 was rolled back.' },
         });
         expect(kinds(told)).toEqual(['deploy-log']);
     });
@@ -153,14 +154,26 @@ describe('the banner of a site', () => {
         const told = story({ failedBuild: build });
         expect(told?.title).toBe('The site is up on b7e21d0.');
         expect(told?.facts).toEqual(['The build of a1b2c3d failed on GitHub, so it was not deployed.']);
+        expect(told?.news).toEqual({ tone: 'bad', text: 'The build of a1b2c3d failed on GitHub.' });
         expect(told?.step).toEqual({ kind: 'build', url: build.url, sha: 'a1b2c3d' });
 
         const first = story({
             site: { ...site, status: 'waiting', release_id: null, release_sha: null },
             failedBuild: { ...build, reason: 'timed_out' },
         });
-        expect(first?.title).toBe('Nothing is live yet.');
+        expect(first).toMatchObject({ tone: 'warn', title: 'Nothing is live yet.' });
+        expect(first?.news).toBeUndefined();
         expect(first?.facts[0]).toContain('took too long on GitHub');
+    });
+
+    it('warns about a site that is up only when the title names the problem', () => {
+        expect(story({ latest: failed })).toMatchObject({
+            tone: 'ok',
+            news: { tone: 'bad', text: 'The deploy of e19c3f4 failed.' },
+        });
+        const told = story({ latest: { ...failed, cause: 'server' } });
+        expect(told).toMatchObject({ tone: 'warn', title: 'The site is up, but its server needs a look.' });
+        expect(told?.news).toBeUndefined();
     });
 
     it('takes the newer of a failed build and a failed deploy first', () => {
@@ -201,7 +214,7 @@ describe('the banner of a deploy', () => {
     it('says first how the site is now, then links to the line with the error', () => {
         const told = tell({ cause: { summary: 'Check the site is up failed', detail: 'No 200 from /up' } });
         expect(told).toMatchObject({
-            tone: 'warn',
+            tone: 'ok',
             title: 'The site is up on b7e21d0.',
             said: 'No 200 from /up',
             step: { kind: 'log-line', line: 17 },
@@ -227,7 +240,9 @@ describe('the banner of a deploy', () => {
     it('sends host key, server and GitHub problems to their own page', () => {
         const cause = (detail: string) => ({ summary: 'Download the release failed', detail });
         expect(kinds(tell({ cause: cause('SECURITY: the SSH host key of sg-1 changed') }))[0]).toBe('host-key');
-        expect(kinds(tell({ deployment: { ...deployment, cause: 'server' } }))[0]).toBe('server');
+        const server = tell({ deployment: { ...deployment, cause: 'server' } });
+        expect(server).toMatchObject({ tone: 'warn', title: 'The site is up, but its server needs a look.' });
+        expect(kinds(server)[0]).toBe('server');
         const github = { cause: cause('This team has no GitHub App yet.') };
         expect(kinds(tell(github))[0]).toBe('github');
         expect(kinds(tell({ ...github, canManage: false }))).toEqual(['log-line']);

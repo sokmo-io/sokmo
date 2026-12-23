@@ -1033,7 +1033,7 @@ async fn two_silent_checks_open_one_incident_and_recovery_closes_it_once(app: Ap
             .url
             .as_deref()
             .unwrap()
-            .ends_with(&format!("/sites/{}?tab=logs&source=scheduler", site.public_id))
+            .ends_with(&format!("/sites/{}/logs?source=scheduler", site.public_id))
     );
 
     poll_schedulers(&app, &server, &scheduler(&site, "", "")).await;

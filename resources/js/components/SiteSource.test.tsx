@@ -351,10 +351,11 @@ it('shows the shared SSH login and the site that owns an inherited grant', () =>
     expect(html).not.toContain('>Remove<');
 });
 
-it('shows the site name as the heading with the status and a separate domain link', () => {
-    state.url = '/sites/shop?tab=settings';
+it('has the name and state of a site once, and its address beside the menu', () => {
+    state.url = '/sites/shop/settings';
     const html = render(
         <Show
+            tab="settings"
             answers_day={{
                 from: '2026-12-21T12:00:00Z',
                 at: '2026-12-22T11:30:00Z',
@@ -385,9 +386,11 @@ it('shows the site name as the heading with the status and a separate domain lin
     );
     expect(html).toContain('Folder /home/app/legacy · units legacy-*');
     expect(html).toMatch(/Site settings.*?>Name<\/label><input[^>]*value="storefront"/s);
+    // The menu beside the page has the name and the state; smaller screens have them here.
     expect(html).toMatch(
-        /<h1[^>]*>.*?title="storefront">storefront<\/span>.*?<\/h1>.*?Up.*?href="https:\/\/shop.example.com".*?>shop.example.com<\/span>/s,
+        /<h1[^>]*><span class="lg:hidden">storefront<\/span><span class="max-lg:hidden">Settings<\/span><\/h1>/,
     );
+    expect(html).toContain('title="Open shop.example.com in a new tab"');
 });
 
 it('defaults to local on combined hosts and offers all three database placements', () => {

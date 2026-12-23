@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 
 import { Banner } from '@/components/Banner';
 import { Button, type ButtonVariant } from '@/components/Button';
+import { Icon } from '@/components/Icon';
+import { cn } from '@/lib/cn';
 import type { IconName } from '@/lib/status';
 import type { SiteStory, StoryStep } from '@/lib/siteStory';
 
@@ -93,7 +95,8 @@ function StepButton({
 
 /**
  * The one banner about a site that needs a look: how it is now, why, and the next step as the primary button.
- * `thin` leaves the reasons out, for the tabs that are about something else.
+ * `thin` leaves the reasons out, for the tabs that are about something else. Only a site that is fine still says there
+ * what did not go live, because its own state is good news.
  */
 export function SiteStoryBanner({
     story,
@@ -113,21 +116,39 @@ export function SiteStoryBanner({
     children?: ReactNode;
     thin?: boolean;
 } & StoryActions) {
-    const { tone, title, facts, step, more } = story;
+    const { tone, title, facts, news, step, more } = story;
+    const told = thin ? news?.text : facts.join(' ');
     return (
         <Banner
             tone={tone}
-            icon="alert"
+            icon={tone === 'ok' ? 'badge-up' : 'alert'}
+            plain={tone === 'ok'}
             role={tone === 'bad' ? 'alert' : 'status'}
             title={title}
             wide={!thin}
             thin={thin}
             meta={thin ? undefined : meta}
             detail={
-                !thin &&
-                said && (
-                    <p className="mt-1 font-mono text-[12.5px] leading-snug text-fg [overflow-wrap:anywhere]">{said}</p>
-                )
+                <>
+                    {news && (
+                        <p className="mt-0.5 flex items-start gap-1.5 text-[12.5px] leading-snug text-fg-2">
+                            <Icon
+                                name={news.tone === 'warn' ? 'badge-rolledback' : 'badge-failed'}
+                                size={14}
+                                className={cn(
+                                    'mt-[1.5px] shrink-0',
+                                    news.tone === 'warn' ? 'text-attention-fg' : 'text-danger-fg',
+                                )}
+                            />
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{told}</span>
+                        </p>
+                    )}
+                    {!thin && said && (
+                        <p className="mt-1 font-mono text-[12.5px] leading-snug text-fg [overflow-wrap:anywhere]">
+                            {said}
+                        </p>
+                    )}
+                </>
             }
             actions={
                 <>
@@ -153,7 +174,7 @@ export function SiteStoryBanner({
                 </>
             }
         >
-            {!thin && facts.length > 0 && <span className="text-fg-2">{facts.join(' ')}</span>}
+            {!news && !thin && facts.length > 0 && <span className="text-fg-2">{facts.join(' ')}</span>}
         </Banner>
     );
 }

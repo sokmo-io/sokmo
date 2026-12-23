@@ -208,7 +208,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
     for tab in ["", "/sites", "/access", "/updates", "/settings"] {
         pages.push(format!("/servers/{}{tab}", server.public_id));
     }
-    for tab in ["", "?tab=deployments", "?tab=backups", "/deploy", "/domains"] {
+    for tab in ["", "/deployments", "/backups", "/deploy", "/domains"] {
         pages.push(format!("/sites/{}{tab}", site.public_id));
     }
     pages.push(format!("/projects/{}", project.public_id));

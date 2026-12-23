@@ -469,6 +469,8 @@ export interface LogViewerProps {
     /** The name a download is saved under, e.g. "shop.example.com-e19c3f4.log". */
     fileName: string;
     label?: string;
+    /** Stands in a card, which has the edge. */
+    flush?: boolean;
     className?: string;
 }
 
@@ -481,6 +483,7 @@ export function LogViewer({
     errorLine,
     fileName,
     label = 'Deploy log',
+    flush = false,
     className,
 }: LogViewerProps) {
     const rowHeight = useSyncExternalStore(
@@ -1002,7 +1005,8 @@ export function LogViewer({
         <div
             ref={root}
             className={cn(
-                'relative flex min-w-0 flex-col overflow-hidden rounded-lg bg-code max-lg:[--touch-gutter:44px] pointer-coarse:[--touch-gutter:44px]',
+                'relative flex min-w-0 flex-col overflow-hidden max-lg:[--touch-gutter:44px] pointer-coarse:[--touch-gutter:44px]',
+                flush ? 'rounded-b-[7px]' : 'rounded-lg border border-line bg-panel',
                 className,
             )}
         >

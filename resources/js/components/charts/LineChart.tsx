@@ -493,7 +493,7 @@ export function LineChart({
                                         d={
                                             head.back
                                                 ? `M${head.x} 0l4 4l-4 4l-4 -4Z`
-                                                : `M${head.x - 4} 5a4 4 0 0 1 8 0Z`
+                                                : `M${head.x - 3.5} 4a3.5 3.5 0 0 1 7 0a3.5 3.5 0 0 1 -7 0Z`
                                         }
                                         fill={head.back ? 'var(--color-danger-fg)' : 'var(--color-fg-muted)'}
                                     />

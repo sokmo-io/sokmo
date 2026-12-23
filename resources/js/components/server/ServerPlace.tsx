@@ -25,7 +25,7 @@ export function ServerPlace({
             switcher={switcher}
             items={serverParts(page).map(({ tab: part, ...item }) => ({
                 ...item,
-                current: part === tab,
+                current: part === tab && 'page',
                 apart: part === 'settings',
             }))}
         />

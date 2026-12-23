@@ -194,12 +194,12 @@ function StreamView({ siteId, name, source, picker }: ViewProps) {
                     onHold={log.onHold}
                     startAtEnd
                     fileName={`${name}-${source}-${new Date().toISOString().slice(0, 10)}.log`}
-                    className="w-full border border-code-line"
+                    className="w-full"
                 />
             ) : (
                 <p
                     role="status"
-                    className="rounded-lg border border-code-line bg-code px-4 py-8 text-center text-ui text-code-muted"
+                    className="rounded-lg border border-line bg-panel px-4 py-8 text-center text-ui text-code-muted"
                 >
                     {text ??
                         (state === 'opening'
@@ -264,7 +264,7 @@ function JournalView({ siteId, name, source, picker }: ViewProps) {
             try {
                 const data = await panelJson<Journal>({
                     method: 'get',
-                    url: `/sites/${siteId}/logs?${params}`,
+                    url: `/sites/${siteId}/logs/lines?${params}`,
                     signal: controller.signal,
                 });
                 if (controller.signal.aborted) return;
@@ -345,7 +345,7 @@ function JournalView({ siteId, name, source, picker }: ViewProps) {
                         onHold={onHold}
                         startAtEnd
                         fileName={`${name}-${source}-${new Date().toISOString().slice(0, 10)}.log`}
-                        className="w-full border border-code-line"
+                        className="w-full"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
                         <span className="nums">
@@ -366,7 +366,7 @@ function JournalView({ siteId, name, source, picker }: ViewProps) {
                 !error && (
                     <p
                         role="status"
-                        className="rounded-lg border border-code-line bg-code px-4 py-8 text-center text-ui text-code-muted"
+                        className="rounded-lg border border-line bg-panel px-4 py-8 text-center text-ui text-code-muted"
                     >
                         {busy
                             ? 'Reading logs…'

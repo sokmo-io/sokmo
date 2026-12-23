@@ -494,7 +494,11 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         { name: 'sites-none', path: '/sites?q=nothing-has-this-name' },
         { name: 'site-create', path: '/sites/create' },
         ...repositories,
-        ...tabs.map((tab) => ({ name: `site-${tab}`, path: `/sites/${longSite}?tab=${tab}`, open: ['Delete site'] })),
+        ...tabs.map((tab) => ({
+            name: `site-${tab}`,
+            path: `/sites/${longSite}${tab === 'overview' ? '' : `/${tab}`}`,
+            open: ['Delete site'],
+        })),
         { name: 'shop-overview', path: `/sites/${shop}` },
         {
             name: 'site-php-setup',
@@ -516,17 +520,17 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         },
         {
             name: 'site-php-settings',
-            path: `/sites/${longSite}?tab=settings`,
+            path: `/sites/${longSite}/settings`,
             props: phpSite({}),
         },
         {
             name: 'site-php-changing',
-            path: `/sites/${longSite}?tab=settings`,
+            path: `/sites/${longSite}/settings`,
             props: phpSite({}, '8.4', { change: phpChange('running') }),
         },
         {
             name: 'site-php-failed',
-            path: `/sites/${longSite}?tab=settings`,
+            path: `/sites/${longSite}/settings`,
             props: phpSite({}, '8.4', {
                 built_for: '8.3',
                 change: phpChange('failed', {
@@ -538,7 +542,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         },
         {
             name: 'site-php-old-agent',
-            path: `/sites/${longSite}?tab=settings`,
+            path: `/sites/${longSite}/settings`,
             props: phpSite({}, '8.3', {
                 problem:
                     'Changing the PHP version needs sokmo-agent 0.14.0 or later, and production-frankfurt-web-server-1 has 0.12.0. Servers install a new agent by themselves within a day of its release.',
@@ -600,7 +604,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         },
         {
             name: 'site-backups-planned',
-            path: `/sites/${longSite}?tab=backups`,
+            path: `/sites/${longSite}/backups`,
             open: ['Change', 'Back up now'],
             props: {
                 backups: {
@@ -631,7 +635,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         },
         {
             name: 'site-backups-first',
-            path: `/sites/${longSite}?tab=backups`,
+            path: `/sites/${longSite}/backups`,
             props: {
                 backups: {
                     plan: null,
@@ -659,7 +663,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             restore({ status: 'failed', tables: null, finished_at: before }),
         ].map((restore) => ({
             name: `site-restore-${restore.status}`,
-            path: `/sites/${longSite}?tab=backups`,
+            path: `/sites/${longSite}/backups`,
             open: ['Switch the site', 'Go back to the old data', 'Remove', 'Restore'],
             props: {
                 backups: {
@@ -679,7 +683,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         })),
         ...['never', 'passed', 'skipped', 'not_run', 'failed', 'overdue', 'running', 'waiting'].map((state) => ({
             name: `site-test-${state}`,
-            path: `/sites/${longSite}?tab=backups`,
+            path: `/sites/${longSite}/backups`,
             props: {
                 backups: {
                     plan: {
@@ -925,7 +929,7 @@ export function fleetPages({ server, project, site }) {
         { name: 'projects', path: '/projects' },
         { name: 'project', path: `/projects/${project}` },
         { name: 'site', path: `/sites/${site}` },
-        { name: 'site-backups', path: `/sites/${site}?tab=backups` },
+        { name: 'site-backups', path: `/sites/${site}/backups` },
         { name: 'site-create', path: '/sites/create' },
         ...repositories,
         { name: 'deployments', path: '/deployments' },

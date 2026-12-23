@@ -110,7 +110,7 @@ function AppServer({ app, links }: AppNode) {
                             <li key={site.id} className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
                                 <StatusMark tone={cellTone[state]} label={cellLabel[state]} size={9} />
                                 <Link
-                                    href={`/sites/${site.id}?tab=database`}
+                                    href={`/sites/${site.id}/database`}
                                     className="tap-compact truncate text-fg-2 hover:text-fg hover:underline"
                                 >
                                     {site.name}

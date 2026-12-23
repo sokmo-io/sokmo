@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
+import { Card, CardHeader } from '@/components/Card';
 import { Roll } from '@/components/charts';
 import { DeploySteps, type TouchedRelease } from '@/components/deploy/DeploySteps';
 import { Elapsed } from '@/components/deploy/Elapsed';
@@ -15,6 +16,7 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { useNow } from '@/hooks/useNow';
 import { formatClock, formatDuration, plural, shortSha } from '@/lib/format';
+import { siteTabHref, siteTabLabel } from '@/lib/siteParts';
 import { deployStory, errorLine } from '@/lib/siteStory';
 import { deploymentLook, stepStatusLabel } from '@/lib/status';
 import type { DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
@@ -183,7 +185,7 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRel
                     sha,
                     state: deployment.status === 'queued' ? 'queued' : 'moving',
                     note: deployment.status === 'queued' ? 'queued' : 'on its way',
-                    tone: 'warn',
+                    tone: deployment.status === 'queued' ? 'muted' : 'info',
                 },
             ];
     }
@@ -303,10 +305,10 @@ export default function DeploymentsShow({
         <>
             <PageHeader
                 crumbs={[
-                    { label: 'Sites', href: '/sites' },
-                    { label: site.name, href: `/sites/${site.id}?tab=deployments` },
+                    { label: siteTabLabel('deployments'), href: siteTabHref(site.id, 'deployments') },
                     { label: shortSha(deployment.sha) },
                 ]}
+                within={!site.removing}
                 title={deployment.message}
                 badge={
                     <span className="inline-flex items-center gap-2.5">
@@ -344,7 +346,12 @@ export default function DeploymentsShow({
                 }
                 actions={
                     <>
-                        <Button href={`/sites/${site.id}`} variant="default" icon="site">
+                        <Button
+                            href={`/sites/${site.id}`}
+                            variant="default"
+                            icon="site"
+                            className={cn(!site.removing && 'lg:hidden')}
+                        >
                             View site
                         </Button>
                         {canDeploy &&
@@ -382,48 +389,61 @@ export default function DeploymentsShow({
 
             <DeploySteps
                 steps={ordered}
-                releases={releasesFor(deployment, site)}
+                releases={releasesFor(deployment, site).map((release) =>
+                    release.state === 'live' && site.status === 'down'
+                        ? { ...release, state: 'failed', note: 'live, but down', tone: 'bad' }
+                        : release,
+                )}
                 onSelect={showStep}
                 hasLog={(position) => slices.has(position)}
             />
 
-            <section aria-labelledby="log-title" className="flex min-w-0 flex-col gap-3">
-                {/* As tall as with the button that comes at the end of a deploy. */}
-                <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-1 pointer-coarse:min-h-11">
-                    <h2 id="log-title" className="text-title">
-                        Log
-                        <span className="num ml-2 text-[12px] font-normal text-fg-muted">
-                            {log.length === 0 ? (
-                                'no output yet'
-                            ) : (
-                                <Roll value={log.length} text={plural(log.length, 'line')} />
-                            )}
-                        </span>
-                    </h2>
-                    {!live && log.length > 0 && (
-                        <Button
-                            variant="invisible"
-                            size="sm"
-                            aria-expanded={logOpen}
-                            aria-controls="deploy-log"
-                            onClick={() => setLogOpen((open) => !open)}
-                        >
-                            {logOpen ? 'Hide log' : 'Show log'}
-                        </Button>
-                    )}
-                </div>
+            <Card as="section" aria-labelledby="log-title">
+                <CardHeader
+                    id="log-title"
+                    title={
+                        <>
+                            Log
+                            <span className="text-[12px] font-normal text-fg-muted">
+                                {log.length === 0 ? (
+                                    'no output yet'
+                                ) : (
+                                    <Roll value={log.length} text={plural(log.length, 'line')} />
+                                )}
+                            </span>
+                        </>
+                    }
+                    icon="logs"
+                    // As tall as with the button that comes at the end of a deploy.
+                    className={cn('mb-0 min-h-12 pointer-coarse:min-h-16', !logOpen && 'border-b-0')}
+                    actions={
+                        !live &&
+                        log.length > 0 && (
+                            <Button
+                                variant="invisible"
+                                size="sm"
+                                aria-expanded={logOpen}
+                                aria-controls="deploy-log"
+                                onClick={() => setLogOpen((open) => !open)}
+                            >
+                                {logOpen ? 'Hide log' : 'Show log'}
+                            </Button>
+                        )
+                    }
+                />
                 <div id="deploy-log" hidden={!logOpen}>
                     {logOpen && (
                         <LogViewer
                             lines={log}
                             live={live}
                             quiet
+                            flush
                             errorLine={line}
                             fileName={`${site.domain}-${shortSha(deployment.sha)}.log`}
                         />
                     )}
                 </div>
-            </section>
+            </Card>
 
             <p role="status" className={cn('sr-only')}>
                 {statusNote}

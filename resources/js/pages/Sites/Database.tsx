@@ -143,7 +143,7 @@ export function DatabasePanel({
                             You need a site key.{' '}
                             <Link
                                 className="text-fg underline"
-                                href={`/sites/${siteId}?tab=settings`}
+                                href={`/sites/${siteId}/settings`}
                                 onSuccess={() => {
                                     document.getElementById('ssh-access-title')?.scrollIntoView({ block: 'center' });
                                 }}

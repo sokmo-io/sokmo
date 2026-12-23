@@ -85,6 +85,7 @@ function showSite(props: Partial<SiteShowPageProps> = {}) {
     act(() =>
         root.render(
             <SiteShow
+                tab="overview"
                 site={{ ...site }}
                 deployments={[deployment]}
                 latest_steps={steps}
@@ -126,8 +127,7 @@ it('has one banner and one primary button on the page of a site that is down', (
 });
 
 it('keeps the banner to one line on the other tabs', () => {
-    history.replaceState(null, '', '/sites/shop?tab=settings');
-    showSite();
+    showSite({ tab: 'settings' });
     const banner = document.querySelector('[role="alert"]')!;
     expect(banner.querySelector('p')?.textContent?.trim()).toBe('This site is down.');
     expect(banner.querySelectorAll('button, a')).toHaveLength(1);
