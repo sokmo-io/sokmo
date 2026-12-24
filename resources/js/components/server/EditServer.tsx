@@ -20,7 +20,7 @@ export function EditServer({ server, manual = false, size }: { server: ServerDet
     const roleOnly = waiting && !manual && server.ip_address === '0.0.0.0';
     const form = useForm({
         role: server.role,
-        web_server: server.web_server ?? ('caddy' as const),
+        web_server: server.web_server ?? ('nginx' as const),
         name: server.name,
         provider: server.provider,
         ip_address: manual && server.ip_address === '0.0.0.0' ? '' : server.ip_address,

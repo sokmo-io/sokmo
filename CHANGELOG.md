@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Sokmo suggests **Nginx** for a new server, in every form, over MCP and in the panel's installer. In our measurements it
+answers more requests on one core and needs less memory than Caddy. Caddy stays a choice: it has HTTP/3 and certificates
+built in. Servers and panels that run keep the web server they have.
+
 Deleting an SSH key no longer waits for the servers. Sokmo saves at once that its sites lose it, says that it is taking it
 off them, and tells each server right after that. While a server does not answer, Sokmo keeps trying. The same holds for one
 key on one site.
@@ -816,13 +820,13 @@ of disk space, or that could not run because the server was away, is shown as ju
 restores always go first. **Test now** starts one at any time. Channels that hear "Backup failed" hear the new alert too.
 Servers need sokmo-agent 0.15.0, as for a restore.
 
-**Add a server** asks which web server you want: Caddy, which is picked already, or Nginx. Both have the same HTTPS,
+**Add a server** asks which web server you want, Nginx or Caddy. Both have the same HTTPS,
 redirects, headers and restarts without lost requests. You can change your mind until the set-up starts, not later. The
 server page says what a server runs, and **Create a site** does too when your servers differ. The MCP tool
 `create_connect_command` takes `web_server`. Nginx needs sokmo-agent 0.15.0: when only an older one is out, the set-up ends
 before it changes anything on the server and says so.
 
-The installer can put the panel itself behind Nginx with `--web-server nginx`, also with own domains for status pages.
+The installer can put the panel itself behind Nginx or Caddy with `--web-server`, also with own domains for status pages.
 Only the first install can choose. Updates keep the web server that is there.
 
 Choose a repository and **Create a site** shows what the app is: the logo and version of Laravel for Rust, Laravel for Go

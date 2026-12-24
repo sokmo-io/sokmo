@@ -44,18 +44,24 @@ async fn a_new_server_gets_the_web_server_that_was_picked(app: Application) -> l
     let (user, team) = support::owner().await?;
     let saved = async || Server::first_where(Server::team_id.eq(team.id)).await?.or_abort(404);
 
-    ask(&app, &user, json!({})).await.assert_ok();
+    let suggested = ask(&app, &user, json!({})).await;
+    suggested.assert_ok();
     assert_eq!(
         saved().await?.web_server,
-        WebServer::Caddy,
-        "Caddy unless another is picked"
+        WebServer::Nginx,
+        "Nginx unless another is picked"
+    );
+    assert!(
+        script(&app, &path(&suggested.json()))
+            .await
+            .contains("web_server='nginx'")
     );
 
-    let nginx = ask(&app, &user, json!({ "web_server": "nginx" })).await;
-    nginx.assert_ok();
+    let caddy = ask(&app, &user, json!({ "web_server": "caddy" })).await;
+    caddy.assert_ok();
     let server = saved().await?;
-    assert_eq!(server.web_server, WebServer::Nginx);
-    assert!(script(&app, &path(&nginx.json())).await.contains("web_server='nginx'"));
+    assert_eq!(server.web_server, WebServer::Caddy);
+    assert!(script(&app, &path(&caddy.json())).await.contains("web_server='caddy'"));
 
     // A new command, also after the first one has expired, is for the same choice.
     app.travel(61.minutes());
@@ -68,9 +74,9 @@ async fn a_new_server_gets_the_web_server_that_was_picked(app: Application) -> l
     assert!(
         script(&app, &path(&renewed.json()))
             .await
-            .contains("web_server='nginx'")
+            .contains("web_server='caddy'")
     );
-    assert_eq!(saved().await?.web_server, WebServer::Nginx);
+    assert_eq!(saved().await?.web_server, WebServer::Caddy);
 
     // A server without sites has none, whatever the form sent.
     let database = ask(&app, &user, json!({ "role": "database", "web_server": "nginx" })).await;

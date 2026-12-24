@@ -8,7 +8,7 @@
 # Options:
 #   --domain <host>   the panel's domain; its DNS must point at this server for HTTPS (required)
 #   --email <addr>    the address Let's Encrypt writes to about certificates (optional)
-#   --web-server <n>  the web server in front of the panel, caddy or nginx (default: caddy). It is
+#   --web-server <n>  the web server in front of the panel, nginx or caddy (default: nginx). It is
 #                     chosen at the first install, and every later run keeps it
 #   --version <tag>   a release tag such as v0.1.0 (default: the newest panel release)
 #   --repo <o/name>   the GitHub repository to download from (default: sokmo-io/sokmo)
@@ -99,12 +99,12 @@ check_ubuntu() {
 
 usage() {
     cat <<'USAGE'
-Usage: install.sh --domain <host> [--email <addr>] [--web-server caddy|nginx] [--version <tag>]
+Usage: install.sh --domain <host> [--email <addr>] [--web-server nginx|caddy] [--version <tag>]
                   [--repo <owner/name>]
 
   --domain      the panel's domain; its DNS must point at this server (required)
   --email       the address Let's Encrypt writes to about certificates
-  --web-server  what serves the panel, caddy or nginx (default: caddy); it cannot be changed later
+  --web-server  what serves the panel, nginx or caddy (default: nginx); it cannot be changed later
   --version     a release tag such as v0.1.0 (default: the newest panel release)
   --repo        the GitHub repository to download from (default: sokmo-io/sokmo)
 USAGE
@@ -257,23 +257,35 @@ web_server_name() { if [[ $1 == nginx ]]; then echo Nginx; else echo Caddy; fi; 
 # its first install: the certificates and files of the two are not the same.
 choose_web_server() {
     local asked=$web_server installed='' other=nginx
-    web_server=caddy
+    web_server=nginx
+    if [[ -f $settings || -L $app_dir/current ]]; then
+        installed=1
+        # A panel from before there was a choice has no record.
+        web_server=caddy
+    fi
     if [[ -f $web_server_file ]]; then web_server=$(<"$web_server_file"); fi
     [[ $web_server == caddy || $web_server == nginx ]] || fail 3 "$web_server_file does not name a web server."
-    if [[ -f $settings || -L $app_dir/current ]]; then installed=1; fi
     if [[ -n $asked && $asked != "$web_server" ]]; then
         [[ -z $installed ]] ||
             fail 2 "This panel runs behind $(web_server_name "$web_server"), and that cannot be changed. Run the installer again without --web-server."
         web_server=$asked
     fi
     [[ -z $installed ]] || return 0
-    if [[ $web_server == nginx ]]; then other=caddy; fi
+    if [[ $web_server == nginx ]]; then
+        other=caddy
+        # Its step puts the address into the settings of certbot.
+        [[ $email != *[=#]* ]] || fail 2 "With Nginx, --email cannot have = or # in it: $email"
+    fi
     ! systemctl is-active --quiet "$other.service" ||
         fail 2 "$(web_server_name "$other") already runs on this server. Use --web-server $other, or start with a fresh server."
+    # Its step replaces the main configuration. Without a record this is somebody's own web server.
+    if [[ -z $asked && ! -f $web_server_file ]] && systemctl is-active --quiet "$web_server.service"; then
+        fail 2 "$(web_server_name "$web_server") already runs on this server, and its configuration would be replaced. Start with a fresh server, or use --web-server $web_server when nothing here needs it."
+    fi
     if [[ -n $asked ]]; then
         info "Web server: $(web_server_name "$web_server")"
     else
-        info "Web server: $(web_server_name "$web_server") (to choose: --web-server caddy or --web-server nginx)"
+        info "Web server: $(web_server_name "$web_server") (to choose: --web-server nginx or --web-server caddy)"
     fi
 }
 

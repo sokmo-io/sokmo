@@ -4,8 +4,8 @@ import type { WebServer } from '@/types/models';
 
 // The drawing of Caddy's mark leaves room at its edges, so it needs a larger size to look as large.
 const webServers: Record<WebServer, { description: string; mark: number; suggested?: boolean }> = {
-    caddy: { description: 'Simple, and right for most servers.', mark: 32, suggested: true },
-    nginx: { description: 'The classic that many teams know.', mark: 26 },
+    nginx: { description: 'Fast and light. Right for most servers.', mark: 26, suggested: true },
+    caddy: { description: 'With HTTP/3, and certificates built in.', mark: 32 },
 };
 
 /** What serves the sites of a new server. */

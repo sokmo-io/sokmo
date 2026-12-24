@@ -137,7 +137,7 @@ it('asks for a command for each of two new servers', async () => {
             {
                 attempt: 'attempt-1',
                 project_id: 'shop',
-                web_server: 'caddy',
+                web_server: 'nginx',
                 database_kind: 'mysql',
                 database_version: '8.4',
                 app: { name: 'app-1' },

@@ -37,7 +37,7 @@ Before the first SSH login, the panel pins the Ed25519 host key from the connect
 
 The panel runs steps 1–7 as root using `ProvisionPlan`. Step 8 installs the Sokmo agent and then needs a second SSH connection, as `sokmo`, so the provisioning job runs it separately. A retry resumes at the failed step. A switched server cannot run provisioning through the agent.
 
-Choose a role before setup starts. The panel keeps all eight positions and marks unused steps as skipped. The scripts read `SOKMO_SERVER_ROLE`. `SOKMO_WEB_SERVER` is the web server that was picked in **Add a server**, `caddy` (default) or `nginx`, for steps 1, 7 and 8. Nginx needs sokmo-agent 0.15.0: step 1 looks at apt.sokmo.io first and stops, before anything changes, when only an older one is there.
+Choose a role before setup starts. The panel keeps all eight positions and marks unused steps as skipped. The scripts read `SOKMO_SERVER_ROLE`. `SOKMO_WEB_SERVER` is the web server that was picked in **Add a server**, `nginx` (suggested) or `caddy`, for steps 1, 7 and 8. Nginx needs sokmo-agent 0.15.0: step 1 looks at apt.sokmo.io first and stops, before anything changes, when only an older one is there.
 
 | Role | Services | Incoming ports added by ufw |
 |---|---|---|
@@ -370,7 +370,7 @@ Options:
 |---|---|
 | `--domain` | The panel's domain. Required |
 | `--email` | The address Let's Encrypt writes to about certificates |
-| `--web-server` | `caddy` (default) or `nginx`: what serves the panel. Only the first install can choose. Updates keep it, and the installer refuses another one, or one beside a web server that already runs |
+| `--web-server` | `nginx` (default) or `caddy`: what serves the panel. Only the first install can choose. Updates keep it. The installer refuses another one, one beside a web server that already runs, and, without this option, a server where Nginx runs already |
 | `--version` | A release tag. Default: the newest release |
 
 1. Resolves the release (`--version v0.1.0`, or the highest published `v<major>.<minor>.<patch>` that is not a prerelease; the agent's `agent-v*` releases in the same repository are ignored), downloads the archive, checksums and signature from GitHub Releases, and requires a valid signature, matching tag and matching SHA-256 digest.

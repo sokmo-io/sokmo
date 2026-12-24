@@ -447,20 +447,20 @@ async fn a_droplet_gets_the_web_server_that_was_picked_also_when_made_again(app:
     let _cloud = DigitalOcean::start();
     let user = connected().await?;
     let (server, _) = start(&app, &user).await?;
-    assert_eq!(server.web_server, WebServer::Caddy, "Caddy unless another is picked");
+    assert_eq!(server.web_server, WebServer::Nginx, "Nginx unless another is picked");
 
     let mut order = order();
     order["name"] = json!("web-2");
-    order["web_server"] = json!("nginx");
+    order["web_server"] = json!("caddy");
     press(&app, &user, &order).await.assert_redirect();
     let server = Server::first_where(Server::name.eq("web-2")).await?.or_abort(404)?;
-    assert_eq!(server.web_server, WebServer::Nginx);
+    assert_eq!(server.web_server, WebServer::Caddy);
 
     app.get(format!("{FORM}?replaces={}", server.public_id))
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("again.web_server", "nginx");
+        .equals("again.web_server", "caddy");
     Ok(())
 }
 

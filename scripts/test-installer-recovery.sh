@@ -263,12 +263,16 @@ use() {
 # or systemd. Prints its errors on standard output. The outer redirection hides bash's own "Killed" lines.
 alone() { (set -m; "$@" 2>&1 & wait $!); } 2>/dev/null
 # install_panel <archive> [<signal> <n>]: one run of the installer, as over SSH. It gets the signal
-# at command n.
+# at command n. A first install takes Caddy here, unless WEB names another one. WEB= names none.
 install_panel() {
+    local web=${WEB-caddy}
+    if [[ -z ${WEB+set} && ( -e $root/var/lib/sokmo-installer/web-server || -e $root/var/lib/sokmo-installer/settings || -L $(panel)/current ) ]]; then
+        web=
+    fi
     rm -f "$root/stopped" "$root/commands"
     ARCHIVE=$1 STOP_SIGNAL=${2:-} STOP_AT=${3:-0} \
         alone bash "$work/ops/install.sh" --version "${VERSION:-v1.0.0}" --domain "${DOMAIN:-panel.example.com}" \
-        ${WEB:+--web-server "$WEB"} >"$root/log" 2>&1
+        ${web:+--web-server "$web"} >"$root/log" 2>&1
 }
 panel() { printf '%s/home/sokmo-panel/panel' "$root"; }
 name() { sed -n "s/^# Sokmo //p" "$root/dist/$1/SHA256SUMS" | tr '\n' -; tail -n 1 "$root/dist/$1/SHA256SUMS" | cut -c1-12; }
@@ -607,7 +611,7 @@ echo "ok: keeps five releases and .env"
 
 # --- The web server
 record=$root/var/lib/sokmo-installer/web-server
-[[ $(cat "$record") == caddy && $(cat "$root/first-step") == "caddy 1" ]] || die "the default is not Caddy"
+[[ $(cat "$record") == caddy && $(cat "$root/first-step") == "caddy 1" ]] || die "Caddy is not on record"
 rm "$root/web-step"
 if WEB=nginx install_panel good; then die "a panel behind Caddy took Nginx"; fi
 grep -q 'This panel runs behind Caddy' "$root/log" || die "wrong refusal"
@@ -618,6 +622,19 @@ rm "$record"
 if WEB=nginx install_panel good; then die "an old panel took Nginx"; fi
 install_panel rebuilt || die "an old panel"
 [[ $(cat "$record") == caddy ]] || die "an old panel is not on record as Caddy"
+
+fresh "$work/default"
+touch "$root/running/caddy.service"
+if WEB='' install_panel good; then die "Nginx was installed beside Caddy without a question"; fi
+grep -q 'Caddy already runs on this server. Use --web-server caddy' "$root/log" || die "wrong refusal"
+rm "$root/running/caddy.service"
+touch "$root/running/nginx.service"
+if WEB='' install_panel good; then die "Nginx of somebody else was taken over without a question"; fi
+grep -q 'Nginx already runs on this server, and its configuration would be replaced' "$root/log" || die "wrong refusal"
+[[ ! -e $root/first-step && ! -e $root/web-step ]] || die "a refused install changed the server"
+rm "$root/running/nginx.service"
+WEB='' install_panel good || die "an install without a choice"
+[[ $(cat "$root/var/lib/sokmo-installer/web-server") == nginx && $(cat "$root/first-step") == "nginx 1" ]] || die "the default is not Nginx"
 
 fresh "$work/nginx"
 if WEB=apache install_panel good; then die "an unknown web server was accepted"; fi

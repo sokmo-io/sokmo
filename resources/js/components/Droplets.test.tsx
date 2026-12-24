@@ -147,7 +147,7 @@ it('shows the price before it creates one droplet with the same attempt', () => 
         region: 'nyc3',
         size: 's-1vcpu-1gb',
         image: 'ubuntu-26-04-x64',
-        web_server: 'caddy',
+        web_server: 'nginx',
         price_monthly: '5.0',
     });
 });
@@ -157,7 +157,7 @@ it('keeps the web server when a failed droplet is made again', () => {
         server_id: 'one',
         name: 'sg-prod-1',
         role: 'app' as const,
-        web_server: 'nginx' as const,
+        web_server: 'caddy' as const,
         postgres_version: 18,
         region: 'nyc3',
         image: 'ubuntu-26-04-x64',
@@ -165,9 +165,14 @@ it('keeps the web server when a failed droplet is made again', () => {
     };
     const picked = () => document.querySelector<HTMLInputElement>('input[name="web_server"]:checked')?.value;
     act(() => root.render(<CreateDroplet {...props} again={again} />));
-    expect(picked()).toBe('nginx');
+    expect(picked()).toBe('caddy');
     act(() => document.querySelector<HTMLInputElement>('input[name="role"][value="database"]')!.click());
     expect(picked()).toBeUndefined();
+
+    // What a database server has on record was never a choice.
+    act(() => root.render(<CreateDroplet key="two" {...props} again={{ ...again, role: 'database' }} />));
+    act(() => document.querySelector<HTMLInputElement>('input[name="role"][value="app"]')!.click());
+    expect(picked()).toBe('nginx');
 });
 
 it('only offers sizes the region has, and drops a choice it lacks', () => {

@@ -42,10 +42,10 @@ pub const MAX_APP_LOG_LINES: u32 = 500;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WebServer {
-    /// Gets and renews HTTPS certificates by itself. The default.
-    #[default]
+    /// Has HTTP/3, and certificates built in.
     Caddy,
-    /// From nginx.org.
+    /// From nginx.org. Fast and light, and the default.
+    #[default]
     Nginx,
 }
 
@@ -53,7 +53,7 @@ pub enum WebServer {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewServer {
-    /// caddy (default) or nginx. It cannot be changed after the setup.
+    /// nginx (default) or caddy. It cannot be changed after the setup.
     #[serde(default)]
     pub web_server: WebServer,
 }

@@ -50,7 +50,7 @@ pub struct PairOrder {
     pub region: String,
     #[validate(required, max_length(100))]
     pub image: String,
-    #[serde(default)]
+    #[serde(default = "WebServer::suggested")]
     pub web_server: WebServer,
     #[validate(required, max_length(16))]
     pub database_kind: String,
@@ -105,7 +105,7 @@ pub mod own {
         /// Only a form for new servers needs it: two that are in Sokmo already can be connected once.
         pub attempt: Option<Uuid>,
         pub project_id: Option<Uuid>,
-        #[serde(default)]
+        #[serde(default = "WebServer::suggested")]
         pub web_server: WebServer,
         #[validate(max_length(16))]
         pub database_kind: Option<String>,

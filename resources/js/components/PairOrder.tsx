@@ -90,7 +90,7 @@ export function PairOrder({
         project_id: projects.find((project) => project.id === wanted)?.id ?? projects[0]?.id,
         region: '',
         image: '',
-        web_server: 'caddy',
+        web_server: 'nginx',
         database_kind: pair_databases[0].kind,
         database_version: pair_databases[0].suggested,
         app: { name: 'app-1', size: '', price_monthly: '' },
@@ -237,8 +237,8 @@ export function PairOrder({
                                 legend="Web server"
                                 name="web_server"
                                 options={[
-                                    { value: 'caddy', mark: <BrandMark name="caddy" size={28} />, suggested: true },
-                                    { value: 'nginx', mark: <BrandMark name="nginx" size={22} /> },
+                                    { value: 'nginx', mark: <BrandMark name="nginx" size={22} />, suggested: true },
+                                    { value: 'caddy', mark: <BrandMark name="caddy" size={28} /> },
                                 ]}
                                 value={data.web_server}
                                 onChange={(web_server) => set({ web_server })}

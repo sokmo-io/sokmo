@@ -131,7 +131,7 @@ pub struct Order {
     pub price_monthly: String,
     #[serde(default)]
     pub role: ServerRole,
-    #[serde(default)]
+    #[serde(default = "WebServer::suggested")]
     pub web_server: WebServer,
     #[validate(PostgresVersion)]
     pub postgres_version: Option<i16>,
