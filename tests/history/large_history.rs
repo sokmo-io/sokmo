@@ -404,7 +404,8 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
     Ok(())
 }
 
-/// With few sites PostgreSQL is tempted to look for the last deploy of a new site from the end of the table.
+/// With few sites PostgreSQL is tempted to look for the last deploys of a site from the end of the table. That
+/// reads every deploy since then when the site is new, or when only the others were deployed for a while.
 #[laravel::test]
 async fn a_new_site_beside_old_ones_does_not_read_their_history(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
@@ -414,6 +415,12 @@ async fn a_new_site_beside_old_ones_does_not_read_their_history(app: Application
     }
     add_history(10_000).await?;
     let old = Site::query().order_by(Site::id).first_or_fail().await?;
+    let quiet_since = laravel::now().minus(200.days()).timestamp();
+    Deployment::query()
+        .filter(Deployment::site_id.eq(old.id) & Deployment::created_at.gt(quiet_since))
+        .delete()
+        .await?;
+    db::query!("ANALYZE deployments").statement().await?;
     let deploy = running(&old).await?;
     let (new, _) = support::site_with_releases(&team, 0).await?;
     let polls = [
@@ -439,6 +446,8 @@ async fn a_new_site_beside_old_ones_does_not_read_their_history(app: Application
         "/backups".to_owned(),
         "/audit?q=nothing".to_owned(),
         format!("/sites/{}", new.public_id),
+        format!("/sites/{}", old.public_id),
+        format!("/sites/{}/deployments", old.public_id),
         format!("/servers/{}", new.server().first_or_fail().await?.public_id),
     ];
     for visit in 1..=VISITS {
@@ -479,8 +488,9 @@ async fn the_backups_page_reads_one_site_again_and_not_all(app: Application) -> 
     let first = first.assert_inertia().page().props.clone();
     poll.zone = first["nights"]["zone"].as_str().map(str::to_owned);
 
-    // The rows of the fleet are all from this moment.
-    app.travel(1.minute());
+    // The rows of the fleet are all from this moment. A backup becomes late at a full minute, and a page asks
+    // again for the last 10 seconds, so the clock stops in the middle of a minute.
+    app.travel((90 - i64::from(laravel::now().second())).seconds());
     poll.since = laravel::now().timestamp().to_string();
     let site = first["sites"]
         .as_array()

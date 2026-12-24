@@ -135,12 +135,12 @@ impl Unchecked {
              LEFT JOIN LATERAL (
                 SELECT checked_at FROM health_checks WHERE site_id = s.id ORDER BY checked_at DESC, id DESC LIMIT 1
              ) c ON true
-             -- Only the last few deploys of a site without a check: every page asks this.
+             -- Only the last few deploys of a site without a check: every page asks this. By time, see newest.rs.
              LEFT JOIN LATERAL (
                 SELECT max(finished_at) AS finished_at, bool_or(status IN ('queued', 'running')) AS active FROM (
                     SELECT finished_at, status FROM deployments
                     WHERE site_id = s.id AND (c.checked_at IS NULL OR c.checked_at < {silent})
-                    ORDER BY id DESC LIMIT 5
+                    ORDER BY created_at DESC, id DESC LIMIT 5
                 ) AS last
              ) d ON true
              WHERE s.team_id = {team_id} AND s.status IN ('up', 'down') AND s.current_release_id IS NOT NULL

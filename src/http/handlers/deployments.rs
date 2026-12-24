@@ -558,7 +558,7 @@ async fn typical_durations(deployment: &Deployment, steps: &[StepRow]) -> larave
                 ) AS run
             FROM (
                 SELECT id FROM deployments WHERE site_id = {site_id} AND id <> {deployment_id}
-                ORDER BY id DESC LIMIT {deploys}
+                ORDER BY created_at DESC, id DESC LIMIT {deploys}
             ) AS last
             JOIN deployment_steps ON deployment_steps.deployment_id = last.id
             WHERE deployment_steps.status = 'ok'
