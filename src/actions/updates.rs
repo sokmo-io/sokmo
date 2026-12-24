@@ -13,8 +13,8 @@ use serde::Serialize;
 use sokmo_engine::agent;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::updates::{
-    self, OldFilesKind, SourceKind, SourceProblem, UPDATES_AGENT, UpdatesState, UpdatesStatus, WaitingKind,
-    WaitingUpdate,
+    self, OldFilesKind, RELOADS_STARTED_AGENT, SourceKind, SourceProblem, UPDATES_AGENT, UpdatesState, UpdatesStatus,
+    WaitingKind, WaitingUpdate,
 };
 
 use crate::actions::server_changes;
@@ -27,12 +27,16 @@ const REPORT_LIMIT: usize = 256 * 1024;
 
 /// Whether the server's agent answers `updates status`.
 pub fn supported(server: &Server) -> bool {
+    has_agent(server, UPDATES_AGENT)
+}
+
+fn has_agent(server: &Server, first: (u64, u64, u64)) -> bool {
     server.ssh_user == agent::USER
         && server
             .agent_version
             .as_deref()
             .and_then(|version| agent::parse_version(&format!("sokmo-agent {version}")))
-            .is_some_and(|version| version >= UPDATES_AGENT)
+            .is_some_and(|version| version >= first)
 }
 
 /// Asks the server and keeps the answer. An old agent is not asked.
@@ -48,6 +52,12 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
 /// many things still use old files, apart from what only a restart of the server renews.
 pub async fn restart_services(connection: &Connection, server: &Server) -> laravel::Result<usize> {
     let answer = capture_data(&*connection.runner, &updates::restart()).await?;
+    let busy = [updates::INSTALLING, updates::RESTARTING];
+    if !answer.succeeded
+        && let Some(said) = busy.into_iter().find(|said| answer.last_line().contains(said))
+    {
+        return Err(laravel::Error::msg(said));
+    }
     keep(server, &answer).await?;
     Ok(UpdatesStatus::parse(&answer.lines.join("\n")).map_or(0, |status| {
         status
@@ -126,6 +136,8 @@ pub struct ServerUpdates {
     pub skipped: usize,
     /// The first agent that can say what waits.
     pub agent_needed: String,
+    /// A restart also reloads PHP sites that started during an installation.
+    pub reloads_started: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -233,6 +245,7 @@ impl ServerUpdates {
             old_files: Vec::new(),
             skipped: 0,
             agent_needed: format!("{major}.{minor}.{patch}"),
+            reloads_started: has_agent(server, RELOADS_STARTED_AGENT),
         };
         let Some(answer) = answer else { return Ok(updates) };
         let (status, passed) = (&answer.status, answer.passed());

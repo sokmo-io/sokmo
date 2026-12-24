@@ -75,7 +75,7 @@ async fn a_new_site_checks_its_health_path_like_the_page_that_changes_it(app: Ap
     for path in ["/api/../up", "/.."] {
         let input = form(&server, json!({ "health_path": path }));
         let said = error(&app, &owner, input, "health_path").await;
-        assert_eq!(said, "Enter a path that starts with /, like /up.");
+        assert_eq!(said, "Leave out the “..” and enter the whole path, like /up.");
     }
     assert_eq!(Site::query().count().await?, 0);
     post(&app, &owner, form(&server, json!({ "health_path": "/a..b" })))

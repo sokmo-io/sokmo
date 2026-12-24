@@ -197,6 +197,8 @@ export interface ServerUpdates {
     skipped: number;
     /** The first agent that can say what waits. */
     agent_needed: string;
+    /** A restart also reloads PHP sites that started during an installation. */
+    reloads_started: boolean;
 }
 
 export interface InstalledProgram {

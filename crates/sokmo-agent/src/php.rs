@@ -74,7 +74,14 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             };
             crate::say(&php.status(&records)?)
         }
-        ["count"] => crate::usage::read(&System).map(drop),
+        ["count"] => {
+            let counted = crate::usage::read(&System);
+            // The count itself is right, whatever happens here.
+            if let Err(error) = crate::change::share_left(&System) {
+                eprintln!("Cannot share the memory between the PHP sites: {error:#}");
+            }
+            counted.map(drop)
+        }
         ["usage"] => crate::say(&crate::usage::read(&System)?),
         ["terminal", version] => php.choose(version.parse()?),
         ["repair"] => crate::change::repair_all(&System),
@@ -748,17 +755,24 @@ pub fn check_key(host: &impl Host, key: &str, fingerprint: &str) -> Result<()> {
 /// unattended-upgrades updates in small steps and the hook runs after each. PHP must not start
 /// again between two of them, when an extension can be missing.
 ///
-/// `look` is asked again and again while this waits.
-pub fn while_dpkg_works(lock: impl AsRef<Path>, mut look: impl FnMut() -> Result<()>) -> Result<()> {
+/// `look` is asked again and again while this waits. `false`: dpkg still works after all this time.
+pub fn while_dpkg_works(
+    lock: impl AsRef<Path>,
+    patience: Duration,
+    mut look: impl FnMut() -> Result<()>,
+) -> Result<bool> {
     let Ok(file) = File::open(lock) else {
-        return Ok(());
+        return Ok(true);
     };
-    let give_up = Instant::now() + Duration::from_secs(60 * 60);
-    while Instant::now() < give_up && is_held(&file)? {
+    let give_up = Instant::now() + patience;
+    while is_held(&file)? {
+        if Instant::now() >= give_up {
+            return Ok(false);
+        }
         look()?;
         std::thread::sleep(Duration::from_secs(1));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Whether apt or dpkg is at work.

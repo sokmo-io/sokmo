@@ -7,8 +7,8 @@
 #     never "up to date", and does not hide the other sources;
 #   - a look waits for apt's own daily work, and apt's daily work waits for a look;
 #   - the timer runs every 3 hours, at a minute that stays the same on one server;
-#   - after OpenSSL is replaced, a PHP site uses the new one without losing a request, and a Rust site
-#     is named but goes on;
+#   - after OpenSSL is replaced, a PHP site uses the new one without losing a short request, and a Rust
+#     site is named but goes on. A request that needs more than 10 seconds is cut off;
 #   - `updates restart` restarts a service on old files, and neither PostgreSQL nor a Rust site;
 #   - a failure of the agent never reaches apt.
 #
@@ -224,8 +224,9 @@ make_sites() {
     release=/home/acme/acme/releases/one
     as acme mkdir -p "$release/public"
     # Long enough that every update finds open requests.
+    # One long sleep would end at once when PHP is told to reload.
     # shellcheck disable=SC2016
-    as acme sh -c 'echo "<?php usleep(400000); echo \"fine\";" >"$1/public/index.php"' sh "$release"
+    as acme sh -c 'echo "<?php if (isset(\$_GET[\"seconds\"])) { touch(\"/home/acme/began.\" . (int) \$_GET[\"seconds\"]); for (\$end = microtime(true) + (int) \$_GET[\"seconds\"]; microtime(true) < \$end;) { usleep(50000); } } usleep(400000); echo \"fine\";" >"$1/public/index.php"' sh "$release"
     as acme setfacl -m "u:$web_user:x" -- "$release"
     as acme setfacl -R -m "u:$web_user:rX,d:u:$web_user:rx" -- "$release/public"
     as acme ln -sfn "$release" /home/acme/acme/current
@@ -249,6 +250,10 @@ drop_sites() {
     if [[ -e /var/lib/sokmo-test-authority ]]; then "$here/test-authority.sh" stop; fi
 }
 get() { curl -sk -m 30 --resolve acme.internal:443:127.0.0.1 https://acme.internal/; }
+long() { # <seconds>: keeps the answer, then its status and how long it took
+    curl -sk -m 40 -o "$work/long.$1" -w '%{http_code} %{time_total}' \
+        --resolve acme.internal:443:127.0.0.1 "https://acme.internal/?seconds=$1" >"$work/long.$1.end"
+}
 serves() { [[ $(get) == fine ]]; }
 main_pid() { systemctl show -p MainPID --value "$1"; }
 since() { systemctl show -p ExecMainStartTimestampMonotonic --value "$1"; }
@@ -358,6 +363,7 @@ all() {
     same "a restart of the timer keeps its minute" \
         "$(systemctl show -p NextElapseUSecRealtime --value sokmo-updates.timer)" "$next"
     check "apt has the hook" grep -q 'updates refresh' <(apt-config dump DPkg::Post-Invoke)
+    check "and says when dpkg begins" grep -q sokmo-dpkg-began <(apt-config dump DPkg::Pre-Invoke)
     check "the first look starts by itself" wait_for 300 test -s "$state"
     before=$(stat -c '%Y %i' "$state")
     check "configure again ends well" "$agent" configure
@@ -499,13 +505,26 @@ all() {
     before="$(since blog-web.service) $(since updatestest.service)"
     load
     sleep 2
+    # The agent waits for this lock before the reload, so both long requests are open when it comes.
+    exec 9>>/run/sokmo-php.lock
+    flock 9
     check "$package is installed again" apt-get install -yq --reinstall "$package"
     check "the Rust site still uses the old one" old_ssl blog-web.service
+    check "the PHP site too, until the reload" old_ssl acme-web.service
+    long 8 9>&- &
+    long 20 9>&- &
+    check "PHP has both long requests" wait_for 5 test -e /home/acme/began.8 -a -e /home/acme/began.20
+    exec 9>&-
     check "the PHP site gets the new one by itself" wait_for 60 fails old_ssl acme-web.service
     sleep 3
     load_ends
     same "no request of $requests was lost" "$lost" 0
     check "and there were enough to notice one" test "$requests" -gt 40
+    same "a request of 8 seconds finished" "$(<"$work/long.8")" fine
+    # PHP ends it after 10 seconds, until a second PHP runs beside the old one (#173).
+    same "one of 20 seconds was cut off" "$(cut -d' ' -f1 "$work/long.20.end")" 502
+    took=$(cut -d' ' -f2 "$work/long.20.end" | cut -d. -f1)
+    check "after the 10 seconds that it had ($took s)" test "$took" -ge 10 -a "$took" -lt 18
     check "the agent does not name the PHP site any more" wait_for 30 says 'not old("php_site")'
     same "it names the Rust site" "$(ask 'old("site")[0]["site"]')" 2
     check "and the service" says 'any(x["unit"] == "updatestest.service" for x in old("service"))'

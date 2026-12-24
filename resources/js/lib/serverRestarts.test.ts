@@ -12,6 +12,7 @@ const updates: ServerUpdates = {
     old_files: [],
     skipped: 0,
     agent_needed: '0.13.0',
+    reloads_started: true,
 };
 const old = (kind: OldFiles['kind']): OldFiles => ({ kind, name: kind, php: false });
 const at = '2026-12-23T04:00:00Z';

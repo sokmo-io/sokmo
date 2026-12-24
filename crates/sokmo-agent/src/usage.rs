@@ -3,9 +3,10 @@
 //! lines become a few numbers for the day, and the file is empty again.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
@@ -21,6 +22,8 @@ const STATE: &str = "/var/lib/sokmo/php-usage.json";
 const DAY: u64 = 24 * 60 * 60;
 /// One line is about 30 bytes. More than this is not counted, and goes away too.
 const MOST_READ: u64 = 256 * 1024 * 1024;
+/// What may stay of a site that nobody can count.
+const MOST_LEFT: u64 = 4 * 1024 * 1024;
 
 const SERVICE_PATH: &str = "/etc/systemd/system/sokmo-php-usage.service";
 const SERVICE: &str = "# Managed by the sokmo-agent package.
@@ -106,19 +109,32 @@ pub fn read(host: &impl Host) -> Result<Vec<SiteUsage>> {
 
 fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
     let _lock = host::lock(host.lock_dir().join("sokmo-php-usage.lock"))?;
-    let records = host.records()?;
+    let (mut records, mut unread) = (Vec::new(), Vec::new());
+    for (name, record) in host.entries()? {
+        match record {
+            Ok(record) => records.push(record),
+            Err(error) => {
+                eprintln!("Cannot count for {name}: {error:#}");
+                unread.push(name);
+            }
+        }
+    }
     let mut sites = Vec::new();
     for record in records.iter().filter(|record| record.site.php.is_some()) {
         sites.push((record, record.site.target()?.slug().to_owned()));
+    }
+    if let Err(error) = empty_others(host, &sites) {
+        eprintln!("Cannot empty the files of other sites: {error:#}");
     }
     // A damaged file costs the numbers of a week, not the counting.
     let mut state: State = host
         .config(STATE)?
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
-    state
-        .sites
-        .retain(|id, _| sites.iter().any(|(record, _)| record.site.id == *id));
+    state.sites.retain(|id, _| {
+        sites.iter().any(|(record, _)| record.site.id == *id)
+            || unread.iter().any(|name| name.ends_with(&format!("/{id}.json")))
+    });
     if sites.is_empty() {
         return Ok(Vec::new());
     }
@@ -129,9 +145,15 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
         read_at => read_at.max(now.saturating_sub(DAY)).min(now),
     };
     let hits = limits(host, &sites, since, now);
-    if hits.is_ok() && state.read_at != 0 && since > state.read_at {
-        // Nobody read the time in between, so the failures count from where this question starts.
-        for kept in state.sites.values_mut() {
+    if hits.is_ok() && state.read_at != 0 {
+        // Nobody read the time in between, so the failures count from where this question starts. It does
+        // not ask about a site whose record cannot be read, so for that one they count from now.
+        for (id, kept) in &mut state.sites {
+            let since = match sites.iter().any(|(record, _)| record.site.id == *id) {
+                true if since <= state.read_at => continue,
+                true => since,
+                false => now,
+            };
             for day in kept.days.values_mut() {
                 *day = day.without_failures();
             }
@@ -321,8 +343,59 @@ fn limits(host: &impl Host, sites: &[(&Record, String)], since: u64, now: u64) -
         .collect())
 }
 
-/// Reads the lines and empties the file. The folder belongs to the site, so anything can be there.
+/// The files are in memory, so those of a site without a good record must not grow either. A pool
+/// file of Sokmo says that PHP-FPM writes there.
+fn empty_others(host: &impl Host, sites: &[(&Record, String)]) -> Result<()> {
+    for entry in fs::read_dir(host.lock_dir())? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(slug) = name.to_str().and_then(|name| name.strip_suffix("-web")) else {
+            continue;
+        };
+        if sites.iter().any(|(_, known)| known == slug) {
+            continue;
+        }
+        let log = format!("access.log = /run/{slug}-web/requests.log");
+        let pool = host.config(&format!("/etc/systemd/system/{slug}-web.conf"));
+        let ours = |text: &str| text.starts_with("; Managed by Sokmo: ") && text.lines().any(|line| line == log);
+        if !matches!(pool, Ok(Some(text)) if ours(&text)) {
+            continue;
+        }
+        let emptied = (|| {
+            let file = open_requests(&entry.path().join("requests.log"), entry.metadata()?.uid())?;
+            if let Some(file) = file
+                && file.metadata()?.len() > MOST_LEFT
+            {
+                file.set_len(0)?;
+            }
+            anyhow::Ok(())
+        })();
+        if let Err(error) = emptied {
+            eprintln!("Cannot empty the requests of {slug}: {error:#}");
+        }
+    }
+    Ok(())
+}
+
+/// The pool file as `debian/postrm` leaves it when the package is purged. Nobody counts from then on.
+pub fn uncounted(pool: &str) -> String {
+    pool.split_inclusive('\n')
+        .filter(|line| !line.starts_with("access.log = "))
+        .collect()
+}
+
+/// Reads the lines and empties the file.
 pub fn take_requests(path: &str, owner: u32) -> Result<Requests> {
+    let Some(file) = open_requests(path.as_ref(), owner)? else {
+        return Ok(Requests::default());
+    };
+    let found = add_up(BufReader::with_capacity(64 * 1024, (&file).take(MOST_READ)));
+    file.set_len(0)?;
+    found
+}
+
+/// The folder belongs to the site, so anything can be there.
+fn open_requests(path: &Path, owner: u32) -> Result<Option<File>> {
     let file = match OpenOptions::new()
         .read(true)
         .write(true)
@@ -330,14 +403,16 @@ pub fn take_requests(path: &str, owner: u32) -> Result<Requests> {
         .open(path)
     {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Requests::default()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let about = file.metadata()?;
-    ensure!(about.is_file() && about.uid() == owner, "Unsafe file {path}");
-    let found = add_up(BufReader::with_capacity(64 * 1024, (&file).take(MOST_READ)));
-    file.set_len(0)?;
-    found
+    ensure!(
+        about.is_file() && about.uid() == owner,
+        "Unsafe file {}",
+        path.display()
+    );
+    Ok(Some(file))
 }
 
 /// Each line is `%d %C %M %l`: seconds, percent of one processor, bytes of memory, bytes received.
@@ -388,7 +463,6 @@ fn milliseconds(seconds: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::fs;
     use std::path::PathBuf;
 
     use anyhow::Context;
@@ -466,7 +540,7 @@ mod tests {
         fn lock_dir(&self) -> PathBuf {
             self.locks.as_ref().unwrap().path().into()
         }
-        fn records(&self) -> Result<Vec<Record>> {
+        fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
             let record = |id: u64, slug: &str, php| Record {
                 site: SiteSpec {
                     slug: slug.into(),
@@ -481,7 +555,7 @@ mod tests {
             };
             let mut shop = record(1, "shop", Some(PhpVersion::V8_5));
             shop.site.php_settings = self.settings.get();
-            Ok(vec![
+            let records = [
                 shop,
                 record(2, "blog", Some(PhpVersion::V8_4)),
                 Record {
@@ -491,7 +565,9 @@ mod tests {
                     },
                     ..record(3, "api", None)
                 },
-            ])
+            ];
+            let named = |record: Record| (crate::registry::path(record.site.id), Ok(record));
+            Ok(records.map(named).into())
         }
         fn config(&self, path: &str) -> Result<Option<String>> {
             assert_eq!(path, STATE);
@@ -866,5 +942,245 @@ mod tests {
             ..Requests::default()
         });
         assert_eq!(server.shop(MONDAY).usage.requests, 1);
+    }
+
+    /// Real files: the records of the sites, and what their PHP writes.
+    struct Files {
+        dir: tempfile::TempDir,
+        state: RefCell<Option<String>>,
+    }
+
+    impl Files {
+        fn log(&self, slug: &str) -> PathBuf {
+            self.dir.path().join(format!("run/{slug}-web/requests.log"))
+        }
+    }
+
+    impl Host for Files {
+        fn run(&self, _: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            Ok(String::new())
+        }
+        fn lock_dir(&self) -> PathBuf {
+            self.dir.path().join("run")
+        }
+        fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
+            crate::registry::entries(&self.dir.path().join("sites"), |path| {
+                Ok(Some(fs::read_to_string(path)?))
+            })
+        }
+        fn config(&self, path: &str) -> Result<Option<String>> {
+            if path == STATE {
+                return Ok(self.state.borrow().clone());
+            }
+            let slug = path
+                .strip_prefix("/etc/systemd/system/")
+                .unwrap()
+                .strip_suffix("-web.conf");
+            Ok(slug.map(|slug| {
+                let whose = if slug == "reports" {
+                    "Mine"
+                } else {
+                    "Managed by Sokmo: x PHP-FPM."
+                };
+                format!("; {whose}\n[{slug}]\naccess.log = /run/{slug}-web/requests.log\n")
+            }))
+        }
+        fn save(&self, _: &str, data: &[u8]) -> Result<()> {
+            *self.state.borrow_mut() = Some(String::from_utf8(data.to_vec())?);
+            Ok(())
+        }
+        fn requests(&self, path: &str, owner: u32) -> Result<Requests> {
+            assert_eq!(owner, 1234);
+            let path = self.lock_dir().join(path.strip_prefix("/run/").unwrap());
+            // Whoever runs the tests has the files, and that can be root.
+            let owner = fs::metadata(path.parent().unwrap())?.uid();
+            take_requests(path.to_str().unwrap(), owner)
+        }
+        fn fpm_status(&self, _: &str, _: u32, _: Duration) -> Result<String> {
+            anyhow::bail!("Nobody answers")
+        }
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_stops_no_other_site() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let host = Files {
+            dir: tempfile::tempdir().unwrap(),
+            state: RefCell::default(),
+        };
+        let sites = host.dir.path().join("sites");
+        fs::create_dir(&sites).unwrap();
+        let line = "0.5 100.00 2097152 7\n";
+        for (id, slug) in [(1, "shop"), (2, "blog"), (3, "news")] {
+            let record = Record {
+                site: SiteSpec {
+                    slug: slug.into(),
+                    runtime: Some(Runtime::Php),
+                    php: Some(PhpVersion::V8_5),
+                    ..crate::tests::spec(id)
+                },
+                user: format!("site_{id}"),
+                uid: 1234,
+                installed: BTreeMap::new(),
+                coming: BTreeMap::new(),
+            };
+            let file = sites.join(format!("{id}.json"));
+            fs::write(&file, serde_json::to_vec(&record).unwrap()).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::create_dir_all(host.log(slug).parent().unwrap()).unwrap();
+            fs::write(host.log(slug), line).unwrap();
+        }
+        let requests = |now| -> Vec<_> {
+            let mut sites: Vec<_> = count(&host, now)
+                .unwrap()
+                .iter()
+                .map(|site| (site.site, site.usage.requests))
+                .collect();
+            sites.sort_unstable();
+            sites
+        };
+        assert_eq!(requests(MONDAY), [(1, 1), (2, 1), (3, 1)]);
+
+        let (news, good) = (sites.join("3.json"), fs::read(sites.join("3.json")).unwrap());
+        fs::write(&news, "{").unwrap();
+        for slug in ["shop", "blog"] {
+            fs::write(host.log(slug), line).unwrap();
+        }
+        let large = line.repeat(300_000);
+        fs::write(host.log("news"), &large).unwrap();
+        // A PHP service that somebody made by hand beside those of Sokmo.
+        fs::create_dir_all(host.log("reports").parent().unwrap()).unwrap();
+        fs::write(host.log("reports"), &large).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            fs::write(sites.join(std::ffi::OsStr::from_bytes(b"\xff.json")), "{}").unwrap();
+        }
+        assert_eq!(requests(MONDAY + 300), [(1, 2), (2, 2)]);
+        for slug in ["shop", "blog", "news"] {
+            assert_eq!(fs::read(host.log(slug)).unwrap(), b"", "{slug}");
+        }
+        assert_eq!(fs::metadata(host.log("reports")).unwrap().len(), large.len() as u64);
+
+        // The site can put a link there.
+        let other = host.dir.path().join("other");
+        fs::write(&other, &large).unwrap();
+        fs::remove_file(host.log("news")).unwrap();
+        std::os::unix::fs::symlink(&other, host.log("news")).unwrap();
+        requests(MONDAY + 600);
+        assert_eq!(fs::read_to_string(&other).unwrap(), large);
+
+        // Its numbers are still there when the record is good again.
+        fs::remove_file(host.log("news")).unwrap();
+        fs::write(&news, good).unwrap();
+        assert_eq!(requests(MONDAY + 900), [(1, 2), (2, 2), (3, 1)]);
+        // Nobody looked for its failures meanwhile, so nothing says that there were none.
+        let since: Vec<_> = count(&host, MONDAY + 1200)
+            .unwrap()
+            .iter()
+            .map(|site| (site.site, site.failures_since.unwrap()))
+            .collect();
+        for (id, since) in since {
+            assert_eq!(since, if id == 3 { MONDAY + 600 } else { MONDAY }, "site {id}");
+        }
+    }
+
+    #[test]
+    fn a_purge_of_the_package_ends_the_lines_and_the_next_agent_knows_the_file() {
+        let start = "; Managed by Sokmo: shop.example.com PHP-FPM.\n[shop]\n";
+        let pool = format!("{start}access.log = /run/shop-web/requests.log\naccess.format = \"%d\"\n");
+        let foreign = "[reports]\naccess.log = /run/reports-web/requests.log\n";
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let folder = dir.path().to_str().unwrap();
+        let units = format!("{folder}/etc/systemd/system");
+        fs::create_dir_all(&units).unwrap();
+        for (unit, text) in [("shop-web", pool.as_str()), ("reports-web", foreign)] {
+            fs::create_dir_all(at(&format!("run/{unit}"))).unwrap();
+            fs::write(at(&format!("run/{unit}/requests.log")), "1\n").unwrap();
+            let text = text.replace("/run", &format!("{folder}/run"));
+            fs::write(format!("{units}/{unit}.conf"), text).unwrap();
+        }
+        // The whole script, in a folder of this test. Its last file says that it came to the end.
+        let last = at("etc/ssh/sshd_config.d/90-sokmo.conf");
+        fs::create_dir_all(last.parent().unwrap()).unwrap();
+        let mut postrm = include_str!("../debian/postrm").replace("sed -i ", "sed -i.old ");
+        for part in ["/etc/", "/run/", "/usr/lib/"] {
+            postrm = postrm.replace(part, &format!("{folder}{part}"));
+        }
+        // The state is what systemd says now, and after a second.
+        let purge = |reload: &str, state: [&str; 2]| {
+            fs::write(&last, "").unwrap();
+            let [now, later] = state;
+            let script = format!(
+                "nft() {{ :; }}\nnow='{now}'\nsleep() {{ now='{later}'; }}\nsystemctl() {{ case \"$*\" in\n\
+                 try-*) echo \"$*\"; {reload};;\nshow*shop-web*) [ -n \"$now\" ] && echo \"$now\";;\n\
+                 stop*|*.timer) echo \"$*\";;\ndaemon-reload) ;;\n*) return 1;;\nesac; }}\n{postrm}"
+            );
+            let ran = std::process::Command::new("sh")
+                .args(["-c", &script, "postrm", "purge"])
+                .output()
+                .unwrap();
+            let asked = String::from_utf8(ran.stdout).unwrap();
+            (asked, ran.status.success(), !last.exists())
+        };
+        let reload = "try-reload-or-restart shop-web.service\n";
+        fs::write(format!("{units}/sokmo-php-usage.timer"), "").unwrap();
+        // A count that still runs would write the line into the pool again.
+        let first = format!("disable --now sokmo-php-usage.timer\nstop sokmo-php-usage.service\n{reload}");
+        assert_eq!(purge("exit 1", ["running"; 2]), (first, false, false), "killed");
+        // dpkg keeps the purge open then, and the next one tries again.
+        assert_eq!(
+            purge("return 1", ["running"; 2]),
+            (reload.into(), false, true),
+            "it still writes"
+        );
+        assert_eq!(
+            purge("return 1", [""; 2]),
+            (reload.into(), false, true),
+            "systemd does not answer"
+        );
+        // systemd skips the reload then, and PHP can have read the pool before.
+        assert_eq!(
+            purge("return 0", ["start"; 2]),
+            (String::new(), false, true),
+            "it starts"
+        );
+        assert!(at("run/shop-web/requests.log").exists());
+        assert_eq!(
+            purge("return 0", ["start", "running"]),
+            (reload.into(), true, true),
+            "it is ready"
+        );
+        assert_eq!(
+            purge("return 0", ["running"; 2]),
+            (String::new(), true, true),
+            "once is enough"
+        );
+        // systemd also calls a unit that is not there dead. One that waits for its next start has no process.
+        for state in ["dead", "failed", "auto-restart"] {
+            fs::write(at("run/shop-web/requests.log"), "1\n").unwrap();
+            assert_eq!(purge("return 5", [state; 2]), (reload.into(), true, true), "{state}");
+            assert!(!at("run/shop-web/requests.log").exists());
+        }
+        assert_eq!(
+            fs::read_to_string(format!("{units}/reports-web.conf")).unwrap(),
+            foreign.replace("/run", &format!("{folder}/run"))
+        );
+        assert!(at("run/reports-web/requests.log").exists());
+        let left = fs::read_to_string(format!("{units}/shop-web.conf")).unwrap();
+        assert_eq!(left, format!("{start}access.format = \"%d\"\n"));
+
+        let path = "/etc/systemd/system/shop-web.conf";
+        let record = Record {
+            site: crate::tests::spec(1),
+            user: "site_1".into(),
+            uid: 1000,
+            installed: [(path.to_owned(), pool.clone())].into(),
+            coming: BTreeMap::new(),
+        };
+        assert!(record.wrote(path, &left) && record.wrote(path, &pool));
+        assert!(!record.wrote(path, &format!("{left}; mine\n")));
     }
 }

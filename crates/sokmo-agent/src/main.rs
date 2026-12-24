@@ -37,7 +37,7 @@ use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use host::{Host, System, account, private_dir};
+use host::{Host, Lock, System, account, private_dir};
 use php::Php;
 use registry::{Record, check_files, render, validate};
 
@@ -211,7 +211,7 @@ fn main() -> Result<()> {
         ["update"] if data.is_empty() => return system::update(),
         _ => {}
     }
-    let locks = host::site_locks(&System)?;
+    let (own, locks) = command_locks(&System, &args, &data)?;
     if data.is_empty() {
         match args.as_slice() {
             ["reboot-window", "on"] => return system::reboot_window(&System, true),
@@ -285,8 +285,8 @@ fn main() -> Result<()> {
         if deploy {
             change::deploy_goes_on(&System, id, release::limit(task) + change::BETWEEN_COMMANDS)?;
         }
-        // Migrations can take minutes, and other sites must not wait for them.
-        drop(locks);
+        // Migrations can take minutes, and nothing must wait for them.
+        drop((own, locks));
         let code = System.stream("/usr/bin/systemd-run", &command)?;
         if deploy {
             let silent = if code == 0 {
@@ -348,19 +348,37 @@ fn main() -> Result<()> {
             let cursor = cursor.first().copied();
             follow::follow(&System, &mut io::stdout(), &source, lines, cursor)
         }
-        ["unit", _, verb, kind] => {
-            let run = || unit(&System, &site, verb, kind);
-            if site.php.is_none() || *verb == "is-active" {
-                return run();
-            }
-            change::with_unit(&System, id, verb, kind, run)
-        }
+        ["unit", _, verb, kind] => unit_command(&System, &site, verb, kind, locks),
         ["journal", _, kind, lines, options @ ..] => {
             let source = journal_source(&site, record.uid, kind, registry::began(&System, id)?)?;
             journal(&System, &source, lines.parse()?, options)
         }
         _ => bail!("Unknown operation"),
     }
+}
+
+/// The lock of the command's own site, when it works with the units of one, and the locks for sites.
+fn command_locks(host: &impl Host, args: &[&str], data: &[u8]) -> Result<(Option<Lock>, (Lock, Lock))> {
+    let id = match args {
+        ["site", "apply"] => Some(serde_json::from_slice::<SiteSpec>(data)?.id),
+        // It only asks.
+        ["unit", _, "is-active", _] => None,
+        ["unit", id, _, _] | ["site", "remove", id, ..] | ["site", "release", id, _, _] => Some(id.parse()?),
+        _ => None,
+    };
+    let own = id.map(|id| host::own_lock(host, id)).transpose()?;
+    Ok((own, host::site_locks(host)?))
+}
+
+/// The caller keeps the lock of this site, when it changes something.
+fn unit_command(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str, locks: (Lock, Lock)) -> Result<()> {
+    // systemd waits up to 150 seconds for a worker to finish its job, and other sites must not.
+    drop(locks);
+    let run = || unit(host, site, verb, kind);
+    if site.php.is_none() || verb == "is-active" {
+        return run();
+    }
+    change::with_unit(host, site.id, verb, kind, run)
 }
 
 fn registered<'a>(
@@ -580,7 +598,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         visitors::follow(host, record.site.id);
     }
     if old.is_none() && site.php.is_some() {
-        share_memory(host);
+        share_memory(host, Some(site.id));
     }
     let units = site.app_units();
     systemctl(host, &["try-restart"], &units)?;
@@ -731,6 +749,9 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
                 &registry::began_path(record.site.id),
                 updates::now()?.to_string().as_bytes(),
             )?;
+        }
+        if site.php.is_some() {
+            change::will_share(host)?;
         }
         record.save(host)?;
     }
@@ -1234,17 +1255,20 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
         close_database(true)?;
     }
     host.install(&registry::creating(id), None)?;
+    if site.php.is_some() {
+        change::will_share(host)?;
+    }
     host.install(&registry::path(id), None)?;
     host.install(&marker, None)?;
     if site.php.is_some() {
-        share_memory(host);
+        share_memory(host, None);
     }
     Ok(())
 }
 
 /// The command itself is done, whatever happens to the other sites.
-fn share_memory(host: &impl Host) {
-    if let Err(error) = change::share_memory(host) {
+fn share_memory(host: &impl Host, own: Option<u64>) {
+    if let Err(error) = change::share_memory(host, own) {
         eprintln!("Cannot share the memory between the PHP sites: {error:#}");
     }
 }
@@ -1315,9 +1339,8 @@ fn remove_services(
     }
     if files.php.is_some() {
         // Exit 5: none is running.
-        for unit in [release::unit(site)].into_iter().chain(change::trial_units(site)) {
-            host.run(SYSTEMCTL, &["stop", &unit], &[], &[0, 5])?;
-        }
+        host.run(SYSTEMCTL, &["stop", &release::unit(site)], &[], &[0, 5])?;
+        change::end_trials(host, site)?;
     }
     // Before the web unit, or a visitor starts that again.
     if let Some(php) = &files.php

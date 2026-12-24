@@ -1583,6 +1583,39 @@ async fn a_site_without_a_release_has_nothing_to_restart(app: Application) -> la
 }
 
 #[laravel::test]
+async fn a_restart_after_a_first_deploy_that_died_does_not_say_restarted(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    update!(site {
+        current_release_id: None::<u64>,
+        status: SiteStatus::Down,
+    })
+    .await?;
+    let restart = async || {
+        app.post(format!("/sites/{}/restart", site.public_id))
+            .acting_as(&owner)
+            .json(serde_json::json!({}))
+            .await
+    };
+    // Without `current`, systemd starts nothing and does not call that a failure.
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.restart", FakeResponse::ok().stdout("inactive"));
+    let response = restart().await;
+    response.assert_status(422);
+    let said = response.json()["errors"]["daemon"][0].to_string();
+    assert!(said.contains("no release of this site"), "{said}");
+    assert_eq!(runner.keys(), ["site.restart"], "no other question");
+
+    // The panel only did not know it.
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.restart", FakeResponse::ok().stdout("active"));
+    restart().await.assert_redirect();
+    assert_eq!(runner.keys(), ["site.restart", "site.restart"]);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_php_site_restarts_only_its_workers(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (_, team) = support::owner().await?;

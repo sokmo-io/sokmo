@@ -93,8 +93,6 @@ write /var/lib/sokmo/sites/2.grants
 /usr/bin/systemctl stop app-2-scheduler.service
 /usr/bin/systemctl kill --kill-whom=all --signal=KILL app-2-scheduler.service
 /usr/bin/systemctl stop app-2-artisan.service
-/usr/bin/systemctl stop app-2_trial.service
-/usr/bin/systemctl stop app-2-trial.service
 /usr/bin/systemctl disable --now app-2-web.socket
 /usr/bin/systemctl disable --now app-2-web.service
 /usr/bin/systemctl disable --now app-2-worker@1.service app-2-worker@2.service
@@ -119,8 +117,10 @@ write /var/lib/sokmo/sites/2.deploying
 write /var/lib/sokmo/sites/2.keys-version
 write /var/lib/sokmo/sites/2.began
 write /var/lib/sokmo/sites/2.creating
+write /var/lib/sokmo/php-memory-left
 write /var/lib/sokmo/sites/2.json
 write /var/lib/sokmo/sites/2.removing
+write /var/lib/sokmo/php-memory-left
 === a site on a port: removed
 write /var/lib/sokmo/sites/1.removing
 write /var/lib/sokmo/sites/1.grants
@@ -162,6 +162,7 @@ write /etc/sokmo-guard.nft
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable sokmo-guard.service
 write /var/lib/sokmo/sites/1.began
+write /var/lib/sokmo/php-memory-left
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/sites/shop.pending
 write /var/lib/sokmo/sites/1.creating
@@ -197,6 +198,7 @@ write /etc/nginx/sites/app-1.conf
 /usr/bin/systemctl reload nginx
 /usr/bin/systemctl try-reload-or-restart app-1-web.service
 write /var/lib/sokmo/sites/1.json
+write /var/lib/sokmo/php-memory-left
 /usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
 /usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
 === a PHP site: another main domain
@@ -241,8 +243,6 @@ write /var/lib/sokmo/sites/2.grants
 /usr/bin/systemctl stop app-2-scheduler.service
 /usr/bin/systemctl kill --kill-whom=all --signal=KILL app-2-scheduler.service
 /usr/bin/systemctl stop app-2-artisan.service
-/usr/bin/systemctl stop app-2_trial.service
-/usr/bin/systemctl stop app-2-trial.service
 /usr/bin/systemctl disable --now app-2-web.socket
 /usr/bin/systemctl disable --now app-2-web.service
 /usr/bin/systemctl disable --now app-2-worker@1.service app-2-worker@2.service
@@ -266,8 +266,10 @@ write /var/lib/sokmo/sites/2.deploying
 write /var/lib/sokmo/sites/2.keys-version
 write /var/lib/sokmo/sites/2.began
 write /var/lib/sokmo/sites/2.creating
+write /var/lib/sokmo/php-memory-left
 write /var/lib/sokmo/sites/2.json
 write /var/lib/sokmo/sites/2.removing
+write /var/lib/sokmo/php-memory-left
 === a PHP site: removed
 write /var/lib/sokmo/sites/1.removing
 write /var/lib/sokmo/sites/1.grants
@@ -275,8 +277,6 @@ write /var/lib/sokmo/sites/1.grants
 /usr/bin/systemctl stop app-1-scheduler.service
 /usr/bin/systemctl kill --kill-whom=all --signal=KILL app-1-scheduler.service
 /usr/bin/systemctl stop app-1-artisan.service
-/usr/bin/systemctl stop app-1_trial.service
-/usr/bin/systemctl stop app-1-trial.service
 /usr/bin/systemctl disable --now app-1-web.socket
 /usr/bin/systemctl disable --now app-1-web.service
 /usr/bin/systemctl disable --now app-1-worker@1.service app-1-worker@2.service
@@ -303,5 +303,7 @@ write /var/lib/sokmo/sites/1.deploying
 write /var/lib/sokmo/sites/1.keys-version
 write /var/lib/sokmo/sites/1.began
 write /var/lib/sokmo/sites/1.creating
+write /var/lib/sokmo/php-memory-left
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/sites/1.removing
+write /var/lib/sokmo/php-memory-left

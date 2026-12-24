@@ -22,6 +22,10 @@ export const phpNumbers: Record<PhpNumber, About> = {
     seconds: { name: 'Time for one request', ini: 'max_execution_time', unit: 's', step: 10 },
     fields: { name: 'Fields in one form', ini: 'max_input_vars', unit: '', step: 500 },
 };
+/** As in `process_control_timeout` of `ops/templates/site-php-web.conf`. */
+export const FINISH_SECONDS = 10;
+/** What a reload or a restart of PHP does to its open requests. */
+export const phpReload = `Requests may finish for up to ${FINISH_SECONDS} seconds. Longer ones are cut off.`;
 export const START = { name: 'Keep processes ready', ini: 'pm' };
 export const startWords = { ready: 'Always', needed: 'When needed' };
 

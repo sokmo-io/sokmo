@@ -342,6 +342,11 @@ impl Host for Server {
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
         let verb = if content.is_some() { "write" } else { "remove" };
         self.calls.borrow_mut().push(format!("{verb} {path}"));
+        // The count of every five minutes must not come between these two.
+        if path.ends_with("/php-memory-left") || (path == UNFINISHED && content.is_none()) {
+            let lock = crate::host::try_lock(self.locks.path().join("sokmo-agent.lock"))?;
+            ensure!(lock.is_none(), "{verb} {path} without the locks for sites");
+        }
         let (folder, _) = path.rsplit_once('/').unwrap();
         ensure!(
             FOLDERS.contains(&folder) || self.made.borrow().contains(folder),
@@ -605,6 +610,21 @@ fn a_second_installation_changes_nothing() -> Result<()> {
     let changed: Vec<_> = calls.iter().filter(changes).collect();
     assert!(changed.is_empty(), "{changed:?}");
     Ok(())
+}
+
+#[test]
+fn a_cut_right_after_the_installation_leaves_word_to_share_the_memory() {
+    let server = Server::new();
+    server.install("9.7").unwrap();
+    let mark = "/var/lib/sokmo/php-memory-left";
+    let calls = server.calls.borrow();
+    let at = |text: String| calls.iter().position(|call| *call == text);
+    let first = at(format!("write {mark}"));
+    assert!(
+        first.is_some() && first < at(format!("remove {UNFINISHED}")),
+        "{calls:#?}"
+    );
+    assert_eq!(server.file(mark), None, "all is done");
 }
 
 #[test]

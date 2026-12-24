@@ -226,9 +226,19 @@ it('gives background work a limit of its own, without a trial for web pages', ()
     press('Review and save');
     expect(text()).toContain('Web pages do not notice.');
     expect(text()).toContain('needs more than 256 MB is stopped');
-    expect(text()).not.toContain('No request is lost');
+    expect(text()).not.toContain('Requests may finish');
     press('Save');
     expect(put.mock.calls[0]![1]).toEqual({ job_memory: 256 });
+});
+
+it('says that a reload cuts off a request after 10 seconds', () => {
+    const queue = 'A deploy or an update can cut off a request after 10 seconds, so long work belongs in the queue.';
+    show({ chosen: { seconds: 10 } });
+    expect(text()).not.toContain(queue);
+    press('More: Time');
+    expect(text()).toContain(queue);
+    press('Review and save');
+    expect(text()).toContain('Requests may finish for up to 10 seconds. Longer ones are cut off.');
 });
 
 it('takes the limit for background work away, and tries what comes with it', () => {

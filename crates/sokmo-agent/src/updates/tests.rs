@@ -23,6 +23,10 @@ struct Server {
     plan: Cell<&'static str>,
     installed: Cell<&'static str>,
     mains: Cell<&'static str>,
+    /// The state of the units, and since when.
+    states: RefCell<String>,
+    /// Happens during the next reload or restart.
+    meanwhile: RefCell<Option<Box<dyn FnOnce()>>>,
     reject: Cell<&'static str>,
     calls: RefCell<Vec<String>>,
 }
@@ -74,10 +78,20 @@ impl Host for Server {
                 .unwrap_or_default(),
             php::APT_GET => self.plan.get().into(),
             "/usr/bin/dpkg-query" => self.installed.get().into(),
+            SYSTEMCTL if args.contains(&"--timestamp=unix") => self.states.borrow().clone(),
             SYSTEMCTL if args[0] == "show" => self.mains.get().into(),
             SYSTEMCTL if args[0] == "is-enabled" => "enabled\n".into(),
             SYSTEMCTL if args[0] == "is-active" => "active\n".into(),
-            SYSTEMCTL => String::new(),
+            SYSTEMCTL => {
+                if let Some(happens) = self
+                    .meanwhile
+                    .borrow_mut()
+                    .take_if(|_| args.contains(&"reload") || args.contains(&"restart"))
+                {
+                    happens();
+                }
+                String::new()
+            }
             _ => bail!("unexpected {call}"),
         })
     }
@@ -141,6 +155,8 @@ impl Fixture {
                 plan: Cell::new(NOTHING),
                 installed: Cell::new("installed 8.4.29-1+debsuryorg24.04.1+1\nnot-installed \n"),
                 mains: Cell::new(""),
+                states: RefCell::default(),
+                meanwhile: RefCell::default(),
                 reject: Cell::new(""),
                 calls: RefCell::default(),
             },
@@ -175,8 +191,11 @@ impl Fixture {
             etc: dir.join("etc"),
             lists: dir.join("lists"),
             dpkg: dir.join("status"),
+            dpkg_lock: dir.join("dpkg"),
             daily_lock: dir.join("daily"),
             look_lock: dir.join("look"),
+            refresh_lock: dir.join("refresh"),
+            began: dir.join("began"),
             patience: Duration::ZERO,
         }
     }
@@ -213,6 +232,40 @@ impl Fixture {
             .unwrap();
     }
 
+    /// What apt runs before dpkg starts, at this time.
+    fn dpkg_begins(&self, at: u64) -> impl FnOnce() + use<> {
+        let mark = self.dir.path().join("began");
+        move || {
+            let command = HOOK
+                .split('"')
+                .nth(1)
+                .unwrap()
+                .replace("/usr/sbin/sokmo-agent", "/bin/sh");
+            assert!(command.contains(BEGAN_PATH) && HOOK.contains("DPkg::Pre-Invoke { \""));
+            let is_new = !mark.exists();
+            let command = command.replace(BEGAN_PATH, mark.to_str().unwrap());
+            let ran = std::process::Command::new("/bin/sh").args(["-c", &command]).status();
+            assert!(ran.unwrap().success());
+            if is_new {
+                time(&mark, at);
+            }
+        }
+    }
+
+    fn dpkg_ends(&self, at: u64) {
+        time(&self.dir.path().join("status"), at);
+    }
+
+    fn started(&self, units: &[(&str, u64)]) {
+        let states = units.iter().map(|(name, at)| {
+            format!(
+                "Id={name}\nActiveState=active\nStateChangeTimestamp=@{at}\nActiveEnterTimestamp=@{at}\n\
+                 ExecMainStartTimestamp=@{at}\nSlice=sokmo-sites.slice\n"
+            )
+        });
+        *self.server.states.borrow_mut() = states.collect::<Vec<_>>().join("\n");
+    }
+
     /// The commands that change something.
     fn changes(&self) -> Vec<String> {
         let calls = self.server.calls.take();
@@ -223,6 +276,20 @@ impl Fixture {
             .map(String::from)
             .collect()
     }
+}
+
+/// Belongs to the open file, so this process sees it as if another one held it.
+fn dpkg_works(lock: &fs::File, works: bool) {
+    use std::os::fd::AsRawFd;
+
+    let mut whole: libc::flock = unsafe { std::mem::zeroed() };
+    whole.l_type = if works { libc::F_WRLCK } else { libc::F_UNLCK } as libc::c_short;
+    assert_eq!(unsafe { libc::fcntl(lock.as_raw_fd(), libc::F_OFD_SETLK, &whole) }, 0);
+}
+
+fn time(path: &std::path::Path, at: u64) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(at)).unwrap();
 }
 
 #[test]
@@ -583,7 +650,7 @@ fn a_refresh_reloads_php_sites_and_nothing_else() {
         (
             "shop-worker@2.service",
             "/usr/bin/php8.4 /home/shop/shop/current/artisan queue:work",
-            Some("--no-block restart shop-worker@2.service"),
+            Some("--no-block try-restart shop-worker@2.service"),
         ),
         ("shop-scheduler.service", "/usr/bin/php8.4 artisan schedule:run", None),
         (
@@ -601,6 +668,337 @@ fn a_refresh_reloads_php_sites_and_nothing_else() {
         fixture.server.mains.set(Box::leak(mains.into_boxed_str()));
         fixture.updates().reload_sites().unwrap();
         assert_eq!(fixture.changes(), expected.into_iter().collect::<Vec<_>>(), "{name}");
+    }
+}
+
+#[test]
+fn nothing_reloads_while_dpkg_works() {
+    let fixture = Fixture::new();
+    let ssl = &["/usr/lib/x86_64-linux-gnu/libssl.so.3 (deleted)"][..];
+    fixture.unit_file("shop-web.service", "/usr/sbin/php-fpm8.4 --nodaemonize");
+    fixture.process(50, &format!("{SLICE}/shop-web.service"), ssl);
+    fixture.server.mains.set("MainPID=50\nId=shop-web.service\n");
+    let updates = fixture.updates();
+    let changes = Changes::in_folder(
+        &fixture.server,
+        fixture.dir.path(),
+        updates.dpkg_lock.clone(),
+        Duration::ZERO,
+    );
+
+    let dpkg = fs::File::create(&updates.dpkg_lock).unwrap();
+    dpkg_works(&dpkg, true);
+    // A refresh has this lock while it waits for dpkg, and the person at the button does not wait.
+    let waits = host::lock(&updates.refresh_lock).unwrap();
+    let refused = std::thread::scope(|scope| {
+        let (tell, told) = std::sync::mpsc::channel();
+        let locks = (updates.dpkg_lock.clone(), updates.refresh_lock.clone());
+        scope.spawn(move || {
+            let fixture = Fixture::new();
+            let updates = Updates {
+                dpkg_lock: locks.0,
+                refresh_lock: locks.1,
+                ..fixture.updates()
+            };
+            let _ = tell.send(
+                updates
+                    .restart(Duration::ZERO)
+                    .map(drop)
+                    .map_err(|error| error.to_string()),
+            );
+        });
+        let answer = told.recv_timeout(Duration::from_secs(5));
+        drop(waits);
+        answer
+    });
+    assert_eq!(refused.unwrap().unwrap_err(), sokmo_engine::updates::INSTALLING);
+    assert_eq!(
+        updates.restart(Duration::ZERO).map(drop).unwrap_err().to_string(),
+        sokmo_engine::updates::INSTALLING
+    );
+    fixture.dpkg_begins(1_798_000_000)();
+    assert!(updates.refresh(&changes).is_err(), "the wait is over");
+    // dpkg begins between the look at its lock and this.
+    assert!(updates.reload_sites().is_err());
+    fixture.dpkg_begins(1_798_000_060)();
+    updates.reload_left().unwrap();
+    assert_eq!(fixture.changes(), Vec::<String>::new());
+
+    dpkg_works(&dpkg, false);
+    fixture.unit_file("blog-web.service", "/usr/sbin/php-fpm8.4 --nodaemonize");
+    fixture.started(&[("blog-web.service", 1_798_000_030)]);
+    updates.restart(Duration::ZERO).unwrap().1.unwrap();
+    assert_eq!(
+        fixture.changes(),
+        ["reload blog-web.service", "reload shop-web.service"]
+    );
+    updates.reload_left().unwrap();
+    assert_eq!(fixture.changes(), ["reload shop-web.service"]);
+    // Whether the sites answer afterwards is not part of this.
+    let _ = updates.refresh(&changes);
+    assert_eq!(fixture.changes(), ["reload shop-web.service"]);
+}
+
+#[test]
+fn a_php_site_that_started_while_dpkg_worked_reloads_afterwards() {
+    const BEGAN: u64 = 1_798_000_000;
+    let fixture = Fixture::new();
+    for name in ["shop", "late", "old", "last"] {
+        fixture.unit_file(&format!("{name}-web.service"), "/usr/sbin/php-fpm8.4 --nodaemonize");
+    }
+    fixture.unit_file("shop-worker@.service", "/usr/bin/php8.4 artisan queue:work");
+    fixture.unit_file("api-web.service", "/home/api/api/current/api");
+    fixture.unit_file("reports-web.service", "/usr/sbin/php-fpm8.4");
+    fixture.started(&[
+        ("shop-web.service", BEGAN + 30),
+        ("shop-worker@1.service", BEGAN + 30),
+        ("api-web.service", BEGAN + 30),
+        // Its open requests kept the new PHP waiting until dpkg worked.
+        ("late-web.service", BEGAN - 5),
+        ("old-web.service", BEGAN - 3600),
+        ("last-web.service", BEGAN + 125),
+    ]);
+    let other = "\nId=reports-web.service\nActiveState=active\nStateChangeTimestamp=@1798000030\nSlice=system.slice\n";
+    let off =
+        "\nId=last-worker@1.service\nActiveState=inactive\nStateChangeTimestamp=@1798000030\nSlice=sokmo-sites.slice\n";
+    fixture.server.states.borrow_mut().push_str(&format!("{other}{off}"));
+    let updates = fixture.updates();
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), Vec::<String>::new(), "dpkg did not work");
+
+    fixture.dpkg_begins(BEGAN)();
+    // unattended-upgrades works in steps.
+    fixture.dpkg_begins(BEGAN + 60)();
+    fixture.dpkg_ends(BEGAN + 120);
+    updates.reload_sites().unwrap();
+    let expected = [
+        "reload late-web.service",
+        "reload shop-web.service",
+        "--no-block try-restart shop-worker@1.service",
+    ];
+    assert_eq!(fixture.changes(), expected);
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), Vec::<String>::new(), "once is enough");
+}
+
+#[test]
+fn a_site_that_reloads_when_dpkg_begins_again_reloads_once_more() {
+    const BEGAN: u64 = 1_798_000_000;
+    let fixture = Fixture::new();
+    let ssl = &["/usr/lib/x86_64-linux-gnu/libssl.so.3 (deleted)"][..];
+    fixture.unit_file("shop-web.service", "/usr/sbin/php-fpm8.4 --nodaemonize");
+    fixture.process(50, &format!("{SLICE}/shop-web.service"), ssl);
+    fixture.server.mains.set("MainPID=50\nId=shop-web.service\n");
+    fixture.started(&[("shop-web.service", BEGAN - 3600)]);
+    fixture.dpkg_begins(BEGAN)();
+    fixture.dpkg_ends(BEGAN + 10);
+
+    // The look at dpkg's lock was before this.
+    *fixture.server.meanwhile.borrow_mut() = Some(Box::new(fixture.dpkg_begins(BEGAN + 60)));
+    let updates = fixture.updates();
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), ["reload shop-web.service"]);
+
+    // It has the new library, and perhaps not each extension.
+    fixture.process(50, &format!("{SLICE}/shop-web.service"), &[]);
+    fixture.started(&[("shop-web.service", BEGAN + 60)]);
+    fixture.dpkg_ends(BEGAN + 90);
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), ["reload shop-web.service"]);
+    fixture.started(&[("shop-web.service", BEGAN + 91)]);
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), Vec::<String>::new());
+}
+
+#[test]
+fn an_installation_that_begins_during_a_restart_stops_it() {
+    let fixture = Fixture::new();
+    let ssl = &["/usr/lib/x86_64-linux-gnu/libssl.so.3 (deleted)"][..];
+    let mut mains = String::new();
+    for (pid, name) in (50..).zip(["blog-web.service", "shop-web.service"]) {
+        fixture.unit_file(name, "/usr/sbin/php-fpm8.4 --nodaemonize");
+        fixture.process(pid, &format!("{SLICE}/{name}"), ssl);
+        mains += &format!("MainPID={pid}\nId={name}\n\n");
+    }
+    fixture.process(60, "system.slice/redis-server.service", ssl);
+    mains += "MainPID=60\nId=redis-server.service\n";
+    fixture.server.mains.set(Box::leak(mains.into_boxed_str()));
+    let updates = fixture.updates();
+    let dpkg = fs::File::create(&updates.dpkg_lock).unwrap();
+    let begins = dpkg.try_clone().unwrap();
+    *fixture.server.meanwhile.borrow_mut() = Some(Box::new(move || dpkg_works(&begins, true)));
+
+    let error = updates.restart(Duration::ZERO).map(drop).unwrap_err().to_string();
+    assert_eq!(error, INSTALLING);
+    assert_eq!(fixture.changes(), ["reload blog-web.service"]);
+
+    // The rest is for the refresh after it.
+    dpkg_works(&dpkg, false);
+    fixture.process(50, &format!("{SLICE}/blog-web.service"), &[]);
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), ["reload shop-web.service"]);
+
+    // A site that cannot reload holds up no service.
+    fixture.server.reject.set("reload shop-web.service");
+    assert!(updates.restart(Duration::ZERO).unwrap().1.is_err());
+    assert_eq!(
+        fixture.changes(),
+        ["reload shop-web.service", "restart redis-server.service"]
+    );
+}
+
+#[test]
+fn an_installation_that_begins_between_two_services_stops_the_restart() {
+    let ssl = &["/usr/lib/x86_64-linux-gnu/libssl.so.3 (deleted)"][..];
+    for (names, only) in [
+        (["caddy.service", "redis-server.service"], "restart caddy.service"),
+        (
+            ["sokmo-web.service", "sokmo-worker.service"],
+            "--no-block restart sokmo-web.service",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        let mut mains = String::new();
+        for (pid, name) in (50..).zip(names) {
+            fixture.process(pid, &format!("system.slice/{name}"), ssl);
+            mains += &format!("MainPID={pid}\nId={name}\n\n");
+        }
+        fixture.server.mains.set(Box::leak(mains.into_boxed_str()));
+        let updates = fixture.updates();
+        let dpkg = fs::File::create(&updates.dpkg_lock).unwrap();
+        *fixture.server.meanwhile.borrow_mut() = Some(Box::new(move || {
+            dpkg_works(&dpkg, true);
+            // The lock ends with the file.
+            std::mem::forget(dpkg);
+        }));
+        let error = updates.restart(Duration::ZERO).map(drop).unwrap_err().to_string();
+        assert_eq!((error.as_str(), fixture.changes()), (INSTALLING, vec![only.to_owned()]));
+    }
+}
+
+#[test]
+fn a_person_does_not_wait_for_a_refresh_and_hears_what_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refresh");
+    let _refresh = host::lock(&path).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let fixture = Fixture::new();
+        let updates = Updates {
+            refresh_lock: path,
+            ..fixture.updates()
+        };
+        let refused = updates.restart(Duration::ZERO).map(drop);
+        let _ = tell.send(refused.map_err(|error| error.to_string()));
+    });
+    let answer = told.recv_timeout(Duration::from_secs(5));
+    assert_eq!(
+        answer.expect("it waits").unwrap_err(),
+        sokmo_engine::updates::RESTARTING
+    );
+}
+
+#[test]
+fn a_site_that_could_not_reload_after_dpkg_gets_another_try() {
+    const BEGAN: u64 = 1_798_000_000;
+    let fixture = Fixture::new();
+    for name in ["blog-web.service", "shop-web.service"] {
+        fixture.unit_file(name, "/usr/sbin/php-fpm8.4 --nodaemonize");
+    }
+    fixture.started(&[("blog-web.service", BEGAN + 30), ("shop-web.service", BEGAN + 30)]);
+    fixture.dpkg_begins(BEGAN)();
+    fixture.dpkg_ends(BEGAN + 60);
+    let updates = fixture.updates();
+    fixture.server.reject.set("reload shop-web.service");
+    assert!(updates.reload_sites().is_err());
+    assert_eq!(
+        fixture.changes(),
+        ["reload blog-web.service", "reload shop-web.service"]
+    );
+
+    // A reload that fails also moves the time of the state.
+    let states = |shop: u64| {
+        let unit = |name: &str, started: u64| {
+            format!(
+                "Id={name}-web.service\nActiveState=active\nStateChangeTimestamp=@{}\nActiveEnterTimestamp=@{started}\n\
+                 ExecMainStartTimestamp=@{started}\nSlice=sokmo-sites.slice\n",
+                BEGAN + 80
+            )
+        };
+        *fixture.server.states.borrow_mut() = [unit("blog", BEGAN + 30), unit("shop", shop)].join("\n");
+    };
+    states(BEGAN + 30);
+    assert!(updates.reload_left().is_err());
+    assert_eq!(fixture.changes(), ["reload shop-web.service"]);
+    fixture.server.reject.set("");
+    updates.reload_left().unwrap();
+    assert_eq!(fixture.changes(), ["reload shop-web.service"]);
+    updates.reload_left().unwrap();
+    assert_eq!(fixture.changes(), Vec::<String>::new());
+
+    // A new process since then needs nothing.
+    fixture.started(&[("blog-web.service", BEGAN + 80), ("shop-web.service", BEGAN + 30)]);
+    fixture.dpkg_begins(BEGAN)();
+    fixture.server.reject.set("reload shop-web.service");
+    assert!(updates.reload_sites().is_err());
+    fixture.changes();
+    fixture.server.reject.set("");
+    states(BEGAN + 70);
+    updates.reload_left().unwrap();
+    assert_eq!(fixture.changes(), Vec::<String>::new());
+    assert!(!updates.began.with_extension("seen").exists() && !updates.began.with_extension("failed").exists());
+}
+
+#[test]
+fn php_that_still_starts_when_dpkg_is_done_reloads_later() {
+    const BEGAN: u64 = 1_798_000_000;
+    let fixture = Fixture::new();
+    fixture.unit_file("shop-web.service", "/usr/sbin/php-fpm8.4 --nodaemonize");
+    let state = |state: &str, changed: u64, active: u64| {
+        *fixture.server.states.borrow_mut() = format!(
+            "Id=shop-web.service\nActiveState={state}\nStateChangeTimestamp=@{changed}\n\
+             ActiveEnterTimestamp=@{active}\nExecMainStartTimestamp=@{}\nSlice=sokmo-sites.slice\n",
+            BEGAN + 59
+        );
+    };
+    fixture.dpkg_begins(BEGAN)();
+    fixture.dpkg_ends(BEGAN + 60);
+    let updates = fixture.updates();
+    state("activating", BEGAN + 59, BEGAN - 3600);
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), Vec::<String>::new());
+
+    // PHP reads its extensions when it starts, and not when it is ready.
+    state("active", BEGAN + 70, BEGAN + 70);
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), ["reload shop-web.service"]);
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), Vec::<String>::new());
+
+    // Somebody else reloaded it before the refresh.
+    fixture.dpkg_begins(BEGAN)();
+    state("active", BEGAN + 75, BEGAN + 70);
+    updates.reload_sites().unwrap();
+    assert_eq!(fixture.changes(), Vec::<String>::new());
+}
+
+#[test]
+fn a_mark_that_comes_at_the_same_moment_is_not_lost() {
+    let fixture = Fixture::new();
+    let updates = fixture.updates();
+    let seen = updates.began.with_extension("seen");
+    for _ in 0..5000 {
+        let apt = std::thread::spawn({
+            let mark = updates.began.clone();
+            move || fs::write(mark, "").unwrap()
+        });
+        while !apt.is_finished() {
+            updates.take_mark().unwrap();
+        }
+        apt.join().unwrap();
+        assert!(updates.began.exists() || seen.exists());
+        let _ = fs::remove_file(&updates.began);
+        let _ = fs::remove_file(&seen);
     }
 }
 

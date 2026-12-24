@@ -377,7 +377,14 @@ fn marker(host: &impl Host, id: u64) -> Result<Option<Marker>> {
 /// The site as it is after the change.
 fn on(host: &impl Host, record: &Record, marker: Marker) -> Result<(Record, SiteFiles)> {
     let mut next = after(record, marker);
-    let files = registry::render(host, &next.site.target()?)?;
+    let mut files = registry::render(host, &next.site.target()?)?;
+    // The web part goes on, so a pool that still has to follow in `share_memory` stays as PHP knows it.
+    if marker.only_jobs(record)
+        && let Some(php) = &mut files.php
+        && let Some(live) = record.installed.get(&php.pool.path)
+    {
+        php.pool.contents.clone_from(live);
+    }
     next.remember(&files);
     Ok((next, files))
 }
@@ -412,24 +419,55 @@ fn try_hold(host: &impl Host, id: u64) -> Result<Option<Lock>> {
     host::try_lock(host.lock_dir().join(format!("sokmo-php-change-{id}.lock")))
 }
 
+/// There while PHP sites still have to follow in [`share_memory`].
+const LEFT: &str = "/var/lib/sokmo/php-memory-left";
+
+/// Before a PHP site comes or goes or a database program is ready, so that a cut right after it leaves
+/// the work to [`share_left`].
+pub fn will_share(host: &impl Host) -> Result<()> {
+    host.save(LEFT, b"")
+}
+
 /// How a PHP site keeps its processes depends on how many of them the server has. So this follows
-/// after a site came or went. It only reloads, which loses no request.
-pub fn share_memory(host: &impl Host) -> Result<()> {
-    let mut failed = Vec::new();
+/// after a site came or went. It only reloads, so requests of up to 10 seconds finish. The caller's `own`
+/// new site is right already, and the caller has its lock.
+pub fn share_memory(host: &impl Host, own: Option<u64>) -> Result<()> {
+    let (mut failed, mut left) = (Vec::new(), false);
     for record in host.records()?.iter().filter(|record| record.site.php.is_some()) {
         let id = record.site.id;
-        // While its PHP changes, a site keeps what it has. The next site that comes or goes, or the
-        // next agent, brings it in line.
-        let Some(_hold) = try_hold(host, id)? else { continue };
-        if host.exists(&registry::changing(id))? || host.exists(&registry::removing(id))? {
+        if own == Some(id) || host.exists(&registry::removing(id))? {
+            continue;
+        }
+        // While its PHP changes or its units restart, a site keeps what it has, and `share_left` does it
+        // later.
+        let (Some(_own), Some(_hold)) = (host::try_own_lock(host, id)?, try_hold(host, id)?) else {
+            left = true;
+            continue;
+        };
+        if host.exists(&registry::changing(id))? {
+            left = true;
             continue;
         }
         if let Err(error) = share_with(host, record) {
             failed.push(format!("site {id}: {error:#}"));
         }
     }
+    if left || !failed.is_empty() {
+        will_share(host)?;
+    } else if host.exists(LEFT)? {
+        host.install(LEFT, None)?;
+    }
     ensure!(failed.is_empty(), "Not changed: {}", failed.join("; "));
     Ok(())
+}
+
+/// The sites that did not follow in [`share_memory`]. The count of every five minutes comes here.
+pub fn share_left(host: &impl Host) -> Result<()> {
+    if !host.exists(LEFT)? {
+        return Ok(());
+    }
+    let _locks = site_locks(host)?;
+    share_memory(host, None)
 }
 
 fn share_with(host: &impl Host, record: &Record) -> Result<()> {
@@ -473,11 +511,25 @@ pub fn settle(host: &impl Host, record: &Record) -> Result<()> {
 
 /// Repairs every site whose change was cut off.
 pub fn repair_all(host: &impl Host) -> Result<()> {
-    let _locks = site_locks(host)?;
     let mut failed = Vec::new();
-    for record in host.records()?.iter().filter(|record| record.site.php.is_some()) {
+    // A site that is removed at this moment would make the whole list unreadable.
+    let locks = site_locks(host)?;
+    let records = host.records()?;
+    drop(locks);
+    for record in records.iter().filter(|record| record.site.php.is_some()) {
         let id = record.site.id;
+        // A restart of a site can take minutes. Only one that needs a repair waits for it.
+        if !host.exists(&registry::changing(id))? && !trial_left(host, &record.site.target()?)? {
+            continue;
+        }
+        let _own = host::own_lock(host, id)?;
+        let _locks = site_locks(host)?;
         let Some(_hold) = try_hold(host, id)? else { continue };
+        // The command before this one can have changed it.
+        let records = host.records()?;
+        let Some(record) = records.iter().find(|record| record.site.id == id) else {
+            continue;
+        };
         if let Err(error) = repair(host, record) {
             failed.push(format!("site {id}: {error:#}"));
         }
@@ -492,11 +544,7 @@ fn repair(host: &impl Host, record: &Record) -> Result<()> {
         return Ok(());
     }
     let site = record.site.target()?;
-    for name in [trial_name(&site), old_trial_name(&site)] {
-        if host.exists(&pool_path(&name))? {
-            end_trial(host, &name)?;
-        }
-    }
+    end_trials(host, &site)?;
     undo(host, record, &site)
 }
 
@@ -550,6 +598,10 @@ fn restart(empty: bool) -> &'static str {
 /// Takes the temporary extensions away from a site when their time is over. There is no trial: the site
 /// ran without them before, and nothing may keep them on.
 pub fn end_temporary(host: &impl Host, id: u64) -> Result<()> {
+    // The next minute tries again.
+    let Some(_own) = host::try_own_lock(host, id)? else {
+        return Ok(());
+    };
     let _locks = site_locks(host)?;
     let Some(_hold) = try_hold(host, id)? else {
         return Ok(());
@@ -631,16 +683,27 @@ fn old_trial_name(site: &SiteTarget) -> String {
     format!("{}-trial", site.slug())
 }
 
-pub fn trial_units(site: &SiteTarget) -> [String; 2] {
-    [trial_name(site), old_trial_name(site)].map(|name| format!("{name}.service"))
-}
-
 fn pool_path(trial: &str) -> String {
     format!("/run/{trial}.conf")
 }
 
+/// Whether a trial was cut off, also one of agent 0.15.0.
+fn trial_left(host: &impl Host, site: &SiteTarget) -> Result<bool> {
+    Ok(host.exists(&pool_path(&trial_name(site)))? || host.exists(&pool_path(&old_trial_name(site)))?)
+}
+
 fn trial_socket(site: &SiteTarget) -> String {
     format!("/run/{}/web.sock", trial_name(site))
+}
+
+/// Ends what a cut left. Without its pool file, a service with such a name is not from Sokmo.
+pub fn end_trials(host: &impl Host, site: &SiteTarget) -> Result<()> {
+    for name in [trial_name(site), old_trial_name(site)] {
+        if host.exists(&pool_path(&name))? {
+            end_trial(host, &name)?;
+        }
+    }
+    Ok(())
 }
 
 fn end_trial(host: &impl Host, trial: &str) -> Result<()> {
@@ -825,6 +888,7 @@ impl<'a, H: Host> Change<'a, H> {
     }
 
     fn take_out(&self, wanted: &Wanted) -> Result<bool> {
+        let _own = host::own_lock(self.host, wanted.site)?;
         let _locks = site_locks(self.host)?;
         let _hold = self.repaired(wanted)?;
         let (mut record, site, _) = find(self.host, wanted)?;
@@ -850,6 +914,7 @@ impl<'a, H: Host> Change<'a, H> {
 
     /// `None`: it is done already.
     fn begin(&self, wanted: &Wanted) -> Result<Option<Begun>> {
+        let _own = host::own_lock(self.host, wanted.site)?;
         let _locks = site_locks(self.host)?;
         let hold = self.repaired(wanted)?;
         let (record, site, folder) = find(self.host, wanted)?;

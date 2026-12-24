@@ -20,6 +20,7 @@ const fine: ServerUpdates = {
     old_files: [],
     skipped: 0,
     agent_needed: '0.13.0',
+    reloads_started: true,
 };
 const text = (updates: Partial<ServerUpdates>, security?: number | null) => {
     const box = document.createElement('div');
@@ -108,17 +109,36 @@ it('names a few sites and counts the rest', () => {
     expect(box.querySelector('a[href="/sites/api"]')).not.toBeNull();
 });
 
+it('says that a PHP site can reload also when only a service is named', () => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const rows: OldFiles[] = [{ kind: 'service', name: 'redis-server.service', php: false }];
+    const show = (started: boolean) =>
+        act(() => root.render(<RestartOldFiles serverId="one" serverName="web" rows={rows} started={started} />));
+    show(true);
+    act(() => document.querySelector<HTMLButtonElement>('button')!.click());
+    expect(document.querySelector('dialog')!.textContent).toContain('started during an installation, they reload.');
+    // An older agent does not know when a site started.
+    show(false);
+    expect(document.querySelector('dialog')!.textContent).toContain(
+        'If the web processes of a PHP site use old files, they reload.',
+    );
+    act(() => root.unmount());
+});
+
 it('restarts only what can restart, after saying what that does', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     const root = createRoot(document.body.appendChild(document.createElement('div')));
     const show = (rows: OldFiles[]) =>
-        act(() => root.render(<RestartOldFiles serverId="one" serverName="web" rows={rows} />));
+        act(() => root.render(<RestartOldFiles serverId="one" serverName="web" rows={rows} started />));
     show([site('api'), { kind: 'postgresql', name: 'postgresql@18-main.service', php: false }]);
     expect(document.querySelector('button')).toBeNull();
     show([site('shop', 'php_site', true), { kind: 'service', name: 'redis-server.service', php: false }]);
     act(() => document.querySelector<HTMLButtonElement>('button')!.click());
     const dialog = document.querySelector('dialog')!;
     expect(dialog.textContent).toContain('Restart 1 PHP site and 1 service on web?');
+    expect(dialog.textContent).toContain(
+        'If the web processes of a PHP site use old files or started during an installation, they reload. Requests may finish for up to 10 seconds. Longer ones are cut off.',
+    );
     expect(dialog.textContent).toContain('Rust and Go sites and PostgreSQL stay as they are.');
     const confirm = [...dialog.querySelectorAll('button')].find((button) => button.textContent?.startsWith('Restart'));
     act(() => confirm!.click());

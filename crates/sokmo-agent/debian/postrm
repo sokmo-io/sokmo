@@ -30,10 +30,43 @@ if [ "${1:-}" = purge ]; then
     fi
     if [ -f /etc/systemd/system/sokmo-php-usage.timer ]; then
         systemctl disable --now sokmo-php-usage.timer
+        # A count that still runs could write the line below into a pool again.
+        systemctl stop sokmo-php-usage.service
         rm -f /etc/systemd/system/sokmo-php-usage.timer /etc/systemd/system/sokmo-php-usage.service
         systemctl daemon-reload
     fi
-    rm -f /etc/apt/apt.conf.d/55sokmo-updates
+    # Nobody empties these files now, and they are in memory. A new agent adds the line again. The file goes
+    # after the reload, so a purge that was cut off before it reloads PHP the next time.
+    writes=
+    for pool in /etc/systemd/system/*-web.conf; do
+        unit=${pool##*/}
+        unit=${unit%.conf}
+        requests=/run/$unit/requests.log
+        if [ -f "$pool" ] && head -n 1 "$pool" | grep -q '^; Managed by Sokmo: '; then
+            sed -i "\|^access\.log = $requests\$|d" "$pool"
+            if [ -f "$requests" ]; then
+                # While PHP starts, systemd skips a reload, and PHP can have read the pool before.
+                for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    state=$(systemctl show --property=SubState --value "$unit.service" || true)
+                    if [ "$state" != start ]; then break; fi
+                    sleep 1
+                done
+                # Empty when systemd does not answer. It calls a unit that is not there dead.
+                if [ "$state" != start ]; then
+                    if systemctl try-reload-or-restart "$unit.service"; then
+                        state=reloaded
+                    else
+                        state=$(systemctl show --property=SubState --value "$unit.service" || true)
+                    fi
+                fi
+                case $state in
+                    reloaded | dead | failed | auto-restart*) rm -f "$requests" ;;
+                    *) writes="$writes $unit.service" ;;
+                esac
+            fi
+        fi
+    done
+    rm -f /etc/apt/apt.conf.d/55sokmo-updates /run/sokmo-dpkg-began /run/sokmo-dpkg-began.seen /run/sokmo-dpkg-began.failed
     # `php` is then the newest installed version again, as Debian has it.
     if [ -f /usr/lib/sokmo-php ]; then update-alternatives --remove php /usr/lib/sokmo-php; fi
     rm -f /usr/lib/sokmo-php /etc/sokmo-php
@@ -43,4 +76,8 @@ if [ "${1:-}" = purge ]; then
     rm -f /etc/sokmo-guard.nft
     rm -f /etc/ssh/sshd_config.d/90-sokmo.conf /etc/sudoers.d/sokmo
     if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service || true; fi
+    if [ -n "$writes" ]; then
+        echo "These did not reload, and their request logs keep filling the memory:$writes. Restart them, then purge again." >&2
+        exit 1
+    fi
 fi

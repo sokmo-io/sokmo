@@ -178,16 +178,16 @@ fn a_list_of_modules_from_a_php_that_failed_does_not_count() {
 }
 
 #[test]
-fn a_trial_of_an_older_agent_is_taken_away_too() {
-    let server = Server::new();
-    server
-        .files
-        .borrow_mut()
-        .insert("/run/app-1-trial.conf".into(), "trial".into());
-    repair(&server, &server.record()).unwrap();
-    assert_eq!(server.called("stop app-1-trial.service"), 1);
-    assert!(!server.files.borrow().contains_key("/run/app-1-trial.conf"));
-    server.whole(OLD);
+fn a_trial_that_was_cut_off_is_taken_away_also_one_of_an_older_agent() {
+    for name in ["app-1-trial", "app-1_trial"] {
+        let server = Server::new();
+        let pool = format!("/run/{name}.conf");
+        server.files.borrow_mut().insert(pool.clone(), "trial".into());
+        repair_all(&server).unwrap();
+        assert_eq!(server.called(&format!("stop {name}.service")), 1, "{name}");
+        assert!(!server.files.borrow().contains_key(&pool), "{name}");
+        server.whole(OLD);
+    }
 }
 
 #[test]
@@ -432,6 +432,10 @@ fn the_end_waits_for_a_deploy_and_for_another_change() {
     end_temporary(&server, 1).unwrap();
     assert_eq!(on_now(&server).len(), 2);
     drop(running);
+    let restarts = crate::host::own_lock(&server, 1).unwrap();
+    end_temporary(&server, 1).unwrap();
+    assert_eq!(on_now(&server).len(), 2);
+    drop(restarts);
     end_temporary(&server, 1).unwrap();
     server.whole(OLD);
     assert_eq!(on_now(&server), ["imagick"]);

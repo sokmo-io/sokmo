@@ -22,6 +22,7 @@ import { cn } from '@/lib/cn';
 import { formatList, formatMonth, plural } from '@/lib/format';
 import { canChoose } from '@/lib/phpExtensions';
 import {
+    FINISH_SECONDS,
     jobMemory,
     maxMemory,
     megabytes,
@@ -29,6 +30,7 @@ import {
     phpHit,
     phpMost,
     phpNumbers,
+    phpReload,
     phpTooSmall,
     phpUse,
     sayPhp,
@@ -223,6 +225,14 @@ function Values({
             onChange: (value: number) => set(of, value),
         };
     };
+    const time = row('seconds');
+    const withQueue = (words: ReactNode) => (
+        <>
+            {words}
+            {time.value > FINISH_SECONDS &&
+                ` A deploy or an update can cut off a request after ${FINISH_SECONDS} seconds, so long work belongs in the queue.`}
+        </>
+    );
     // A PHP without this limit takes no new one.
     const old = ({ max_memory, ...others }: PhpSettings): PhpSettings =>
         max_memory && (!values.max_memory_since || chosen.max_memory) ? { ...others, max_memory } : others;
@@ -366,8 +376,8 @@ function Values({
                                 <PhpNumberRow {...row('upload')}>
                                     For one file. The web server lets the same size through.
                                 </PhpNumberRow>
-                                <PhpNumberRow {...row('seconds')}>
-                                    Only the work of PHP counts, not waiting for the database.
+                                <PhpNumberRow {...time} happened={time.happened && withQueue(time.happened)}>
+                                    {withQueue('Only the work of PHP counts, not waiting for the database.')}
                                 </PhpNumberRow>
                                 <PhpNumberRow {...row('fields')}>
                                     PHP drops what is above it, and the visitor sees no error.
@@ -669,7 +679,10 @@ function Review({
                     )}
                     {jobs && <li>The workers finish their jobs, then start again. Deploys wait for that.</li>}
                     {!onlyJobs && (
-                        <li>No request is lost.{!jobs && ' Deploys wait until it is done, a few seconds.'}</li>
+                        <li>
+                            {phpReload}
+                            {!jobs && ' Deploys wait until it is done, a few seconds.'}
+                        </li>
                     )}
                     <li>The old values stay one press away on this page, and in the Diary.</li>
                 </ul>

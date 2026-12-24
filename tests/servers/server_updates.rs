@@ -394,6 +394,23 @@ async fn the_answer_goes_with_the_server(_app: Application) -> laravel::Result<(
 }
 
 #[laravel::test]
+async fn only_an_agent_of_0_16_reloads_sites_that_started_during_an_installation(
+    app: Application,
+) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    for (version, reloads) in [("0.15.0", false), ("0.16.0", true)] {
+        let server = server(&team, Some(version)).await?;
+        store(&server, fine(), 0).await?;
+        let page = app
+            .get(format!("/servers/{}", server.public_id))
+            .acting_as(&owner)
+            .await;
+        assert_eq!(prop(&page, "updates.reloads_started"), json!(reloads), "{version}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_restart_that_fails_keeps_the_last_answer(app: Application) -> laravel::Result<()> {
     let remote = support::FakeRemote::new();
     let runner = remote.runner();
@@ -417,5 +434,27 @@ async fn a_restart_that_fails_keeps_the_last_answer(app: Application) -> laravel
     )
     .await;
     assert_eq!(says(&app, &owner, &server).await.2, "old_files");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_restart_during_an_installation_says_when_to_try_again(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, Some("0.16.0")).await?;
+    for said in [
+        "The server is installing packages. Try again in a few minutes.",
+        "Another restart is still going on. Try again in a minute.",
+    ] {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "updates.restart",
+            FakeResponse::exit(1).stderr(format!("Error: {said}")),
+        );
+        app.post(format!("/servers/{}/maintenance", server.public_id))
+            .acting_as(&owner)
+            .form([("operation", "restart_services")])
+            .await
+            .assert_invalid_messages(&[("operation", &format!("Could not apply this change. {said}"))]);
+    }
     Ok(())
 }
