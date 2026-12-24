@@ -12,6 +12,9 @@ once, and Sokmo restores it right after that to see that it works. The page show
 close it. It then says whether the database is safe, what is not in the copy, and what to do when something is missing.
 Copies and tests run one at a time on each server, so your sites stay fast.
 
+The lists of sites find the last health check of each site directly. For a short time after the first checks of a panel
+they could end with an error after 30 seconds, because PostgreSQL had not counted the checks yet.
+
 The menu with the three dots stands only on the first page of a server. It was the same on every page, so **Copy SSH command**
 or **Re-trust host key** also stood over a list of databases. **Add MySQL** is a button on the Databases page now, and
 **Re-trust host key** is on the Access page, as before.

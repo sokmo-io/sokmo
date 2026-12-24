@@ -175,7 +175,8 @@ pub struct Site {
     pub databases: HasMany<SiteDatabase>,
     #[has_many]
     pub health_checks: HasMany<HealthCheck>,
-    #[has_one(latest_of_many = HealthCheck::checked_at)]
+    /// Only with [`Site::load_latest_check`]: `with` reads every check.
+    #[has_one]
     pub latest_check: HasOne<Option<HealthCheck>>,
     /// Only with [`Site::load_latest_deployment`]: `with` reads every deployment.
     #[has_one]

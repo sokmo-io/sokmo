@@ -781,14 +781,9 @@ impl SiteDetail {
         Ok(detail)
     }
 
-    /// What a site detail reads besides the site's own columns...
+    /// What a site detail reads besides the site's own columns and [`Site::load_latest_check`]...
     pub fn relations() -> impl IntoEager<Site> {
-        (
-            Site::server,
-            Site::favicon_version,
-            Site::current_release,
-            Site::latest_check,
-        )
+        (Site::server, Site::favicon_version, Site::current_release)
     }
 }
 
@@ -979,14 +974,10 @@ impl SiteCard {
     pub async fn list(sites: db::Builder<Site>) -> laravel::Result<Vec<Self>> {
         let mut sites = sites
             .order_by(Site::domain)
-            .with((
-                Site::server,
-                Site::favicon_version,
-                Site::current_release,
-                Site::latest_check,
-            ))
+            .with((Site::server, Site::favicon_version, Site::current_release))
             .get()
             .await?;
+        Site::load_latest_check(&mut sites).await?;
         Site::load_latest_deployment(&mut sites).await?;
         show_unchecked(&mut sites).await?;
         Ok(sites.iter().map(Self::from).collect())
@@ -995,7 +986,8 @@ impl SiteCard {
 
 impl SiteState {
     pub async fn list(sites: db::Builder<Site>) -> laravel::Result<Vec<Self>> {
-        let mut sites = sites.order_by(Site::domain).with(Site::latest_check).get().await?;
+        let mut sites = sites.order_by(Site::domain).get().await?;
+        Site::load_latest_check(&mut sites).await?;
         Site::load_latest_deployment(&mut sites).await?;
         show_unchecked(&mut sites).await?;
         Ok(sites

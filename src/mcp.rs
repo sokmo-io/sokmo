@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::slice::from_mut;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::context::Context;
@@ -161,13 +162,15 @@ async fn find_site(caller: &Caller, site_id: i64) -> Result<Site> {
     if !caller.may_reach(site_id) {
         return Err(missing());
     }
-    Site::query()
+    let mut site = Site::query()
         .filter(Site::id.eq(id(site_id)) & Site::team_id.eq(team(caller)))
-        .with((Site::server, Site::current_release, Site::latest_check))
+        .with((Site::server, Site::current_release))
         .first()
         .await
         .map_err(internal)?
-        .ok_or_else(missing)
+        .ok_or_else(missing)?;
+    Site::load_latest_check(from_mut(&mut site)).await.map_err(internal)?;
+    Ok(site)
 }
 
 fn kind(daemon: DaemonKind) -> Kind {
@@ -1184,10 +1187,11 @@ impl PanelApi for Panel {
 
                 let mut sites = query
                     .order_by(Site::domain)
-                    .with((Site::server, Site::current_release, Site::latest_check))
+                    .with((Site::server, Site::current_release))
                     .get()
                     .await
                     .map_err(internal)?;
+                Site::load_latest_check(&mut sites).await.map_err(internal)?;
 
                 show_unchecked(&mut sites).await.map_err(internal)?;
                 let projects = project_names(team).await?;
