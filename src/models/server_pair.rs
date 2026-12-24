@@ -11,8 +11,8 @@ use sokmo_engine::database::DatabaseKind;
 
 use crate::models::{TeamRole, User, team_access};
 
-/// An app server and a database server that were made in one step. The droplets keep their own steps and
-/// retries: this row says which two belong together, and whether the one reaches the other.
+/// An app server and a database server that belong together, and whether the one reaches the other. Both
+/// keep their own steps and retries, as droplets or as servers that somebody had already.
 #[model(route_key = "public_id")]
 pub struct ServerPair {
     pub id: u64,
@@ -94,6 +94,15 @@ impl ServerPair {
     /// The pair that a server is part of.
     pub async fn of(server_id: u64) -> laravel::Result<Option<Self>> {
         Self::first_where(Self::app_server_id.eq(server_id) | Self::database_server_id.eq(server_id)).await
+    }
+
+    /// The other server of the two.
+    pub fn partner_of(&self, server_id: u64) -> u64 {
+        if server_id == self.app_server_id {
+            self.database_server_id
+        } else {
+            self.app_server_id
+        }
     }
 
     pub fn program(&self) -> DatabaseKind {

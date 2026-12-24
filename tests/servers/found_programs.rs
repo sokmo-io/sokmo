@@ -311,7 +311,7 @@ async fn a_server_that_was_typed_in_is_looked_at_by_the_first_step(app: Applicat
     assert_eq!(server.status, ServerStatus::Waiting);
     assert!(server.needs_an_answer() && server.provision_error.is_none());
 
-    app::actions::found_programs::agree(&user, &mut server, &["nginx".into(), "mysql".into()]).await?;
+    app::actions::found_programs::agree(&user, &mut server, &["nginx".into(), "mysql".into()], true).await?;
     update!(server {
         status: ServerStatus::Provisioning
     })

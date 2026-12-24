@@ -128,6 +128,18 @@ it('lets the web server change only while the server waits', () => {
         vi.unstubAllGlobals();
     }
 });
+const own: Pick<Parameters<typeof Create>[0], 'attempt' | 'pair_databases' | 'pair_servers'> = {
+    attempt: 'attempt-1',
+    pair_databases: [
+        {
+            kind: 'mysql',
+            suggested: '8.4',
+            versions: [{ version: '8.4', until: '2032-04-30' }],
+            least_memory_mb: 2048,
+        },
+    ],
+    pair_servers: [],
+};
 const postgres = [
     { version: 19, until: '2031-11-19' },
     { version: 18, until: '2030-11-14' },
@@ -135,13 +147,15 @@ const postgres = [
 ];
 it('offers optional provider logos, an optional name, and PostgreSQL 18 in one line', () => {
     const html = renderToStaticMarkup(
-        <Create missing_address={null} postgres_default={18} postgres_versions={postgres} />,
+        <Create {...own} missing_address={null} postgres_default={18} postgres_versions={postgres} />,
     );
     expect(html.match(/name="provider"/g)).toHaveLength(12);
     expect(html).not.toMatch(/name="role"/);
     expect(html.match(/checked=""/g)).toHaveLength(3);
     expect(html).toMatch(/name="servers" checked="" value="one"/);
-    expect(html).toMatch(/href="\/servers\/create\/digitalocean\?servers=two".*?App and database on two servers/s);
+    // Two servers that somebody has are never a way to order droplets.
+    expect(html).not.toContain('servers=two');
+    expect(html).toMatch(/name="servers" value="two".*?App and database on two servers/s);
     expect(html).toMatch(/name="web_server"[^>]*checked="" value="caddy"/);
     expect(html).toMatch(
         /One server for everything.*?Web server.*?Caddy.*?Suggested.*?Nginx.*?after setup starts.*?Where/s,
@@ -158,7 +172,9 @@ it('changes the installation summary and PostgreSQL control with the selected ro
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
     try {
-        act(() => root.render(<Create missing_address={null} postgres_default={18} postgres_versions={postgres} />));
+        act(() =>
+            root.render(<Create {...own} missing_address={null} postgres_default={18} postgres_versions={postgres} />),
+        );
         const press = (name: string, value: string) => {
             const input = container.querySelector<HTMLInputElement>(`input[name="${name}"][value="${value}"]`)!;
             act(() => input.click());

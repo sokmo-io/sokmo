@@ -66,7 +66,7 @@ export default function ServersCreateDroplet(props: CreateDropletPageProps) {
             />
             <div className="grid min-w-0 grid-cols-1 gap-3.5">
                 {props.missing_address && <MissingAddress address={props.missing_address} />}
-                <ServerSource current="droplet" />
+                <ServerSource current="droplet" plan={plan} />
                 {account && !again && <ServerPlan value={plan} onChange={setPlan} />}
                 {account && plan === 'two' ? (
                     shown?.error ? (

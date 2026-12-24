@@ -44,6 +44,7 @@
 - Connect a server with one install command. Sokmo detects the provider, checks the machine, and confirms you can still log in before it turns password login off.
 - Or let Sokmo create a droplet in your own DigitalOcean account. You pick the region and size and see the monthly price first; the droplet then connects itself.
 - Or make an app server and a database server together, in the same region and private network, and follow both on one page.
+- Or connect two servers that you have already, one for your sites and one for their databases. Sokmo proves a private network between them before it uses it, and encrypts the connection without one.
 - Eight repeatable setup steps with live output: packages, a locked-down login account, key-only SSH, PostgreSQL 15 to 19 with automatic minor updates, a firewall with fail2ban, Caddy or Nginx with automatic HTTPS, and the Sokmo agent.
 - Server roles: **App + database** on one machine, or separate **App** and **Database** servers on a private network.
 - One place for everything on a server: how busy and how full it is over time, its sites, databases, backups, access and updates.

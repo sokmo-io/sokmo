@@ -26,6 +26,8 @@ pub mod log_sources;
 pub mod metric_alerts;
 pub mod metrics;
 pub mod oauth;
+pub mod own_pairs;
+pub mod pair_network;
 pub mod panel_updates;
 pub mod php_extensions;
 pub mod php_leftovers;

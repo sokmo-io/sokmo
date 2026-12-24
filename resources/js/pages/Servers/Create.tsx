@@ -3,6 +3,7 @@ import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { BrandMark, partName, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
 import { RoleChoices } from '@/components/ServerRole';
 import { WebServerChoices } from '@/components/WebServer';
+import { OwnPairOrder, type OwnPairProps } from '@/components/OwnPairOrder';
 import { planOf, ServerPlan, type Plan } from '@/components/ServerPlan';
 import { ServerSource } from '@/components/ServerSource';
 import type { ServerRole, WebServer } from '@/types/models';
@@ -24,17 +25,22 @@ import type { PanelAddress } from '@/types/pages';
 import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { named, Picker } from '@/components/Picker';
 
-interface ServersCreateProps {
+interface ServersCreateProps extends Pick<OwnPairProps, 'attempt' | 'pair_databases' | 'pair_servers'> {
     missing_address: PanelAddress | null;
     postgres_versions: PostgresChoice[];
     postgres_default: number;
 }
 
-export default function ServersCreate({ postgres_versions, postgres_default, missing_address }: ServersCreateProps) {
+export default function ServersCreate({
+    postgres_versions,
+    postgres_default,
+    missing_address,
+    ...pair
+}: ServersCreateProps) {
     const { projects = [] } = usePage().props;
     const wanted = useQueryParam('project');
     const asked = planOf(useQueryParam('servers'));
-    const [plan, setPlan] = useState<Plan>(asked === 'part' ? 'part' : 'one');
+    const [plan, setPlan] = useState<Plan>(asked);
     const form = useHttp<
         {
             project_id?: string;
@@ -121,153 +127,157 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
             />
             <div className="grid min-w-0 grid-cols-1 gap-3.5">
                 {missing_address && <MissingAddress address={missing_address} />}
-                <ServerSource current="existing" />
+                <ServerSource current="existing" plan={plan} />
                 <ServerPlan
                     value={plan}
                     onChange={(next) => {
                         setPlan(next);
                         form.setData('role', next === 'part' ? 'app' : 'app_database');
                     }}
-                    pairHref={`/servers/create/digitalocean?servers=two${wanted ? `&project=${encodeURIComponent(wanted)}` : ''}`}
                 />
+                {plan === 'two' && <OwnPairOrder {...pair} blocked={missing_address !== null} />}
             </div>
-            <FormLayout aside={roomy && before}>
-                {!roomy && before}
-                <Card>
-                    <CardHeader title="Server details" icon="server" description="Connect an existing machine" />
-                    <form
-                        noValidate
-                        ref={formRef}
-                        className="grid gap-5 p-5"
-                        onSubmit={(event) => {
-                            event.preventDefault();
-                            void submit();
-                        }}
-                    >
-                        {projects.length > 1 && (
-                            <Field label="Project" error={form.errors.project_id}>
-                                {({ id, describedBy, invalid }) => (
+            {plan !== 'two' && (
+                <FormLayout aside={roomy && before}>
+                    {!roomy && before}
+                    <Card>
+                        <CardHeader title="Server details" icon="server" description="Connect an existing machine" />
+                        <form
+                            noValidate
+                            ref={formRef}
+                            className="grid gap-5 p-5"
+                            onSubmit={(event) => {
+                                event.preventDefault();
+                                void submit();
+                            }}
+                        >
+                            {projects.length > 1 && (
+                                <Field label="Project" error={form.errors.project_id}>
+                                    {({ id, describedBy, invalid }) => (
+                                        <Picker
+                                            label="Project"
+                                            id={id}
+                                            describedBy={describedBy}
+                                            invalid={invalid}
+                                            name="project_id"
+                                            value={form.data.project_id}
+                                            searchPlaceholder="Find a project"
+                                            options={named(projects)}
+                                            onChange={(project) => form.setData('project_id', project)}
+                                        />
+                                    )}
+                                </Field>
+                            )}
+                            {plan === 'part' && (
+                                <RoleChoices
+                                    only={['app', 'database']}
+                                    value={form.data.role}
+                                    onChange={(role) => form.setData('role', role)}
+                                    error={form.errors.role}
+                                />
+                            )}
+                            {form.data.role !== 'database' && (
+                                <WebServerChoices
+                                    value={form.data.web_server}
+                                    onChange={(webServer) => form.setData('web_server', webServer)}
+                                    error={form.errors.web_server}
+                                />
+                            )}
+                            <fieldset>
+                                <legend className="mb-2 flex w-full flex-wrap items-baseline justify-between gap-x-2 text-[12.5px] font-medium text-fg">
+                                    Where is it hosted?
+                                    <span className="text-[12px] font-normal text-fg-muted">
+                                        Optional · Sokmo detects it if you skip
+                                    </span>
+                                </legend>
+                                {!roomy ? (
                                     <Picker
-                                        label="Project"
+                                        label="Server provider"
+                                        value={form.data.provider ?? ''}
+                                        invalid={Boolean(form.errors.provider)}
+                                        describedBy={form.errors.provider ? 'provider-error' : undefined}
+                                        options={[
+                                            { value: '', label: 'Let Sokmo detect it' },
+                                            ...providerChoices.map((choice) => ({
+                                                value: choice,
+                                                label: providerName(choice) ?? choice,
+                                                icon: <ProviderMark provider={choice} />,
+                                            })),
+                                        ]}
+                                        onChange={(provider) => form.setData('provider', provider || undefined)}
+                                    />
+                                ) : (
+                                    <div
+                                        role="radiogroup"
+                                        aria-label="Server provider"
+                                        aria-invalid={form.errors.provider ? true : undefined}
+                                        aria-describedby={form.errors.provider ? 'provider-error' : undefined}
+                                        className="grid grid-cols-2 gap-2 min-[22rem]:grid-cols-3 sm:grid-cols-4 xl:grid-cols-6"
+                                    >
+                                        {providerChoices.map((choice) => (
+                                            <label
+                                                key={choice}
+                                                className="ui-lift flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-line bg-subtle px-0.5 text-center text-[11.5px] leading-tight max-[359px]:text-[11px] text-fg-2 transition-[border-color,background-color,color] duration-150 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
+                                            >
+                                                <input
+                                                    className="sr-only"
+                                                    type="radio"
+                                                    name="provider"
+                                                    value={choice}
+                                                    checked={form.data.provider === choice}
+                                                    onChange={() => form.setData('provider', choice)}
+                                                />
+                                                <ProviderMark provider={choice} />
+                                                {providerName(choice)}
+                                            </label>
+                                        ))}
+                                    </div>
+                                )}
+                                {form.errors.provider && (
+                                    <div className="mt-1.5">
+                                        <ValidationMessage id="provider-error">
+                                            {form.errors.provider}
+                                        </ValidationMessage>
+                                    </div>
+                                )}
+                            </fieldset>
+                            <Field label="Name (optional)" error={form.errors.name}>
+                                {({ id, describedBy, invalid }) => (
+                                    <TextInput
                                         id={id}
-                                        describedBy={describedBy}
-                                        invalid={invalid}
-                                        name="project_id"
-                                        value={form.data.project_id}
-                                        searchPlaceholder="Find a project"
-                                        options={named(projects)}
-                                        onChange={(project) => form.setData('project_id', project)}
+                                        aria-describedby={describedBy}
+                                        aria-invalid={invalid}
+                                        maxLength={64}
+                                        placeholder="Taken from the server's hostname"
+                                        value={form.data.name}
+                                        onChange={(e) => form.setData('name', e.target.value)}
                                     />
                                 )}
                             </Field>
-                        )}
-                        {plan === 'part' && (
-                            <RoleChoices
-                                only={['app', 'database']}
-                                value={form.data.role}
-                                onChange={(role) => form.setData('role', role)}
-                                error={form.errors.role}
-                            />
-                        )}
-                        {form.data.role !== 'database' && (
-                            <WebServerChoices
-                                value={form.data.web_server}
-                                onChange={(webServer) => form.setData('web_server', webServer)}
-                                error={form.errors.web_server}
-                            />
-                        )}
-                        <fieldset>
-                            <legend className="mb-2 flex w-full flex-wrap items-baseline justify-between gap-x-2 text-[12.5px] font-medium text-fg">
-                                Where is it hosted?
-                                <span className="text-[12px] font-normal text-fg-muted">
-                                    Optional · Sokmo detects it if you skip
-                                </span>
-                            </legend>
-                            {!roomy ? (
-                                <Picker
-                                    label="Server provider"
-                                    value={form.data.provider ?? ''}
-                                    invalid={Boolean(form.errors.provider)}
-                                    describedBy={form.errors.provider ? 'provider-error' : undefined}
-                                    options={[
-                                        { value: '', label: 'Let Sokmo detect it' },
-                                        ...providerChoices.map((choice) => ({
-                                            value: choice,
-                                            label: providerName(choice) ?? choice,
-                                            icon: <ProviderMark provider={choice} />,
-                                        })),
-                                    ]}
-                                    onChange={(provider) => form.setData('provider', provider || undefined)}
-                                />
-                            ) : (
-                                <div
-                                    role="radiogroup"
-                                    aria-label="Server provider"
-                                    aria-invalid={form.errors.provider ? true : undefined}
-                                    aria-describedby={form.errors.provider ? 'provider-error' : undefined}
-                                    className="grid grid-cols-2 gap-2 min-[22rem]:grid-cols-3 sm:grid-cols-4 xl:grid-cols-6"
-                                >
-                                    {providerChoices.map((choice) => (
-                                        <label
-                                            key={choice}
-                                            className="ui-lift flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-line bg-subtle px-0.5 text-center text-[11.5px] leading-tight max-[359px]:text-[11px] text-fg-2 transition-[border-color,background-color,color] duration-150 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
-                                        >
-                                            <input
-                                                className="sr-only"
-                                                type="radio"
-                                                name="provider"
-                                                value={choice}
-                                                checked={form.data.provider === choice}
-                                                onChange={() => form.setData('provider', choice)}
-                                            />
-                                            <ProviderMark provider={choice} />
-                                            {providerName(choice)}
-                                        </label>
-                                    ))}
-                                </div>
-                            )}
-                            {form.errors.provider && (
-                                <div className="mt-1.5">
-                                    <ValidationMessage id="provider-error">{form.errors.provider}</ValidationMessage>
-                                </div>
-                            )}
-                        </fieldset>
-                        <Field label="Name (optional)" error={form.errors.name}>
-                            {({ id, describedBy, invalid }) => (
-                                <TextInput
-                                    id={id}
-                                    aria-describedby={describedBy}
-                                    aria-invalid={invalid}
-                                    maxLength={64}
-                                    placeholder="Taken from the server's hostname"
-                                    value={form.data.name}
-                                    onChange={(e) => form.setData('name', e.target.value)}
+                            {form.data.role !== 'app' && (
+                                <PostgresVersion
+                                    versions={postgres_versions}
+                                    suggested={postgres_default}
+                                    value={form.data.postgres_version}
+                                    onChange={(version) => form.setData('postgres_version', version)}
+                                    error={form.errors.postgres_version}
                                 />
                             )}
-                        </Field>
-                        {form.data.role !== 'app' && (
-                            <PostgresVersion
-                                versions={postgres_versions}
-                                suggested={postgres_default}
-                                value={form.data.postgres_version}
-                                onChange={(version) => form.setData('postgres_version', version)}
-                                error={form.errors.postgres_version}
-                            />
-                        )}
-                        <FormAlert messages={[(form.errors as Record<string, string | undefined>).panel]} />
-                        {error && !form.hasErrors && (
-                            <p role="alert" className="text-ui text-danger-fg">
-                                {error}
-                            </p>
-                        )}
-                        <ActionBar cancel="/servers" busy={form.processing}>
-                            <Button type="submit" loading={form.processing} disabled={missing_address !== null}>
-                                Get the install command
-                            </Button>
-                        </ActionBar>
-                    </form>
-                </Card>
-            </FormLayout>
+                            <FormAlert messages={[(form.errors as Record<string, string | undefined>).panel]} />
+                            {error && !form.hasErrors && (
+                                <p role="alert" className="text-ui text-danger-fg">
+                                    {error}
+                                </p>
+                            )}
+                            <ActionBar cancel="/servers" busy={form.processing}>
+                                <Button type="submit" loading={form.processing} disabled={missing_address !== null}>
+                                    Get the install command
+                                </Button>
+                            </ActionBar>
+                        </form>
+                    </Card>
+                </FormLayout>
+            )}
         </>
     );
 }

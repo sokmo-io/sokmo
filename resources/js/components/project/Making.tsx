@@ -14,13 +14,17 @@ import { toneDot, type Tone } from '@/lib/status';
 import type { MakingPair } from '@/types/making';
 import type { ProjectServer } from '@/types/pages';
 
-import { lookOf, stopped, type MakingLook } from './pairLook';
+import { CommandBar, useCommands, type Commands } from './commands';
+import { lookOf, placeInLife, stopped, type At, type MakingLook } from './pairLook';
 import { MakingCard } from './MakingCard';
 
 const wireOf: Record<MakingLook, WireState> = {
     working: 'waiting',
     testing: 'waiting',
+    commands: 'waiting',
     waits: 'waiting',
+    question: 'waiting',
+    check: 'waiting',
     stopped: 'untested',
     broken: 'broken',
     untested: 'untested',
@@ -32,6 +36,7 @@ export function Making({ pair, servers = [] }: { pair: MakingPair; servers?: Pro
     const { manage } = usePermissions();
     const look = lookOf(pair);
     const wire = wireOf[look];
+    const commands = useCommands(pair);
     const marks: Record<WireState, ReactNode> = {
         connected: <Check size={12} />,
         waiting: <i className="size-2 rounded-full bg-current" />,
@@ -45,8 +50,9 @@ export function Making({ pair, servers = [] }: { pair: MakingPair; servers?: Pro
         broken: 'Not connected',
         untested: look === 'untested' ? 'Not tested yet' : 'Not connected yet',
     };
-    const [tone, words] = sentence(pair, look);
+    const [tone, words] = sentence(pair, look, commands);
     const settled = look === 'connected' || look === 'broken' || look === 'untested';
+    const card = { pair, servers, settled, manage, commands };
 
     return (
         <div className="grid min-w-0 grid-cols-1 gap-3.5">
@@ -58,17 +64,18 @@ export function Making({ pair, servers = [] }: { pair: MakingPair; servers?: Pro
                 <span className="min-w-0 [overflow-wrap:anywhere]">{words}</span>
             </p>
             <PairMap
-                app={<MakingCard pair={pair} servers={servers} role="app" settled={settled} manage={manage} />}
-                database={
-                    <MakingCard pair={pair} servers={servers} role="database" settled={settled} manage={manage} />
-                }
+                app={<MakingCard {...card} role="app" />}
+                database={<MakingCard {...card} role="database" />}
                 wire={wire}
                 mark={marks[wire]}
                 label={labels[wire]}
             />
+            {manage && <CommandBar pair={pair} commands={commands} />}
             <Card as="section" aria-label={`Connection of ${pair.app.name} and ${pair.database.name}`}>
                 <CardHeader icon="link" title="Connection" />
-                {(look === 'broken' || look === 'untested') && <Outcome pair={pair} look={look} manage={manage} />}
+                {(look === 'broken' || look === 'untested' || pair.can_test_again) && (
+                    <Outcome pair={pair} look={look} manage={manage} />
+                )}
                 <Chain quiet parts={connection(pair, look)} />
             </Card>
         </div>
@@ -82,8 +89,12 @@ const Encrypted = () => (
     </>
 );
 
-function sentence(pair: MakingPair, look: MakingLook): [Tone, ReactNode] {
+/** Both were ordered at DigitalOcean, so nobody has to run anything. */
+const ordered = ({ app, database }: MakingPair) => app.droplet && database.droplet;
+
+function sentence(pair: MakingPair, look: MakingLook, commands: Commands): [Tone, ReactNode] {
     const { app, database } = pair;
+    const at = (place: At) => (placeInLife(database) === place ? database : app);
     const waiting = app.waits_for_you ? app : database;
     const bad = { app: stopped(pair, 'app'), database: stopped(pair, 'database') };
     const [first, other] = bad.app ? [app, database] : [database, app];
@@ -106,8 +117,54 @@ function sentence(pair: MakingPair, look: MakingLook): [Tone, ReactNode] {
             ];
         case 'testing':
             return ['info', 'Both servers are ready. Sokmo tests the connection between them now.'];
-        case 'working':
-            return ['info', 'Sokmo makes both servers now. It takes a few minutes, and you can leave this page.'];
+        case 'check':
+            return [
+                'bad',
+                <>
+                    A check of <Name>{at('check').name}</Name> failed. Nothing was installed on it.
+                </>,
+            ];
+        case 'question':
+            return [
+                'warn',
+                <>
+                    <Name>{at('question').name}</Name> needs an answer from you. Nothing is installed on it yet.
+                </>,
+            ];
+        case 'commands': {
+            const [left, there] = placeInLife(database) === 'command' ? [database, app] : [app, database];
+            if (placeInLife(there) === 'command') {
+                return [
+                    'info',
+                    commands.of(app) && commands.of(database)
+                        ? 'Run each command on its own server, as root or with sudo. The order does not matter.'
+                        : 'Sokmo waits for both servers. This page shows them as soon as they answer.',
+                ];
+            }
+            const kind = left === app ? 'app' : 'database';
+            return [
+                'info',
+                <>
+                    <Name>{there.name}</Name> {placeInLife(there) === 'ready' ? 'is ready' : 'answered'}.{' '}
+                    {commands.of(left)
+                        ? `Now run the command on your ${kind} server.`
+                        : `Sokmo waits for your ${kind} server.`}
+                </>,
+            ];
+        }
+        case 'working': {
+            if (ordered(pair)) {
+                return ['info', 'Sokmo makes both servers now. It takes a few minutes, and you can leave this page.'];
+            }
+            const one = [app, database].filter((server) => placeInLife(server) !== 'ready');
+            return [
+                'info',
+                <>
+                    Sokmo sets up {one.length === 1 ? <Name>{one[0].name}</Name> : 'both servers'} now. It takes a few
+                    minutes, and you can leave this page.
+                </>,
+            ];
+        }
         case 'stopped':
             if (bad.app && bad.database) return ['bad', 'Both servers stopped. Nothing is thrown away.'];
             return [
@@ -144,7 +201,16 @@ function Outcome({ pair, look, manage }: { pair: MakingPair; look: MakingLook; m
         <div className="grid gap-3 border-b border-line-muted px-4 pt-3.5 pb-4">
             <div className="flex items-center justify-between gap-x-4 gap-y-3 max-sm:flex-col max-sm:items-start">
                 <div className="grid min-w-0 gap-1 text-[12.5px] leading-[18px]">
-                    <p className="text-fg [overflow-wrap:anywhere]">{pair.message}</p>
+                    <p className="text-fg [overflow-wrap:anywhere]">
+                        {look === 'connected'
+                            ? 'They share no private network, so they talk over the internet, encrypted. That works.'
+                            : pair.message}
+                    </p>
+                    {look === 'connected' && (
+                        <p className="text-fg-muted">
+                            For a private one, put both into one private network at your provider. Then test again.
+                        </p>
+                    )}
                     {pair.detail && look === 'broken' && (
                         <p className="font-mono text-[11.5px] text-fg-muted [overflow-wrap:anywhere]">{pair.detail}</p>
                     )}
@@ -166,28 +232,49 @@ function Outcome({ pair, look, manage }: { pair: MakingPair; look: MakingLook; m
 }
 
 function connection(pair: MakingPair, look: MakingLook): ChainPart[] {
-    const program = partName(pair.kind);
+    const program = partName(pair.database.question?.postgresql ? 'postgresql' : pair.kind);
     const apart = pair.shares_network === false;
+    const own = !ordered(pair);
     const network: ChainPart =
-        pair.network === 'encrypted' || apart
+        own && pair.network === null
             ? {
-                  icon: 'https',
-                  title: 'Encrypted',
-                  text: apart
-                      ? 'They are not in the same private network, so they talk over the internet, encrypted'
-                      : 'The private network did not answer, so they talk over the internet, encrypted',
-                  state: look === 'connected' ? 'ok' : 'pending',
-              }
-            : {
                   icon: 'network',
-                  title: 'Private network',
-                  text: pair.shares_network ? 'Both servers are in it' : 'Both servers join the same one',
-                  state: pair.shares_network ? 'ok' : 'pending',
-              };
+                  title: 'Network',
+                  text: 'Private if they share one, else encrypted',
+                  state: look === 'testing' ? 'running' : 'pending',
+              }
+            : own
+              ? {
+                    icon: pair.network === 'private' ? 'network' : 'https',
+                    title: pair.network === 'private' ? 'Private network' : 'Encrypted',
+                    text: pair.network === 'private' ? 'Both servers are in it' : 'Nobody on the way can read it',
+                    state: look === 'connected' ? 'ok' : 'pending',
+                }
+              : pair.network === 'encrypted' || apart
+                ? {
+                      icon: 'https',
+                      title: 'Encrypted',
+                      text: apart
+                          ? 'They are not in the same private network, so they talk over the internet, encrypted'
+                          : 'The private network did not answer, so they talk over the internet, encrypted',
+                      state: look === 'connected' ? 'ok' : 'pending',
+                  }
+                : {
+                      icon: 'network',
+                      title: 'Private network',
+                      text: pair.shares_network ? 'Both servers are in it' : 'Both servers join the same one',
+                      state: pair.shares_network ? 'ok' : 'pending',
+                  };
 
     const [firewall, test] = ((): [Omit<ChainPart, 'icon' | 'title'>, Omit<ChainPart, 'icon' | 'title'>] => {
-        const waits = { text: `Waits for ${program}`, state: 'pending' } as const;
-        const proof = { text: `Proves that the app server reaches ${program}`, state: 'pending' } as const;
+        const waits = {
+            text: own ? `Opens ${program} for the app server only` : `Waits for ${program}`,
+            state: 'pending',
+        } as const;
+        const proof = {
+            text: own ? `The app server tries to reach ${program}` : `Proves that the app server reaches ${program}`,
+            state: 'pending',
+        } as const;
         switch (look) {
             case 'testing':
                 return [

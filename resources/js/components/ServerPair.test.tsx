@@ -172,13 +172,24 @@ it('makes one server alone as before', () => {
     expect(text()).toContain('Create droplet');
 });
 
-const step = (label: string, status: 'ok' | 'running' | 'failed' | 'pending' = 'ok') => ({ label, status });
+const step = (label: string, status: 'ok' | 'running' | 'failed' | 'pending' = 'ok') => ({
+    key: label,
+    label,
+    status,
+});
 const server = (name: string, over: Partial<MakingServer> = {}): MakingServer => ({
     id: name,
     name,
     status: 'ready',
     web_server: 'caddy',
     region: 'fra1',
+    provider: 'digitalocean',
+    droplet: true,
+    ip_address: '203.0.113.24',
+    ssh_port: 22,
+    size_label: '',
+    os_version: '24.04',
+    sites: 0,
     steps: [step('Create the droplet'), step('Install Caddy')],
     failure: null,
     waits_for_you: false,
@@ -193,6 +204,7 @@ const pair: MakingPair = {
     network: 'private',
     shares_network: true,
     open: false,
+    can_test_again: false,
     kind: 'mysql',
     version: '9.7',
     app: server('app-1'),
@@ -252,9 +264,12 @@ it('never says connected without a proof', () => {
 });
 
 it('knows what a pair waits for, and when to stop asking', () => {
-    const making: MakingPair = { ...pair, state: 'making', network: null };
+    const running = server('app-1', { status: 'provisioning', steps: [step('Install Caddy', 'running')] });
+    const making: MakingPair = { ...pair, state: 'making', network: null, app: running };
     const untested: MakingPair = { ...pair, state: 'failed', problem: 'agent' };
-    const failed: MakingPair = { ...making, database: server('db-1', { failure: refused }) };
+    const failed: MakingPair = { ...making, app: server('app-1'), database: server('db-1', { failure: refused }) };
+    // Between the last step and the test is only a moment.
+    expect(lookOf({ ...pair, state: 'making', network: null })).toBe('testing');
     expect([making, untested, failed, pair].map(lookOf)).toEqual(['working', 'untested', 'stopped', 'connected']);
     expect([making, untested, failed, pair].map(atWork)).toEqual([true, false, false, false]);
     expect(atWork({ ...failed, app: server('app-1', { steps: [step('Install Caddy', 'running')] }) })).toBe(true);

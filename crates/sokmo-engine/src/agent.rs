@@ -925,6 +925,18 @@ pub enum RemoteDatabase {
         /// Not a private network.
         public: bool,
     },
+    /// Hands a word to one address, once, over a private network. Two networks can use the same addresses,
+    /// so only the word shows that the app server reached this server and not another one.
+    Prove {
+        /// The private address of the app server.
+        source: std::net::IpAddr,
+        /// The private address of this server.
+        address: std::net::IpAddr,
+        /// Where it waits, one of [`PROOF_PORTS`].
+        port: u16,
+        /// Random letters and digits.
+        word: String,
+    },
     /// Read fixed statistics as the site's role.
     Status {
         /// Matching site.
@@ -958,6 +970,7 @@ impl RemoteDatabase {
             Self::Revoke { .. } => "database.revoke",
             Self::Open { .. } => "database.open",
             Self::Close { .. } => "database.close",
+            Self::Prove { .. } => "database.prove",
             Self::Status { queue: false, .. } => "site.database.status",
             Self::Status { queue: true, .. } => "site.queue.status",
             Self::AddLogin { .. } => ADD_LOGIN,
@@ -972,6 +985,11 @@ impl RemoteDatabase {
         })
     }
 }
+
+/// Linux gives none of these to an outgoing connection, so they are free.
+pub const PROOF_PORTS: std::ops::RangeInclusive<u16> = 61000..=65000;
+/// How long a database server waits for the app server to fetch its word.
+pub const PROOF_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// RFC1918 addresses on the same /16 are candidates for an app-side TCP probe.
 pub fn private_pair(source: std::net::IpAddr, address: std::net::IpAddr) -> bool {

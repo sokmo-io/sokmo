@@ -1,4 +1,7 @@
-//! An app server and a database server made in one step: ordering them, and how far they are.
+//! An app server and a database server that belong together: ordering both, or connecting two that somebody
+//! has already, and how far they are.
+
+use std::net::IpAddr;
 
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -7,12 +10,14 @@ use serde::Serialize;
 use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::droplets::STALLED_MINUTES;
+use crate::actions::found_programs::{self, FoundRow};
 use crate::actions::server_pairs::{self, NewHalf, NewPair};
+use crate::actions::{connect, own_pairs};
 use crate::http::resources::{MetricsSnapshot, ServerReading};
 use crate::models::{
-    ConnectToken, DigitaloceanAccountPolicy, Droplet, DropletProblem, DropletState, PairNetwork, PairProblem,
-    PairState, ProgramState, Project, ProvisionStep, Server, ServerDatabase, ServerPair, ServerPairPolicy,
-    ServerStatus, Site, StepStatus, User, WebServer,
+    ConnectToken, DigitaloceanAccountPolicy, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, PairNetwork,
+    PairProblem, PairState, ProgramState, Project, Provider, ProvisionStep, Server, ServerDatabase, ServerPair,
+    ServerPairPolicy, ServerPolicy, ServerRole, ServerStatus, Site, StepStatus, User, WebServer,
 };
 use crate::services::digitalocean::SCOPES;
 
@@ -80,6 +85,122 @@ pub async fn store(
     Ok(redirect!(super::projects::show, &project))
 }
 
+/// Two servers that somebody has already. Each new one has a name, and one in Sokmo its ID.
+pub mod own {
+    use laravel::validation::invalid;
+
+    use super::*;
+    use crate::actions::own_pairs::{self, NewOwnPair, OwnHalf};
+
+    #[laravel::input]
+    pub struct Half {
+        #[validate(max_length(63), regex(r"\A[a-z0-9]([a-z0-9-]*[a-z0-9])?\z").message("Use lowercase letters, digits and dashes, like app-1."))]
+        pub name: Option<String>,
+        pub server_id: Option<Uuid>,
+    }
+
+    #[laravel::input]
+    #[validate(authorize(ServerPolicy::create))]
+    pub struct OwnPair {
+        /// Only a form for new servers needs it: two that are in Sokmo already can be connected once.
+        pub attempt: Option<Uuid>,
+        pub project_id: Option<Uuid>,
+        #[serde(default)]
+        pub web_server: WebServer,
+        #[validate(max_length(16))]
+        pub database_kind: Option<String>,
+        #[validate(max_length(16))]
+        pub database_version: Option<String>,
+        pub app: Half,
+        pub database: Half,
+    }
+
+    /// A server in Sokmo that can be half of a new pair.
+    #[derive(Serialize)]
+    pub struct Choice {
+        id: Uuid,
+        name: String,
+        project_id: Uuid,
+        /// It keeps databases and nothing else, so it is no app server.
+        keeps: bool,
+        provider: Provider,
+        region: Option<String>,
+        ip_address: IpAddr,
+        /// Used and total bytes, from the last measurement.
+        memory: Option<(i64, i64)>,
+        storage: Option<(i64, i64)>,
+        web_server: WebServer,
+        sites: u64,
+        program: DatabaseKind,
+        version: String,
+    }
+
+    pub async fn choices(team_id: u64) -> laravel::Result<Vec<Choice>> {
+        let servers = own_pairs::free(team_id).await?;
+        let programs = Server::programs_of(&servers).await?;
+        Ok(servers
+            .into_iter()
+            .map(|server| {
+                let (program, version) = own_pairs::program_of(&server, programs.get(&server.id));
+                let reading = server.latest_metric.as_ref();
+                Choice {
+                    memory: reading.and_then(|metric| metric.mem_used_bytes.zip(metric.mem_total_bytes)),
+                    storage: reading.and_then(|metric| metric.disk_bytes()),
+                    id: server.public_id,
+                    project_id: server.project.public_id,
+                    keeps: server.role == ServerRole::Database,
+                    provider: server.provider,
+                    ip_address: server.ip_address,
+                    web_server: server.web_server,
+                    sites: server.sites.count(),
+                    region: server.region,
+                    name: server.name,
+                    program,
+                    version,
+                }
+            })
+            .collect())
+    }
+
+    #[derive(Serialize)]
+    struct Made {
+        project_id: Uuid,
+        commands: Vec<connect::Command>,
+    }
+
+    /// Answers with the commands, which Sokmo never shows again. Without one the two are in Sokmo already,
+    /// and the test between them starts now.
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        Valid(input): Valid<OwnPair>,
+    ) -> laravel::Result<Response> {
+        let half = |half: Half| half.server_id.map(OwnHalf::InSokmo).or(half.name.map(OwnHalf::New));
+        let Some(app) = half(input.app) else {
+            invalid!("app.name" => "Give the server a name.");
+        };
+        let Some(database) = half(input.database) else {
+            invalid!("database.name" => "Give the server a name.");
+        };
+        let made = Box::pin(own_pairs::create(
+            &user,
+            NewOwnPair {
+                attempt: input.attempt.unwrap_or_else(laravel::str::uuid),
+                project_id: input.project_id,
+                web_server: input.web_server,
+                program: input.database_kind.zip(input.database_version),
+                app,
+                database,
+            },
+        ))
+        .await?;
+        Ok(Json(Made {
+            project_id: made.project,
+            commands: made.commands,
+        })
+        .with_header("cache-control", "no-store"))
+    }
+}
+
 pub mod connections {
     use super::*;
 
@@ -106,6 +227,8 @@ pub struct MakingPair {
     shares_network: Option<bool>,
     /// The firewall is open for the test right now, or still.
     open: bool,
+    /// Another test may find a private network by now.
+    can_test_again: bool,
     kind: DatabaseKind,
     version: String,
     app: MakingServer,
@@ -118,19 +241,93 @@ struct MakingServer {
     name: String,
     status: ServerStatus,
     web_server: WebServer,
-    /// DigitalOcean's code of its place, such as `fra1`.
+    /// Its provider's code of its place, such as `fra1`.
     region: Option<String>,
     steps: Vec<MakingStep>,
     /// Why it stopped. The other server goes on.
     failure: Option<Failure>,
     /// It waits for a person, who has to look at its page.
     waits_for_you: bool,
+    /// Sokmo ordered it at DigitalOcean.
+    droplet: bool,
+    provider: Provider,
+    ip_address: IpAddr,
+    ssh_port: i32,
+    size_label: String,
+    os_version: Option<String>,
+    /// Sites that run on it, which stay as they are.
+    sites: u64,
+    /// Its command and what it answered, for a server that Sokmo did not order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<MakingConnection>,
+    /// What ran there before Sokmo, when a person has to say what happens to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question: Option<Question>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reading: Option<ServerReading>,
 }
 
 #[derive(Serialize)]
+struct MakingConnection {
+    expires_at: Timestamp,
+    /// It still works, and nobody ran it to the end.
+    active: bool,
+    /// The machine has answered.
+    reported: bool,
+    checks: Vec<(&'static str, StepStatus)>,
+    failures: Vec<String>,
+}
+
+impl From<ConnectToken> for MakingConnection {
+    fn from(token: ConnectToken) -> Self {
+        Self {
+            expires_at: token.expires_at,
+            active: token.used_at.is_none() && token.expires_at > laravel::now().timestamp(),
+            reported: token.report.is_some(),
+            checks: token.checks(),
+            failures: token.failures(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Question {
+    programs: Vec<FoundRow>,
+    /// PostgreSQL takes the place of the MySQL that this server was to get.
+    postgresql: Option<i16>,
+    /// The port of an old database, which the app server can go on using.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep: Option<Keep>,
+}
+
+#[derive(Serialize)]
+struct Keep {
+    ports: Vec<u16>,
+    app: String,
+    /// The firewall needs the address of the app server, which its command tells.
+    known: bool,
+}
+
+impl Question {
+    async fn of(server: &Server) -> laravel::Result<Self> {
+        let programs = server.found_rows();
+        let ports = found_programs::old_database_ports(&programs);
+        let app = own_pairs::app_of(server).await?;
+        Ok(Self {
+            postgresql: own_pairs::cannot_have_mysql(server).await?.map(|_| POSTGRES_DEFAULT),
+            keep: app.filter(|_| !ports.is_empty()).map(|app| Keep {
+                ports,
+                known: !app.ip_address.is_unspecified(),
+                app: app.name,
+            }),
+            programs,
+        })
+    }
+}
+
+#[derive(Serialize)]
 struct MakingStep {
+    key: String,
     label: String,
     status: StepStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -161,7 +358,7 @@ enum FailedPart {
 }
 
 impl PairProblem {
-    fn message(self) -> &'static str {
+    fn message(self, droplets: bool) -> &'static str {
         match self {
             Self::Database => "The database program could not be installed.",
             Self::Agent => {
@@ -169,6 +366,9 @@ impl PairProblem {
             }
             Self::Server => "Sokmo could not sign in to one of the servers.",
             Self::Firewall => "The database server did not open its firewall for the app server.",
+            Self::Unreachable if !droplets => {
+                "The app server could not reach the database server, neither over a private network nor over the internet. Look for a firewall at your provider that covers these servers."
+            }
             Self::Unreachable => {
                 "The app server could not reach the database server, neither over the private network nor over the internet. Look for a firewall at DigitalOcean that covers these droplets."
             }
@@ -209,12 +409,14 @@ impl MakingPair {
         let added = ServerDatabase::on(pair.database_server_id).await?;
         let (app, app_network) = MakingServer::of(pair.app_server_id).await?;
         let (mut database, database_network) = MakingServer::of(pair.database_server_id).await?;
+        let droplets = app.droplet && database.droplet;
         if kind != DatabaseKind::Postgresql {
             let state = added
                 .as_ref()
                 .filter(|added| added.program() == kind)
                 .map(|added| added.state);
             database.steps.push(MakingStep {
+                key: kind.key().to_owned(),
                 label: format!("Install {} {}", kind.name(), pair.database_version),
                 status: match state {
                     Some(ProgramState::Ready) => StepStatus::Ok,
@@ -232,7 +434,8 @@ impl MakingPair {
             id: pair.public_id,
             state: pair.state,
             problem: pair.problem,
-            message: pair.problem.map(PairProblem::message),
+            message: pair.problem.map(|problem| problem.message(droplets)),
+            can_test_again: server_pairs::can_test_again(&pair, false),
             detail: pair.detail,
             network: pair.network,
             shares_network: server_pairs::shares_network(&app_network, &database_network),
@@ -260,9 +463,13 @@ impl MakingServer {
             .order_by(ProvisionStep::position)
             .get()
             .await?;
-        let reported = ConnectToken::for_server(id)
-            .await?
-            .is_some_and(|token| token.report.is_some());
+        let token = ConnectToken::for_server(id).await?;
+        let reported = token.as_ref().is_some_and(|token| token.report.is_some());
+        let question = if server.status == ServerStatus::Waiting && server.needs_an_answer() {
+            Some(Question::of(&server).await?)
+        } else {
+            None
+        };
         let waiting = server.status == ServerStatus::Waiting;
         let stalled = droplet.as_ref().is_some_and(|droplet| {
             let since = laravel::now().minus(STALLED_MINUTES.minutes()).timestamp();
@@ -280,9 +487,21 @@ impl MakingServer {
             _ => None,
         };
         let network = droplet.as_ref().and_then(|droplet| droplet.joined_network_id.clone());
-        let region = droplet.as_ref().map(|droplet| droplet.region.clone());
+        let region = droplet
+            .as_ref()
+            .map(|droplet| droplet.region.clone())
+            .or(server.region.clone());
         let server = Self {
             region,
+            connection: token.filter(|_| droplet.is_none()).map(MakingConnection::from),
+            droplet: droplet.is_some(),
+            question,
+            sites: Site::query().filter(Site::server_id.eq(id)).count().await?,
+            provider: server.provider,
+            ip_address: server.ip_address,
+            ssh_port: server.ssh_port,
+            size_label: server.size_label.clone(),
+            os_version: server.os_version.clone(),
             failure: Failure::of(&server, droplet),
             waits_for_you: waiting && (reported || stalled),
             id: server.public_id,
@@ -309,13 +528,13 @@ fn droplet_steps(droplet: &Droplet, connected: bool, began: Option<Timestamp>) -
     };
     let made = droplet.made_at.or(droplet.active_at);
     [
-        ("Create the droplet", droplet.sent_at, made),
-        ("Start the droplet", made, droplet.active_at),
-        ("Check the droplet", droplet.active_at, began),
+        ("create", "Create the droplet", droplet.sent_at, made),
+        ("start", "Start the droplet", made, droplet.active_at),
+        ("check", "Check the droplet", droplet.active_at, began),
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, (label, from, to))| {
+    .map(|(index, (key, label, from, to))| {
         let status = match index.cmp(&current) {
             std::cmp::Ordering::Less => StepStatus::Ok,
             std::cmp::Ordering::Greater => StepStatus::Pending,
@@ -323,6 +542,7 @@ fn droplet_steps(droplet: &Droplet, connected: bool, began: Option<Timestamp>) -
             std::cmp::Ordering::Equal => StepStatus::Running,
         };
         MakingStep {
+            key: key.to_owned(),
             label: label.to_owned(),
             started_at: from.filter(|_| status == StepStatus::Running),
             duration_ms: lasted(from, to).filter(|_| status == StepStatus::Ok),
@@ -344,7 +564,8 @@ fn setup_steps(server: &Server, rows: Vec<ProvisionStep>) -> Vec<MakingStep> {
             .steps(server.web_server.engine())
             .into_iter()
             .filter(|(key, _)| role.needs(key))
-            .map(|(_, label)| MakingStep {
+            .map(|(key, label)| MakingStep {
+                key: key.to_owned(),
                 label: label.to_owned(),
                 status,
                 started_at: None,
@@ -355,6 +576,7 @@ fn setup_steps(server: &Server, rows: Vec<ProvisionStep>) -> Vec<MakingStep> {
     rows.into_iter()
         .filter(|row| row.status != StepStatus::Skipped)
         .map(|row| MakingStep {
+            key: row.key,
             label: row.label,
             started_at: row.started_at.filter(|_| row.status == StepStatus::Running),
             duration_ms: row.duration_ms.map(i64::from),

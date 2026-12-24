@@ -11,6 +11,12 @@ const looks: Record<ProjectLink['state'], { line: string; node: string; dot?: st
         dot: 'bg-accent-fg',
         icon: Check,
     },
+    ready: {
+        line: 'border-accent-fg',
+        node: 'border-accent-fg text-accent-fg',
+        dot: 'bg-accent-fg',
+        icon: Check,
+    },
     broken: {
         line: 'border-danger-fg',
         node: 'border-danger-fg text-danger-fg',
@@ -30,6 +36,7 @@ export function networkWords({ state, network }: ProjectLink): { icon?: 'network
 export function linkWords(link: ProjectLink, app: string, server: ProjectServer, keeper: ProjectServer): string {
     if (keeper.unreachable_since) return `${keeper.name} does not answer.`;
     if (link.state === 'broken') return `${keeper.name} answers, but its database program does not run.`;
+    if (link.state === 'ready') return `${app} reaches ${keeper.name}. No site uses that yet.`;
     if (link.state === 'waiting') {
         return link.sites === 0 ? `No site on ${app} uses ${keeper.name} yet.` : 'Not connected yet.';
     }

@@ -73,6 +73,7 @@ const took = [4000, 31_000, 12_000, 2000, 48_000, 1000, 2000, 3000, 22_000, 9000
 /** The steps of one server, where `at` is the one that runs, or that failed. */
 const until = (role, at, status = 'running') =>
     steps[role].map((label, index) => ({
+        key: label,
         label,
         ...(index < at
             ? { status: 'ok', duration_ms: took[index] }
@@ -87,6 +88,13 @@ const server = (role, name, over = {}) => ({
     status: 'ready',
     web_server: 'caddy',
     region: 'fra1',
+    provider: 'digitalocean',
+    droplet: true,
+    ip_address: '203.0.113.24',
+    ssh_port: 22,
+    size_label: '',
+    os_version: '24.04',
+    sites: 0,
     steps: until(role, 99),
     failure: null,
     waits_for_you: false,
@@ -112,6 +120,7 @@ const pair = (over = {}, { app, database, name = names.short } = {}) => ({
     network: null,
     shares_network: true,
     open: false,
+    can_test_again: false,
     kind: 'mysql',
     version: '9.7',
     app: server('app', name[0], app),

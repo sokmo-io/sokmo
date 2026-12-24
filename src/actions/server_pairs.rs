@@ -1,7 +1,8 @@
 //! An app server and a database server made in one step, and the proof that the one reaches the other.
 //!
 //! Both droplets ask for the same private network. DigitalOcean says afterwards which one each is in:
-//! only the same one counts. Without that the two talk over the internet, encrypted.
+//! only the same one counts. Two servers that somebody had already show it by a word instead: see
+//! [`super::pair_network`]. Without that the two talk over the internet, encrypted.
 //!
 //! The proof opens the firewall of the database server for the app server alone, connects once, and
 //! closes it again unless a site uses it by then. The opening is saved before the server hears of it, so
@@ -18,13 +19,14 @@ use laravel::validation::{InvalidInput, invalid};
 use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::RemoteCommand;
-use sokmo_engine::agent::private_pair;
+use sokmo_engine::agent::{postgres_restart, private_pair};
 use sokmo_engine::database::{DatabaseKind, postgres_offered, postgres_until};
 use sokmo_engine::php::iso;
 use sokmo_engine::php::room::database_fits;
 
 use super::databases::probe;
 use super::droplets::{Place, Wanted};
+use super::pair_network::{self, Shared};
 use super::php_versions::today;
 use super::{connect, database_programs, droplets};
 use crate::jobs::ConnectServerPair;
@@ -32,13 +34,13 @@ use crate::models::{
     ActorType, AuditLog, Droplet, Opening, POSTGRES_DEFAULT, PairNetwork, PairProblem, PairState, ProgramState,
     Project, Server, ServerDatabase, ServerPair, ServerPolicy, ServerRole, ServerStatus, Site, User, WebServer,
 };
-use crate::services::commands;
+use crate::services::commands::{self, Captured};
 use crate::services::digitalocean::{ApiError, DigitalOcean, RegionOption, SizeOption};
 use crate::services::remote::{Connection, Remote};
 
 const ACTION: &str = "server.pair.connect";
-/// Longer than both ways together: opening, connecting and closing.
-pub const CLAIM_MINUTES: i64 = 7;
+/// Longer than all ways together: looking for a private network, opening, connecting and closing.
+pub const CLAIM_MINUTES: i64 = 12;
 /// How long removing a server waits for a firewall that does not close.
 const CLOSING_MINUTES: i64 = 10;
 
@@ -138,7 +140,7 @@ async fn made_before(user: &User, attempt: Uuid) -> laravel::Result<Option<Serve
 }
 
 /// The database programs a new pair can have, at a version that still gets fixes.
-fn offered(key: &str, version: &str) -> laravel::Result<DatabaseKind> {
+pub(super) fn offered(key: &str, version: &str) -> laravel::Result<DatabaseKind> {
     let Some(kind) = DatabaseKind::from_key(key).filter(|kind| *kind != DatabaseKind::Mariadb) else {
         invalid!(database_kind => "Choose MySQL or PostgreSQL.");
     };
@@ -212,7 +214,19 @@ fn too_small(kind: DatabaseKind) -> String {
     format!("{} needs a server with 2 GB of memory.", kind.name())
 }
 
-fn postgres_version(kind: DatabaseKind, version: &str) -> i16 {
+/// Why a server that just reported its memory cannot be the database server of its pair.
+pub(super) async fn too_small_for(server: &Server, memory_mb: u32) -> laravel::Result<Option<String>> {
+    if server.role != ServerRole::Database {
+        return Ok(None);
+    }
+    let kind = ServerPair::of(server.id).await?.map(|pair| pair.program());
+    Ok(kind
+        .filter(|kind| *kind != DatabaseKind::Postgresql)
+        .filter(|kind| !database_fits(memory_mb.into(), *kind, true, false))
+        .map(|kind| format!("{} This one has {memory_mb} MB.", too_small(kind))))
+}
+
+pub(super) fn postgres_version(kind: DatabaseKind, version: &str) -> i16 {
     match kind {
         DatabaseKind::Postgresql => version.parse().unwrap_or(POSTGRES_DEFAULT),
         _ => POSTGRES_DEFAULT,
@@ -263,9 +277,18 @@ pub(super) async fn take_place(mut pair: ServerPair, server: &Server) -> laravel
     Ok(())
 }
 
-/// Tries a connection again that failed, or that could not be tested.
+/// Whether another test can change something: after a failure, or while two servers without a common
+/// private network could have one by now. A site that uses the connection keeps it as it is.
+pub fn can_test_again(pair: &ServerPair, in_use: bool) -> bool {
+    let encrypted = pair.state == PairState::Connected && pair.network == Some(PairNetwork::Encrypted);
+    !in_use && (pair.state == PairState::Failed || encrypted)
+}
+
+/// Tries a connection again that failed, that could not be tested, or that could be a private one by now.
 pub async fn retry(user: &User, pair: &ServerPair) -> laravel::Result<()> {
-    if pair.state != PairState::Failed {
+    if pair.state != PairState::Failed
+        && !can_test_again(pair, in_use(pair.app_server_id, pair.database_server_id).await?)
+    {
         return Ok(());
     }
     if pair.problem == Some(PairProblem::Database) {
@@ -284,8 +307,9 @@ pub async fn retry(user: &User, pair: &ServerPair) -> laravel::Result<()> {
             invalid!(pair => words(error)?);
         }
     }
-    let failed = ServerPair::query().filter(ServerPair::id.eq(pair.id) & ServerPair::state.eq(PairState::Failed));
-    update!(failed {
+    // Nobody has started another test in the meantime.
+    let same = ServerPair::query().filter(ServerPair::id.eq(pair.id) & ServerPair::state.eq(pair.state));
+    update!(same {
         state: PairState::Making,
         problem: None::<PairProblem>,
         detail: None::<String>,
@@ -333,8 +357,8 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     if pair.at_work() {
         return Ok(None);
     }
-    let app = Server::find_or_fail(pair.app_server_id).await?;
-    let database = Server::find_or_fail(pair.database_server_id).await?;
+    let mut app = Server::find_or_fail(pair.app_server_id).await?;
+    let mut database = Server::find_or_fail(pair.database_server_id).await?;
     if !PairState::OPEN.contains(&pair.state) {
         if pair.opening.is_some() && claim(id).await? {
             let closed = Box::pin(close(remote, id, &app, &database, pair.program())).await;
@@ -362,7 +386,7 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     if !claim(id).await? {
         return Ok(None);
     }
-    let result = Box::pin(test(remote, &pair, &app, &database)).await;
+    let result = Box::pin(test(remote, &pair, &mut app, &mut database)).await;
     let result = match result {
         Ok(Ok(network)) => connected(&pair, &database, network).await,
         Ok(Err((problem, detail))) => fail(&pair, &database, problem, detail).await,
@@ -409,9 +433,14 @@ fn words(error: laravel::Error) -> laravel::Result<String> {
 type Outcome = Result<PairNetwork, (PairProblem, Option<String>)>;
 
 /// Tries the private network first, and then the internet.
-async fn test(remote: &dyn Remote, pair: &ServerPair, app: &Server, database: &Server) -> laravel::Result<Outcome> {
+async fn test(
+    remote: &dyn Remote,
+    pair: &ServerPair,
+    app: &mut Server,
+    database: &mut Server,
+) -> laravel::Result<Outcome> {
     let mut connections = Vec::new();
-    for server in [app, database] {
+    for server in [&*app, &*database] {
         match remote.connect(server).await {
             Ok(connection) => connections.push(connection),
             Err(error) => {
@@ -425,7 +454,15 @@ async fn test(remote: &dyn Remote, pair: &ServerPair, app: &Server, database: &S
         return Ok(Err((PairProblem::Server, None)));
     };
     let kind = pair.program();
-    let private = same_network(app, database).await?;
+    let private = match same_network(app, database).await? {
+        Network::Same(way) => Some(way),
+        Network::Apart => None,
+        Network::Unknown => match Box::pin(pair_network::find([from, to], app, database)).await? {
+            Shared::Yes(way) => Some(way),
+            Shared::No => None,
+            Shared::OldAgent => return Ok(Err((PairProblem::Agent, None))),
+        },
+    };
     let ways = private.into_iter().chain([Opening {
         source: app.ip_address,
         address: database.ip_address,
@@ -436,10 +473,10 @@ async fn test(remote: &dyn Remote, pair: &ServerPair, app: &Server, database: &S
             opening: Some(Json(way)),
         })
         .await?;
-        let opened = commands::capture(&*to.runner, &firewall("open", kind, way)?).await;
+        let opened = Box::pin(open(to, database, kind, way)).await?;
         let answer = match opened {
             Ok(output) if output.succeeded => None,
-            Ok(output) if output.lines.iter().any(|line| line.contains(UNKNOWN_REQUEST)) => {
+            Ok(output) if unknown_request(&output) => {
                 forget_opening(pair.id).await?;
                 return Ok(Err((PairProblem::Agent, None)));
             }
@@ -472,30 +509,69 @@ pub fn shares_network(app: &Option<String>, database: &Option<String>) -> Option
     Some(app.as_ref()? == database.as_ref()?)
 }
 
-/// Their private addresses, when DigitalOcean put both in one network. Two networks of a region can use
-/// the same addresses, so the addresses alone prove nothing.
-async fn same_network(app: &Server, database: &Server) -> laravel::Result<Option<Opening>> {
+/// What DigitalOcean says about the networks of the two.
+enum Network {
+    /// Both are in one, and these are their addresses in it.
+    Same(Opening),
+    Apart,
+    /// Sokmo did not make both of them.
+    Unknown,
+}
+
+/// Two networks of a region can use the same addresses, so the addresses alone prove nothing.
+async fn same_network(app: &Server, database: &Server) -> laravel::Result<Network> {
     let mut networks = Vec::new();
     for server in [app, database] {
         let droplet = Droplet::for_server(server.id).await?;
         networks.push(droplet.and_then(|droplet| droplet.joined_network_id));
     }
-    if shares_network(&networks[0], &networks[1]) != Some(true) {
-        return Ok(None);
-    }
-    Ok(app
-        .private_ip_address
-        .zip(database.private_ip_address)
-        .filter(|(source, address)| private_pair(*source, *address))
-        .map(|(source, address)| Opening {
+    let addresses = app.private_ip_address.zip(database.private_ip_address);
+    Ok(match (shares_network(&networks[0], &networks[1]), addresses) {
+        (None, _) => Network::Unknown,
+        (Some(true), Some((source, address))) if private_pair(source, address) => Network::Same(Opening {
             source,
             address,
             public: false,
-        }))
+        }),
+        _ => Network::Apart,
+    })
 }
 
 /// How an agent answers a request that it does not know.
 const UNKNOWN_REQUEST: &str = "Invalid database request";
+
+pub(super) fn unknown_request(output: &Captured) -> bool {
+    output.lines.iter().any(|line| line.contains(UNKNOWN_REQUEST))
+}
+
+/// Opens the port. PostgreSQL takes a new address only with a restart, which nobody notices on a server
+/// that keeps no database of a site yet. On any other one a person chooses the moment.
+async fn open(
+    connection: &Connection,
+    server: &Server,
+    kind: DatabaseKind,
+    way: Opening,
+) -> laravel::Result<laravel::Result<Captured>> {
+    let command = firewall("open", kind, way)?;
+    let first = commands::capture(&*connection.runner, &command).await;
+    let waits = |output: &Captured| !output.succeeded && output.last_line().contains("Restart PostgreSQL");
+    if !first.as_ref().is_ok_and(waits) || !is_unused(server).await? {
+        return Ok(first);
+    }
+    let restarted = commands::capture(&*connection.runner, &postgres_restart()).await;
+    if !restarted.is_ok_and(|output| output.succeeded) {
+        return Ok(first);
+    }
+    Ok(commands::capture(&*connection.runner, &command).await)
+}
+
+/// Whether no site has its database on a server.
+async fn is_unused(server: &Server) -> laravel::Result<bool> {
+    Ok(!Site::query()
+        .filter(Site::database_server_id.eq(server.id))
+        .exists()
+        .await?)
+}
 
 /// Opens or closes the port of a database program for one address. An agent before 0.15.0 does not know
 /// it, and refuses it before it changes anything.

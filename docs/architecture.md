@@ -83,6 +83,17 @@ attempt never makes them twice. From there each droplet goes its own way, with i
 
 PostgreSQL is part of the setup of every database server, so a server with MySQL has both.
 
+**Two servers that somebody has already** use the same row and the same job. `POST /server-pairs/own` makes a draft with its own
+command for each new half, or takes a server that is in Sokmo. The same attempt never makes them twice.
+
+- **The network has to be proved.** Two networks can use the same private addresses, so equal ranges say nothing. The database
+  server waits up to 20 seconds on its private address with a random word (`database.prove`, agent 0.15.0), its firewall is open for
+  the private address of the app server alone, and the app server has to bring the word back. Sokmo tries at most three pairs of
+  addresses, and saves the one that worked. An older agent on the database server cannot do this, and the pair is "not tested".
+- **Test again** does this once more for an encrypted pair, until a site uses it.
+- **An old MySQL** changes the program of the pair to PostgreSQL. `SOKMO_KEEP_OPEN` carries the port and the address of the app
+  server to step 6.
+
 ## PHP on a server
 
 Agent 0.12.0 installs PHP 8.3 to 8.6 beside each other from packages.sury.org ([#4](https://github.com/sokmo-io/sokmo/issues/4)). Agent 0.13.0 sets up Laravel PHP sites on them, and 0.14.0 changes the version of a live one. The panel asks for both: the setup of a site installs its version first, and `site_php_changes` holds each change until the job on the server ends. Its log keeps our own sentences and the last 200 lines of apt between them.

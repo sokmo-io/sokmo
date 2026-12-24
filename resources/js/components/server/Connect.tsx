@@ -124,7 +124,8 @@ function End({ name, about, mark, bad = false }: { name: string; about: string; 
     );
 }
 
-const HOUR = 3_600_000;
+/** How long a command works. */
+export const HOUR = 3_600_000;
 
 /** How long the command still works, as a bar of its one hour and in words. */
 function TimeLeft({ until, now, shown }: { until: string; now: number; shown: boolean }) {
@@ -146,13 +147,27 @@ function TimeLeft({ until, now, shown }: { until: string; now: number; shown: bo
     );
 }
 
-const clients = [
+export const clients = [
     { value: 'curl', label: 'curl' },
     { value: 'wget', label: 'wget' },
 ] as const;
 
 /** What stands in the place of a command that cannot be shown, as high as the command that will stand there. */
-function NoCommand({ title, low = false, children }: { title: string; low?: boolean; children: ReactNode }) {
+export function NoCommand({
+    title,
+    id,
+    low = false,
+    as: Title = 'h2',
+    action,
+    children,
+}: {
+    title: string;
+    id?: string;
+    as?: 'h2' | 'h3';
+    low?: boolean;
+    action?: ReactNode;
+    children: ReactNode;
+}) {
     return (
         <div
             className={cn(
@@ -162,11 +177,12 @@ function NoCommand({ title, low = false, children }: { title: string; low?: bool
         >
             <Icon name="terminal" size={22} className="text-fg-muted" />
             <div className="grid min-w-0 max-w-[52ch] gap-1 text-ui text-balance">
-                <h2 id="connect-title" className="font-medium text-fg">
+                <Title id={id} className="font-medium text-fg">
                     {title}
-                </h2>
+                </Title>
                 <p className="text-fg-muted">{children}</p>
             </div>
+            {action}
         </div>
     );
 }
@@ -245,13 +261,14 @@ export function Waiting({ server, reveal }: { server: ServerDetail; reveal: bool
                             }
                         />
                     ) : active ? (
-                        <NoCommand title="Sokmo shows a command only once">
+                        <NoCommand id="connect-title" title="Sokmo shows a command only once">
                             {failed
                                 ? 'Get a new one and run it when this is fixed. The last one stops working then.'
                                 : 'Did you run it? Then leave this page open. If not, get a new one, and the last one stops working.'}
                         </NoCommand>
                     ) : (
                         <NoCommand
+                            id="connect-title"
                             low={state.host_changed}
                             title={expired ? 'The command has expired' : 'The last command no longer works'}
                         >

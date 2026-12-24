@@ -164,15 +164,31 @@ export function saysOf(
     const unready = servers.find(({ status }) => status === 'waiting');
     if (unready) return { tone: 'neutral', text: `${unready.name} waits for its setup.` };
     const apart = links.find(({ state, sites }) => state === 'waiting' && sites === 0);
+    const name = (id: PublicId) => servers.find((server) => server.id === id)?.name;
+    if (apart?.can_connect) {
+        const all = total === 1 ? 'The site is up. ' : total === 2 ? 'Both sites are up. ' : 'All sites are up. ';
+        const sites = total === 0 ? '' : counts.sites_up === total ? all : `${upWords} `;
+        return {
+            tone: 'neutral',
+            text: `${sites}${name(apart.server_id)} and ${name(apart.database_server_id)} are not connected yet.`,
+        };
+    }
     if (apart) {
-        const name = (id: PublicId) => servers.find((server) => server.id === id)?.name;
         return {
             tone: 'neutral',
             text: `${name(apart.server_id)} has no database yet.`,
             more: `Create a site there and choose ${name(apart.database_server_id)}: Sokmo connects them.`,
         };
     }
-    if (total === 0) return { tone: 'neutral', text: 'No sites yet.' };
+    const ready = links.find(({ state }) => state === 'ready');
+    if (total === 0) {
+        return {
+            tone: 'neutral',
+            text: ready
+                ? `${name(ready.server_id)} and ${name(ready.database_server_id)} are connected. No sites yet.`
+                : 'No sites yet.',
+        };
+    }
     if (counts.sites_deploying > 0) {
         const count = counts.sites_deploying;
         return { tone: 'info', text: `${plural(count, 'site')} ${isAre(count)} being deployed.` };
@@ -184,7 +200,7 @@ export function saysOf(
             text: `${plural(count, 'site')} ${count === 1 ? 'waits' : 'wait'} for the first deploy.`,
         };
     }
-    if (counts.sites_up < total || links.some(({ state }) => state !== 'works')) {
+    if (counts.sites_up < total || links.some(({ state }) => state !== 'works' && state !== 'ready')) {
         return { tone: 'neutral', text: upWords };
     }
     return { tone: 'ok', text: 'Everything works.', more: shape(picture, links, total) };

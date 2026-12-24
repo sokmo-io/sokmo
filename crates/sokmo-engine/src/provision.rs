@@ -660,7 +660,7 @@ echo "$desired""#
                 .args([
                     "-c",
                     &format!(
-                        "set -eu\nssh_ports=(22)\nufw() {{ echo \"$*\" >&2; }}\ngrep() {{ {already_set}; }}\n{rules}"
+                        "set -eu\nssh_ports=(22)\nkeep_open=(3306@203.0.113.9)\nufw() {{ echo \"$*\" >&2; }}\ngrep() {{ {already_set}; }}\n{rules}"
                     ),
                 ])
                 .output()
@@ -670,9 +670,37 @@ echo "$desired""#
             assert!(log.contains("allow 22/tcp"));
             assert_eq!(log.contains("default deny incoming"), !already_set);
             assert!(!log.contains("5432"));
+            // One address keeps the old database, before everybody else is shut out.
+            let kept = log.find("allow from 203.0.113.9 to any port 3306 proto tcp").unwrap();
+            assert!(log.find("default deny incoming").is_none_or(|deny| kept < deny));
             for port in ["80/tcp", "443/tcp", "443/udp"] {
                 assert_eq!(log.contains(port), role != ProvisionRole::Database);
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_firewall_keeps_a_port_open_only_for_an_address() {
+        let script = include_str!("../../../ops/provision/06-firewall.sh");
+        let check = &script[script.find("read -r -a keep_open").unwrap()..script.find("# The SSH ports come").unwrap()];
+        for (rules, passes) in [
+            ("3306@203.0.113.9 3306@2001:db8::9", true),
+            ("3306", false),
+            ("3306@203.0.113.9 70000@203.0.113.9", false),
+            ("3306@any", false),
+            ("3306@999.1.1.1", false),
+            ("03306@203.0.113.9;id", false),
+        ] {
+            let output = std::process::Command::new("bash")
+                .env("SOKMO_KEEP_OPEN", rules)
+                .args([
+                    "-c",
+                    &format!("set -eu\nfail() {{ echo \"$2\" >&2; exit \"$1\"; }}\n{check}"),
+                ])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(if passes { 0 } else { 2 }), "{rules}");
         }
     }
 

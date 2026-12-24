@@ -1,4 +1,5 @@
-use crate::models::{Server, ServerStatus};
+use crate::actions::connect::Report;
+use crate::models::{Server, ServerStatus, StepStatus};
 use laravel::db::{Builder, exists};
 use laravel::model::model;
 use laravel::time::Timestamp;
@@ -33,6 +34,26 @@ impl ConnectToken {
     pub fn passed(&self) -> bool {
         let failures = self.report.as_ref().and_then(|report| report["failures"].as_array());
         self.confirmation().is_none() && failures.is_some_and(Vec::is_empty)
+    }
+
+    /// What the server was asked, and whether it passed.
+    pub fn checks(&self) -> Vec<(&'static str, StepStatus)> {
+        self.report
+            .as_ref()
+            .and_then(|report| {
+                let facts: Report = serde_json::from_value(report["facts"].clone()).ok()?;
+                Some(facts.checks(report))
+            })
+            .unwrap_or_default()
+    }
+
+    /// Why Sokmo did not take it, in sentences.
+    pub fn failures(&self) -> Vec<String> {
+        let failures = self.report.as_ref().and_then(|report| report["failures"].as_array());
+        let failures = failures.into_iter().flatten();
+        failures
+            .filter_map(|reason| reason.as_str().map(str::to_owned))
+            .collect()
     }
 
     /// Renewal replaces the unique token. Even after a failed report and renewal,
