@@ -199,6 +199,8 @@ jobs:
                       text=${text//"{{php_background}}"/}
                       text=${text//"{{php_limits}}"/}
                       text=${text//"{{web_server}}"/Caddy}
+                      text=${text//"{{arrival}}"/}
+                      text=${text//"{{arrival_headers}}"/}
                       # The engine ends every file with a newline.
                       [[ $text == *$'\n' ]] || text+=$'\n'
                       printf '%s' "$text"

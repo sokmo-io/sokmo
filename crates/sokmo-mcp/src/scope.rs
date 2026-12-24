@@ -95,6 +95,7 @@ mod tests {
                         | ToolName::GetEnv
                         | ToolName::SetEnv
                         | ToolName::SetVisitors
+                        | ToolName::SetArrival
                 ),
                 "{tool}"
             );

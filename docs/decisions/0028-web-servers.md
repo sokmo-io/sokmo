@@ -18,6 +18,7 @@
 | `site_values` | `addresses` and `redirects`, in Caddy's syntax |
 | `check` | `caddy validate` on the whole configuration |
 | `visitors_path`, `visitors` | `sites/_visitors.caddy`: what visitors without a site get ([decision 0031](0031-visitors-without-a-site.md)) |
+| `cloudflare_path`, `cloudflare` | `cloudflare.caddy`: the networks of Cloudflare, for the sites behind it ([decision 0032](0032-visitors-behind-a-proxy.md)) |
 | `tune` | the main file with a grace period and timeouts; the rest of it stays |
 | `holds_visitors` | yes: `lb_try_duration` in the site's file |
 
@@ -36,6 +37,7 @@ The order of work is not in the interface, because it is the same for all: write
 7. For PHP: only files that visitors may see are served, no uploaded PHP runs, and the largest upload is 64 MB. `scripts/test-agent-php-sites.sh <name> all` checks this.
 8. Removing a site leaves nothing behind.
 9. Visitors without a site get what the owner chose, over IPv4 and IPv6, and the sites keep their names. `scripts/test-agent-visitors.sh <name> all` checks this.
+10. A site behind a proxy sees the visitor's own address, and a made-up header changes nothing. `scripts/test-agent-cdn.sh <agent>` checks this.
 
 ## What differs
 

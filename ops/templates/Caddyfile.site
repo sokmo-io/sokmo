@@ -4,12 +4,12 @@
 # here, and redirects HTTP to HTTPS. The first name is the site's domain; the
 # others are its aliases, which serve the same app.
 {{addresses}} {
-	encode zstd gzip
+{{arrival}}	encode zstd gzip
 
 	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
 	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
 	reverse_proxy 127.0.0.1:{{port}} {
-		transport http {
+{{arrival_headers}}		transport http {
 			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
 			# for Laravel for Go), so Caddy never reuses a connection the app is
 			# closing. Caddy's own default is 2 minutes.

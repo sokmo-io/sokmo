@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 use serde_json::ser::Formatter;
 
+use crate::arrival::{ARRIVAL_AGENT, Arrival, CloudflareNetworks};
 use crate::database::DatabaseKind;
 use crate::laravel_php::ReleaseTask;
 use crate::php::PhpVersion;
@@ -166,6 +167,11 @@ pub struct SiteSpec {
     /// Other hostnames that redirect to the primary one. Agents before 0.14 refuse this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<String>,
+    /// How its visitors arrive. A request without it keeps what the server has, and an agent before
+    /// [`crate::arrival::ARRIVAL_AGENT`] refuses it. The agent has it in a file beside the record, so that
+    /// an older one can still read every record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<Arrival>,
     /// The server's web server. Absent for Caddy, because agents before 0.15 refuse this field.
     #[serde(default, skip_serializing_if = "WebServer::is_default")]
     pub web_server: WebServer,
@@ -212,6 +218,7 @@ impl SiteSpec {
             aliases: self.aliases.clone(),
             www_redirect: self.www_redirect,
             redirects: self.redirects.clone(),
+            arrival: self.arrival.clone().unwrap_or_default(),
             binary_name: self.binary_name.clone(),
             port: self.port,
             workers: Workers {
@@ -248,12 +255,14 @@ fn always_taken(port: u16) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// Register the site before database creation or any command as the site's user.
+/// Register the site before database creation or any command as the site's user. `agent` is the version on
+/// the server, when it is known: it gets no word that it would refuse.
 pub fn apply(
     share_with: Option<String>,
     owner: String,
     site: &SiteTarget,
     web_server: WebServer,
+    agent: Option<(u64, u64, u64)>,
 ) -> Result<RemoteCommand, ValidationError> {
     let id = site.id;
     let spec = SiteSpec {
@@ -277,6 +286,7 @@ pub fn apply(
         php_extensions_until: None,
         php_extensions_held: PhpExtensions::none(),
         redirects: site.redirects.clone(),
+        arrival: (!site.arrival.is_direct() || agent >= Some(ARRIVAL_AGENT)).then(|| site.arrival.clone()),
         web_server,
         database_kind: DatabaseKind::default(),
     };
@@ -347,6 +357,18 @@ pub fn visitors(visitors: &crate::visitors::Visitors) -> Result<RemoteCommand, c
         stdin: Some(serde_json::to_vec(visitors).unwrap_or_default()),
         timeout: std::time::Duration::from_secs(150),
     })
+}
+
+/// Gives a server a newer list of Cloudflare's networks. The agent checks it like the panel does, and puts
+/// the old one back when the web server refuses it. Needs [`crate::arrival::ARRIVAL_AGENT`].
+pub fn cloudflare(networks: &CloudflareNetworks) -> RemoteCommand {
+    RemoteCommand {
+        key: "cloudflare.apply".into(),
+        script: format!("{HELPER} cloudflare apply"),
+        display: "Renew the list of Cloudflare's networks".into(),
+        stdin: Some(serde_json::to_vec(networks).unwrap_or_default()),
+        timeout: std::time::Duration::from_secs(60),
+    }
 }
 
 /// The public key that signs apt.sokmo.io. The bootstrap installs it only if its fingerprint
@@ -564,10 +586,11 @@ mod version_tests {
             aliases: vec![],
             www_redirect: false,
             redirects: Vec::new(),
+            arrival: Default::default(),
             workers: Workers::default(),
         };
         let request = |site: &SiteTarget| {
-            let command = apply(None, "owner-1".into(), site, WebServer::Caddy).unwrap();
+            let command = apply(None, "owner-1".into(), site, WebServer::Caddy, None).unwrap();
             String::from_utf8(command.stdin.unwrap()).unwrap()
         };
         assert_eq!(
@@ -575,7 +598,7 @@ mod version_tests {
             r#"{"id":1,"user":"shop","database":"shop","owner":"owner-1","slug":"shop","domain":"shop.example.com","aliases":[],"www_redirect":false,"port":8001,"binary_name":"shop","workers":1,"queues":[]}"#
         );
         site.runtime = Runtime::Php;
-        assert!(apply(None, "owner-1".into(), &site, WebServer::Caddy).is_err());
+        assert!(apply(None, "owner-1".into(), &site, WebServer::Caddy, None).is_err());
         site.php = Some(PhpVersion::V8_5);
         let text = request(&site);
         assert!(text.ends_with(r#","runtime":"php","php":"8.5"}"#));

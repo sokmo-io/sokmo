@@ -83,6 +83,7 @@ import { WhatChangedCard } from '@/components/WhatChangedCard';
 import { WhatTheAppSays } from '@/components/WhatTheAppSays';
 import { WhereItStopsCard } from '@/components/WhereItStopsCard';
 import { announce } from '@/lib/announce';
+import { asksToSetUp } from '@/lib/arrival';
 import { cn } from '@/lib/cn';
 import type {
     Daemon,
@@ -285,6 +286,7 @@ export default function SitesShow({
     queue_status,
     worker_states,
     domains,
+    arrival,
     env_keys = [],
     env_plain,
     storage_connections = [],
@@ -595,6 +597,8 @@ export default function SitesShow({
         );
     }
 
+    // One white button on a screen: a card has the next step.
+    const cardLeads = tab === 'settings' && canManage && arrival !== undefined && asksToSetUp(arrival);
     const story = siteStory({
         site,
         latest,
@@ -820,7 +824,7 @@ export default function SitesShow({
                                 </span>
                                 <Button
                                     // One primary button a page: the banner's step comes first.
-                                    variant={story?.step && tab === 'overview' ? 'default' : 'primary'}
+                                    variant={(story?.step && tab === 'overview') || cardLeads ? 'default' : 'primary'}
                                     icon="rocket"
                                     title={withShortcut('Deploy now', 'd')}
                                     aria-keyshortcuts={ariaKeys('d')}
@@ -1067,7 +1071,7 @@ export default function SitesShow({
                                     : 'This takes a moment, or longer when other work on this site has to finish first.'}
                             </Banner>
                         )}
-                        <SiteDomainsCard site={site} domains={domains} canManage={canManage} />
+                        <SiteDomainsCard site={site} domains={domains} arrival={arrival} canManage={canManage} />
                         <SiteRunsCard site={site} canManage={canManage} />
                         <SiteSettingsCard
                             onDirty={setDirty}

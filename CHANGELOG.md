@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A site now says how its visitors arrive: straight to the server, through Cloudflare, or through your own proxies. Your app
+then gets each visitor's own address, without a change in its code, and no longer locks everybody out when it limits
+logins. A header that somebody makes up and sends straight to the server changes nothing. In the settings of the site,
+under Domains, **How visitors arrive** shows when all visitors come with one address, and sets it up. Sokmo sees when a
+domain leads to Cloudflare, suggests the right choice and says "Live, behind Cloudflare". Before, it called such a domain
+wrong. Cloudflare hides which server a domain leads to. To make such a domain the main one, set its record there to "DNS
+only" until the change is done. Agents change the setting with `set_arrival`. It needs sokmo-agent 0.16.0.
+
 The first backup no longer waits for the night. When you turn backups on, for one site or for all, the first copy starts at
 once, and Sokmo restores it right after that to see that it works. The page shows each step while it happens, and you can
 close it. It then says whether the database is safe, what is not in the copy, and what to do when something is missing.
@@ -1475,6 +1483,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.16.0 — not published
 
+- A site can stand behind Cloudflare or behind own proxies. The web server takes the visitor's address from the header only
+  when the connection comes from there. `cloudflare apply` puts a newer list of Cloudflare's networks into one file for all
+  sites, and refuses an empty, much shorter or too wide one. Sites without the setting keep their files byte by byte.
+  The setting is in `<id>.arrival` beside the record of the site, so an older agent can still read every record. When the
+  agent lost its note of the list, the web server keeps the list it has, and `version` says `cloudflare_list_lost=true`.
 - `update` waits up to 2 minutes for each step while another program works with packages, also when that one fetches the
   package lists. When it fails, it names the step, such as "apt-get update".
 - The web service and the workers of a site start with the server only when the site has a release. A site without a first

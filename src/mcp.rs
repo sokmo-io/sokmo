@@ -39,6 +39,7 @@ use crate::services::site_data::{JobId, QueueAction};
 use crate::support::redact::Redactor;
 use crate::support::writes::once;
 
+mod arrival;
 mod new_sites;
 mod visitors;
 
@@ -191,6 +192,8 @@ async fn project_names(team_id: u64) -> Result<HashMap<u64, String>> {
 async fn site_setup(site: &Site) -> Result<Option<sokmo_mcp::SiteSetup>> {
     use crate::actions::database_programs::{Standing, standing};
     let state = match site.setup_status {
+        // What was saved last is not on the server yet.
+        SetupStatus::Ok | SetupStatus::Failed if site.setup_waiting_at.is_some() => "waiting",
         SetupStatus::Ok => return Ok(None),
         SetupStatus::Failed => "failed",
         SetupStatus::Running => "running",
@@ -415,6 +418,17 @@ async fn managed_site(call: &Call, caller: &Caller, site_id: i64) -> Result<(Use
         return Err(admin_required());
     }
     Ok((user, site))
+}
+
+/// The page shows each reason beside its field. An agent gets them as one text.
+fn refused(error: laravel::Error) -> PanelError {
+    match error.downcast_ref::<laravel::validation::InvalidInput>() {
+        Some(errors) => {
+            let reasons: Vec<_> = errors.errors().values().flatten().cloned().collect();
+            PanelError::InvalidInput(reasons.join(" "))
+        }
+        None => internal(error),
+    }
 }
 
 /// The person behind the token, working in its team.
@@ -844,6 +858,16 @@ impl PanelApi for Panel {
             .await
     }
 
+    async fn set_arrival(&self, caller: &Caller, input: sokmo_mcp::SetArrival) -> Result<sokmo_mcp::Arrival> {
+        self.context
+            .clone()
+            .scope(async move {
+                let (user, site) = managed_site(&self.call, caller, input.site_id).await?;
+                Box::pin(arrival::set(&user, &site, input)).await
+            })
+            .await
+    }
+
     async fn list_repositories(&self, caller: &Caller, search: &str) -> Result<sokmo_mcp::RepositoryList> {
         self.context
             .clone()
@@ -1242,6 +1266,7 @@ impl PanelApi for Panel {
                         site.database_network.clone()
                     },
                     setup: site_setup(&site).await?,
+                    arrival: arrival::of(&site),
                     site: site_summary(&site, &project_names(site.team_id).await?),
                     current_release: site.current_release.as_ref().map(release),
                     last_deployment: last.as_ref().map(|last| deployment(last, Some(&last.release))),

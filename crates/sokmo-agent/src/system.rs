@@ -16,7 +16,7 @@ use crate::host::{Host, System, metadata, read, remove, replace, try_own_lock};
 use crate::{SYSTEMCTL, account, enable_site, php, postgres, registry};
 use sokmo_engine::database::ownership_sql;
 use sokmo_engine::provision::ProvisionRole;
-use sokmo_engine::{SiteFile, SiteFiles, WebServer};
+use sokmo_engine::{Arrival, SiteFile, SiteFiles, WebServer};
 
 mod guard;
 pub(crate) mod mysql_config;
@@ -751,6 +751,16 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     }
     match sites {
         Ok((records, port)) => {
+            if records
+                .iter()
+                .any(|record| record.site.arrival == Some(Arrival::Cloudflare))
+            {
+                let ready = web_server(host).and_then(|web_server| {
+                    crate::cloudflare::ready(host, web_server)?;
+                    crate::cloudflare::current(host, web_server).map(drop)
+                });
+                report.step("Cloudflare", ready);
+            }
             for record in &records {
                 report.step(
                     &format!("site {}", record.site.id),

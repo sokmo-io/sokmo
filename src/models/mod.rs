@@ -18,6 +18,8 @@ mod newest;
 mod oauth;
 mod owner_setup;
 pub use owner_setup::OwnerSetup;
+mod cloudflare_list;
+pub use cloudflare_list::CloudflareList;
 mod panel_update;
 pub use panel_update::{PanelRelease, PanelUpdate, PanelUpdateStatus};
 mod open_database_login;

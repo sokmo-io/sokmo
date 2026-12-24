@@ -168,6 +168,11 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         scope: TokenScope::Admin,
         description: "Choose what visitors get who come to a server and to none of its sites",
     },
+    Tool {
+        name: "set_arrival",
+        scope: TokenScope::Admin,
+        description: "Say how visitors arrive at a site: straight, through Cloudflare or through your own proxies",
+    },
 ];
 
 #[derive(Serialize)]

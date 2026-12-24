@@ -11,6 +11,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::arrival::Arrival;
 use crate::error::ValidationError;
 use crate::php::PhpVersion;
 use crate::php::extensions::{self, PhpExtensions};
@@ -143,6 +144,8 @@ pub struct SiteTarget {
     /// Other names that redirect to `domain`, such as the site's previous domain. They count
     /// towards [`MAX_ALIASES`] and the app never sees them.
     pub redirects: Vec<String>,
+    /// Who the web server believes when it says who the visitor is.
+    pub arrival: Arrival,
     /// The queue workers.
     pub workers: Workers,
 }
@@ -268,6 +271,7 @@ impl SiteTarget {
                 return Err(ValidationError::DuplicateDomain(name.clone()));
             }
         }
+        self.arrival.validate()?;
         self.workers.validate()
     }
 
@@ -773,6 +777,7 @@ mod tests {
             aliases: Vec::new(),
             www_redirect: false,
             redirects: Vec::new(),
+            arrival: Default::default(),
             workers: Workers::default(),
         }
     }

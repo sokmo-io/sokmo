@@ -11,6 +11,7 @@ mod database_people;
 mod environment;
 mod environment_imports;
 mod php_sites;
+mod site_arrival;
 mod site_changes;
 mod site_data;
 mod site_databases;

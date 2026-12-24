@@ -25,6 +25,7 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{max_requests}}` | `site-php-web.conf` | After how many requests a process starts fresh: 1000, or what somebody chose | `crates/sokmo-engine/src/php/more.rs` |
 | `{{public}}`, `{{entry}}` | `Caddyfile.php`, `nginx-php.conf` | Laravel's `public` and `index.php` | `crates/sokmo-engine/src/laravel_php.rs` |
 | `{{web_server}}`, `{{web_server_user}}` | services, `site-php-web.socket`, `site-php-web.conf`, `site-hold.socket` | The web server's name and its Unix user: `Caddy` and `caddy`, or `Nginx` and `nginx` | `crates/sokmo-engine/src/web_server.rs` |
+| `{{arrival}}`, `{{arrival_headers}}`, `{{arrival_variables}}` | site files of both web servers | Empty for visitors who come straight to the server. Behind Cloudflare or own proxies: whose word about the visitor counts, and the headers and PHP values that carry the address of the visitor | built by the engine from checked addresses, `crates/sokmo-engine/src/arrival.rs` |
 | `{{worker_stop_timeout}}` | worker and scheduler services | Seconds systemd waits for the worker to finish its jobs before killing it | an integer; `150` unless the app's longest job `timeout` is over 60 s, then more than twice that timeout |
 
 Values are inserted unescaped, so the engine must check each against the pattern above before rendering, and must refuse to write a file that still contains `{{` after rendering.

@@ -632,7 +632,13 @@ async fn reserved_ports_are_refused_and_old_settings_can_be_corrected(app: Appli
         .assert_redirect_to(format!("{url}/settings"));
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.port, 8102);
-    sokmo_engine::agent::apply(None, site.public_id.to_string(), &site.target()?, Default::default())?;
+    sokmo_engine::agent::apply(
+        None,
+        site.public_id.to_string(),
+        &site.target()?,
+        Default::default(),
+        None,
+    )?;
     Ok(())
 }
 

@@ -254,7 +254,11 @@ impl Host for Machine {
         let records = [1, 2].into_iter().filter_map(|id| files.get(&registry::path(id)));
         records
             .filter(|_| self.known.get())
-            .map(|text| registry::Record::decode(text))
+            .map(|text| {
+                let record = registry::Record::decode(text)?;
+                let beside = files.get(&registry::arrival_path(record.site.id));
+                record.with_arrival(beside.map(String::as_str))
+            })
             .collect()
     }
     fn web_page(&self, _: u16, _: &str, _: &str, _: std::time::Duration) -> Result<u16> {
@@ -863,6 +867,114 @@ fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice()
     let at = |text: &str| calls.iter().position(|call| call.contains(text));
     assert!(at("reset-failed postgresql@18-main.service").unwrap() < at("18 main restart").unwrap());
     assert!(restart(&host).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_site_moves_behind_cloudflare_and_back() -> Result<()> {
+    let (host, record) = upgrade();
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record], None)));
+    let list = WebServer::Caddy.cloudflare_path();
+    assert!(!host.exists(list)?, "no site needs it");
+    host.known.set(true);
+    let file = registry::render(&host, &crate::tests::spec(1).target()?)?.site.path;
+    let direct = host.config(&file)?;
+    let behind = || Ok::<_, anyhow::Error>(host.config(&file)?.unwrap().contains(&format!("import {list}")));
+
+    // The web server refuses the list: the site stays as it was.
+    host.reject.set("caddy validate");
+    host.calls.take();
+    assert!(crate::apply(&host, arrives(Some("cloudflare"))?, &host.records()?).is_err());
+    assert!(!host.calls.borrow().contains(&format!("write {file}")));
+    assert!(!host.exists(list)?);
+
+    // The list is there, and the web server refuses the file of the site.
+    host.reject.set("");
+    crate::cloudflare::ready(&host, WebServer::Caddy)?;
+    host.reject.set("caddy validate");
+    host.calls.take();
+    assert!(crate::apply(&host, arrives(Some("cloudflare"))?, &host.records()?).is_err());
+    assert_eq!(
+        host.calls
+            .take()
+            .iter()
+            .filter(|call| **call == format!("write {file}"))
+            .count(),
+        2,
+        "the new file, and then the old one"
+    );
+    host.reject.set("");
+    assert_eq!(host.config(&file)?, direct);
+    assert_eq!(host.records()?[0].site.target()?.arrival, Arrival::Direct);
+    assert!(host.not_loaded().is_empty(), "{:?}", host.not_loaded());
+
+    crate::apply(&host, arrives(Some("cloudflare"))?, &host.records()?)?;
+    assert!(behind()?);
+    assert_eq!(host.records()?[0].site.target()?.arrival, Arrival::Cloudflare);
+    assert!(host.not_loaded().is_empty(), "{:?}", host.not_loaded());
+
+    // The next version of the agent can write the list another way.
+    host.install(list, Some("old"))?;
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((host.records()?, None)));
+    assert!(tuning_errors(&host).is_empty());
+    assert!(host.config(list)?.unwrap().contains("173.245.48.0/20"));
+    assert!(behind()?);
+
+    crate::apply(&host, arrives(Some("direct"))?, &host.records()?)?;
+    assert_eq!(host.config(&file)?, direct);
+    assert!(host.not_loaded().is_empty());
+    Ok(())
+}
+
+/// The request of a panel. An older one says nothing about how visitors arrive.
+fn arrives(how: Option<&str>) -> Result<sokmo_engine::agent::SiteSpec> {
+    let mut request = serde_json::to_value(crate::tests::spec(1))?;
+    if let Some(how) = how {
+        request["arrival"] = how.into();
+    }
+    Ok(serde_json::from_value(request)?)
+}
+
+#[test]
+fn a_request_without_the_arrival_keeps_it() -> Result<()> {
+    let (host, record) = upgrade();
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record], None)));
+    host.known.set(true);
+    crate::apply(&host, arrives(Some("cloudflare"))?, &host.records()?)?;
+    crate::apply(&host, arrives(None)?, &host.records()?)?;
+    assert_eq!(host.records()?[0].site.target()?.arrival, Arrival::Cloudflare);
+    crate::apply(&host, arrives(Some("direct"))?, &host.records()?)?;
+    crate::apply(&host, arrives(None)?, &host.records()?)?;
+    assert_eq!(host.records()?[0].site.target()?.arrival, Arrival::Direct);
+    Ok(())
+}
+
+/// An older agent refuses a record with a field that it does not know, and with it every site.
+#[test]
+fn an_older_agent_can_read_the_record_of_a_site_behind_cloudflare() -> Result<()> {
+    let (host, record) = upgrade();
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record], None)));
+    host.known.set(true);
+    crate::apply(&host, arrives(Some("cloudflare"))?, &host.records()?)?;
+    let record: serde_json::Value = serde_json::from_str(&host.config(&registry::path(1))?.unwrap())?;
+    assert!(record["site"].get("arrival").is_none(), "{}", record["site"]);
+
+    // It takes the files for its own, and a newer agent after it still knows how visitors arrive.
+    let beside = host.config(&registry::arrival_path(1))?;
+    let old = registry::Record::decode(&record.to_string())?;
+    let file = registry::render(&host, &old.site.target()?)?.site;
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![old], None)));
+    assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+    assert_eq!(host.config(&file.path)?, Some(file.contents));
+    // The older one leaves a file alone that it does not know.
+    host.install(&registry::arrival_path(1), beside.as_deref())?;
+    configure_server(&host, ProvisionRole::AppDatabase, Ok((host.records()?, None)));
+    assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+    let list = WebServer::Caddy.cloudflare_path();
+    assert!(host.config(&file.path)?.unwrap().contains(list));
+
+    crate::apply(&host, arrives(Some("direct"))?, &host.records()?)?;
+    assert!(!host.exists(&registry::arrival_path(1))?);
     Ok(())
 }
 

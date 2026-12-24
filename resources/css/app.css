@@ -94,6 +94,8 @@
     --color-info-emphasis: var(--s-info-emphasis);
     --color-info-muted: var(--s-info-muted);
     --color-info-line: var(--s-info-line);
+    /* A third colour beside blue and teal, where things only have to look different. No state. */
+    --color-violet-fg: var(--s-violet-fg);
     --color-done-fg: var(--s-done-fg);
     --color-done-emphasis: var(--s-done-emphasis);
     --color-done-muted: var(--s-raised);
@@ -359,6 +361,7 @@
     --s-info-emphasis: #3e74d0;
     --s-info-muted: rgb(124 176 255 / 0.12);
     --s-info-line: rgb(124 176 255 / 0.34);
+    --s-violet-fg: #b69cf5;
     --s-done-fg: #c3c9d5;
     --s-done-emphasis: #8b93a3;
     --s-neutral-emphasis: #353a45;
@@ -481,6 +484,7 @@
     --s-info-emphasis: #3e74d0;
     --s-info-muted: rgb(62 116 208 / 0.09);
     --s-info-line: rgb(62 116 208 / 0.33);
+    --s-violet-fg: #6a46c4;
     --s-done-fg: #3a404c;
     --s-done-emphasis: #5e6573;
     --s-neutral-emphasis: #2a2f38;
@@ -869,6 +873,25 @@
         inset: 0;
         max-height: calc(100dvh - 2rem);
         overflow: auto;
+    }
+    /* A long dialog whose title and buttons stay while its middle (.scroll-middle) scrolls. */
+    .ends-stay[open] {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        > div {
+            flex: 1;
+            min-height: 0;
+            > :not(:last-child) {
+                flex-shrink: 0;
+            }
+        }
+    }
+    /* What scrolls fades at its end while there is more below. Without that support it is only cut. */
+    .more-below {
+        mask-image: linear-gradient(to top, transparent, #000 var(--more-below));
+        animation: more-below linear both;
+        animation-timeline: scroll(self);
     }
     .ui-dialog::backdrop {
         background: var(--s-backdrop);
@@ -2300,5 +2323,20 @@ html:has(.table-head) {
         50% {
             transform: translateX(3px);
         }
+    }
+}
+
+@property --more-below {
+    syntax: '<length>';
+    inherits: false;
+    initial-value: 0px;
+}
+@keyframes more-below {
+    from,
+    90% {
+        --more-below: 28px;
+    }
+    to {
+        --more-below: 0px;
     }
 }

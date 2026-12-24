@@ -1,6 +1,7 @@
 //! Caddy gets, renews and serves the certificates by itself, so nothing here is about them.
 
 use super::Tuned;
+use crate::arrival::{Arrival, CloudflareNetworks, MAX_HOPS};
 use crate::target::SiteTarget;
 use crate::visitors::{PAGES, Question, Reply, SECURITY_POLICY, SiteAnswer, VisitorsError};
 
@@ -10,6 +11,8 @@ pub(super) const CHECK: (&str, &[&str]) = (
     "/usr/bin/caddy",
     &["validate", "--config", CONFIG, "--adapter", "caddyfile"],
 );
+
+pub(super) const CLOUDFLARE: &str = "/etc/caddy/cloudflare.caddy";
 
 /// No site has such a slug.
 pub(super) const VISITORS: &str = "/etc/caddy/sites/_visitors.caddy";
@@ -47,7 +50,98 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
             domain = site.domain
         ));
     }
-    vec![("addresses", addresses), ("redirects", redirects)]
+    let [arrival, headers, variables] = arrival(site);
+    vec![
+        ("addresses", addresses),
+        ("redirects", redirects),
+        ("arrival", arrival),
+        ("arrival_headers", headers),
+        ("arrival_variables", variables),
+    ]
+}
+
+pub(super) fn cloudflare(networks: &CloudflareNetworks) -> String {
+    let networks: Vec<_> = networks.all().map(ToString::to_string).collect();
+    format!("remote_ip {}\n", networks.join(" "))
+}
+
+/// The last address in a header, in group 2, 3 or 4, and what stands before it in group 1. Some proxies
+/// add a port.
+const LAST_HOP: &str = r"^(?:(.*),)?[ \t]*(?:\[([0-9A-Fa-f:.]+)\](?::[0-9]+)?|([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?::[0-9]+)?|([0-9A-Fa-f]*:[0-9A-Fa-f:.]+))[ \t]*$";
+
+/// What the site's block has, and what its app gets: headers, and variables for PHP.
+///
+/// Caddy's own `trusted_proxies` counts for every site on a port, and its walk through the header knows
+/// one list. Two sites here can have different ones, so each site finds its visitor itself, and puts the
+/// address where Caddy keeps it: `{client_ip}` is the visitor for everything in this file.
+fn arrival(site: &SiteTarget) -> [String; 3] {
+    let mut lines = match &site.arrival {
+        Arrival::Direct => return Default::default(),
+        Arrival::Cloudflare => {
+            let mut lines: Vec<String> = [
+                "# Visitors come through Cloudflare. Its header counts only from Cloudflare's own networks.",
+                "@sokmo_front {",
+            ]
+            .map(str::to_owned)
+            .into();
+            lines.push(format!("\timport {CLOUDFLARE}"));
+            lines.extend(
+                [
+                    "\theader_regexp visitor CF-Connecting-IP ^[0-9A-Fa-f:.]+$",
+                    "}",
+                    "route {",
+                    "\tvars client_ip {remote_host}",
+                    "\tvars @sokmo_front client_ip {re.visitor.0}",
+                    "}",
+                ]
+                .map(str::to_owned),
+            );
+            lines
+        }
+        Arrival::Proxies(networks) => {
+            let networks: Vec<_> = networks.iter().map(ToString::to_string).collect();
+            let mut walk = Vec::new();
+            for _ in 0..MAX_HOPS {
+                let mut hop: Vec<String> = [
+                    "vars {",
+                    "\tclient_ip {re.hop.2}{re.hop.3}{re.hop.4}",
+                    "\tsokmo_hops {re.hop.1}",
+                    "}",
+                ]
+                .map(str::to_owned)
+                .into();
+                hop.append(&mut walk);
+                walk = nested("route @sokmo_front {", hop);
+            }
+            let mut lines = vec![
+                "# Visitors come through these proxies. The header counts only from them, and the last".into(),
+                "# address in it that is none of them is the visitor. Each step takes one proxy off its end.".into(),
+                "@sokmo_front {".into(),
+                format!("\tclient_ip {}", networks.join(" ")),
+                format!("\tvars_regexp hop {{vars.sokmo_hops}} `{LAST_HOP}`"),
+                "}".into(),
+            ];
+            let mut route = vec![
+                "vars {".into(),
+                "\tclient_ip {remote_host}".into(),
+                "\tsokmo_hops {header.X-Forwarded-For}".into(),
+                "}".into(),
+            ];
+            route.append(&mut walk);
+            lines.extend(nested("route {", route));
+            lines
+        }
+    };
+    lines.push(String::new());
+    let arrival = lines.iter().map(|line| indent(line) + "\n").collect();
+
+    let tabs = if site.php.is_some() { "\t\t\t" } else { "\t\t" };
+    let mut headers = format!("{tabs}header_up X-Forwarded-For {{client_ip}}\n");
+    if site.arrival == Arrival::Cloudflare {
+        headers.push_str(&format!("{tabs}header_up CF-Connecting-IP {{client_ip}}\n"));
+    }
+    let variables = ["REMOTE_ADDR", "REMOTE_HOST"].map(|name| format!("{tabs}\tenv {name} {{client_ip}}\n"));
+    [arrival, headers, variables.concat()]
 }
 
 pub(super) fn visitors(

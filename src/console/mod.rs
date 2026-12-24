@@ -5,14 +5,15 @@ use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::actions::{
-    backup_plans, backup_retention, backups, builds, connect, database_programs, droplets, favicons, health, metrics,
-    panel_updates, php_versions, recovery, restore_tests, restores, retention, server_changes, server_pairs,
-    status_domains,
+    backup_plans, backup_retention, backups, builds, cloudflare, connect, database_programs, droplets, favicons,
+    health, metrics, panel_updates, php_versions, recovery, restore_tests, restores, retention, server_changes,
+    server_pairs, status_domains,
 };
 use crate::jobs::{AskDatabases, CheckSites};
 use crate::notifications;
 use crate::services::panel_updater::PanelUpdater;
 use crate::services::public_http::Resolver;
+use crate::services::remote::Remote;
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -23,6 +24,12 @@ fn schedule(schedule: &mut Schedule) {
         .name("sites.refresh-favicons")
         .daily()
         .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(keep_cloudflare_current)
+        .name("servers.cloudflare-networks")
+        .hourly()
+        .without_overlapping_for(30.minutes());
 
     schedule
         .call(health::prune_uptime_days)
@@ -194,6 +201,11 @@ fn schedule(schedule: &mut Schedule) {
 pub async fn check_sites() -> laravel::Result<()> {
     CheckSites.dispatch().await?;
     Ok(())
+}
+
+/// Cloudflare's networks, read once a day and given to the servers with sites behind it.
+pub async fn keep_cloudflare_current(remote: Inject<dyn Remote>) -> laravel::Result<()> {
+    Box::pin(cloudflare::keep_current(&*remote)).await
 }
 
 /// Whether the databases of the sites take connections, every minute.

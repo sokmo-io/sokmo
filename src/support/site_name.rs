@@ -114,6 +114,7 @@ mod tests {
                 php_extensions_until: None,
                 php_extensions_held: Default::default(),
                 redirects: vec![],
+                arrival: Default::default(),
                 web_server: Default::default(),
             };
             assert!(valid_format(name));

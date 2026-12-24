@@ -9,6 +9,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::arrival::CloudflareNetworks;
 use crate::target::SiteTarget;
 use crate::visitors::{Question, Reply, VisitorsError};
 
@@ -139,6 +140,27 @@ impl WebServer {
         }
     }
 
+    /// The one file with Cloudflare's networks. Every site behind Cloudflare takes it in, so a new list
+    /// changes no site.
+    pub fn cloudflare_path(self) -> &'static str {
+        match self {
+            Self::Caddy => caddy::CLOUDFLARE,
+            Self::Nginx => nginx::CLOUDFLARE,
+        }
+    }
+
+    /// That file.
+    pub fn cloudflare(self, networks: &CloudflareNetworks) -> String {
+        let lines = match self {
+            Self::Caddy => caddy::cloudflare(networks),
+            Self::Nginx => nginx::cloudflare(networks),
+        };
+        format!(
+            "# Managed by Sokmo: the networks that Cloudflare visits this server from. Edits are overwritten.\n\
+             # Only sites behind Cloudflare take this in.\n{lines}"
+        )
+    }
+
     /// The values that only this web server's site templates have.
     pub(crate) fn site_values(self, site: &SiteTarget) -> Vec<(&'static str, String)> {
         match self {
@@ -230,6 +252,8 @@ mod tests {
             assert_eq!(folder(server.config()), main);
             assert_eq!(folder(&server.site_path("shop")), sites);
             assert_eq!(folder(server.visitors_path(false)), sites);
+            // Beside the sites it would be loaded as one of them.
+            assert_eq!(folder(server.cloudflare_path()), main);
         }
     }
 }

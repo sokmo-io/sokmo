@@ -583,7 +583,10 @@ pub fn account(
                 ensure!(entry.is_empty(), "Unmanaged user {user}");
                 ensure!(metadata(&home)?.is_none(), "Unmanaged home {home}");
                 // The account can exist before the registry entry if useradd or the guard is interrupted.
-                host.save(&crate::registry::creating(spec.id), &serde_json::to_vec(spec)?)?;
+                let mut spec = spec.clone();
+                // An older agent has to read it.
+                spec.arrival = None;
+                host.save(&crate::registry::creating(spec.id), &serde_json::to_vec(&spec)?)?;
                 host.save(&path, owner.as_bytes())?;
             }
         }

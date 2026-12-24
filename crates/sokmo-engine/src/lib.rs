@@ -31,6 +31,7 @@
 //!     aliases: vec!["www.example.com".into()],
 //!     www_redirect: false,
 //!     redirects: Vec::new(),
+//!     arrival: Default::default(),
 //!     workers: Workers { count: 2, queues: vec!["high".into(), "default".into()] },
 //! };
 //! let release = Release { sha: "4f2a9c1e".into(), artifact_url: Some("https://example.net/artifact.zip".into()), build_id: None, artifact_sha256: None };
@@ -50,6 +51,7 @@
 //! out.
 
 pub mod agent;
+pub mod arrival;
 pub mod database;
 pub mod database_programs;
 pub mod deploy;
@@ -74,6 +76,7 @@ pub mod updates;
 pub mod visitors;
 pub mod web_server;
 
+pub use arrival::{Arrival, CloudflareNetworks, Network};
 pub use deploy::{
     DeployOptions, DeployOutcome, DeployPlan, LiveRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
 };

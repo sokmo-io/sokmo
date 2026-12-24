@@ -1,0 +1,654 @@
+=== /etc/nginx/cloudflare.conf
+# Managed by Sokmo: the networks that Cloudflare visits this server from. Edits are overwritten.
+# Only sites behind Cloudflare take this in.
+set_real_ip_from 173.245.48.0/20;
+set_real_ip_from 103.21.244.0/22;
+set_real_ip_from 103.22.200.0/22;
+set_real_ip_from 103.31.4.0/22;
+set_real_ip_from 141.101.64.0/18;
+set_real_ip_from 108.162.192.0/18;
+set_real_ip_from 190.93.240.0/20;
+set_real_ip_from 188.114.96.0/20;
+set_real_ip_from 197.234.240.0/22;
+set_real_ip_from 198.41.128.0/17;
+set_real_ip_from 162.158.0.0/15;
+set_real_ip_from 104.16.0.0/13;
+set_real_ip_from 104.24.0.0/14;
+set_real_ip_from 172.64.0.0/13;
+set_real_ip_from 131.0.72.0/22;
+set_real_ip_from 2400:cb00::/32;
+set_real_ip_from 2606:4700::/32;
+set_real_ip_from 2803:f800::/32;
+set_real_ip_from 2405:b500::/32;
+set_real_ip_from 2405:8100::/32;
+set_real_ip_from 2a06:98c0::/29;
+set_real_ip_from 2c0f:f248::/32;
+
+=== /etc/nginx/sites/cloudflare-example-com.conf
+# Managed by Sokmo: cloudflare.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/cloudflare-example-com.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-cloudflare-example-com {
+    server 127.0.0.1:8041 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/cloudflare-example-com-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name cloudflare.example.com;
+
+    # Visitors come through Cloudflare. Its header counts only from Cloudflare's own networks.
+    include /etc/nginx/cloudflare.conf;
+    real_ip_header CF-Connecting-IP;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Upgrade $sokmo_upgrade;
+        proxy_set_header Connection $sokmo_connection;
+        proxy_set_header CF-Connecting-IP $remote_addr;
+        proxy_pass http://sokmo-cloudflare-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name cloudflare.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/cloudflare-example-org.conf
+# Managed by Sokmo: cloudflare.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/cloudflare-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name cloudflare.example.org;
+    root /home/site_42/cloudflare-example-org/current/public;
+    # In bytes. PHP allows a little more.
+    client_max_body_size 64000000;
+
+    # Visitors come through Cloudflare. Its header counts only from Cloudflare's own networks.
+    include /etc/nginx/cloudflare.conf;
+    real_ip_header CF-Connecting-IP;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/cloudflare-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param HTTP_CF_CONNECTING_IP $remote_addr;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name cloudflare.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/proxies-example-net.conf
+# Managed by Sokmo: proxies.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/proxies-example-net.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-proxies-example-net {
+    server 127.0.0.1:8043 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/proxies-example-net-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name proxies.example.net;
+
+    # Visitors come through these proxies. The header counts only from them, and the last
+    # address in it that is none of them is the visitor.
+    set_real_ip_from 203.0.113.7/32;
+    set_real_ip_from 198.51.100.0/24;
+    set_real_ip_from 2001:db8::/32;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-proxies-example-net;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name proxies.example.net;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/proxies-example-org.conf
+# Managed by Sokmo: proxies.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/proxies-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name proxies.example.org;
+    root /home/site_44/proxies-example-org/current/public;
+    # In bytes. PHP allows a little more.
+    client_max_body_size 64000000;
+
+    # Visitors come through these proxies. The header counts only from them, and the last
+    # address in it that is none of them is the visitor.
+    set_real_ip_from 203.0.113.9/32;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/proxies-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name proxies.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+    include /etc/nginx/cloudflare.conf;
+    real_ip_header CF-Connecting-IP;
+
+    add_header Referrer-Policy $sokmo_referrer always;
+    proxy_set_header Host cloudflare.example.com;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host cloudflare.example.com;
+    proxy_set_header Upgrade $sokmo_upgrade;
+    proxy_set_header Connection $sokmo_connection;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_set_header Host cloudflare.example.com;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host cloudflare.example.com;
+        proxy_set_header Upgrade $sokmo_upgrade;
+        proxy_set_header Connection $sokmo_connection;
+        proxy_set_header CF-Connecting-IP $remote_addr;
+        proxy_pass http://sokmo-cloudflare-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+    root /home/site_42/cloudflare-example-org/current/public;
+    client_max_body_size 64000000;
+
+    include /etc/nginx/cloudflare.conf;
+    real_ip_header CF-Connecting-IP;
+
+    disable_symlinks if_not_owner;
+
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        gzip_static on;
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/cloudflare-example-org-web.sock;
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME cloudflare.example.org;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTP_HOST cloudflare.example.org;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST cloudflare.example.org;
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_param HTTP_CF_CONNECTING_IP $remote_addr;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+    root /home/site_44/proxies-example-org/current/public;
+    client_max_body_size 64000000;
+
+    set_real_ip_from 203.0.113.9/32;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    disable_symlinks if_not_owner;
+
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        gzip_static on;
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/proxies-example-org-web.sock;
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME proxies.example.org;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTP_HOST proxies.example.org;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST proxies.example.org;
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+    set_real_ip_from 203.0.113.7/32;
+    set_real_ip_from 198.51.100.0/24;
+    set_real_ip_from 2001:db8::/32;
+    real_ip_header X-Forwarded-For;
+    real_ip_recursive on;
+
+    add_header Referrer-Policy $sokmo_referrer always;
+    proxy_set_header Host proxies.example.net;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host proxies.example.net;
+    proxy_set_header Upgrade $sokmo_upgrade;
+    proxy_set_header Connection $sokmo_connection;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-proxies-example-net;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+

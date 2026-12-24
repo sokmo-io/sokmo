@@ -1,16 +1,6 @@
 use laravel::str::Uuid;
 use std::net::IpAddr;
 
-use laravel::auth::{Access, policy};
-use laravel::crypt::Encrypted;
-use laravel::db::Builder;
-use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
-use laravel::prelude::*;
-use laravel::time::Timestamp;
-use laravel::validation::{Field, RuleError, ValidationRule};
-use serde::{Deserialize, Serialize};
-use sokmo_engine::database::DatabaseKind;
-
 use crate::actions::found_programs::Found;
 use crate::actions::php_versions::today;
 use crate::models::{
@@ -18,6 +8,16 @@ use crate::models::{
     TeamRole, User, team_access,
 };
 use crate::services::dns::Addresses;
+use laravel::auth::{Access, policy};
+use laravel::crypt::Encrypted;
+use laravel::db::{Builder, Json};
+use laravel::model::{BelongsTo, Faker, HasMany, HasOne, IntoCreate, create, factory, model};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use laravel::validation::{Field, RuleError, ValidationRule};
+use serde::{Deserialize, Serialize};
+use sokmo_engine::arrival::{ARRIVAL_AGENT, Arrival};
+use sokmo_engine::database::DatabaseKind;
 
 /// The provisioning steps as `(key, label)`, in order: the engine's own list. `provision_step` counts
 /// how many of them have finished...
@@ -146,6 +146,9 @@ pub struct Server {
     pub region: Option<String>,
     /// The sokmo-agent version the server last reported.
     pub agent_version: Option<String>,
+    /// The list of Cloudflare's networks that it got last. See [`cloudflare`](crate::actions::cloudflare).
+    #[serde(skip)]
+    pub cloudflare_list: Option<String>,
     /// When the panel last tried an agent update or configuration retry.
     pub agent_update_tried_at: Option<Timestamp>,
     /// Why the last agent update failed.
@@ -295,6 +298,11 @@ impl Server {
         }
         if ServerDatabase::on(self.id).await?.is_some() {
             version = version.max(DATABASE_PROGRAMS_AGENT);
+        }
+        let told = Site::arrival.ne(Json(Arrival::Direct)) | Site::arrival_reset.eq(true);
+        let behind = Site::server_id.eq(self.id) & told;
+        if Site::query().filter(behind).exists().await? {
+            version = version.max(ARRIVAL_AGENT);
         }
         let php = Site::server_id.eq(self.id) & Site::runtime.eq(Runtime::Php);
         if self.role.can_create_site() && Site::query().filter(php).exists().await? {

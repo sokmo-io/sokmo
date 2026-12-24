@@ -1635,6 +1635,7 @@ impl AuditDetail {
                 "site.main_domain"
                     | "site.branch"
                     | "site.health_path"
+                    | "site.arrival"
                     | "site.php"
                     | "site.php_extensions"
                     | "server.address"
@@ -1912,6 +1913,13 @@ fn describe(entry: &AuditLog) -> String {
             }
         }
         ("site.rename", _) => format!("renamed the site {target}."),
+        ("site.arrival", _) => {
+            let how = entry.meta.as_ref().and_then(|meta| meta["to"].as_str());
+            format!(
+                "chose that visitors of {target} arrive {}.",
+                how.unwrap_or("another way")
+            )
+        }
         ("site.main_domain" | "site.branch" | "site.health_path", result) => {
             let word = |key: &str| {
                 let meta = entry.meta.as_ref();
@@ -2145,6 +2153,7 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
             "changed what visitors without a site get on",
             "change what visitors without a site get on",
         ),
+        "set_arrival" => ("changed how visitors arrive at", "change how visitors arrive at"),
         "server.risk_accept" => ("accepted a security risk on", "accept a security risk on"),
         "server.risk_change" => (
             "changed an accepted security risk on",

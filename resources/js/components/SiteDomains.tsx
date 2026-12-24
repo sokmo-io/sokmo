@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 
 import { ActionBar } from '@/components/ActionBar';
 import { ConfirmButton } from '@/components/Actions';
+import { ArrivalCard, ArrivalRow } from '@/components/arrival/ArrivalCard';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { CheckboxCard } from '@/components/Checkbox';
@@ -23,7 +24,7 @@ import { panelJson } from '@/lib/panelHttp';
 import { DefaultSiteRow } from '@/components/visitors/DefaultSite';
 import type { Tone } from '@/lib/status';
 import { checkDomain, domainFrom } from '@/lib/validate';
-import type { DomainCheck, DomainRole, SiteDetail, SiteDomains } from '@/types/models';
+import type { DomainCheck, DomainRole, SiteArrival, SiteDetail, SiteDomains } from '@/types/models';
 
 const EVERY = 15_000;
 /** How long a failed change stays on the page. */
@@ -32,6 +33,14 @@ const FAILED_FOR = 24 * 60 * 60_000;
 /** The check is as good as it gets, so there is nothing to wait for. */
 const settled = (check: DomainCheck | undefined) =>
     check?.state === 'live' || check?.state === 'proxied' || check?.state === 'refused';
+
+/** Why a domain cannot be the main one now. The panel refuses it too. */
+export function notMain(check: DomainCheck | undefined): string | undefined {
+    if (check?.hidden) {
+        return 'Cloudflare hides which server it leads to. Set its record there to “DNS only” first.';
+    }
+    return settled(check) ? undefined : 'Possible as soon as the domain is live.';
+}
 
 /** Asks what visitors of each domain meet, again and again while one of them is not live. */
 function useDomainChecks(siteId: string, names: string[], active: boolean) {
@@ -93,7 +102,7 @@ export function domainLook(
         case 'live':
             return { tone: 'ok', label: 'Live' };
         case 'proxied':
-            return { tone: 'ok', label: 'Live, behind a proxy' };
+            return { tone: 'ok', label: `Live, behind ${check.behind === 'cloudflare' ? 'Cloudflare' : 'a proxy'}` };
         case 'waiting':
             return {
                 tone: 'neutral',
@@ -116,6 +125,13 @@ export function domainLook(
                 help: 'The DNS record is right. The certificate usually takes a minute. If it takes longer, check that ports 80 and 443 of the server are open.',
             };
         case 'refused':
+            if (check.hidden) {
+                return {
+                    tone: 'warn',
+                    label: 'An app refuses it',
+                    help: 'The answer through Cloudflare is HTTP 400, and Cloudflare hides which server gave it. Set the record there to “DNS only” to see where it leads.',
+                };
+            }
             return {
                 tone: 'warn',
                 label: 'The app refuses it',
@@ -126,19 +142,28 @@ export function domainLook(
     }
 }
 
-/** Every domain of a site: which one is the main one, what the others do, and whether each works. */
+/** Every domain of a site: which one is the main one, what the others do, whether each works, and how visitors arrive. */
 export function SiteDomainsCard({
     site,
     domains,
+    arrival,
     canManage,
 }: {
     site: SiteDetail;
     domains?: SiteDomains;
+    arrival?: SiteArrival;
     canManage: boolean;
 }) {
     const others = domains?.others ?? [];
     const names = [site.domain, ...others.map((other) => other.name)];
     const { checks, failed, checking, again } = useDomainChecks(site.id, names, canManage && Boolean(domains));
+    // The check saw something new in front of a domain, and the panel has stored it.
+    const moved = arrival?.domains.some(
+        ({ name, behind }) => (checks[name]?.behind ?? null) !== behind && checks[name],
+    );
+    useEffect(() => {
+        if (moved) router.reload({ only: ['arrival'] });
+    }, [checks, moved]);
     const [adding, setAdding] = useState(false);
     const [next, setNext] = useState<string | null>(null);
     const [removing, setRemoving] = useState<string | null>(null);
@@ -188,7 +213,7 @@ export function SiteDomainsCard({
     /** What a phone offers in the sheet of a domain. */
     const sheetItems = (name: string, role: DomainRole | undefined, close: () => void): MenuItem[] => {
         const check = checks[name];
-        const ready = settled(check);
+        const ready = settled(check) && !check?.hidden;
         const after = (item: MenuItem): MenuItem => ({
             ...item,
             onSelect: () => {
@@ -212,7 +237,7 @@ export function SiteDomainsCard({
                       after({
                           label: 'Make main',
                           icon: 'domain' as const,
-                          detail: ready ? undefined : 'Possible as soon as the domain is live.',
+                          detail: notMain(check),
                           disabled: !ready || moving,
                           onSelect: () => setNext(name),
                       }),
@@ -230,191 +255,196 @@ export function SiteDomainsCard({
     };
 
     return (
-        <Card as="section" aria-labelledby="site-domains-title">
-            <CardHeader
-                id="site-domains-title"
-                title="Domains"
-                icon="domain"
-                actions={
-                    canManage && (
-                        <Button
-                            size="sm"
-                            variant="default"
-                            icon={Plus}
-                            aria-haspopup="dialog"
-                            disabled={moving || others.length >= MAX_ALIASES}
-                            onClick={() => setAdding(true)}
-                        >
-                            Add domain
-                        </Button>
-                    )
-                }
-            />
-            {news && (
-                <div className="flex flex-col gap-3 px-4 py-3">
-                    <FormAlert messages={[error]} />
-                    {moving && change && (
-                        <Banner title={`Changing the main domain to ${change.to}`} role="status">
-                            {change.from} stays the main domain until {change.to} answers.
-                        </Banner>
-                    )}
-                    {justFailed && change && (
-                        <Banner tone="danger" title={`${change.to} did not become the main domain`}>
-                            {change.error}
-                        </Banner>
-                    )}
-                    {change?.can_undo && canManage && (
-                        <Banner
-                            tone="success"
-                            title={`${change.to} is the main domain`}
-                            actions={
-                                <ConfirmButton
-                                    size="sm"
-                                    question={`Go back to ${change.from}?`}
-                                    description={
-                                        <span className="[overflow-wrap:anywhere]">
-                                            {change.from} becomes the main domain again
-                                            {change.app_url && ', also in APP_URL'}. The app restarts once.
-                                        </span>
-                                    }
-                                    confirmLabel="Go back"
-                                    confirmVariant="primary"
-                                    busy={busy}
-                                    onConfirm={() => send('delete', 'main-domain')}
-                                >
-                                    Undo
-                                </ConfirmButton>
-                            }
-                        >
-                            Changed from {change.from} <Time at={change.at} />.
-                        </Banner>
-                    )}
-                </div>
-            )}
-            <ul className={cn('divide-y divide-line-muted', news && 'border-t border-line-muted')}>
-                {rows &&
-                    [{ name: site.domain, role: undefined }, ...others].map(({ name, role }) => (
-                        <li key={name}>
-                            <DomainSheet name={name} role={role} check={checks[name]} failed={failed}>
-                                {(close) => (
-                                    <SheetActions
-                                        visit={{ label: 'Open the domain', href: `https://${name}` }}
-                                        items={sheetItems(name, role, close)}
-                                    />
-                                )}
-                            </DomainSheet>
-                        </li>
-                    ))}
-                {!rows && (
-                    <DomainRow
-                        name={site.domain}
-                        main
-                        check={checks[site.domain]}
-                        failed={failed}
-                        showState={canManage}
-                    >
-                        {canManage && (
-                            <CheckAgain check={checks[site.domain]} failed={failed} busy={checking} again={again} />
+        <>
+            <Card as="section" aria-labelledby="site-domains-title">
+                <CardHeader
+                    id="site-domains-title"
+                    title="Domains"
+                    icon="domain"
+                    actions={
+                        canManage && (
+                            <Button
+                                size="sm"
+                                variant="default"
+                                icon={Plus}
+                                aria-haspopup="dialog"
+                                disabled={moving || others.length >= MAX_ALIASES}
+                                onClick={() => setAdding(true)}
+                            >
+                                Add domain
+                            </Button>
+                        )
+                    }
+                />
+                {news && (
+                    <div className="flex flex-col gap-3 px-4 py-3">
+                        <FormAlert messages={[error]} />
+                        {moving && change && (
+                            <Banner title={`Changing the main domain to ${change.to}`} role="status">
+                                {change.from} stays the main domain until {change.to} answers.
+                            </Banner>
                         )}
-                    </DomainRow>
+                        {justFailed && change && (
+                            <Banner tone="danger" title={`${change.to} did not become the main domain`}>
+                                {change.error}
+                            </Banner>
+                        )}
+                        {change?.can_undo && canManage && (
+                            <Banner
+                                tone="success"
+                                title={`${change.to} is the main domain`}
+                                actions={
+                                    <ConfirmButton
+                                        size="sm"
+                                        question={`Go back to ${change.from}?`}
+                                        description={
+                                            <span className="[overflow-wrap:anywhere]">
+                                                {change.from} becomes the main domain again
+                                                {change.app_url && ', also in APP_URL'}. The app restarts once.
+                                            </span>
+                                        }
+                                        confirmLabel="Go back"
+                                        confirmVariant="primary"
+                                        busy={busy}
+                                        onConfirm={() => send('delete', 'main-domain')}
+                                    >
+                                        Undo
+                                    </ConfirmButton>
+                                }
+                            >
+                                Changed from {change.from} <Time at={change.at} />.
+                            </Banner>
+                        )}
+                    </div>
                 )}
-                {(rows ? [] : others).map(({ name, role }) => {
-                    const check = checks[name];
-                    const ready = settled(check);
-                    const items: MenuItem[] = [
-                        ...(ready
-                            ? []
-                            : [
-                                  {
-                                      label: 'Make main',
-                                      icon: 'domain' as const,
-                                      detail: 'Possible as soon as the domain is live.',
-                                      disabled: true,
-                                      onSelect: () => {},
-                                  },
-                              ]),
-                        roleItem(name, role),
-                        {
-                            label: 'Remove',
-                            icon: Trash,
-                            danger: true,
-                            disabled: busy || moving,
-                            onSelect: () => setRemoving(name),
-                        },
-                    ];
-                    return (
+                <ul className={cn('divide-y divide-line-muted', news && 'border-t border-line-muted')}>
+                    {rows &&
+                        [{ name: site.domain, role: undefined }, ...others].map(({ name, role }) => (
+                            <li key={name}>
+                                <DomainSheet name={name} role={role} check={checks[name]} failed={failed}>
+                                    {(close) => (
+                                        <SheetActions
+                                            visit={{ label: 'Open the domain', href: `https://${name}` }}
+                                            items={sheetItems(name, role, close)}
+                                        />
+                                    )}
+                                </DomainSheet>
+                            </li>
+                        ))}
+                    {!rows && (
                         <DomainRow
-                            key={name}
-                            name={name}
-                            role={role}
-                            main={false}
-                            check={check}
+                            name={site.domain}
+                            main
+                            check={checks[site.domain]}
                             failed={failed}
                             showState={canManage}
-                            menu={canManage && <Menu label={`More actions for ${name}`} items={items} />}
                         >
                             {canManage && (
-                                <>
-                                    <CheckAgain check={check} failed={failed} busy={checking} again={again} />
-                                    {ready && (
-                                        <Button
-                                            size="sm"
-                                            variant="default"
-                                            aria-haspopup="dialog"
-                                            disabled={moving}
-                                            onClick={() => setNext(name)}
-                                        >
-                                            Make main
-                                            <span className="sr-only">: {name}</span>
-                                        </Button>
-                                    )}
-                                </>
+                                <CheckAgain check={checks[site.domain]} failed={failed} busy={checking} again={again} />
                             )}
                         </DomainRow>
-                    );
-                })}
-            </ul>
-            <DefaultSiteRow site={site} />
-            {domains && (
-                <>
-                    <AddDomain
-                        open={adding}
-                        close={() => setAdding(false)}
-                        site={site}
-                        taken={names}
-                        key={`add-${names.length}`}
-                    />
-                    {next && (
-                        <MakeMain
-                            key={next}
-                            site={site}
-                            domains={domains}
-                            to={next}
-                            refused={checks[next]?.state === 'refused'}
-                            close={() => setNext(null)}
-                        />
                     )}
-                </>
-            )}
-            <Dialog
-                open={removing !== null}
-                onClose={() => setRemoving(null)}
-                title={`Remove ${removing ?? 'this domain'}?`}
-                description="Its visitors do not reach this site any more. The DNS record stays with you."
-                locked={busy}
-            >
-                <ActionBar cancel={() => setRemoving(null)} busy={busy} focusCancel>
-                    <Button
-                        variant="destructive"
-                        loading={busy}
-                        loadingText="Removing"
-                        onClick={() => send('delete', `domains/${removing}`)}
-                    >
-                        Remove domain
-                    </Button>
-                </ActionBar>
-            </Dialog>
-        </Card>
+                    {(rows ? [] : others).map(({ name, role }) => {
+                        const check = checks[name];
+                        const why = notMain(check);
+                        const ready = !why;
+                        const items: MenuItem[] = [
+                            ...(ready
+                                ? []
+                                : [
+                                      {
+                                          label: 'Make main',
+                                          icon: 'domain' as const,
+                                          detail: why,
+                                          disabled: true,
+                                          onSelect: () => {},
+                                      },
+                                  ]),
+                            roleItem(name, role),
+                            {
+                                label: 'Remove',
+                                icon: Trash,
+                                danger: true,
+                                disabled: busy || moving,
+                                onSelect: () => setRemoving(name),
+                            },
+                        ];
+                        return (
+                            <DomainRow
+                                key={name}
+                                name={name}
+                                role={role}
+                                main={false}
+                                check={check}
+                                failed={failed}
+                                showState={canManage}
+                                menu={canManage && <Menu label={`More actions for ${name}`} items={items} />}
+                            >
+                                {canManage && (
+                                    <>
+                                        <CheckAgain check={check} failed={failed} busy={checking} again={again} />
+                                        {ready && (
+                                            <Button
+                                                size="sm"
+                                                variant="default"
+                                                aria-haspopup="dialog"
+                                                disabled={moving}
+                                                onClick={() => setNext(name)}
+                                            >
+                                                Make main
+                                                <span className="sr-only">: {name}</span>
+                                            </Button>
+                                        )}
+                                    </>
+                                )}
+                            </DomainRow>
+                        );
+                    })}
+                </ul>
+                <DefaultSiteRow site={site} />
+                {arrival && canManage && <ArrivalRow site={site} arrival={arrival} />}
+                {domains && (
+                    <>
+                        <AddDomain
+                            open={adding}
+                            close={() => setAdding(false)}
+                            site={site}
+                            taken={names}
+                            key={`add-${names.length}`}
+                        />
+                        {next && (
+                            <MakeMain
+                                key={next}
+                                site={site}
+                                domains={domains}
+                                to={next}
+                                refused={checks[next]?.state === 'refused'}
+                                close={() => setNext(null)}
+                            />
+                        )}
+                    </>
+                )}
+                <Dialog
+                    open={removing !== null}
+                    onClose={() => setRemoving(null)}
+                    title={`Remove ${removing ?? 'this domain'}?`}
+                    description="Its visitors do not reach this site any more. The DNS record stays with you."
+                    locked={busy}
+                >
+                    <ActionBar cancel={() => setRemoving(null)} busy={busy} focusCancel>
+                        <Button
+                            variant="destructive"
+                            loading={busy}
+                            loadingText="Removing"
+                            onClick={() => send('delete', `domains/${removing}`)}
+                        >
+                            Remove domain
+                        </Button>
+                    </ActionBar>
+                </Dialog>
+            </Card>
+            {arrival && <ArrivalCard site={site} arrival={arrival} canManage={canManage} />}
+        </>
     );
 }
 
@@ -429,7 +459,7 @@ function CheckAgain({
     busy: boolean;
     again: () => void;
 }) {
-    if (settled(check) || (!check && !failed)) return null;
+    if ((settled(check) && !check?.hidden) || (!check && !failed)) return null;
     return (
         <Button size="sm" variant="invisible" loading={busy} onClick={again}>
             Check again

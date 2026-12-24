@@ -8,9 +8,9 @@ use http_body_util::{BodyExt, Full};
 use serde_json::{Value, json};
 use sokmo_mcp::memory::{InMemoryAudit, InMemoryPanel, InMemoryVerifier};
 use sokmo_mcp::{
-    AuditOutcome, Caller, Daemon, DaemonKind, DeployLog, Deployment, DeploymentStatus, DeploymentStep, FailureKind,
-    HealthCheck, McpConfig, McpService, Member, MemberRole, Provider, Release, Runtime, Scope, Server, ServerDatabase,
-    ServerStatus, Site, SiteState, SiteStatus, StepStatus, Trigger,
+    Arrival, ArrivalWay, AuditOutcome, Caller, Daemon, DaemonKind, DeployLog, Deployment, DeploymentStatus,
+    DeploymentStep, FailureKind, HealthCheck, McpConfig, McpService, Member, MemberRole, Provider, Release, Runtime,
+    Scope, Server, ServerDatabase, ServerStatus, Site, SiteState, SiteStatus, StepStatus, Trigger,
 };
 use tower::ServiceExt;
 
@@ -71,6 +71,12 @@ fn site_status(site: Site) -> SiteStatus {
         database_stopped: None,
         setup: None,
         backups: None,
+        arrival: Arrival {
+            how: ArrivalWay::Direct,
+            proxies: vec![],
+            suggested: None,
+            note: None,
+        },
         site,
         current_release: Some(release(2, "b2c3d4e")),
         last_deployment: None,
@@ -296,6 +302,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
             "run_command",
             "server_metrics",
             "server_security",
+            "set_arrival",
             "set_env",
             "set_visitors",
             "site_status",

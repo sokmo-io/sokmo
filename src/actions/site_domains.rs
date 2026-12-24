@@ -12,14 +12,15 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::target::MAX_ALIASES;
-use sokmo_engine::{HealthChecker, agent, www_counterpart};
+use sokmo_engine::{CloudflareNetworks, HealthChecker, agent, www_counterpart};
 use url::Url;
 
+use crate::actions::site_arrival::{self, Behind};
 use crate::actions::{environments, sites};
 use crate::jobs::{ChangeMainDomain, SetUpSite};
 use crate::models::{
-    AuditLog, DomainChangeState, DomainRole, Runtime, Server, SetupStatus, Site, SiteDomainChange, SiteStatus, Team,
-    User,
+    AuditLog, CloudflareList, DomainChangeState, DomainRole, Runtime, Server, SetupStatus, Site, SiteDomainChange,
+    SiteStatus, Team, User,
 };
 use crate::services::remote::Remote;
 use crate::services::{dns, public_http};
@@ -120,7 +121,7 @@ impl Domains {
 }
 
 /// The site under the locks every change of a name takes, in the same order as creating a site.
-async fn lock(site: &Site) -> laravel::Result<(Server, Site)> {
+pub(super) async fn lock(site: &Site) -> laravel::Result<(Server, Site)> {
     let server = Server::query().lock_for_update().find_or_fail(site.server_id).await?;
     let site = Site::query().lock_for_update().find_or_fail(site.id).await?;
     Team::lock(site.team_id).await?;
@@ -129,19 +130,26 @@ async fn lock(site: &Site) -> laravel::Result<(Server, Site)> {
 
 /// Setup skips a site that something else works on, so a change saved now would never reach the server.
 pub(crate) async fn refuse_busy(server: &Server, site: &Site) -> laravel::Result<()> {
-    if server.switching_agent {
-        invalid!(domain => "Wait for the server to finish switching to the agent.");
-    }
-    if sites::busy(std::slice::from_ref(site)).await? {
-        invalid!(domain => "Wait for the deploy, setup or environment update of this site to finish.");
-    }
-    if SiteDomainChange::latest(site.id)
-        .await?
-        .is_some_and(|change| change.unfinished())
-    {
-        invalid!(domain => "Wait for the change of the main domain to finish.");
+    if let Some(reason) = busy_with(server, site).await? {
+        invalid!(domain => reason);
     }
     Ok(())
+}
+
+/// What works on the site now, as a sentence for the person who has to wait.
+pub(super) async fn busy_with(server: &Server, site: &Site) -> laravel::Result<Option<&'static str>> {
+    if server.switching_agent {
+        return Ok(Some("Wait for the server to finish switching to the agent."));
+    }
+    if sites::busy(std::slice::from_ref(site)).await? {
+        return Ok(Some(
+            "Wait for the deploy, setup or environment update of this site to finish.",
+        ));
+    }
+    let changing = SiteDomainChange::latest(site.id)
+        .await?
+        .is_some_and(|change| change.unfinished());
+    Ok(changing.then_some("Wait for the change of the main domain to finish."))
 }
 
 /// Adds a name, or gives one of the site's names another role.
@@ -207,7 +215,7 @@ async fn record(user: &User, site: &Site, action: &str, meta: serde_json::Value)
     Ok(())
 }
 
-async fn apply_soon(site: &mut Site) -> laravel::Result<()> {
+pub(super) async fn apply_soon(site: &mut Site) -> laravel::Result<()> {
     sites::changes_wait(site).await?;
     if site.setup_status != SetupStatus::Pending {
         SetUpSite { site: site.clone() }.dispatch().await?;
@@ -338,6 +346,11 @@ pub enum Seen {
 pub struct DomainCheck {
     pub name: String,
     pub state: Seen,
+    /// What the addresses belong to, when they are not the server's own.
+    pub behind: Option<Behind>,
+    /// Something answers through Cloudflare, and nothing says that it is this server: an old one can be as
+    /// healthy, and Cloudflare can redirect by itself.
+    pub hidden: bool,
     pub addresses: Vec<IpAddr>,
     /// The first of `records`.
     pub record_type: &'static str,
@@ -350,9 +363,13 @@ pub struct DomainCheck {
 
 impl DomainCheck {
     /// Why this domain cannot be the main one yet.
-    fn not_ready(&self) -> Option<String> {
+    pub(crate) fn not_ready(&self) -> Option<String> {
         let (name, value) = (&self.name, self.value);
         Some(match self.state {
+            _ if self.hidden => format!(
+                "Cloudflare hides which server {name} leads to. Set its record there to \"DNS only\" until it is the \
+                 main domain, and turn the proxy on again after that."
+            ),
             Seen::Live | Seen::Proxied | Seen::Refused => return None,
             Seen::Waiting => format!("{name} has no DNS record yet. Add the record to {value} first."),
             Seen::Elsewhere => {
@@ -375,42 +392,68 @@ pub async fn check_all(
     remote: &dyn Remote,
 ) -> laravel::Result<Vec<DomainCheck>> {
     let health = remote.polling_health();
-    task::map(names, AT_ONCE, async |name| {
-        Ok::<_, laravel::Error>(check(site, name, server, dns, http, &*health).await)
+    let cloudflare = CloudflareList::current().await?.list();
+    let mut seen = task::map(names, AT_ONCE, async |name| {
+        Ok::<_, laravel::Error>(check(site, name, server, &cloudflare, dns, http, &*health).await)
     })
-    .await
+    .await?;
+    Box::pin(site_arrival::remember(site, &mut seen)).await?;
+    Ok(seen)
 }
 
 async fn check(
     site: &Site,
     name: String,
     server: &dns::Addresses,
+    cloudflare: &CloudflareNetworks,
     dns: &dyn dns::Resolver,
     http: &public_http::Resolver,
     health: &dyn HealthChecker,
 ) -> DomainCheck {
     let found = dns::status(dns, &name, server).await.ok();
+    let by_cloudflare = found.as_ref().is_some_and(|found| {
+        let mut wrong = found.wrong.iter().map(|record| record.address).peekable();
+        wrong.peek().is_some() && wrong.all(|address| cloudflare.contains(address))
+    });
+    let role = Domains::of(site).role(&name);
+    // Laravel for Rust and Go answer 400 to a host they do not trust. PHP takes every host.
+    let refuses = |status| status == 400 && site.runtime != Runtime::Php;
+    let ask = async || health.check(&format!("https://{name}{}", site.health_path)).await;
     let state = match found.as_ref().map(|found| found.status) {
         None => Seen::Unknown,
         Some("missing") => Seen::Waiting,
-        Some("matches") => match health.check(&format!("https://{name}{}", site.health_path)).await {
-            // Laravel for Rust and Go answer 400 to a host they do not trust. PHP takes every host.
-            Ok(answer) if answer.status == 400 && site.runtime != Runtime::Php => Seen::Refused,
+        Some("matches") => match ask().await {
+            Ok(answer) if refuses(answer.status) => Seen::Refused,
             Ok(_) => Seen::Live,
             Err(_) => Seen::Certificate,
         },
         // Another server can answer too. Only the redirect to the main domain, or its health, shows ours.
         Some(_) if name == site.domain && site.status == SiteStatus::Up => Seen::Proxied,
-        Some(_)
-            if Domains::of(site).role(&name) == Some(DomainRole::Redirect)
-                && redirects_to(http, &name, &site.domain).await =>
-        {
-            Seen::Proxied
-        }
+        Some(_) if role == Some(DomainRole::Redirect) && redirects_to(http, &name, &site.domain).await => Seen::Proxied,
+        // Cloudflare hides where it sends visitors. A healthy answer is enough to show, see `hidden`.
+        Some(_) if by_cloudflare && role == Some(DomainRole::Serve) => match ask().await {
+            Ok(answer) if refuses(answer.status) => Seen::Refused,
+            Ok(answer) if answer.is_up() => Seen::Proxied,
+            _ => Seen::Elsewhere,
+        },
         Some(_) => Seen::Elsewhere,
     };
-    let found = found.unwrap_or_else(|| dns::DnsStatus::new(&name, Vec::new(), server));
+    let mut found = found.unwrap_or_else(|| dns::DnsStatus::new(&name, Vec::new(), server));
+    if by_cloudflare && state == Seen::Elsewhere {
+        // These records are Cloudflare's own, and right. The one to look at is inside Cloudflare.
+        found.wrong.clear();
+        found.advice = Some(format!(
+            "It goes through Cloudflare. Let its record there lead to {}.",
+            found.value
+        ));
+    }
     DomainCheck {
+        behind: match state {
+            _ if by_cloudflare => Some(Behind::Cloudflare),
+            Seen::Proxied => Some(Behind::Other),
+            _ => None,
+        },
+        hidden: by_cloudflare && role.is_some() && matches!(state, Seen::Proxied | Seen::Refused),
         addresses: found.addresses,
         record_type: found.record_type,
         value: found.value,

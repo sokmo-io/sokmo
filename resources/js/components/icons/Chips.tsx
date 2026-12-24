@@ -1,5 +1,6 @@
 import {
     SiBun,
+    SiCloudflare,
     SiInertia,
     SiLaravel,
     SiLivewire,
@@ -61,6 +62,7 @@ const software: Record<string, Brand> = {
     postgresql: { name: 'PostgreSQL', mark: PostgresqlLogo },
     caddy: { name: 'Caddy', mark: CaddyLogo },
     nginx: { name: 'Nginx', mark: SiNginx },
+    cloudflare: { name: 'Cloudflare', mark: SiCloudflare },
     laravel: { name: 'Laravel', mark: SiLaravel },
     react: { name: 'React', mark: SiReact },
     vue: { name: 'Vue', mark: SiVuedotjs },
@@ -184,7 +186,11 @@ export function RuntimeChip({
 }
 
 /** Marks that have their own colour wherever they stand. Caddy and PostgreSQL bring theirs. */
-const ownColour: Record<string, string> = { ubuntu: 'text-[#e95420]', nginx: 'text-[#009639]' };
+const ownColour: Record<string, string> = {
+    ubuntu: 'text-[#e95420]',
+    nginx: 'text-[#009639]',
+    cloudflare: 'text-[#f38020]',
+};
 
 /** A product's mark alone, for lists that print the name themselves. Decorative. */
 export function BrandMark({ name, size = 16, className }: { name: string; size?: number; className?: string }) {
