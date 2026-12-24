@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+One click copies the address of a server wherever it is shown: in the menu beside every page of a server, on the cards and in
+the table of **Servers**, and while a new droplet starts. The menu of a server also copies the command to sign in over SSH.
+
 The question **Confirm it’s you** before a sensitive action says what it is for, such as "Show the database password". It
 offers a passkey, a 2FA code and your password beside each other, whichever your account has. The passkey comes first, and the
 next time it opens with the way that you used last.

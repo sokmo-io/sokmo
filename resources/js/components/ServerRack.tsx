@@ -39,6 +39,7 @@ import { ServerUpdatesNote } from './ServerUpdates';
 import { SiteKind, SiteMark, SiteTile } from './SiteMark';
 import { Time } from './Time';
 import { Unknown } from './Unknown';
+import { knownAddress, ServerAddress } from './ServerAddress';
 
 export type RackServer = ServerSummary & { sites: SiteUnit[] };
 
@@ -365,7 +366,7 @@ export function ServerCard({
     const stateText = waiting ? 'Waiting for setup' : state.label;
     const provider = providerName(server.provider);
     const place = placeOf(server.provider, server.region);
-    const size = [formatServerSize(server.size_label), server.ip_address].filter(Boolean).join(' · ');
+    const size = formatServerSize(server.size_label);
     const step = provisionLabels[Math.min(done, total - 1)];
 
     return (
@@ -432,8 +433,9 @@ export function ServerCard({
                     )}
                 </span>
             </div>
-            <p title={size} className="mt-[3px] lg:truncate font-mono text-[11px] text-fg-subtle">
-                {size}
+            <p className="mt-[3px] flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-fg-subtle">
+                {size && <span>{knownAddress(server.ip_address) ? `${size} ·` : size}</span>}
+                <ServerAddress ip={server.ip_address} />
             </p>
             <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 text-[11px] text-fg-subtle">
                 <RoleChip role={server.role} />
