@@ -10,8 +10,8 @@ use super::restore_tests::RestoreTests;
 use crate::actions::{backup_retention, backups, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
-    Backup, BackupEvery, BackupKeyPolicy, BackupPlan, BackupRestore, BackupStatus, Server, Site, SitePolicy,
-    StorageConnection, StorageOption, User,
+    Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, Server, Site, SitePolicy, StorageConnection,
+    StorageOption, TeamRole, User,
 };
 
 const SHOWN: u64 = 100;
@@ -91,7 +91,7 @@ pub struct SiteBackups {
 
 impl SiteBackups {
     /// `None` for a site without a database.
-    pub async fn load(site: &Site, user: &User, can_start: bool, can_manage: bool) -> laravel::Result<Option<Self>> {
+    pub async fn load(site: &Site, role: TeamRole) -> laravel::Result<Option<Self>> {
         if site.database == "none" {
             return Ok(None);
         }
@@ -169,12 +169,12 @@ impl SiteBackups {
             rows,
             last_good,
             backup_key: KeyState::of(site.team_id).await?,
-            can_download_key: user.can(BackupKeyPolicy::download, ()).await?,
+            can_download_key: role == TeamRole::Owner,
             storage,
             needs_agent: OldServer::from_server(&server),
             disk: Disk::of(server).await?,
-            can_start,
-            can_manage,
+            can_start: role.can_deploy(),
+            can_manage: role.can_manage(),
         }))
     }
 }

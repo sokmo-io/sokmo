@@ -26,6 +26,12 @@ app says** shows the newest error of the app's log, how often it came and since 
 top names the reason when a fact shows it, such as "The database refuses the password of the app", and AI agents get it from
 `site_status`. The server needs agent 0.15.0 for this. With an older one the page shows what the last health check says.
 
+The page of a deploy that went live says what was in it: the commits since the release before, the migrations that ran, the
+names of the environment keys that changed with who and when, changes of PHP, and how many files. Sokmo asks GitHub for the
+commits once, after the deploy, and keeps them; when GitHub does not answer, the deploy is not touched and the page says that
+the list is missing. The page also compares the answer time and the failed checks with before, and shows the steps by how long
+they took. **Roll back** says what goes away and what stays. A deploy that runs or failed looks as before.
+
 When a site goes down, its page shows **What changed before it**: deploys, changes of the environment, PHP, domains, the
 database and the server in the 2 days before, the nearest first, with how long before it was and who did it. The names of
 environment keys are shown, never a value. Above the list are the health checks, with a mark where each change was. The page

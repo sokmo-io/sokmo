@@ -6,6 +6,7 @@ mod backup_restore;
 mod connect_token;
 mod daemon;
 mod deployment;
+mod deployment_change;
 mod digitalocean_account;
 mod droplet;
 mod failed_build;
@@ -56,6 +57,9 @@ pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use deployment::{
     Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,
+};
+pub use deployment_change::{
+    CommitSource, DeployCommit, DeploymentChange, FileCounts, KeyChange, KeyFact, PhpFact, SettingFacts,
 };
 pub use digitalocean_account::{ApiToken, DigitaloceanAccount, DigitaloceanAccountPolicy};
 pub use droplet::{Droplet, DropletProblem, DropletState};

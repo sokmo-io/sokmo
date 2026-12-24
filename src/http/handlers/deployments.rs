@@ -11,6 +11,7 @@ use sokmo_engine::laravel_php;
 use sokmo_engine::php::extensions::Extension;
 
 use crate::actions::{deployments::rollback_target, failed_builds};
+use crate::http::deploy_changes::DeployChanges;
 use crate::http::resources::{ProjectRef, SiteDetail};
 use crate::models::{
     Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, Project, Runtime, Site, SitePolicy, StepStatus,
@@ -41,6 +42,8 @@ struct DeploymentDetail {
     previous_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     built_with: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
     created_at: Timestamp,
 }
 
@@ -360,7 +363,9 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
         .exists()
         .await?;
     let failed = newest && cause.is_some();
-    let rollback_sha = if failed {
+    let changes = Box::pin(DeployChanges::load(&deployment, &deploy_site, &steps, newest)).await?;
+    let live = changes.as_ref().is_some_and(DeployChanges::is_live);
+    let rollback_sha = if failed || live {
         let target = rollback_target(&deploy_site).await?;
         target.map(|release| release.short_sha().to_owned())
     } else {
@@ -386,6 +391,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
             newest,
             rollback_sha,
             env_keys,
+            changes,
             can_deploy => inertia::lazy(async move || user.can(SitePolicy::deploy, &*deploy_site).await),
             if let Some(cause) = cause {
                 cause,
@@ -657,6 +663,7 @@ impl From<Deployment> for DeploymentDetail {
                 .as_ref()
                 .map(|release| release.short_sha().to_owned()),
             built_with: deployment.release.built_with.clone(),
+            branch: deployment.release.branch.clone(),
             full_sha: deployment.release.sha.clone(),
             sha: deployment.release.short_sha().to_owned(),
             message: deployment.release.message.clone(),

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use app::actions;
 use app::actions::deployments::Actor;
-use app::jobs::{FetchFavicon, ReadRelease, RunDeployment};
+use app::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease, RunDeployment};
 use app::models::{
     AuditLog, DaemonKind, DaemonStatus, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus,
     StepStatus, Trigger, User,
@@ -38,7 +38,10 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
             .stdout("Migrated 2 migrations"),
     );
 
-    let queue = queue::fake().only::<FetchFavicon>().only::<ReadRelease>();
+    let queue = queue::fake()
+        .only::<FetchFavicon>()
+        .only::<NoteDeployChanges>()
+        .only::<ReadRelease>();
     app.job(RunDeployment {
         deployment: deployment.clone(),
     })
@@ -117,6 +120,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
 
     queue.assert_pushed_times::<FetchFavicon>(1);
     queue.assert_pushed_times::<ReadRelease>(1);
+    queue.assert_pushed_where::<NoteDeployChanges>(|job| job.deployment_id == deployment.id);
     Ok(())
 }
 

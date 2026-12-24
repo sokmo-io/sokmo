@@ -10,6 +10,7 @@ import type {
     AuditEntry,
     ChannelTypeOption,
     Daemon,
+    DeployChanges,
     DeploymentCause,
     DeploymentDetail,
     DeploymentRow,
@@ -859,10 +860,12 @@ export interface DeploymentShowPageProps {
     cause?: DeploymentCause;
     /** No deploy of this site came after it. */
     newest?: boolean;
-    /** For the newest deploy, when it failed: the healthy release a rollback would restore. */
+    /** For the newest deploy when it failed, and for the one that is live: the healthy release a rollback would restore. */
     rollback_sha?: string | null;
     /** For the newest deploy, when it failed: the names in the site’s environment. */
     env_keys?: string[];
+    /** Only for a deploy that went live. */
+    changes?: DeployChanges | null;
     /** Deploy, roll back and restart are allowed; when false they are hidden. */
     can_deploy: boolean;
 }

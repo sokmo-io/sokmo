@@ -184,6 +184,15 @@ select status_pages.id, sites.id, 'Customer support portal for partners', row_nu
     now() at time zone 'utc', now() at time zone 'utc'
 from status_pages, sites where status_pages.slug = 'acme-logistics' and sites.name in ('shop', 'customer-support-portal-staging');
 
+insert into deployment_changes (deployment_id, source, commits, total, files, settings, created_at, updated_at)
+select max(deployments.id), 'listed',
+    '[{"sha": "b7e21d0", "title": "Add coupon codes at checkout", "author": "Sam"}, {"sha": "91d4e05", "title": "Check the coupon before the order is paid", "author": "Jo"}]',
+    2, '{"app": 6, "pages": 2, "tests": 3, "database": 1, "more": false}',
+    '{"keys": [{"name": "COUPON_KEY", "what": "new", "by": "Sam", "agent": false, "at": "2026-12-20T09:00:00Z"}], "more_keys": 0, "php": []}',
+    now() at time zone 'utc', now() at time zone 'utc'
+from deployments join sites on sites.id = deployments.site_id
+where sites.name = 'shop' and deployments.status = 'succeeded';
+
 commit;
 
 -- A few PHP sites, for the filters of the list.

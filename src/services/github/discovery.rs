@@ -172,7 +172,7 @@ struct Workflow {
     builds_branch: Option<bool>,
 }
 
-fn unavailable(error: sokmo_github::Error) -> laravel::Error {
+pub(super) fn unavailable(error: sokmo_github::Error) -> laravel::Error {
     laravel::abort(match error {
         sokmo_github::Error::Api { status: 429 | 403, .. } => 429,
         sokmo_github::Error::Api { status: 404, .. } => 404,
@@ -180,7 +180,7 @@ fn unavailable(error: sokmo_github::Error) -> laravel::Error {
     })
 }
 
-fn app_auth(app: &GitHubApp) -> laravel::Result<AppAuth> {
+pub(super) fn app_auth(app: &GitHubApp) -> laravel::Result<AppAuth> {
     AppAuth::from_pem(app.jwt_issuer(), &Secret::new(app.private_key.as_str())).map_err(unavailable)
 }
 

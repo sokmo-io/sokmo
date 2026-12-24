@@ -9,6 +9,7 @@
  */
 import { readFileSync } from 'node:fs';
 
+import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
 
 /** The build file that Sokmo offers, as the panel writes it. */
@@ -157,7 +158,7 @@ const busyLog = Array.from({ length: 1200 }, (_, n) => {
     if (n % 600 === 80) return say('production.ERROR: Disk is full');
     return say(`GET /${logSteps[n % 7]}s/${n} 200 in ${(n * 13) % 90} ms`);
 }).flat();
-const liveDeploy = {
+const logDeploy = {
     id: 'a1',
     sha: 'b7e21d0',
     message: 'Show the price with tax',
@@ -1008,7 +1009,18 @@ const databasePages = [
     },
 ];
 
-export function pages({ longSite, shop, longServer, longProject, server, provisioning, failed, longDeploy, deploy }) {
+export function pages({
+    longSite,
+    shop,
+    longServer,
+    longProject,
+    server,
+    provisioning,
+    failed,
+    longDeploy,
+    deploy,
+    liveDeploy,
+}) {
     const tabs = ['overview', 'deployments', 'logs', 'environment', 'database', 'backups', 'queue', 'settings'];
     return [
         { name: 'login', path: '/login', guest: true },
@@ -1569,7 +1581,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             name: `site-logs-${name}`,
             path: `/sites/${longSite}/logs`,
             press,
-            props: { live_logs: true, deployments: [liveDeploy] },
+            props: { live_logs: true, deployments: [logDeploy] },
             answers: { '/logs/stream': liveLogOf(lines, reason) },
         })),
         {
@@ -1581,7 +1593,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         {
             name: 'site-logs-older-agent',
             path: `/sites/${longSite}/logs`,
-            props: { live_logs: false, deployments: [liveDeploy] },
+            props: { live_logs: false, deployments: [logDeploy] },
             answers: { '/logs/lines': { lines: busyLog.slice(-600), cursor: 's=1', missing: false } },
         },
         {
@@ -1644,6 +1656,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         { name: 'deployments', path: '/deployments' },
         { name: 'deployment-long', path: `/deployments/${longDeploy}` },
         { name: 'deployment-rolled-back', path: `/deployments/${deploy}` },
+        ...deployPages(liveDeploy, shop),
         { name: 'backups-none', path: '/backups' },
         {
             name: 'backups',

@@ -233,6 +233,7 @@ pub fn routes(route: &mut Router) {
         route.put("/sites/{site}/branch", site_branches::update);
         route.get("/sites/{site}/deploy", site_deployments::show);
         route.post("/sites/{site}/deploy", site_deployments::store);
+        route.get("/sites/{site}/rollback", site_rollbacks::show);
         route.post("/sites/{site}/rollback", site_rollbacks::store);
         route.post("/sites/{site}/queue", site_queue::store);
         route.post("/sites/{site}/restart", site_restarts::store);

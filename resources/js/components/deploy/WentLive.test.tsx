@@ -1,0 +1,133 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import DeploymentShow from '@/pages/Deployments/Show';
+import type { DeployChanges, DeploymentStep } from '@/types/models';
+import type { DeploymentShowPageProps } from '@/types/pages';
+
+const mock = vi.hoisted(() => ({
+    post: vi.fn(),
+    visit: vi.fn(),
+    on: () => () => {},
+    start: vi.fn(),
+    stop: vi.fn(),
+}));
+vi.mock('@inertiajs/react', () => ({
+    Link: 'a',
+    router: mock,
+    usePage: () => ({
+        url: location.pathname,
+        flash: {},
+        props: { team: { id: 'acme' }, teams: [{ id: 'acme', name: 'Acme', role: 'owner' }] },
+    }),
+    usePoll: () => mock,
+}));
+
+const t = '2026-12-21T10:00:00Z';
+const changes: DeployChanges = {
+    source: 'listed',
+    commits: Array.from({ length: 6 }, (_, n) => ({
+        sha: `8c1f2a${n}`,
+        title: n === 0 ? '<img src=x onerror=alert(1)>' : `Commit ${n}`,
+        author: n % 2 ? 'Jo' : 'Sam',
+    })),
+    total: 6,
+    files: { total: 3, app: 2, tests: 1, pages: 0, database: 0, more: false },
+    keys: [{ name: 'GIFT_CARD_KEY', what: 'new', by: 'Sam', agent: false, at: t }],
+    more_keys: 0,
+    php: [],
+    migrations: { names: ['2026_12_20_101500_create_gift_cards_table'], count: 1 },
+    compare_url: 'https://github.com/acme/shop/compare/a...b',
+    before: { sha: '4e7a9d0', message: 'Faster search page', deployment: 'older', live_ms: 60_000 },
+    live: true,
+    live_from: t,
+    live_until: null,
+    next: null,
+    health: null,
+};
+const steps: DeploymentStep[] = [
+    { position: 1, key: 'download', label: 'Download the release', status: 'ok', duration_ms: 2100 },
+    { position: 2, key: 'restart', label: 'Restart the app', status: 'ok', duration_ms: 1800 },
+];
+
+const scrolled = vi.fn();
+let root: Root;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.clearAllMocks();
+    Element.prototype.scrollIntoView = scrolled;
+    history.replaceState(null, '', '/deployments/run');
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+});
+
+function show(props: Partial<DeploymentShowPageProps> = {}) {
+    const page = {
+        deployment: {
+            id: 'run',
+            release_id: 2,
+            sha: '8c1f2ab',
+            branch: 'main',
+            message: 'Ship gift cards\n\nWith more words.',
+            trigger: 'push',
+            actor: 'Sam',
+            status: 'succeeded',
+            created_at: t,
+        },
+        site: { id: 'shop', name: 'shop', domain: 'shop.example.com', runtime: 'rust', status: 'up' },
+        steps,
+        log: [{ t: 1766311200, msg: 'Downloaded', kind: 'info', step: 1 }],
+        newest: true,
+        can_deploy: true,
+        rollback_sha: '4e7a9d0',
+        changes,
+        ...props,
+    } as unknown as DeploymentShowPageProps;
+    act(() => root.render(<DeploymentShow {...page} />));
+}
+const text = () => document.body.textContent ?? '';
+const button = (label: string) =>
+    Array.from(document.querySelectorAll<HTMLElement>('button, a')).find((one) => one.textContent?.trim() === label);
+
+it('shows what came with a deploy, with the message of a commit as text', () => {
+    show();
+    expect(text()).toContain('From the last release to this one');
+    expect(text()).toContain('6 commits by 2 people');
+    expect(text()).toContain('2026_12_20_101500_create_gift_cards_table');
+    expect(text()).toContain('GIFT_CARD_KEY');
+    expect(text()).toContain('<img src=x onerror=alert(1)>');
+    expect(document.querySelector('img[src="x"]')).toBeNull();
+    expect(text()).not.toContain('Commit 5');
+    act(() => button('2 more')!.click());
+    expect(text()).toContain('Commit 5');
+});
+
+it('opens the log on request', () => {
+    show();
+    expect(document.querySelector('#log-title')).toBeNull();
+    act(() => button('Open the log, 1 line')!.click());
+    expect(document.querySelector('#log-title')).not.toBeNull();
+    expect(scrolled).toHaveBeenCalled();
+});
+
+it('offers the way back only for the release that is live', () => {
+    show();
+    expect(button('Roll back')?.getAttribute('href')).toBe('/sites/shop?confirm=rollback');
+    show({
+        changes: { ...changes, live: false, live_until: t, next: { id: 'new', sha: '9d0e1f2', message: 'Fix it' } },
+    });
+    expect(button('Roll back')).toBeUndefined();
+    expect(button('Fix it')?.getAttribute('href')).toBe('/deployments/new');
+});
+
+it('keeps the live output first for a deploy that did not go live', () => {
+    show({ changes: null });
+    expect(text()).not.toContain('What changed');
+    expect(document.querySelector('#log-title')).not.toBeNull();
+});
