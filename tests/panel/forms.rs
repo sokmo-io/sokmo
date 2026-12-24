@@ -289,7 +289,7 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
     assert_eq!(site.team_id, team.id);
     assert_eq!(site.name, "shop-web");
     assert_eq!(site.slug, "shop-web");
-    assert_eq!(site.base_dir(), "/home/shop/shop-web");
+    assert_eq!(site.base_dir(), "/home/shop-web/shop-web");
     assert_eq!(site.port, 8002);
     assert_eq!(site.health_path, "/up");
 
@@ -305,7 +305,7 @@ async fn owners_can_create_a_site_with_its_units(app: Application) -> laravel::R
     app.job(app::jobs::SetUpSite { site }).await.assert_succeeded();
     let history = runner.history();
     for (key, path) in [
-        ("site.directories", "/home/shop/shop-web"),
+        ("site.directories", "/home/shop-web/shop-web"),
         ("site.units", "/etc/systemd/system/shop-web-web.service"),
         ("site.units", "/etc/systemd/system/shop-web-worker@.service"),
         ("site.caddy", "/etc/caddy/sites/shop-web.caddy"),

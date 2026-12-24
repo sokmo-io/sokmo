@@ -262,8 +262,11 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
         public,
         ..
     } = grant;
+    // A closed one of this site under another name is only kept data, and the site goes on with a new name.
+    let kept = |g: &Grant| g.access == Access::Revoked && g.site.owner == *owner && g.site.name != *name;
     ensure!(
         !grants.iter().any(|g| (g.site.owner == *owner || g.site.name == *name)
+            && !kept(g)
             && (g.site != grant.site
                 || (g.access == Access::Active && (g.address != address || g.source != source || g.public != public)))),
         "Revoke the previous database grant first"

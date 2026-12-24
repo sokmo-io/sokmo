@@ -227,6 +227,10 @@ it('keeps what a person typed on another branch, and says what the branch change
         branch === 'main' ? laravel('10.4.0', php('8.4', ['8.5'])) : laravel('13.4.0', php('8.5'));
     draw();
     expect(box.textContent).not.toContain('Changed with the branch');
+    // Two branches are enough for a search.
+    act(() => picker('Branch').click());
+    expect(document.querySelector('input[placeholder="Find a branch"]')).not.toBeNull();
+    act(() => picker('Branch').click());
     pick('Branch', 'next');
     expect(box.textContent).toMatch(
         /Changed with the branch:App Laravel 10\.4.*Laravel 13\.4PHP 8\.4.*8\.5Health path/,

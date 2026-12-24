@@ -12,7 +12,7 @@ use sokmo_engine::agent::{self, DatabaseLoginName, NewDatabaseLogin, RemoteDatab
 use sokmo_engine::database::{MAX_LOGINS, is_login};
 
 use super::database_logins::{AppLogin, TUNNEL_PORT};
-use super::databases;
+use super::{databases, kept_databases};
 use crate::models::{
     AuditLog, BackupRestore, LoginAccess, RestoreStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabaseLogin,
     User,
@@ -37,6 +37,8 @@ pub async fn add(
     access: LoginAccess,
 ) -> laravel::Result<AppLogin> {
     let (site, mut login) = db::transaction(async |_| {
+        // A new site there takes its names under the same lock.
+        kept_databases::lock_server(site).await?;
         let site = locked(site).await?;
         if site.setup_status != SetupStatus::Ok {
             invalid!(login => "Finish the site setup first.");

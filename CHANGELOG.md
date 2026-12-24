@@ -7,6 +7,16 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**You choose the names of a site's Linux user and of its database user before the site is created.** Both fields are
+filled in already, with the name of the site. A name that is taken on the server gets a number. The database has the
+same name as its user.
+
+A new site can also run as a **Linux user that is there already**. **Use an existing user** lists the users that Sokmo made
+for the sites of that server, each once, with its sites. It says what sharing means. Users that cannot be used are not in
+the list.
+
+The list of branches has a search as soon as there are two of them, when you create a site and in its settings.
+
 Removing a server or a site closes a database login only when the dialog showed that login. A dialog that stayed open for a
 while could close another one: that of a new site with the same domain, or one on a database server that did not answer
 when the dialog was opened. Now nothing happens then, and the dialog shows what would go. A page that was open during the
@@ -1147,6 +1157,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.15.0 — not published yet
 
+- A refusal because of a PostgreSQL role that belongs to somebody else names the role.
 - Every answer is printed over several lines, so the panel can read the ones about hundreds of PHP sites. A panel from
   before reads them too.
 - One address can have at most 10 open sign-ins over SSH, and the server takes 30 before it turns new ones away. So one

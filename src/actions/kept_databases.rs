@@ -8,7 +8,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::target::suggest_name;
 
 use super::agent_updates::keep_current_now;
-use super::{database_people, sites};
+use super::{database_people, databases, sites};
 use crate::models::{KeptDatabase, Server, Site};
 use crate::services::remote::Remote;
 
@@ -16,18 +16,60 @@ use crate::services::remote::Remote;
 pub const TRIES: usize = 5;
 
 /// What the server says about a name that is in use, in PostgreSQL and in MySQL.
-const REFUSALS: [&str; 6] = [
+const REFUSALS: [&str; 11] = [
     "Sokmo did not make it for this site",
-    "A PostgreSQL role already exists for another site",
+    "already exists for another site",
     "The PostgreSQL database has another owner",
     "already has a database or a user",
     "already has a user",
     // A database server still has the grant of a site that is gone.
     "Revoke the previous database grant first",
+    "matches another Unix account",
+    "matches an existing Unix group",
+    "Unix group ",
+    "Unmanaged user ",
+    "Unmanaged home ",
 ];
 
 pub fn refused(reason: &str) -> bool {
     REFUSALS.iter().any(|words| reason.contains(words))
+}
+
+/// The name that the server means. An agent before 0.15.0 leaves it out for PostgreSQL.
+fn refused_name(reason: &str) -> Option<&str> {
+    let (_, rest) = [
+        " named ",
+        "Database role ",
+        "Unix group ",
+        "Unmanaged user ",
+        "Unmanaged home /home/",
+    ]
+    .iter()
+    .find_map(|words| reason.split_once(words))?;
+    rest.split_whitespace().next().map(|name| name.trim_end_matches('.'))
+}
+
+/// The name after `name`: `shop2` and `shop_2` of the site `shop` are its second ones, and the third comes next,
+/// also in a new setup that does not know what the one before it tried.
+fn next_name(slug: &str, name: &str, taken: &[String], separator: &str) -> String {
+    let number = name
+        .strip_prefix(slug)
+        .and_then(|rest| rest.trim_start_matches('_').parse::<u8>().ok())
+        .filter(|number| (2..100).contains(number));
+    let Some(number) = number else {
+        return suggest_name(name, taken, separator);
+    };
+    let mut taken = taken.to_vec();
+    taken.push(slug.to_owned());
+    taken.extend((2..=number).flat_map(|n| [format!("{slug}{n}"), format!("{slug}_{n}")]));
+    suggest_name(slug, &taken, separator)
+}
+
+/// The names that a setup had before.
+#[derive(Default)]
+pub struct Tried {
+    databases: Vec<String>,
+    users: Vec<String>,
 }
 
 /// Holds the server of the site's database until the transaction ends. Take it before the site.
@@ -99,27 +141,53 @@ pub async fn taken_on_host(server_id: u64) -> laravel::Result<Vec<String>> {
 }
 
 /// Gives a site without a database the next free name, after the server refused the one it has: a database
-/// was kept there that the panel does not remember. Returns whether the setup can run again.
-/// `tried` are the names that it had before.
+/// was kept there that the panel does not remember. The same for its Linux user, which PostgreSQL would let in
+/// as the role of that name. Returns whether the setup can run again.
 pub async fn take_next_name(
     remote: &dyn Remote,
     site: &mut Site,
     error: &laravel::Error,
-    tried: &mut Vec<String>,
+    tried: &mut Tried,
 ) -> laravel::Result<bool> {
-    if !refused(&error.to_string()) || site.current_release_id.is_some() || site.databases().exists().await? {
+    let reason = error.to_string();
+    if !refused(&reason) || site.current_release_id.is_some() || site.databases().exists().await? {
         return Ok(false);
     }
-    tried.push(site.database_name());
     // PostgreSQL on the same server refuses before anything of the site is there. Elsewhere the server
     // knows the site by then.
     let registered = site.database_server_id.is_some() || site.database_program() != DatabaseKind::Postgresql;
-    if registered {
+    let (database, user) = (site.database_name(), site.unix_user());
+    let (change_database, change_user) = match refused_name(&reason) {
+        Some(name) if name == user && name != database => (false, true),
+        Some(name) if name == database => (true, name == user && !registered),
+        // The user is meant too when it has the same name. Otherwise only the second time, because the first new
+        // name of the database can be enough.
+        _ => {
+            let either = reason.contains("role already exists") && !tried.databases.is_empty();
+            (true, !registered && (user == database || either))
+        }
+    };
+    let change_user = change_user && site.shared_with.is_none();
+    if !change_database && !change_user {
+        return Ok(false);
+    }
+    if change_database {
+        tried.databases.push(database.clone());
+    }
+    if change_user {
+        tried.users.push(user);
+    }
+    if registered && change_database {
         let mut server = Server::find_or_fail(site.server_id).await?;
         let connection = remote.connect(&server).await?;
         let agent = Box::pin(keep_current_now(&connection, &mut server, DATABASE_NAME_AGENT)).await?;
         if agent.is_none_or(|agent| agent < DATABASE_NAME_AGENT) {
             return Ok(false);
+        }
+        // A setup that was cut off can have opened the way to the database already, under the name it had.
+        if site.database_server_id.is_some() {
+            let host = databases::host(site).await?;
+            databases::revoke(&remote.connect(&host).await?, site.database_identity(), false).await?;
         }
     }
     *site = db::transaction(async |_| {
@@ -137,19 +205,64 @@ pub async fn take_next_name(
             .await?;
         let here = Site::query().filter(Site::server_id.eq(latest.server_id)).get().await?;
         let mut taken = taken_on(latest.server_id, &here).await?;
-        taken.extend(tried.iter().cloned());
-        // The Linux user has the name of the database, so it would be let in there.
-        if !registered && latest.shared_with.is_none() && latest.unix_user() == latest.database_name() {
-            let user_name = suggest_name(&latest.domain, &taken, "");
+        taken.extend(tried.databases.iter().chain(&tried.users).cloned());
+        if change_user {
+            let user_name = next_name(&latest.slug, tried.users.first().unwrap_or(&latest.slug), &taken, "");
             update!(latest { user_name }).await?;
         }
-        if let Some(id) = latest.database_server_id {
-            taken.extend(taken_on_host(id).await?);
+        if change_database {
+            if let Some(id) = latest.database_server_id {
+                taken.extend(taken_on_host(id).await?);
+            }
+            let database_role = next_name(
+                &latest.slug,
+                tried.databases.first().unwrap_or(&latest.slug),
+                &taken,
+                "_",
+            );
+            update!(latest { database_role }).await?;
         }
-        let database_role = suggest_name(&latest.domain, &taken, "_");
-        update!(latest { database_role }).await?;
         Ok(latest)
     })
     .await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_says_which_name_it_means() {
+        for (reason, name) in [
+            (
+                "Error: A PostgreSQL role already exists for another site. It is named shop_2.",
+                Some("shop_2"),
+            ),
+            ("Error: Database role sudo matches an existing Unix group", Some("sudo")),
+            ("Error: Database role shop matches another Unix account", Some("shop")),
+            ("Error: Unix group wheel already exists", Some("wheel")),
+            ("Error: Unmanaged user shop", Some("shop")),
+            ("Error: Unmanaged home /home/shop", Some("shop")),
+            ("Error: A PostgreSQL role already exists for another site.", None),
+            ("Error: The PostgreSQL database has another owner.", None),
+        ] {
+            assert!(refused(reason), "{reason}");
+            assert_eq!(refused_name(reason), name, "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_new_setup_goes_on_after_the_number_it_has() {
+        for (name, separator, next) in [
+            ("shop", "_", "shop_2"),
+            ("shop_6", "_", "shop_7"),
+            ("shop6", "", "shop7"),
+            ("shop2027", "", "shop20272"),
+            ("orders", "_", "orders_2"),
+        ] {
+            assert_eq!(next_name("shop", name, &[name.to_owned()], separator), next);
+        }
+        assert_eq!(next_name("site", "site", &["site".to_owned()], "_"), "site2");
+    }
 }

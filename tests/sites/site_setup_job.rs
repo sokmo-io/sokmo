@@ -2390,6 +2390,123 @@ async fn a_name_that_the_server_has_already_makes_way_for_the_next(app: Applicat
     Ok(())
 }
 
+/// The names of somebody else on the server, in PostgreSQL and as groups of Ubuntu. The agent names the first
+/// one that is in its way, and `old` leaves the name out.
+fn refuse_names(runner: &sokmo_engine::FakeRunner, old: bool, roles: &[&str], groups: &[&str]) {
+    for (field, names, group) in [
+        ("database", roles, false),
+        ("user", groups, true),
+        ("database", groups, true),
+        ("user", roles, false),
+    ] {
+        for name in names {
+            let own = format!("\"{field}\":\"{name}\"");
+            let reason = match (group, old) {
+                // With one name for both, the server finds the group when it makes the user.
+                (true, _) if field == "user" => format!("Error: Unix group {name} already exists"),
+                (true, _) => format!("Error: Database role {name} matches an existing Unix group"),
+                (false, true) => TAKEN.to_owned(),
+                (false, false) => format!("{TAKEN} It is named {name}."),
+            };
+            runner.on(
+                move |command| command.key == "site.apply" && stdin(command).contains(&own),
+                FakeResponse::exit(1).stderr(reason),
+            );
+        }
+    }
+}
+
+/// Old agent, other server, chosen user and database, roles and groups there, and what the site gets.
+type Taken = (
+    bool,
+    bool,
+    [&'static str; 2],
+    &'static [&'static str],
+    &'static [&'static str],
+    [&'static str; 2],
+);
+
+#[laravel::test]
+async fn only_the_name_that_is_taken_makes_way(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let both = ready_server(&team, ServerRole::AppDatabase).await?;
+    let host = ready_server(&team, ServerRole::Database).await?;
+    let cases: [Taken; 8] = [
+        (
+            false,
+            false,
+            ["shop", "shop"],
+            &["shop", "shop2", "shop3"],
+            &[],
+            ["shop4", "shop_2"],
+        ),
+        (
+            true,
+            false,
+            ["shop", "shop"],
+            &["shop", "shop2", "shop3"],
+            &[],
+            ["shop4", "shop_4"],
+        ),
+        (
+            false,
+            false,
+            ["storefront", "orders"],
+            &["orders", "orders_2"],
+            &[],
+            ["storefront", "orders_3"],
+        ),
+        (false, false, ["store", "orders"], &["store"], &[], ["store2", "orders"]),
+        (false, true, ["store", "orders"], &["store"], &[], ["store2", "orders"]),
+        (false, false, ["shop", "wheel"], &[], &["wheel"], ["shop", "wheel_2"]),
+        (false, false, ["wheel", "wheel"], &[], &["wheel"], ["wheel2", "wheel_2"]),
+        (false, true, ["shop", "wheel"], &[], &["wheel"], ["shop", "wheel_2"]),
+    ];
+    for (old, elsewhere, [user, database], roles, groups, expected) in cases {
+        let runner = support::FakeRemote::new().install(&app);
+        let version = if old { "0.9.0" } else { "0.15.0" };
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured")),
+        );
+        refuse_names(&runner, old, roles, groups);
+        runner.on_key("database.grant", FakeResponse::ok().stdout(CA));
+        let mut site = shop(&app, &owner, &both, elsewhere.then_some(&host)).await?;
+        update!(site {
+            user_name: user,
+            database_role: database
+        })
+        .await?;
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let site = Site::find_or_fail(site.id).await?;
+        assert_eq!(
+            site.setup_status,
+            SetupStatus::Ok,
+            "{user}, {roles:?}: {:?}",
+            site.setup_error
+        );
+        assert_eq!(
+            [site.unix_user(), site.database_name()],
+            expected,
+            "{user}, {roles:?}, old {old}"
+        );
+        // A setup that was cut off can have opened the way to the first one already.
+        let closed = runner.history().iter().any(|command| {
+            command.key == "database.revoke" && stdin(command).contains(&format!("\"name\":\"{database}\""))
+        });
+        assert_eq!(
+            closed,
+            elsewhere && site.database_name() != database,
+            "{user}, {database}"
+        );
+        site.delete().await?;
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_taken_name_on_the_database_server_makes_way_too(app: Application) -> laravel::Result<()> {
     let _queue = laravel::queue::fake();

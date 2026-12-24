@@ -328,14 +328,16 @@ it('shows the IPv6 record second, as optional, and says which record is there', 
     );
 });
 
-it('summarises the available user on the selected server', () => {
+it('fills in a free Linux user on the selected server', () => {
     state.selected = true;
-    state.url += '?server=two&domain=shop.example.com';
+    state.url += '?server=two&domain=sales.example.com';
     const html = render(
         <Create {...naming} github_connected servers={[server, { ...second, taken_names: ['shop'] }]} />,
     );
-    expect(html).toMatch(/Runs as .*?>shop2<.*?Change site user.*?>Change</s);
-    expect(html).not.toContain('Use the same user');
+    // From the name of the site, not from its domain.
+    expect(html).toMatch(/Linux user<\/label>.*?<input[^>]*name="user_name"[^>]*value="shop2"/);
+    expect(html).toMatch(/Database user<\/label><input[^>]*name="database_user"[^>]*value="shop_2"/);
+    expect(html).toContain('Use an existing user');
 });
 
 it('shows the shared SSH login and the site that owns an inherited grant', () => {

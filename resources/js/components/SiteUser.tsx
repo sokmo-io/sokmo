@@ -1,8 +1,8 @@
-import { useState } from 'react';
 import { Button } from './Button';
-import { Choice, Field, TextInput } from './Field';
-import type { ServerOption } from '@/types/models';
+import { Field, TextInput } from './Field';
+import type { SharedUser } from '@/types/models';
 import { Picker } from '@/components/Picker';
+import { plural } from '@/lib/format';
 
 export function checkUserName(name: string, taken: string[], reserved: string[]) {
     if (!/^[a-z][a-z0-9_-]{2,31}$/.test(name)) {
@@ -14,112 +14,148 @@ export function checkUserName(name: string, taken: string[], reserved: string[])
     return taken.includes(name) ? 'That name is already in use on this server.' : undefined;
 }
 
-export function suggestUser(domain: string, taken: string[], reserved: string[]) {
-    let label = domain.split('.')[0];
-    try {
-        label = new URL('https://' + label + '.example').hostname.split('.')[0];
-    } catch {
-        label = '';
-    }
-    const base = /^[a-z][a-z0-9-]{2,}$/.test(label) && !label.startsWith('systemd-') ? label : 'app';
+/** The name of the site, as far as a Linux user can have it. */
+export function suggestUser(site: string, taken: string[], reserved: string[], separator = '') {
+    const base = /^[a-z][a-z0-9-]{2,}$/.test(site) && !site.startsWith('systemd-') ? site : 'app';
+    // Every name that begins with `site_` belongs to Sokmo.
+    const between = base === 'site' ? '' : separator;
     for (let i = 1; ; i++) {
-        const suffix = i === 1 ? '' : String(i);
+        const suffix = i === 1 ? '' : between + i;
         const name = base.slice(0, 32 - suffix.length) + suffix;
         if (!checkUserName(name, taken, reserved)) return name;
     }
 }
 
 interface Props {
+    /** The suggestion, until a person types a name. */
     name: string | null;
     shareWith: string | null;
-    sites: NonNullable<ServerOption['site_users']>;
+    /** Those that are there already. */
+    users: SharedUser[];
+    /** Why the server cannot lend one. */
+    refusal?: string;
+    /** A server is chosen. */
+    hasServer: boolean;
     error?: string;
+    /** A name of null goes back to the suggestion. */
     change: (name: string | null, shareWith: string | null) => void;
 }
 
-export function SiteUser({ name, shareWith, sites, error, change }: Props) {
-    const [editing, setEditing] = useState(false);
-    const sharing = shareWith !== null;
-    if (!editing && !error && !sharing) {
+interface NameProps {
+    /** The suggestion, until a person types a name. */
+    name: string;
+    error?: string;
+    /** Null goes back to the suggestion. */
+    change: (name: string | null) => void;
+}
+
+function NameInput({ id, field, invalid, describedBy, name, change }: Omit<NameProps, 'error'> & InputProps) {
+    return (
+        <TextInput
+            id={id}
+            name={field}
+            mono
+            aria-invalid={invalid}
+            aria-describedby={describedBy}
+            value={name}
+            onChange={(event) => change(event.target.value)}
+            onBlur={() => {
+                const typed = name.trim();
+                if (typed !== name || !typed) change(typed || null);
+            }}
+            maxLength={32}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+        />
+    );
+}
+
+interface InputProps {
+    id: string;
+    field: string;
+    invalid: boolean;
+    describedBy?: string;
+}
+
+/** The login of the site in its database, which has the same name. */
+export function DatabaseUser({ name, error, change }: NameProps) {
+    return (
+        <Field
+            label="Database user"
+            hint="Sokmo makes the database and its user with this name. You can’t rename them later."
+            error={error}
+        >
+            {(input) => <NameInput {...input} field="database_user" name={name} change={change} />}
+        </Field>
+    );
+}
+
+/** Each Linux user with the sites that run as it. The search finds it by every one of them. */
+const choices = (users: SharedUser[]) =>
+    users.map(({ id, user, sites }) => ({
+        value: id,
+        label: user,
+        hint: sites.length > 1 ? `${sites[0].domain} and ${plural(sites.length - 1, 'more site')}` : sites[0]?.domain,
+        words: sites.map((site) => `${site.name} ${site.domain}`).join(' '),
+    }));
+
+/** Who the site runs as: a Linux user of its own, or one that is there already. */
+export function SiteUser({ name, shareWith, users, refusal, hasServer, error, change }: Props) {
+    const existing = shareWith !== null;
+    const action = (
+        <Button
+            variant="invisible"
+            size="sm"
+            className="-my-2 -mr-2 shrink-0"
+            onClick={() => change(null, existing ? null : users.length === 1 ? users[0].id : '')}
+        >
+            {existing ? 'Make a new user' : 'Use an existing user'}
+        </Button>
+    );
+    if (!existing) {
         return (
-            <div className="flex items-center gap-2 rounded-md bg-sunken px-3 py-2 text-xs text-fg-muted">
-                Runs as <code className="min-w-0 text-fg [overflow-wrap:anywhere]">{name}</code>
-                <Button
-                    variant="invisible"
-                    size="sm"
-                    className="ml-auto"
-                    aria-label="Change site user"
-                    onClick={() => setEditing(true)}
-                >
-                    Change
-                </Button>
-            </div>
+            <Field
+                label="Linux user"
+                action={action}
+                hint="Sokmo makes this user for the site. You can’t rename it later."
+                error={error}
+            >
+                {(input) => (
+                    <NameInput {...input} field="user_name" name={name ?? ''} change={(next) => change(next, null)} />
+                )}
+            </Field>
         );
     }
     return (
-        <div className="flex flex-col gap-3">
-            {(sites.length > 0 || sharing) && (
-                <Choice<'new' | 'share'>
-                    name="account"
-                    legend="Site user"
-                    value={sharing ? 'share' : 'new'}
-                    options={[
-                        { value: 'new', label: 'Create a new user' },
-                        { value: 'share', label: 'Use the same user as another site' },
-                    ]}
-                    onChange={(value) => {
-                        setEditing(true);
-                        change(null, value === 'share' ? '' : null);
-                    }}
+        <Field
+            label="Linux user"
+            action={action}
+            hint={
+                users.length > 0
+                    ? 'All sites of one user can read each other’s files and .env, and SSH access works for all of them. Use this only for sites owned by the same people.'
+                    : hasServer
+                      ? (refusal ??
+                        'No user on this server can be used yet. The user of a site is here once the setup of that site has ended well.')
+                      : 'Pick a server to see its users.'
+            }
+            error={users.length > 0 ? error : undefined}
+        >
+            {({ id, invalid, describedBy }) => (
+                <Picker
+                    label="Linux user"
+                    id={id}
+                    describedBy={describedBy}
+                    invalid={invalid}
+                    value={shareWith}
+                    disabled={users.length === 0}
+                    placeholder={users.length > 0 ? 'Choose a user' : hasServer ? 'None yet' : 'Pick a server first'}
+                    searchPlaceholder="Find a user or a site"
+                    options={choices(users)}
+                    note="Only users that Sokmo made for a site on this server."
+                    onChange={(site) => change(null, site)}
                 />
             )}
-            {sharing ? (
-                <>
-                    <Field label="Share with" error={error}>
-                        {({ id, invalid, describedBy }) => (
-                            <Picker
-                                label="Share with"
-                                id={id}
-                                describedBy={describedBy}
-                                invalid={invalid}
-                                value={shareWith ?? ''}
-                                placeholder="Choose a site"
-                                searchPlaceholder="Find a site"
-                                options={sites.map((site) => ({
-                                    value: site.id,
-                                    label: site.name,
-                                    hint: `${site.domain} · ${site.user}`,
-                                }))}
-                                onChange={(site) => change(null, site)}
-                            />
-                        )}
-                    </Field>
-                    <p className="text-xs leading-relaxed text-fg-muted">
-                        Both sites can read each other's files and .env. SSH access given to this user works for both,
-                        and anyone with access can change either site's code. Use this only for sites owned by the same
-                        people.
-                    </p>
-                </>
-            ) : (
-                <Field label="User name" hint="You can’t change this after creating the site." error={error}>
-                    {({ id, invalid, describedBy }) => (
-                        <TextInput
-                            id={id}
-                            mono
-                            aria-invalid={invalid}
-                            aria-describedby={describedBy}
-                            value={name ?? ''}
-                            onChange={(event) => {
-                                setEditing(true);
-                                change(event.target.value, null);
-                            }}
-                            autoComplete="off"
-                            autoCapitalize="none"
-                            spellCheck={false}
-                        />
-                    )}
-                </Field>
-            )}
-        </div>
+        </Field>
     );
 }

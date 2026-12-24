@@ -55,8 +55,8 @@ impl SetUpSite {
         let initial_remote = site.database_server_id.is_some() && site.database_network.is_none();
         // Boxed: the setup future is large enough to overflow a worker thread's stack in debug builds.
         let mut result = Box::pin(set_up(&*remote, &mut site)).await;
-        let mut tried = Vec::new();
-        while tried.len() < kept_databases::TRIES {
+        let mut tried = kept_databases::Tried::default();
+        for _ in 0..kept_databases::TRIES {
             let Err(error) = &result else { break };
             match Box::pin(kept_databases::take_next_name(&*remote, &mut site, error, &mut tried)).await {
                 Ok(true) => result = Box::pin(set_up(&*remote, &mut site)).await,

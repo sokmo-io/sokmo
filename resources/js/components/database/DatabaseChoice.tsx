@@ -47,6 +47,8 @@ interface DatabaseChoiceProps {
     onPlace: (place: DatabasePlace) => void;
     /** Chooses among the database servers. */
     picker?: ReactNode;
+    /** Names the user of the database. */
+    user?: ReactNode;
     program?: NewProgram;
     version: string | null;
     onVersion: (version: string) => void;
@@ -68,6 +70,7 @@ export function DatabaseChoice({
     places,
     onPlace,
     picker,
+    user,
     program,
     version,
     onVersion,
@@ -135,6 +138,7 @@ export function DatabaseChoice({
                             error={versionError}
                         />
                         {warning && <Note tone="warning">{warning}</Note>}
+                        {user && <div className="mx-4 border-t border-line pt-4 pb-4">{user}</div>}
                         {chosen.kind === 'sqlite' && <Note>{NO_BACKUPS} Make your own copies of the data.</Note>}
                     </>
                 )

@@ -589,7 +589,7 @@ async fn an_admin_creates_a_site_with_form_defaults_and_the_same_validation(app:
     assert_eq!(result["result"]["structuredContent"]["site_id"], site.id);
     assert_eq!(site.name, "store");
     assert_eq!(site.slug, "store");
-    assert_eq!(site.base_dir(), "/home/shop/store");
+    assert_eq!(site.base_dir(), "/home/store/store");
     let duplicate = mcp(
         &app,
         Some(&token.plain_text),

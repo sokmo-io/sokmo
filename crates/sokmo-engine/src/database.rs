@@ -214,7 +214,7 @@ pub fn unused_role_sql(name: &str) -> Result<String, &'static str> {
         r#"DO $sokmo$
 BEGIN
   IF EXISTS (SELECT FROM pg_roles WHERE rolname = '{name}') THEN
-    RAISE EXCEPTION 'A role exists and Sokmo did not make it for this site';
+    RAISE EXCEPTION 'A role named {name} exists and Sokmo did not make it for this site';
   END IF;
 END
 $sokmo$;

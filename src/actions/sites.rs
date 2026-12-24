@@ -173,6 +173,9 @@ pub struct NewSite {
     pub database_version: Option<String>,
     #[fill(skip)]
     pub user_name: Option<String>,
+    /// The name of the database and of its user. Without one, the name of the site.
+    #[fill(skip)]
+    pub database_user: Option<String>,
     #[fill(skip)]
     pub share_with: Option<Uuid>,
     #[validate(required)]
@@ -527,14 +530,14 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         let mut taken = kept_databases::taken_on(server.id, &existing).await?;
         let user_name = if let Some(id) = input.share_with {
             let Some(source) = existing.iter().find(|site| site.public_id == id && can_share(&server, site)) else {
-                invalid!(share_with => "Choose a site already set up on this server.");
+                invalid!(share_with => "Choose a Linux user of this server, or make a new one.");
             };
             if input.user_name.is_some() {
-                invalid!(user_name => "Choose a new user or an existing site.");
+                invalid!(user_name => "Choose a new user or an existing one, not both.");
             }
             source.unix_user()
         } else {
-            let name = input.user_name.clone().unwrap_or_else(|| sokmo_engine::target::suggest_name(&input.domain, &taken, ""));
+            let name = input.user_name.clone().unwrap_or_else(|| sokmo_engine::target::suggest_name(&input.name, &taken, ""));
             if !sokmo_engine::target::is_friendly_name(&name) {
                 invalid!(user_name => "Use 3–32 lowercase letters, digits, dashes or underscores. Start with a letter and avoid reserved names.");
             }
@@ -546,7 +549,19 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         if let Some(id) = database_server_id {
             taken.extend(kept_databases::taken_on_host(id).await?);
         }
-        let database_role = sokmo_engine::target::suggest_name(&input.domain, &taken, "_");
+        let database_role = match input.database_user.clone() {
+            Some(_) if matches!(database, "file" | "none") => {
+                invalid!(database_user => "Only a PostgreSQL or MySQL database has a user.")
+            }
+            Some(name) if !sokmo_engine::target::is_friendly_name(&name) => {
+                invalid!(database_user => "Use 3–32 lowercase letters, digits, dashes or underscores. Start with a letter and avoid reserved names.")
+            }
+            Some(name) if taken.contains(&name) => {
+                invalid!(database_user => "That name is already in use on this server.")
+            }
+            Some(name) => name,
+            None => sokmo_engine::target::suggest_name(&input.name, &taken, "_"),
+        };
         let site = create!(Site {
             slug: &input.name,
             user_name: Some(user_name),

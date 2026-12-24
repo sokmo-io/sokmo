@@ -185,6 +185,7 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
                                 invalid={invalid}
                                 value={form.data.branch}
                                 searchPlaceholder="Find a branch"
+                                searchable={(branches?.length ?? 0) > 1}
                                 options={(branches ?? [form.data.branch]).map((name) => ({ value: name, label: name }))}
                                 onChange={(name) => {
                                     form.clearErrors('branch');
