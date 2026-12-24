@@ -30,7 +30,8 @@
 
 ## v0.3: move your app in, and sleep
 
-- MySQL and MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50)), and Valkey for apps that need Redis ([#49](https://github.com/sokmo-io/sokmo/issues/49))
+- MySQL and MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
+- Redis for the queue, cache and sessions of apps that use it, such as those with Horizon ([#49](https://github.com/sokmo-io/sokmo/issues/49))
 - Uploaded files in the backups, not only the database ([#265](https://github.com/sokmo-io/sokmo/issues/265))
 - Bring an existing app in step by step ([#454](https://github.com/sokmo-io/sokmo/issues/454)), from any Git address with a deploy key and a Webhook URL ([#287](https://github.com/sokmo-io/sokmo/issues/287))
 - Builds on the server itself, without a workflow file (the first part of [#39](https://github.com/sokmo-io/sokmo/issues/39))
