@@ -7,7 +7,12 @@ import type { PlacePart } from './placeParts';
 import { lookFor, siteStatus, type IconName, type StatusLook } from './status';
 
 const parts: Record<SiteTab, { label: string; icon: IconName; about: string; finds?: string; asks?: string[] }> = {
-    overview: { label: 'Overview', icon: 'overview', about: 'Health, uptime and the last deploy' },
+    overview: {
+        label: 'Overview',
+        icon: 'overview',
+        about: 'Health, uptime and the last deploy',
+        asks: ['what_changed', 'php_limit', 'app_news'],
+    },
     deployments: {
         label: 'Deployments',
         icon: 'deploy',
@@ -49,7 +54,7 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         icon: 'php',
         about: 'Version, memory, processes and limits',
         finds: 'memory_limit upload_max_filesize max_execution_time pm fpm version extension timeout',
-        asks: ['php', 'php_values'],
+        asks: ['php', 'php_values', 'php_extensions'],
     },
     settings: {
         label: 'Settings',
