@@ -6,19 +6,21 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
-use laravel::validation::{Rule, Rules, invalid};
+use laravel::validation::{InvalidInput, Rule, Rules, invalid};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::{PhpState, PhpVersion};
 use sokmo_engine::www_counterpart;
 
 use crate::actions::database_programs::{self, Asked, Standing};
+use crate::actions::server_visitors::{self, Wish};
 use crate::actions::{database_people, php_versions, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
     AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server, ServerDatabase,
-    ServerStatus, SetupStatus, Site, SitePolicy, StatusPage, Team, User,
+    ServerStatus, SetupStatus, Site, SitePolicy, StatusPage, Team, User, VisitorAnswer,
 };
 use crate::services::commands;
+use crate::services::dns::Resolver;
 use crate::services::remote::Connection;
 use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
@@ -736,8 +738,33 @@ pub enum Removal {
     Forgotten,
 }
 
-pub async fn remove(user: &User, site: &Site, confirmation: &str, drop_database: bool) -> laravel::Result<Removal> {
+/// `instead` takes the place of a site that visitors without a site get, see [`server_visitors`].
+pub async fn remove(
+    user: &User,
+    site: &Site,
+    confirmation: &str,
+    drop_database: bool,
+    instead: Option<Wish>,
+) -> laravel::Result<Removal> {
     use sokmo_engine::agent;
+    let instead = match instead {
+        Some(wish) => {
+            let server = Server::find_or_fail(site.server_id).await?;
+            let dns = laravel::resolve::<dyn Resolver>().await?;
+            match wish.check(&server, &*dns).await? {
+                Ok(answer) if answer.is_site(site) => {
+                    invalid!("instead.site" => "Choose another site. This one goes.");
+                }
+                Ok(answer) => Some(answer),
+                Err((field, why)) => {
+                    let mut errors = InvalidInput::new();
+                    errors.add(format!("instead.{field}"), why);
+                    return Err(errors.into());
+                }
+            }
+        }
+        None => None,
+    };
     let removal_id = laravel::str::uuid();
     let result = db::transaction(async |_| {
         let ids = [site.server_id, site.database_server_id.unwrap_or(site.server_id)];
@@ -781,6 +808,12 @@ pub async fn remove(user: &User, site: &Site, confirmation: &str, drop_database:
         }
         if app.ssh_user != agent::USER {
             invalid!(confirmation => "Switch the server to the Sokmo agent before removing this site.");
+        }
+        if !VisitorAnswer::by_site(site.id).await?.is_empty() {
+            let Some(answer) = &instead else {
+                invalid!("instead.answer" => "Visitors without a site see this one. Choose what they see instead.");
+            };
+            Box::pin(server_visitors::replace(user, app, &site, answer)).await?;
         }
         update!(site {
             removing_at: laravel::now(),

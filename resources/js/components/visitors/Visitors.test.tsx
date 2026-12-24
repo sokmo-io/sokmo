@@ -1,0 +1,232 @@
+// @vitest-environment happy-dom
+import { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import { RemoveSite } from '@/components/RemoveSite';
+import type { ServerDetail, SiteDetail } from '@/types/models';
+import type { ServerVisitors, VisitorAnswer } from '@/types/pages';
+
+import { VisitorsCard } from './VisitorsCard';
+
+type Sent = { onSuccess: () => void; onError: (errors: Record<string, string>) => void; onFinish: () => void };
+
+const put = vi.fn();
+const remove = vi.fn();
+vi.mock('@inertiajs/react', async () => {
+    const { useState } = await import('react');
+    return {
+        router: { put: (...args: unknown[]) => put(...args) },
+        http: { getClient: () => ({}) },
+        usePage: () => ({ props: {} }),
+        useForm: (start: Record<string, unknown>) => {
+            const [data, setData] = useState(start);
+            const [errors, setErrors] = useState<Record<string, string>>({});
+            let change = (all: Record<string, unknown>): unknown => all;
+            return {
+                data,
+                errors,
+                processing: false,
+                setData: (key: string, value: unknown) => setData({ ...data, [key]: value }),
+                reset: () => setData(start),
+                clearErrors: () => setErrors({}),
+                transform: (to: typeof change) => {
+                    change = to;
+                },
+                delete: (url: string, options: Sent) =>
+                    remove(url, change(data), {
+                        fail: (found: Record<string, string>) => {
+                            setErrors(found);
+                            options.onError(found);
+                        },
+                    }),
+            };
+        },
+        Link: 'a',
+    };
+});
+
+let root: Root;
+let roomy = true;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    roomy = true;
+    vi.stubGlobal('matchMedia', () => ({
+        matches: roomy,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+    }));
+    put.mockClear();
+    remove.mockClear();
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+});
+
+const show = (node: ReactNode) => act(() => root.render(node));
+const text = () => document.body.textContent ?? '';
+const button = (name: string, inside: ParentNode = document) =>
+    [...inside.querySelectorAll('button')].filter((at) => at.textContent?.trim().startsWith(name)).at(-1);
+const press = (name: string, inside?: ParentNode) => act(() => button(name, inside)?.click());
+const dialog = () => [...document.querySelectorAll('dialog[open]')].at(-1) as HTMLDialogElement;
+/** The answer of one question: the IP address is the first, a domain the second. */
+const choose = (answer: string, question = 0, inside: ParentNode = document) =>
+    act(() => inside.querySelectorAll<HTMLInputElement>(`input[value=${answer}]`)[question].click());
+const type = (field: HTMLInputElement | HTMLTextAreaElement, value: string) =>
+    act(() => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set?.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+const server = { id: 's1', name: 'web-1', ip_address: '203.0.113.10', ssh_user: 'sokmo', agent_version: '0.15.0' };
+const answer = (over: Partial<VisitorAnswer> = {}): VisitorAnswer => ({
+    answer: 'page',
+    site: null,
+    to: null,
+    page: null,
+    ...over,
+});
+const card = (over: Partial<ServerVisitors> = {}, manage = true, of = server) =>
+    show(
+        <VisitorsCard
+            server={of as ServerDetail}
+            manage={manage}
+            visitors={{
+                waiting: false,
+                address: answer(),
+                domain: answer(),
+                sites: [{ id: 'a', name: 'shop', domain: 'shop.example.com' }],
+                ...over,
+            }}
+        />,
+    );
+
+it('shows what visitors see and saves only the question that changed', () => {
+    card();
+    expect(text()).toContain('There is no site at this address');
+    expect(text()).toContain('No site here yet');
+    expect(text()).not.toContain('not saved');
+
+    choose('send', 1);
+    expect(text()).toContain('1 answer not saved');
+    expect(text()).toContain('Seen after you save');
+    // Without an address there is nothing to save.
+    expect(button('Save')?.disabled).toBe(true);
+    type(document.querySelector('input[inputmode=url]') as HTMLInputElement, 'https://www.example.com/hello');
+    press('Save');
+    const [url, data, options] = put.mock.calls[0] as [string, unknown, Sent];
+    expect(url).toBe('/servers/s1/visitors');
+    expect(data).toEqual({ domain: { answer: 'send', to: 'https://www.example.com/hello' } });
+
+    act(() => options.onError({ 'domain.to': 'www.example.com leads nowhere yet.' }));
+    expect(text()).toContain('leads nowhere yet');
+    expect(text()).toContain('1 answer not saved');
+
+    press('Discard');
+    expect(text()).not.toContain('not saved');
+    expect(text()).not.toContain('leads nowhere yet');
+});
+
+it('says what a server does by itself while nobody has chosen', () => {
+    card({ address: null, domain: null });
+    expect(text()).toContain('Visitors are sent to https://');
+    expect(text()).toContain('Nobody has chosen yet');
+    expect(document.querySelectorAll('input:checked')).toHaveLength(0);
+    expect(text()).not.toContain('not saved');
+});
+
+it('asks for a newer agent, and offers nothing that would not work', () => {
+    card({ agent_needed: '0.15.0' }, true, { ...server, agent_version: '0.14.0' });
+    expect(text()).toContain('This needs sokmo-agent 0.15.0');
+    expect(text()).toContain('This server has 0.14.0');
+    expect(document.querySelectorAll('input, button')).toHaveLength(0);
+});
+
+it('lets people look who cannot change it', () => {
+    card({}, false);
+    expect([...document.querySelectorAll('input')].every((input) => input.disabled)).toBe(true);
+    expect(button('Edit page')).toBeUndefined();
+});
+
+it('says when the server does not have an answer yet', () => {
+    card({ waiting: true });
+    expect(text()).toContain('Seen in a few minutes');
+    expect(text()).not.toContain('Seen now');
+});
+
+it('saves an own page for both questions, and goes back to the standard one', () => {
+    card();
+    press('Edit page');
+    expect(dialog().textContent).toContain('Show the same page at the IP address');
+    expect(button('Back to the standard page', dialog())).toBeUndefined();
+    type(dialog().querySelector('input[required]') as HTMLInputElement, 'We open soon');
+    type(dialog().querySelector('textarea') as HTMLTextAreaElement, '<b>Soon</b>');
+    // What the owner types is text, also in the picture of it.
+    expect(dialog().querySelector('[role=img] b')).toBeNull();
+    press('Save page', dialog());
+    const own = { answer: 'page', title: 'We open soon', text: '<b>Soon</b>', logo: null };
+    expect(put.mock.calls[0][1]).toEqual({ address: own, domain: own });
+
+    press('Back to the standard page', dialog());
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')?.click());
+    press('Save page', dialog());
+    expect(put.mock.calls[1][1]).toEqual({ domain: { answer: 'page' } });
+});
+
+it('opens a sheet for each question on a phone', () => {
+    roomy = false;
+    card({ domain: answer({ answer: 'site', site: 'a' }) });
+    expect(text()).toContain('Shows shop');
+    expect(document.querySelectorAll('input')).toHaveLength(0);
+    press('Somebody opens the IP address');
+    choose('nothing', 0, dialog());
+    press('Save', dialog());
+    expect(put.mock.calls[0][1]).toEqual({ address: { answer: 'nothing' } });
+});
+
+const site = { id: 'x', name: 'shop', domain: 'shop.example.com', server_id: 's1', server_name: 'web-1' };
+const removal = (over: Partial<SiteDetail>) => {
+    show(
+        <RemoveSite
+            site={{ ...site, ...over } as SiteDetail}
+            database={undefined as never}
+            databaseHost={undefined as never}
+            access={undefined as never}
+            insteadSites={[{ id: 'b', name: 'blog', domain: 'blog.example.com' }]}
+        />,
+    );
+    press('Delete site');
+};
+
+it('asks what takes the place of the default site before it goes', () => {
+    removal({ default_for: ['address', 'domain'] });
+    expect(dialog().textContent).toContain('Step 1 of 3');
+    press('Continue', dialog());
+    expect(dialog().textContent).toContain('What do visitors without a site see instead?');
+    choose('nothing', 0, dialog());
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    const [url, data, sent] = remove.mock.calls[0];
+    expect(url).toBe('/sites/x');
+    expect(data).toEqual({ confirmation: 'shop', drop_database: false, instead: { answer: 'nothing' } });
+
+    // What is wrong with the answer stands beside the answer.
+    act(() => {
+        sent.fail({ 'instead.answer': 'Choose what they see instead.' });
+    });
+    expect(dialog().textContent).toContain('Step 2 of 3');
+    expect(dialog().textContent).toContain('Choose what they see instead.');
+});
+
+it('does not ask that for any other site', () => {
+    removal({ default_for: [] });
+    expect(dialog().textContent).toContain('Step 1 of 2');
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[0][1]).toEqual({ confirmation: 'shop', drop_database: false });
+});

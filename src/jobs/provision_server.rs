@@ -7,7 +7,7 @@ use laravel::queue::{Queueable, job};
 use serde_json::json;
 use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarget, run_provision};
 
-use crate::actions::{server_agents, server_pairs};
+use crate::actions::{server_agents, server_pairs, server_visitors};
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus};
 
@@ -120,6 +120,7 @@ impl ProvisionServer {
                             provision_step: PROVISION_STEPS.len() as i16,
                         })
                         .await?;
+                        server_visitors::start(&server).await?;
                         server_agents::finish(&mut server).await
                     })
                     .await?;

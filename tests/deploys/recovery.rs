@@ -394,7 +394,7 @@ async fn lost_removals_allow_retry_without_reviving_old_jobs(app: Application) -
         removing_at: laravel::now()
     })
     .await?;
-    actions::sites::remove(&owner, &site, &site.name, true).await?;
+    actions::sites::remove(&owner, &site, &site.name, true, None).await?;
     let queued = Site::find_or_fail(site.id).await?;
     app.travel((recovery::REMOVAL_LOST_AFTER_MINUTES - 1).minutes());
     assert_eq!(recovery::recover_lost_runs().await?.removals, 0);
@@ -411,7 +411,7 @@ async fn lost_removals_allow_retry_without_reviving_old_jobs(app: Application) -
         )
         .await;
     }
-    actions::sites::remove(&owner, &site, &site.name, false).await?;
+    actions::sites::remove(&owner, &site, &site.name, false, None).await?;
     queue.assert_pushed_times::<app::jobs::RemoveSite>(2);
     app.job(app::jobs::RemoveSite {
         site_id: site.id,
@@ -443,7 +443,7 @@ async fn removal_timeout_runs_from_worker_claim_even_after_a_long_queue_wait(app
         agent_private_key: &keys.private_key
     })
     .await?;
-    actions::sites::remove(&owner, &site, &site.name, false).await?;
+    actions::sites::remove(&owner, &site, &site.name, false, None).await?;
     let job = app::jobs::RemoveSite {
         site_id: site.id,
         removal_id: Site::find_or_fail(site.id).await?.removal_id.unwrap(),

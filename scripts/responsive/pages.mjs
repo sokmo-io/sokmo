@@ -14,6 +14,7 @@ import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
 import { projectStates } from './projectStates.mjs';
 import { pairPages } from './serverPairs.mjs';
+import { visitorPages } from './visitors.mjs';
 
 /** The build file that Sokmo offers, as the panel writes it. */
 const buildFile = (runtime, name) => ({
@@ -1340,6 +1341,7 @@ export function pages({
         { name: 'server-create', path: '/servers/create' },
         { name: 'server-create-postgres', path: '/servers/create', press: ['PostgreSQL 18'] },
         ...pairPages(longProject),
+        ...visitorPages({ server: longServer, site: longSite }),
         { name: 'server-long', path: `/servers/${longServer}` },
         { name: 'server-sites', path: `/servers/${longServer}/sites` },
         {

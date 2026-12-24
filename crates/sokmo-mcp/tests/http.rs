@@ -149,6 +149,7 @@ fn fixture() -> Fixture {
         provider: Provider::Digitalocean,
         size_label: Some("2 vCPU / 4 GB".to_owned()),
         status: ServerStatus::Ready,
+        visitors: None,
         provision_step: 7,
     };
     let journal = (1..=600).map(|line| format!("line {line}")).collect();
@@ -292,6 +293,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
             "run_command",
             "server_metrics",
             "set_env",
+            "set_visitors",
             "site_status",
         ]
     );

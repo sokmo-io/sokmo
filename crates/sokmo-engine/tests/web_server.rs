@@ -11,6 +11,7 @@ use std::path::Path;
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::room::PhpPool;
 use sokmo_engine::provision::ProvisionRole;
+use sokmo_engine::visitors::{self, Answer, OwnPage, SiteAnswer, Visitors};
 use sokmo_engine::{
     DeployOptions, DeployPlan, Release, RemoteCommand, Runtime, ServerTarget, SitePlan, SiteTarget, SiteTemplates,
     WORKER_STOP_SECS, WebServer, Workers,
@@ -146,6 +147,96 @@ fn files_of(web_server: WebServer) -> String {
         }
     }
     out
+}
+
+#[test]
+fn the_answers_for_visitors_without_a_site_stay_the_same() {
+    for (web_server, name) in [
+        (WebServer::Caddy, "caddy-visitors.txt"),
+        (WebServer::Nginx, "nginx-visitors.txt"),
+    ] {
+        golden(name, &answers_of(web_server));
+    }
+}
+
+fn answers_of(web_server: WebServer) -> String {
+    let own = Answer::Page {
+        own: Some(OwnPage {
+            title: "We open soon".into(),
+            text: "Questions? <hello@example.com>".into(),
+            logo: Some("iVBORw0KGgoAAA==".into()),
+        }),
+    };
+    let send = |to: &str| Answer::Send { to: to.into() };
+    let page = Answer::Page { own: None };
+    let sites = sites();
+    let mut out = String::new();
+    for (title, address, domain, panel) in [
+        ("the standard pages", Some(page.clone()), Some(page.clone()), None),
+        (
+            "a page of one's own, and no answer",
+            Some(own),
+            Some(Answer::Nothing),
+            None,
+        ),
+        (
+            "both send on",
+            Some(send("https://www.example.com/")),
+            Some(send("http://example.net/hello?from=%7B#top")),
+            None,
+        ),
+        (
+            "both send on to one name",
+            Some(send("https://www.example.com/")),
+            Some(send("https://www.example.com/hello")),
+            None,
+        ),
+        ("an app on a port", None, Some(Answer::Site { id: 16 }), None),
+        ("a PHP site", Some(Answer::Site { id: 32 }), None, None),
+        ("beside the panel", Some(page.clone()), Some(page), Some(8000)),
+        (
+            "a site beside the panel",
+            Some(Answer::Nothing),
+            Some(Answer::Site { id: 21 }),
+            Some(8000),
+        ),
+    ] {
+        let visitors = Visitors { address, domain };
+        let installed: Vec<_> = sites
+            .iter()
+            .map(|site| {
+                let pool = site.php.map(|_| PhpPool {
+                    processes: 8,
+                    ready: true,
+                });
+                let files = templates(web_server).render(site, WORKER_STOP_SECS, pool).unwrap();
+                (site, files.site.contents)
+            })
+            .collect();
+        let site = |id| {
+            let (site, file) = installed.iter().find(|(site, _)| site.id == id)?;
+            Some(SiteAnswer { site, file })
+        };
+        writeln!(out, "##### {title}").unwrap();
+        for (path, content) in visitors::files(web_server, &visitors, site, panel).unwrap() {
+            writeln!(out, "=== {path}\n{}", content.as_deref().unwrap_or("(no file)\n")).unwrap();
+        }
+    }
+    out
+}
+
+#[test]
+fn without_answers_or_without_its_site_nothing_is_written() {
+    for web_server in WebServer::ALL {
+        let files = visitors::files(web_server, &Visitors::default(), |_| None, None).unwrap();
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().all(|(_, content)| content.is_none()));
+        let gone = Visitors {
+            address: None,
+            domain: Some(Answer::Site { id: 99 }),
+        };
+        assert!(visitors::files(web_server, &gone, |_| None, None).is_err());
+    }
 }
 
 #[test]

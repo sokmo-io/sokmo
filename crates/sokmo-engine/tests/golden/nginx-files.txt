@@ -43,6 +43,29 @@ server {
     }
 }
 
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name plain.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
 === /etc/systemd/system/plain-example-com-web.service
 # Managed by Sokmo: plain.example.com web server. Edits are overwritten when the site changes.
 # Installed as /etc/systemd/system/plain-example-com-web.service
@@ -294,6 +317,29 @@ server {
     }
 }
 
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name aliases.example.com acme.test shop.acme.test;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
 === /etc/nginx/sites/apex-example-com.conf
 # Managed by Sokmo: apex.example.com. Edits are overwritten when the site changes.
 # Installed as /etc/nginx/sites/apex-example-com.conf (included by /etc/nginx/nginx.conf, which
@@ -331,6 +377,29 @@ server {
         proxy_pass http://sokmo-apex-example-com;
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name apex.example.com www.apex.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -396,6 +465,29 @@ server {
     }
 }
 
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name www.main.example.com main.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
 # To www.main.example.com, keeping the path and query.
 server {
     listen 443 ssl;
@@ -445,6 +537,29 @@ server {
         proxy_pass http://sokmo-moved-example-com;
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name moved.example.com old.example.info older.example.info;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -503,6 +618,29 @@ server {
         proxy_pass http://sokmo-everything-example-com;
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name everything.example.com everything.example.info before.example.info www.everything.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -581,6 +719,29 @@ server {
     }
 }
 
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name shop10.203-0-113-10.sslip.io;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
 === /etc/nginx/sites/plain-example-net.conf
 # Managed by Sokmo: plain.example.net. Edits are overwritten when the site changes.
 # Installed as /etc/nginx/sites/plain-example-net.conf (included by /etc/nginx/nginx.conf, which
@@ -618,6 +779,29 @@ server {
         proxy_pass http://sokmo-plain-example-net;
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name plain.example.net;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -671,6 +855,29 @@ server {
     }
 }
 
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name aliases.example.net acme.test shop.acme.test;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
 === /etc/nginx/sites/apex-example-net.conf
 # Managed by Sokmo: apex.example.net. Edits are overwritten when the site changes.
 # Installed as /etc/nginx/sites/apex-example-net.conf (included by /etc/nginx/nginx.conf, which
@@ -708,6 +915,29 @@ server {
         proxy_pass http://sokmo-apex-example-net;
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name apex.example.net www.apex.example.net;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -773,6 +1003,29 @@ server {
     }
 }
 
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name www.main.example.net main.example.net;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
 # To www.main.example.net, keeping the path and query.
 server {
     listen 443 ssl;
@@ -822,6 +1075,29 @@ server {
         proxy_pass http://sokmo-moved-example-net;
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name moved.example.net old.example.info older.example.info;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -880,6 +1156,29 @@ server {
         proxy_pass http://sokmo-everything-example-net;
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name everything.example.net everything.example.info before.example.info www.everything.example.net;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -950,6 +1249,29 @@ server {
         proxy_pass http://sokmo-shop20-203-0-113-10-sslip-io;
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name shop20.203-0-113-10.sslip.io;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -1038,6 +1360,29 @@ server {
         fastcgi_param HTTP_PROXY "";
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name plain.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -1346,6 +1691,29 @@ server {
     }
 }
 
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name aliases.example.org acme.test shop.acme.test;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
 === /etc/nginx/sites/apex-example-org.conf
 # Managed by Sokmo: apex.example.org. Edits are overwritten when the site changes.
 # Installed as /etc/nginx/sites/apex-example-org.conf (included by /etc/nginx/nginx.conf, which
@@ -1426,6 +1794,29 @@ server {
         fastcgi_param HTTP_PROXY "";
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name apex.example.org www.apex.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -1534,6 +1925,29 @@ server {
     }
 }
 
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name www.main.example.org main.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
 # To www.main.example.org, keeping the path and query.
 server {
     listen 443 ssl;
@@ -1626,6 +2040,29 @@ server {
         fastcgi_param HTTP_PROXY "";
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name moved.example.org old.example.info older.example.info;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -1727,6 +2164,29 @@ server {
         fastcgi_param HTTP_PROXY "";
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name everything.example.org everything.example.info before.example.info www.everything.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;
@@ -1840,6 +2300,29 @@ server {
         fastcgi_param HTTP_PROXY "";
     }
 
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name shop30.203-0-113-10.sslip.io;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
     location = /.sokmo-error {
         internal;
         js_header_filter sokmo.quiet;

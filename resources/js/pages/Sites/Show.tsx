@@ -36,6 +36,7 @@ import { StepChecklist, StepIcon, type ChecklistItem } from '@/components/Steps'
 import { SiteDomainsCard } from '@/components/SiteDomains';
 import { OutputLines } from '@/components/OutputLines';
 import { RemoveSite } from '@/components/RemoveSite';
+import { DefaultMark } from '@/components/visitors/DefaultSite';
 import { phpWorks } from '@/components/SitePhp';
 import { SiteRunsCard } from '@/components/SiteRuns';
 import { SiteNameField, WorkerFields, type WorkerSettingsValue } from '@/components/SiteSettingsFields';
@@ -274,6 +275,7 @@ export default function SitesShow({
     php_values,
     php_extensions,
     ssh_access,
+    instead_sites,
     database,
     database_choice,
     database_host,
@@ -755,6 +757,11 @@ export default function SitesShow({
                                         )}
                                     </span>
                                 )}
+                                {Boolean(site.default_for?.length) && (
+                                    <span data-more="" className="inline-flex shrink-0 font-sans">
+                                        <DefaultMark />
+                                    </span>
+                                )}
                                 <DetailsToggle open={facts} controls="site-facts" onToggle={() => setFacts(!facts)} />
                             </span>
                         </div>
@@ -852,6 +859,7 @@ export default function SitesShow({
                                 database={database_choice}
                                 databaseHost={database_host}
                                 access={ssh_access}
+                                insteadSites={instead_sites}
                             />
                         )
                     }
@@ -1032,6 +1040,7 @@ export default function SitesShow({
                                     database={database_choice}
                                     databaseHost={database_host}
                                     access={ssh_access}
+                                    insteadSites={instead_sites}
                                 />
                             </Card>
                         )}

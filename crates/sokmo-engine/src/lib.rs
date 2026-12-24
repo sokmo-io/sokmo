@@ -70,6 +70,7 @@ pub mod site;
 pub mod step;
 pub mod target;
 pub mod updates;
+pub mod visitors;
 pub mod web_server;
 
 pub use deploy::{

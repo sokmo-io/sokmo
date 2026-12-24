@@ -35,6 +35,7 @@ use crate::support::redact::Redactor;
 use crate::support::writes::once;
 
 mod new_sites;
+mod visitors;
 
 type Result<T> = std::result::Result<T, PanelError>;
 
@@ -773,6 +774,17 @@ impl PanelApi for Panel {
             .await
     }
 
+    async fn set_visitors(&self, caller: &Caller, input: sokmo_mcp::SetVisitors) -> Result<sokmo_mcp::Visitors> {
+        self.context
+            .clone()
+            .scope(async move {
+                let user = admin_user(&self.call, caller).await?;
+                let server = team_server(caller, input.server_id).await?;
+                Box::pin(visitors::set(&user, &server, caller, input)).await
+            })
+            .await
+    }
+
     async fn list_repositories(&self, caller: &Caller, search: &str) -> Result<sokmo_mcp::RepositoryList> {
         self.context
             .clone()
@@ -1018,10 +1030,12 @@ impl PanelApi for Panel {
                     .await
                     .map_err(internal)?;
                 let mut programs = Server::programs_of(&servers).await.map_err(internal)?;
+                let mut answers = visitors::of(caller, &servers).await?;
 
                 Ok(servers
                     .into_iter()
                     .map(|server| sokmo_mcp::Server {
+                        visitors: answers.remove(&server.id),
                         databases: programs
                             .remove(&server.id)
                             .unwrap_or_default()
@@ -1448,7 +1462,7 @@ impl AuditSink for Audit {
                             .or(entry.target.clone()),
                         Err(_) => entry.target.clone(),
                     },
-                    None if entry.tool == "server_metrics" && entry.outcome == AuditOutcome::Succeeded => {
+                    None if matches!(entry.tool.as_str(), "server_metrics" | "set_visitors") && entry.outcome == AuditOutcome::Succeeded => {
                         match entry.target.as_deref().and_then(|value| value.strip_prefix("server:")?.parse::<u64>().ok()) {
                             Some(server_id) => Server::query()
                                 .filter(Server::id.eq(server_id) & Server::team_id.eq(team_id))

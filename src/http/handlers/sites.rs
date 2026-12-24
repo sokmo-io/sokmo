@@ -18,6 +18,7 @@ use crate::actions::environments::PlainSettings;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
 use crate::actions::php_usage::PhpLimit;
+use crate::actions::server_visitors::{self, Wish};
 use crate::actions::site_look::WhereItStops;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
@@ -30,6 +31,7 @@ use crate::http::daily;
 use crate::http::fleet_map::went_down_after_deploy;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::projects::ProjectFilter;
+use crate::http::handlers::server_visitors::SiteOption;
 use crate::http::handlers::site_backups::SiteBackups;
 use crate::http::handlers::site_database_passwords::PasswordChange;
 use crate::http::handlers::site_database_people::DatabaseLogins;
@@ -44,7 +46,7 @@ use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
     Runtime, Server, ServerMetric, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy, SiteStatus,
-    StorageConnection, Team, TeamRole, Trigger, User, short_sha,
+    StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -131,6 +133,9 @@ pub(crate) struct SiteRow {
     /// Which PHP values somebody changed. Only in a list of those sites.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     php_changed: Vec<String>,
+    /// Visitors without a site see it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    default_site: bool,
 }
 
 /// A server that does not answer explains what is wrong with all of its sites.
@@ -259,6 +264,7 @@ struct RowDetails {
     deploying: bool,
     deploy_failed: bool,
     worker_failed: bool,
+    default_site: bool,
 }
 
 async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>> {
@@ -279,7 +285,10 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
             ), false) AS deploy_failed,
             EXISTS (
                 SELECT 1 FROM daemons WHERE site_id = sites.id AND kind = 'worker' AND status = 'failed'
-            ) AS worker_failed
+            ) AS worker_failed,
+            EXISTS (
+                SELECT 1 FROM visitor_answers WHERE site_id = sites.id AND answer = 'site'
+            ) AS default_site
          FROM sites
          JOIN projects ON projects.id = sites.project_id
          LEFT JOIN site_favicons ON site_favicons.site_id = sites.id
@@ -318,6 +327,7 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
                 setup_failed: site.setup_status == SetupStatus::Failed,
                 deploy_failed: details.deploy_failed,
                 worker_failed: details.worker_failed,
+                default_site: details.default_site,
                 after_deploy: went_down_after_deploy(details.last_deploy_at, details.down_since),
                 down_since: details.down_since,
                 response_ms: pulse.as_ref().and_then(PulseStrip::last_response_ms),
@@ -775,6 +785,15 @@ pub async fn show(
                 let (site, can_manage) = laravel::task::try_join!(page.with_server(), page.can_manage())?;
                 SshAccess::load(site, &page.user, can_manage).await
             })),
+            // Who removes the site that visitors without a site see chooses another answer first.
+            instead_sites => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Settings) || VisitorAnswer::by_site(site_id).await?.is_empty() {
+                    return Ok(None);
+                }
+                let others = server_visitors::sites(page.site.server_id).await?;
+                let others = others.into_iter().filter(|other| other.id != site_id);
+                Ok::<_, laravel::Error>(Some(others.map(SiteOption::from).collect::<Vec<_>>()))
+            })),
             database_host => inertia::lazy(page.callback(async |page| database_host(&page.site).await)),
             database_choice => &page.site.database,
             database_logins => inertia::lazy(page.callback(async move |page| {
@@ -1100,6 +1119,8 @@ pub struct DeleteSite {
     pub confirmation: String,
     #[serde(default)]
     pub drop_database: bool,
+    /// What visitors without a site get instead, when this site is what they see now.
+    pub instead: Option<Wish>,
 }
 
 pub async fn destroy(
@@ -1108,7 +1129,14 @@ pub async fn destroy(
     session: Session,
     Valid(input): Valid<DeleteSite>,
 ) -> laravel::Result<Redirect> {
-    let removal = Box::pin(sites::remove(&user, &site, &input.confirmation, input.drop_database)).await?;
+    let removal = Box::pin(sites::remove(
+        &user,
+        &site,
+        &input.confirmation,
+        input.drop_database,
+        input.instead,
+    ))
+    .await?;
     if matches!(removal, sites::Removal::Forgotten) {
         inertia::flash("success", format!("{} is off the panel.", site.name))?;
         return Ok(redirect!(index));

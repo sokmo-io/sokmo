@@ -10,8 +10,15 @@ import { FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { Cut, Line, Side, StepOf } from '@/components/RemovalPicture';
 import { formatList } from '@/lib/format';
+import { asDraft, asWish, errorsOf, isWhole, type AnswerDraft } from '@/lib/visitors';
 import type { SiteDetail } from '@/types/models';
-import type { SiteShowPageProps } from '@/types/pages';
+import type { SiteShowPageProps, VisitorSite } from '@/types/pages';
+
+import { AnswerFlow } from './visitors/AnswerFlow';
+import { whoSees } from './visitors/DefaultSite';
+import { visitorAddress } from './visitors/VisitorsCard';
+
+const suggested: AnswerDraft = { ...asDraft(null), answer: 'page' };
 
 interface RemoveSiteProps {
     site: SiteDetail;
@@ -20,17 +27,36 @@ interface RemoveSiteProps {
     access: SiteShowPageProps['ssh_access'];
 }
 
-/** Deletes a site in two steps: a picture of what goes and what stays, then its name typed. */
-export function RemoveSite({ site, database, databaseHost, access }: RemoveSiteProps) {
+type Step = 'picture' | 'instead' | 'type';
+
+/**
+ * Deletes a site in two steps: a picture of what goes and what stays, then its name typed. A site that
+ * visitors without a site see has one more between them: what they see instead.
+ */
+export function RemoveSite({
+    site,
+    database,
+    databaseHost,
+    access,
+    insteadSites,
+}: RemoveSiteProps & { insteadSites?: VisitorSite[] | null }) {
     const [open, setOpen] = useState(false);
-    const [typing, setTyping] = useState(false);
+    const [step, setStep] = useState<Step>('picture');
+    const typing = step === 'type';
+    const answers = site.server_unreachable ? [] : (site.default_for ?? []);
+    const steps: Step[] = answers.length > 0 ? ['picture', 'instead', 'type'] : ['picture', 'type'];
+    const at = steps.indexOf(step);
+    const [instead, setInstead] = useState<AnswerDraft>(suggested);
     const form = useForm({ confirmation: '', drop_database: false });
     const confirmed = form.data.confirmation === site.name;
-    const error = form.errors.confirmation ?? form.errors.drop_database;
+    const errors: Record<string, string> = form.errors;
+    const asked = errorsOf(errors, 'instead');
+    const error = errors.confirmation ?? errors.drop_database ?? asked.answer;
 
     function close() {
         setOpen(false);
-        setTyping(false);
+        setStep('picture');
+        setInstead(suggested);
         form.reset();
         form.clearErrors();
     }
@@ -38,13 +64,17 @@ export function RemoveSite({ site, database, databaseHost, access }: RemoveSiteP
         event.preventDefault();
         if (form.processing) return;
         if (!typing) {
-            setTyping(true);
+            setStep(steps[at + 1]);
             return;
         }
         if (!confirmed) return;
         form.clearErrors();
+        form.transform((data) => (answers.length > 0 ? { ...data, instead: asWish(instead) } : data));
         form.delete('/sites/' + site.id, {
             onSuccess: close,
+            onError: (errors) => {
+                if (Object.keys(errors).some((key) => key.startsWith('instead.'))) setStep('instead');
+            },
             onNetworkError: () => {
                 form.setError('confirmation', 'Connection lost. Check the site before retrying.');
                 return false;
@@ -66,7 +96,7 @@ export function RemoveSite({ site, database, databaseHost, access }: RemoveSiteP
                 locked={form.processing}
                 onClose={close}
                 title={<span className="[overflow-wrap:anywhere]">Delete {site.name}?</span>}
-                description={<StepOf step={typing ? 2 : 1} />}
+                description={<StepOf step={at + 1} of={steps.length} />}
                 className="w-[min(600px,calc(100vw-2rem))]"
             >
                 <form className="grid gap-4 text-ui" onSubmit={submit} aria-busy={form.processing}>
@@ -94,6 +124,27 @@ export function RemoveSite({ site, database, databaseHost, access }: RemoveSiteP
                                 )}
                             </Field>
                         </div>
+                    ) : step === 'instead' ? (
+                        <div key="instead" className="@container grid gap-3 motion-safe:animate-fade-in">
+                            <p className="text-pretty text-fg-muted">
+                                <span className="block font-medium text-fg">
+                                    What do visitors without a site see instead?
+                                </span>
+                                {whoSees(answers, site.name)} now.
+                            </p>
+                            <AnswerFlow
+                                question={answers[0]}
+                                server={site.server_id ?? ''}
+                                address={visitorAddress({ ip_address: site.server_ip ?? null }, answers[0])}
+                                draft={instead}
+                                sites={insteadSites ?? []}
+                                errors={asked}
+                                onChange={(draft) => {
+                                    setInstead(draft);
+                                    form.clearErrors();
+                                }}
+                            />
+                        </div>
                     ) : (
                         <WhatGoes
                             key="picture"
@@ -115,16 +166,18 @@ export function RemoveSite({ site, database, databaseHost, access }: RemoveSiteP
                     <ActionBar>
                         <Button
                             variant="default"
-                            onClick={() => (typing ? setTyping(false) : close())}
+                            onClick={() => (at > 0 ? setStep(steps[at - 1]) : close())}
                             disabled={form.processing}
                             data-autofocus
                         >
-                            {typing ? 'Back' : 'Cancel'}
+                            {at > 0 ? 'Back' : 'Cancel'}
                         </Button>
                         <Button
                             type="submit"
                             variant={typing ? 'destructive' : 'danger'}
-                            disabled={(typing && !confirmed) || form.processing}
+                            disabled={
+                                (typing && !confirmed) || (step === 'instead' && !isWhole(instead)) || form.processing
+                            }
                             loading={form.processing}
                             loadingText="Removing"
                         >

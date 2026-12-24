@@ -48,8 +48,9 @@ pub use panel::{
     JobRetried, MAX_APP_LOG_LINES, MeasurementStatus, Member, MemberList, MemberRole, MetricPoint, MetricsSnapshot,
     MetricsWindow, NewServer, NewSite, PanelApi, PanelError, Provider, QueueCounts, QueueState, QueueStatus, Release,
     Repository, RepositoryApp, RepositoryList, Runtime, Server, ServerDatabase, ServerInstall, ServerList,
-    ServerMetrics, ServerStatus, SetEnv, Site, SiteChange, SiteCreated, SiteList, SiteSetup, SiteState, SiteStatus,
-    StepStatus, StopsAt, Trigger, WebServer, WrongDnsRecord,
+    ServerMetrics, ServerStatus, SetEnv, SetVisitors, Site, SiteChange, SiteCreated, SiteList, SiteSetup, SiteState,
+    SiteStatus, StepStatus, StopsAt, Trigger, VisitorAnswer, VisitorChoice, VisitorQuestion, Visitors, WebServer,
+    WrongDnsRecord,
 };
 pub use scope::{ParseScopeError, Scope, authorize};
 pub use server::{FORBIDDEN, SokmoMcp};

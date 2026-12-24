@@ -158,6 +158,11 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         scope: TokenScope::Read,
         description: "People in the team with role and last active, without emails",
     },
+    Tool {
+        name: "set_visitors",
+        scope: TokenScope::Admin,
+        description: "Choose what visitors get who come to a server and to none of its sites",
+    },
 ];
 
 #[derive(Serialize)]

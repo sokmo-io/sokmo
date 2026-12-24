@@ -35,6 +35,12 @@ with `database_kind` and `database_version` in `create_site`, and read `setup` f
 When the first deploy of a site fails, **Deploy now** offers the same build again and says at which step it failed. Before, it
 only said that there was no untried build, also after you had added what was missing. The page of the site has **Deploy again**.
 
+**Visitors without a site** is a new card in the settings of a server. You choose what people see who open its IP address, and
+what they see at a domain that points to the server but has no site: a short page with your own title, text and logo, one of
+your sites, another address, or no answer. Before, they got an error page of their browser. New servers show the short page; a server that
+you have already keeps its answer until you choose. The site you choose carries the mark **Default site**, and before you delete
+it, Sokmo asks what visitors see instead. AI clients can read and change this too. It needs sokmo-agent 0.15.0.
+
 The page of a new server stays on the screen when the setup finishes. Before, it went blank at that moment until you loaded
 it again. A server without databases no longer says "Loading sizes…" for ever.
 
@@ -1040,6 +1046,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   moment got an error. The new files take the places of the old ones when they are ready, and stay away when it fails.
 - A job that installs or removes PHP passes on what apt and dpkg print while they work. Only lines of a known shape leave the
   server: packages, sums and errors, at most 100 short lines, without what a package's own script prints.
+- `visitors apply` sets what people get who come to the server but not to a site, and tries it before it counts.
 
 ### 0.14.0 — not published yet
 

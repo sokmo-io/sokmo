@@ -970,6 +970,7 @@ impl<'a, H: Host> Change<'a, H> {
             crate::site_file(self.host, files.web_server, &files.site, true)?;
         }
         next.save(self.host)?;
+        crate::visitors::follow(self.host, site.id);
         // The change is done. If this fails, the next command of the site takes it away.
         let _ = self.host.install(&registry::changing(site.id), None);
         Ok(())

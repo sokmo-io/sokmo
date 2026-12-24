@@ -354,6 +354,8 @@ export interface SiteRow {
     name: string;
     domain: string;
     favicon_url?: string;
+    /** Visitors without a site see it. */
+    default_site?: boolean;
     runtime: Runtime;
     project_id: PublicId;
     server_name: string;
@@ -639,6 +641,8 @@ export interface FreeSpace {
 }
 
 export interface SiteDetail {
+    /** For whom it answers besides its own visitors: people at the IP address, or at a domain without a site. */
+    default_for?: ('address' | 'domain')[];
     /** The program of its database, wherever that is. */
     database_kind?: DatabaseKind | 'sqlite';
     project_id?: PublicId;

@@ -6,7 +6,7 @@ use laravel::str::Uuid;
 use serde_json::json;
 use sokmo_engine::{RemoteCommand, agent};
 
-use crate::actions::{agent_updates, backups, databases, restores};
+use crate::actions::{agent_updates, backups, databases, restores, server_visitors};
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
 use crate::services::{commands, public_http::Resolver, remote::Remote};
@@ -158,6 +158,10 @@ async fn remove(remote: &dyn Remote, site: &Site) -> Result<bool, &'static str> 
     if !matches!(version, Ok(Some(v)) if v >= agent::REMOVE_SITE_AGENT) || app.agent_update_error.is_some() {
         return Err("Removal requires a configured sokmo-agent 0.9.0 or later. Check the server page and retry.");
     }
+    // What took its place has to be there before it goes.
+    Box::pin(server_visitors::apply_waiting(&connection, &app))
+        .await
+        .map_err(|_| "Could not change what visitors without a site see. Check the server and retry.")?;
     let mut left = false;
     if site.database_server_id.is_some() {
         let host = databases::host(site)

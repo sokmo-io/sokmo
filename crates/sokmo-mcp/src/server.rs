@@ -32,7 +32,7 @@ const MAX_UNKNOWN_TOOL_NAME: usize = 64;
 
 const INSTRUCTIONS: &str = "Sokmo runs this team's servers and sites. Find ids with list_servers \
 and list_sites, check a site with site_status, deploy_log and app_log, and ship with deploy_site, \
-then follow deploy_log until the deploy finishes. list_env shows names and types. server_metrics reads stored measurements. list_members shows who is in the team. get_env, set_env and create_database require admin scope. deploy_site, \
+then follow deploy_log until the deploy finishes. list_env shows names and types. server_metrics reads stored measurements. list_members shows who is in the team. get_env, set_env, create_database and set_visitors require admin scope. deploy_site, \
 rollback_site, restart_daemon, run_command and retry_failed_job need a token with the deploy scope. Use list_repositories, inspect_repository and dns_status before create_site (admin only): it needs only a repository and a domain, and asks when a person has to choose. Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
 
 /// Sokmo's MCP server.
@@ -121,6 +121,7 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
                     parse(arguments).map_err(|_| PanelError::InvalidInput("Invalid set_env arguments.".into()))?;
                 to_json(&panel.set_env(caller, input).await?)
             }
+            ToolName::SetVisitors => to_json(&panel.set_visitors(caller, parse(arguments)?).await?),
             ToolName::ListRepositories => {
                 let input: SearchArguments = parse(arguments)?;
                 to_json(

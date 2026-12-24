@@ -35,6 +35,11 @@ if compgen -G '/var/lib/sokmo/sites/*.json' >/dev/null; then
     exit 1
 fi
 
+if [[ $(cat /var/lib/sokmo/role.json 2>/dev/null) == '"app"' ]]; then
+    echo "This server is for apps only. Sokmo installs no database there." >&2
+    exit 1
+fi
+
 check() { # <what> <command…>
     local what=$1
     shift
@@ -117,12 +122,25 @@ memory() { # <MiB>: what the agent believes the server has
     if mountpoint -q /proc/meminfo; then umount /proc/meminfo; fi
     instead /proc/meminfo "$(sed "s/^MemTotal:.*/MemTotal: $(($1 * 1024)) kB/" /proc/meminfo)"$'\n'
 }
+cut_off() { # <id>: systemd also fails when a process of the job ends at the same moment
+    systemctl kill --signal=KILL "$(unit "$1")" 2>/dev/null || true
+}
 take_away() { # MySQL, its data and what Sokmo wrote for it
+    local end=$((SECONDS + 300))
+    # A job that was cut off repairs the packages first.
+    while [[ -n $(systemctl list-units --no-legend --state=active,activating,deactivating 'sokmo-job-*') ]] &&
+        ((SECONDS < end)); do sleep 1; done
     systemctl stop mysql.service 2>/dev/null || true
     apt-get purge -y 'mysql-community-*' mysql-client mysql-common >/dev/null 2>&1 || true
+    if [[ -e /usr/sbin/mysqld ]]; then
+        echo "MySQL is still there. Look at: apt-get purge 'mysql-community-*'" >&2
+        exit 1
+    fi
     rm -rf /var/lib/mysql /var/lib/mysql-files /var/lib/mysql-keyring
     rm -f "${files[@]}"
     systemctl daemon-reload
+    # A purge leaves it, and an old one would look like a new one.
+    rm -f /var/log/mysql/error.log
 }
 uncover() {
     local program
@@ -170,7 +188,7 @@ set_up() { # what a finished MySQL is like
 }
 
 all() {
-    local version=$1 other=8.4 id answer before pid codename new small stopped=''
+    local version=$1 other=8.4 id answer before pid codename new small stopped='' began=$EPOCHSECONDS
     [[ $version == 8.4 ]] && other=9.7
     codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
     if [[ -e /usr/sbin/mysqld || -e $state ]]; then
@@ -333,7 +351,7 @@ time.sleep(600)' &
     take_away
     begin "$version"
     check "dpkg started" seen 300 'dpkg.*--unpack'
-    systemctl kill --signal=KILL "$(unit "$id")"
+    cut_off "$id"
     answer=$(ended "$id" 300)
     check "it says it was cut off" is "$(field problem <<<"$answer")" interrupted
     check "MySQL does not run" fails runs
@@ -350,7 +368,7 @@ time.sleep(600)' &
     begin "$version"
     check "it begins" seen 300 'mysqld --initialize'
     sleep 1
-    systemctl kill --signal=KILL "$(unit "$id")"
+    cut_off "$id"
     # Not even the end of the job may do its repair now, as when the power goes.
     pkill -KILL -f 'sokmo-agent job finish' || true
     pkill -KILL mysqld || true
@@ -380,7 +398,7 @@ time.sleep(600)' &
     check "never another address, and never port 33060" is "$(sort -u "$ports.seen")" 127.0.0.1:3306
 
     sql "CREATE DATABASE shop; CREATE TABLE shop.orders (id INT PRIMARY KEY); INSERT INTO shop.orders VALUES (7)"
-    check "the journal has none of apt's words" lacks "$(journalctl -u 'sokmo-job-*' -o cat --no-pager)" Unpacking
+    check "the journal has none of apt's words" lacks "$(journalctl --since "@$began" -u 'sokmo-job-*' -o cat --no-pager)" Unpacking
     result
     echo "Now restart the server, then: $0 after-reboot"
 }
@@ -440,8 +458,11 @@ sites() {
 }
 
 add_site() { # <id> <name>
-    printf '{"id":%s,"user":"%s","database":"%s","owner":"%s","slug":"%s","domain":"%s.internal","aliases":[],"www_redirect":true,"port":%s,"binary_name":"app","workers":1,"queues":[]}' \
-        "$1" "$2" "$2" "$(owner "$2")" "${2//_/-}" "${2//_/-}" $((8100 + $1)) | "$agent" site apply
+    local web=''
+    # Without a name, a site is for Caddy.
+    [[ $(cat /var/lib/sokmo/web_server.json 2>/dev/null) != '"nginx"' ]] || web=',"web_server":"nginx"'
+    printf '{"id":%s,"user":"%s","database":"%s","owner":"%s","slug":"%s","domain":"%s.internal","aliases":[],"www_redirect":true,"port":%s,"binary_name":"app","workers":1,"queues":[]%s}' \
+        "$1" "$2" "$2" "$(owner "$2")" "${2//_/-}" "${2//_/-}" $((8100 + $1)) "$web" | "$agent" site apply
 }
 create() { printf '{"password":"%s","kind":"mysql"}' "$2" | "$agent" db create "$1"; }
 

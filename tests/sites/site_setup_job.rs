@@ -650,7 +650,7 @@ async fn failed_site_removal_releases_its_claim_and_allows_a_deploy(app: Applica
         agent_private_key: &keys.private_key
     })
     .await?;
-    sites::remove(&owner, &site, &site.name, false).await?;
+    sites::remove(&owner, &site, &site.name, false, None).await?;
     let job = removal(&site).await?;
     let remove = async { Box::pin(app.job(job).into_future()).await };
     tokio::pin!(remove);

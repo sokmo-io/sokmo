@@ -44,6 +44,7 @@ pub mod server_alerts;
 pub mod server_changes;
 pub mod server_pairs;
 pub mod server_removal;
+pub mod server_visitors;
 pub mod site_data;
 pub mod site_domains;
 pub mod site_keys;

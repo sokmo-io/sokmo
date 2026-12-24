@@ -3,10 +3,15 @@
 
 use super::Tuned;
 use crate::target::SiteTarget;
+use crate::visitors::{PAGES, Question, Reply, SECURITY_POLICY, SiteAnswer, VisitorsError};
 
 pub(super) const CONFIG: &str = "/etc/nginx/nginx.conf";
 pub(super) const FOLDERS: [&str; 2] = ["/etc/nginx", "/etc/nginx/sites"];
 pub(super) const CHECK: (&str, &[&str]) = ("/usr/sbin/nginx", &["-q", "-t"]);
+
+/// No site has such a slug. It sorts before every other file, so its names without a fixed text win over
+/// those of the panel's own file.
+pub(super) const VISITORS: &str = "/etc/nginx/sites/_visitors.conf";
 
 /// The whole main file. `ops/provision/07-nginx.sh` writes the same.
 const MAIN: &str = include_str!("nginx.conf");
@@ -22,7 +27,7 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(" ");
-    let mut redirects = String::new();
+    let mut redirects = to_https(&site.hostnames().join(" "));
     if let Some(from) = site.redirect_from() {
         redirects.push_str(&redirect(&from, &site.domain, ""));
     }
@@ -36,6 +41,164 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
         ));
     }
     vec![("names", names), ("redirects", redirects)]
+}
+
+/// Certificate authorities ask here, also for a name that has no certificate yet.
+const CHALLENGE: &str = "    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+";
+const EMPTY_ERROR: &str = "    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 \"\";
+    }
+";
+/// Nginx takes this list from the main file only when a server has none of its own.
+const ERRORS: &str =
+    "    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+";
+
+/// A name that a site has never goes to the answers for visitors without one.
+fn to_https(names: &str) -> String {
+    format!(
+        "\n# Port 80 of every name here.\nserver {{\n    listen 80;\n    listen [::]:80;\n    server_name {names};\n\n\
+         {CHALLENGE}    location / {{\n        js_header_filter sokmo.quiet;\n        \
+         return 301 https://$host$request_uri;\n    }}\n{EMPTY_ERROR}}}\n"
+    )
+}
+
+pub(super) fn visitors(
+    replies: &[(Question, Reply<'_>)],
+    targets: &[String],
+    panel: Option<u16>,
+) -> Result<String, VisitorsError> {
+    let mut out = String::from(
+        "# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.\n\
+         # The names of the sites stand in their own files, and those come first.\n",
+    );
+    for (question, reply) in replies {
+        let names = match question {
+            Question::Address => r"~^[0-9.]+$ ~^\[",
+            // Not an IP address: something else than its characters, before any bracket.
+            Question::Domain => r"~^[^\[]*[^0-9.\[]",
+        };
+        let mut top = format!("    listen 80;\n    listen [::]:80;\n    server_name {names};\n");
+        let mut places = CHALLENGE.to_owned();
+        if *question == Question::Domain && panel.is_some() {
+            top.push_str(BESIDE_PANEL);
+            places.push_str(&status_page());
+        }
+        match reply {
+            Reply::Page => {
+                let page = question.as_str();
+                top.push_str(ERRORS);
+                top.push_str(&format!("    error_page 404 /.sokmo-{page};\n"));
+                places.push_str(&format!(
+                    "    location / {{\n        return 404;\n    }}\n    location = /.sokmo-{page} {{\n        internal;\n        \
+                     js_header_filter sokmo.quiet;\n        default_type text/html;\n        charset utf-8;\n        \
+                     alias {PAGES}/{page}.html;\n        \
+                     add_header Content-Security-Policy \"{SECURITY_POLICY}\" always;\n        \
+                     add_header X-Content-Type-Options nosniff always;\n        \
+                     add_header X-Robots-Tag noindex always;\n        \
+                     add_header Cache-Control no-store always;\n    }}\n{EMPTY_ERROR}"
+                ));
+            }
+            Reply::Send { to } => {
+                places.push_str("    location / {\n        js_header_filter sokmo.quiet;\n");
+                for host in targets {
+                    places.push_str(&format!(
+                        "        if ($host = {host}) {{\n            return 444;\n        }}\n"
+                    ));
+                }
+                places.push_str(&format!(
+                    "        add_header Cache-Control no-store always;\n        return 302 \"{to}\";\n    }}\n{EMPTY_ERROR}"
+                ));
+            }
+            Reply::Site(answer) => {
+                let (site_top, site_places) = site_block(answer)?;
+                top.push_str(&site_top);
+                places.push_str(&site_places);
+            }
+            Reply::Nothing => {
+                places.push_str(&format!(
+                    "    location / {{\n        return 444;\n    }}\n{EMPTY_ERROR}"
+                ));
+            }
+        }
+        out.push_str(&format!("\nserver {{\n{top}\n{places}}}\n"));
+    }
+    Ok(out)
+}
+
+/// A name with a certificate is the panel's own, or a status page's: `sokmo-certificates` gets one only
+/// for names that somebody here has. What must answer over plain HTTP still does.
+const BESIDE_PANEL: &str = r#"
+    set $sokmo_secure "";
+    if (-f /etc/nginx/certificates/$host.pem) {
+        set $sokmo_secure 1;
+    }
+    if ($uri ~ ^/\.well-known/(acme-challenge/|sokmo-status-page$)) {
+        set $sokmo_secure "";
+    }
+    if ($sokmo_secure) {
+        return 301 https://$host$request_uri;
+    }
+"#;
+
+/// The panel looks here to tell a proxy in front of a domain from a wrong DNS record.
+fn status_page() -> String {
+    format!(
+        "    location = /.well-known/sokmo-status-page {{\n        js_header_filter sokmo.quiet;\n{}        \
+         proxy_pass http://sokmo-panel;\n    }}\n",
+        forwarded("        ", "$host")
+    )
+}
+
+/// What the main file sends to every app, with another name. One such line takes away all of the main
+/// file's.
+fn forwarded(indent: &str, host: &str) -> String {
+    [
+        ("Host", host),
+        ("X-Forwarded-For", "$remote_addr"),
+        ("X-Forwarded-Proto", "$scheme"),
+        ("X-Forwarded-Host", host),
+        ("Upgrade", "$sokmo_upgrade"),
+        ("Connection", "$sokmo_connection"),
+    ]
+    .map(|(name, value)| format!("{indent}proxy_set_header {name} {value};\n"))
+    .concat()
+}
+
+/// What stands in the site's own server, over plain HTTP. The app gets the site's own name: it may know
+/// no other, and must not write a stranger's name into its links and emails.
+fn site_block(answer: &SiteAnswer<'_>) -> Result<(String, String), VisitorsError> {
+    let (_, block) = answer.file.split_once("\nserver {\n").ok_or(VisitorsError::SiteFile)?;
+    let (block, _) = block.split_once("\n}\n").ok_or(VisitorsError::SiteFile)?;
+    let domain = &answer.site.domain;
+    let block: String = block
+        .lines()
+        .filter(|line| {
+            let line = line.trim_start();
+            !(line.starts_with('#')
+                || line.starts_with("listen ")
+                || line.starts_with("server_name ")
+                // A proxy in front could bind a stranger's name to https:// with it, for a year.
+                || line.starts_with("add_header Strict-Transport-Security ")
+                || line == "fastcgi_param HTTPS on;")
+        })
+        .map(|line| line.replace("$host;", &format!("{domain};")) + "\n")
+        .collect();
+    let (top, places) = block.split_once("    location ").ok_or(VisitorsError::SiteFile)?;
+    let mut top = top.trim_matches('\n').to_owned() + "\n";
+    if answer.site.php.is_none() {
+        top.push_str(&forwarded("    ", domain));
+    }
+    Ok((top, format!("    location {places}")))
 }
 
 fn redirect(from: &str, domain: &str, header: &str) -> String {
@@ -59,6 +222,18 @@ pub(super) fn tune(current: &str) -> Result<Tuned, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_for_other_visitors_gets_every_header_of_the_main_file() {
+        let of = |text: &str| -> Vec<String> {
+            let lines = text.lines().map(str::trim);
+            lines
+                .filter(|line| line.starts_with("proxy_set_header"))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(of(&forwarded("", "$host")), of(MAIN));
+    }
 
     #[test]
     fn the_provision_script_writes_the_same_main_file() {
