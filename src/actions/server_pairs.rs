@@ -558,8 +558,9 @@ async fn open(
     if !first.as_ref().is_ok_and(waits) || !is_unused(server).await? {
         return Ok(first);
     }
-    let restarted = commands::capture(&*connection.runner, &postgres_restart()).await;
-    if !restarted.is_ok_and(|output| output.succeeded) {
+    let restarted = commands::require(connection, &postgres_restart()).await;
+    if let Err(error) = restarted {
+        tracing::warn!(server = server.id, %error, "could not restart PostgreSQL for a server pair");
         return Ok(first);
     }
     Ok(commands::capture(&*connection.runner, &command).await)

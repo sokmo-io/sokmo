@@ -263,6 +263,8 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitEmptyPasswords no
 LoginGraceTime 30
+MaxStartups 30:30:100
+PerSourceMaxStartups 10
 X11Forwarding no
 AllowAgentForwarding no
 ClientAliveInterval 300

@@ -8,7 +8,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
 use super::process::{self, Input};
-use super::{OutputStream, RemoteCommand, Runner, RunningCommand};
+use super::{OutputLine, OutputStream, RemoteCommand, Runner, RunningCommand};
 use crate::error::RunnerError;
 use crate::shell::quote;
 use crate::target::ServerTarget;
@@ -20,6 +20,14 @@ const REMOTE_GRACE: Duration = Duration::from_secs(30);
 /// Someone looks at what a followed command prints, so a server that went away is noticed within
 /// four of these.
 const FOLLOW_KEEPALIVE: Duration = Duration::from_secs(5);
+
+/// The waits before a command goes out again that never reached the server.
+const AGAIN: [Duration; 3] = [
+    Duration::from_millis(SECOND),
+    Duration::from_millis(2 * SECOND),
+    Duration::from_millis(4 * SECOND),
+];
+const SECOND: u64 = if cfg!(test) { 10 } else { 1000 };
 
 /// Settings for [`SshRunner`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +62,44 @@ fn is_host_key_failure(line: &str) -> bool {
         || (line.contains("host key is known for") && line.contains("strict checking"))
 }
 
+/// The function of `ssh` that reads the server's first line. `ssh` tells what happens there and nothing
+/// else, and the runner takes these lines out again. Without them it often ends without a word.
+const GREETING: &str = "kex.c:kex_exchange_identification():";
+
+/// What `ssh` says before the server's first line. After that the command may start.
+enum Greeting {
+    /// Not a line about it.
+    Other,
+    Going,
+    Done,
+    /// The server hung up, with the words for people. An SSH server does that at random while many
+    /// sign-ins are open (`MaxStartups`), as when somebody guesses passwords.
+    TurnedAway(String),
+}
+
+impl Greeting {
+    fn read(line: &str) -> Self {
+        if line.starts_with("ssh: connect to host ") && line.ends_with(": Connection reset by peer") {
+            return Self::TurnedAway(line.to_owned());
+        }
+        let Some((level, rest)) = line.split_once(GREETING) else {
+            return Self::Other;
+        };
+        let words = rest.split_once("): ").map_or(rest, |(_, words)| words);
+        if words.starts_with("Remote protocol version") {
+            Self::Done
+        } else if level.is_empty() && (words == "Connection closed by remote host" || words.starts_with("read: ")) {
+            Self::TurnedAway(format!("The server hung up before the sign-in: {words}"))
+        } else {
+            Self::Going
+        }
+    }
+}
+
 /// Runs commands on one server through the system `ssh` binary.
+///
+/// A command goes out again, up to three times, when the server hung up before the sign-in: it cannot have
+/// started. After any other failure it may have, so it never runs twice.
 ///
 /// No local shell is involved: `ssh` gets its arguments directly. The remote side runs
 /// `timeout --kill-after=10 <seconds> sh -c '<script>'`, with the script quoted as one word.
@@ -106,6 +151,7 @@ impl SshRunner {
         option("ControlMaster=no".into());
         option("ForwardAgent=no".into());
         option("LogLevel=ERROR".into());
+        option(format!("LogVerbose={GREETING}*"));
         let mut known_hosts = OsString::from("UserKnownHostsFile=");
         known_hosts.push(&options.known_hosts);
         args.push("-o".into());
@@ -122,61 +168,100 @@ impl SshRunner {
         args
     }
 
-    fn start(&self, command: &RemoteCommand, input: Input) -> Result<RunningCommand, RunnerError> {
+    fn start(&self, command: &RemoteCommand, follow: bool) -> Result<RunningCommand, RunnerError> {
         let mut process = Command::new(&self.options.program);
         process.args(self.args(command));
         let program = self.options.program.to_string_lossy().into_owned();
+        let input = if follow {
+            Input::Held
+        } else {
+            Input::Whole(command.stdin.clone())
+        };
         process::spawn(process, &program, input, command.timeout + REMOTE_GRACE)
+    }
+
+    /// Passes every line on, and turns `ssh`'s exit status 255 into
+    /// [`RunnerError::HostKeyMismatch`] when `ssh` said the host key failed verification.
+    ///
+    /// A followed `ssh` ends as soon as nobody holds the result, also while the command prints nothing.
+    /// Other commands finish on their own.
+    fn watch(&self, command: &RemoteCommand, follow: bool) -> Result<RunningCommand, RunnerError> {
+        let mut inner = self.start(command, follow)?;
+        let (runner, command) = (self.clone(), command.clone());
+        let (line_tx, lines) = mpsc::channel(256);
+        let (mut exit_tx, exit) = oneshot::channel();
+        tokio::spawn(async move {
+            let mut waits = AGAIN.iter();
+            let mut failed = false;
+            let result = loop {
+                let mut greeting = true;
+                let mut turned_away = None;
+                loop {
+                    let line = tokio::select! {
+                        line = inner.next_line() => line,
+                        () = exit_tx.closed(), if follow => return,
+                    };
+                    let Some(line) = line else { break };
+                    if greeting && line.stream == OutputStream::Stderr {
+                        match Greeting::read(&line.text) {
+                            Greeting::Other => {}
+                            Greeting::Going => continue,
+                            Greeting::Done => {
+                                greeting = false;
+                                continue;
+                            }
+                            Greeting::TurnedAway(text) => {
+                                turned_away = Some(OutputLine { text, ..line });
+                                continue;
+                            }
+                        }
+                    }
+                    failed |= line.stream == OutputStream::Stderr && is_host_key_failure(&line.text);
+                    if line_tx.send(line).await.is_err() {
+                        if follow {
+                            return;
+                        }
+                        break;
+                    }
+                }
+                let result = inner.wait().await;
+                let Some(line) = turned_away else { break result };
+                if matches!(&result, Ok(exit) if exit.code == Some(255))
+                    && !exit_tx.is_closed()
+                    && let Some(wait) = waits.next()
+                {
+                    tokio::time::sleep(*wait).await;
+                    match runner.start(&command, follow) {
+                        Ok(next) => inner = next,
+                        Err(error) => break Err(error),
+                    }
+                    continue;
+                }
+                let _ = line_tx.send(line).await;
+                break result;
+            };
+            drop(line_tx);
+            let host = runner.server.host;
+            let _ = exit_tx.send(match result {
+                Ok(exit) if failed && exit.code == Some(255) => Err(RunnerError::HostKeyMismatch { host }),
+                other => other,
+            });
+        });
+        Ok(RunningCommand::new(lines, exit))
     }
 }
 
 #[async_trait::async_trait]
 impl Runner for SshRunner {
     async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
-        let running = self.start(command, Input::Whole(command.stdin.clone()))?;
-        Ok(watch_host_key(running, self.server.host.clone(), false))
+        self.watch(command, false)
     }
 
     async fn follow(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
         let mut runner = self.clone();
         runner.options.keepalive_interval = FOLLOW_KEEPALIVE;
-        let running = runner.start(command, Input::Held)?;
-        Ok(watch_host_key(running, self.server.host.clone(), true))
+        runner.watch(command, true)
     }
-}
-
-/// Passes every line on, and turns `ssh`'s exit status 255 into
-/// [`RunnerError::HostKeyMismatch`] when `ssh` said the host key failed verification.
-///
-/// With `stop_when_dropped`, `ssh` ends as soon as nobody holds the result, also while the command
-/// prints nothing. Other commands finish on their own.
-fn watch_host_key(mut inner: RunningCommand, host: String, stop_when_dropped: bool) -> RunningCommand {
-    let (line_tx, lines) = mpsc::channel(256);
-    let (mut exit_tx, exit) = oneshot::channel();
-    tokio::spawn(async move {
-        let mut failed = false;
-        loop {
-            let line = tokio::select! {
-                line = inner.next_line() => line,
-                () = exit_tx.closed(), if stop_when_dropped => return,
-            };
-            let Some(line) = line else { break };
-            failed |= line.stream == OutputStream::Stderr && is_host_key_failure(&line.text);
-            if line_tx.send(line).await.is_err() {
-                if stop_when_dropped {
-                    return;
-                }
-                break;
-            }
-        }
-        drop(line_tx);
-        let result = match inner.wait().await {
-            Ok(exit) if failed && exit.code == Some(255) => Err(RunnerError::HostKeyMismatch { host }),
-            other => other,
-        };
-        let _ = exit_tx.send(result);
-    });
-    RunningCommand::new(lines, exit)
 }
 
 #[cfg(test)]
@@ -440,6 +525,122 @@ mod tests {
         within_5_seconds("the input closes", || ended.exists()).await;
         within_5_seconds("ssh ends", || !is_running(pid)).await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An `ssh` that writes down each start and runs `script` before it works.
+    fn busy_ssh(name: &str, script: &str) -> (PathBuf, SshRunner) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sokmo-engine-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("ssh");
+        let starts = dir.join("starts");
+        let script = format!(
+            "#!/bin/sh\nstarts='{}'\necho start >> \"$starts\"\nn=$(grep -c start \"$starts\")\n\
+             say() {{ echo \"$1kex.c:kex_exchange_identification():1571 (pid=7): $2\" >&2; }}\n\
+             say 'debug1: ' 'Local version string SSH-2.0-OpenSSH_9.6p1'\n{script}\n\
+             say 'debug1: ' 'Remote protocol version 2.0, remote software version OpenSSH_9.6p1'\ncat\necho done\n",
+            starts.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut options = SshOptions::new("/kh");
+        options.program = program;
+        (dir, SshRunner::new(runner("sokmo").server().clone(), options).unwrap())
+    }
+
+    async fn read(mut running: RunningCommand) -> (Vec<String>, Option<i32>) {
+        let mut lines = Vec::new();
+        while let Some(line) = running.next_line().await {
+            lines.push(line.text);
+        }
+        (lines, running.wait().await.unwrap().code)
+    }
+
+    fn starts(dir: &std::path::Path) -> usize {
+        std::fs::read_to_string(dir.join("starts")).unwrap().lines().count()
+    }
+
+    const HANG_UP: &str = "say '' 'Connection closed by remote host'; exit 255";
+    const GREETED: &str = "say 'debug1: ' 'Remote protocol version 2.0, remote software version OpenSSH_9.6p1'";
+
+    #[tokio::test]
+    async fn a_command_that_the_server_turned_away_goes_out_again_with_its_input() {
+        let (dir, runner) = busy_ssh("busy", &format!("if [ $n -lt 3 ]; then {HANG_UP}; fi"));
+        let mut command = command("cat");
+        command.stdin = Some(b"input\n".to_vec());
+        let (lines, code) = read(runner.run(&command).await.unwrap()).await;
+        assert_eq!((lines, code), (vec!["input".to_owned(), "done".to_owned()], Some(0)));
+        assert_eq!(starts(&dir), 3);
+
+        let (always, runner) = busy_ssh("always-busy", HANG_UP);
+        let (lines, code) = read(runner.run(&command).await.unwrap()).await;
+        let last = "The server hung up before the sign-in: Connection closed by remote host";
+        assert_eq!((lines, code), (vec![last.to_owned()], Some(255)));
+        assert_eq!(starts(&always), 1 + AGAIN.len());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&always);
+    }
+
+    #[tokio::test]
+    async fn a_command_that_may_have_started_never_runs_twice() {
+        for (name, script) in [
+            ("silent", format!("{GREETED}; exit 255")),
+            // A command on the server that uses `ssh` itself can say the same.
+            ("the-same-words", format!("{GREETED}; {HANG_UP}")),
+            (
+                "cut-off",
+                format!("{GREETED}; echo 'Read from remote host 203.0.113.10: Connection reset by peer' >&2; exit 255"),
+            ),
+            (
+                "refused",
+                "echo 'sokmo@203.0.113.10: Permission denied (publickey).' >&2; exit 255".into(),
+            ),
+        ] {
+            let (dir, runner) = busy_ssh(name, &script);
+            let (_, code) = read(runner.run(&command("true")).await.unwrap()).await;
+            assert_eq!((code, starts(&dir)), (Some(255), 1), "{name}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The real `ssh`, with a server that hangs up at once, after its first line and with words first.
+    #[tokio::test]
+    async fn the_real_ssh_says_whether_a_server_hung_up_before_the_sign_in() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (words, tries) in [
+            ("", 1 + AGAIN.len()),
+            ("Exceeded MaxStartups\r\n", 1 + AGAIN.len()),
+            ("SSH-2.0-OpenSSH_9.6\r\n", 1),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut target = runner("sokmo").server().clone();
+            (target.host, target.port) = ("127.0.0.1".into(), listener.local_addr().unwrap().port());
+            let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = seen.clone();
+            let server = tokio::spawn(async move {
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = stream.write_all(words.as_bytes()).await;
+                    let _ = stream.read(&mut [0; 100]).await;
+                }
+            });
+            let runner = SshRunner::new(target, SshOptions::new("/kh")).unwrap();
+            let (lines, code) = read(runner.run(&command("true")).await.unwrap()).await;
+            server.abort();
+            assert_eq!(code, Some(255), "{words}");
+            assert_eq!(
+                seen.load(std::sync::atomic::Ordering::SeqCst),
+                tries,
+                "{words}: {lines:?}"
+            );
+            assert!(lines.iter().all(|line| !line.contains("kex.c")), "{lines:?}");
+            let told = lines
+                .iter()
+                .any(|line| line.starts_with("The server hung up before the sign-in"));
+            assert_eq!(told, tries > 1, "{lines:?}");
+        }
     }
 
     #[tokio::test]
