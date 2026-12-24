@@ -29,7 +29,7 @@ use crate::models::{
 use crate::services::jobs;
 use crate::services::object_storage::{Bucket, StorageError};
 use crate::services::public_http::Resolver;
-use crate::services::remote::Remote;
+use crate::services::remote::{Connection, Remote};
 use crate::support::writes::won;
 
 /// How long the signatures of the parts work. A job ends long before that.
@@ -477,11 +477,20 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
             ));
         }
     }
-    // A deploy can have stopped the backup before the job arrived there.
-    let current = Backup::query().find(id).await.map_err(unexpected)?;
+    // The server works from here on. Trouble in the panel does not end that, and the minute's check
+    // finds the job by its ID.
+    if let Err(error) = Box::pin(stop_unwanted(&ssh, resolver, id, &request.id)).await {
+        tracing::error!(backup_id = id, %error, "could not look at a backup after its job began");
+    }
+    Ok(())
+}
+
+/// A deploy can have stopped the backup before the job arrived there.
+async fn stop_unwanted(ssh: &Connection, resolver: &Resolver, id: u64, job: &str) -> laravel::Result<()> {
+    let current = Backup::query().find(id).await?;
     if current.is_none_or(|backup| backup.status != BackupStatus::Running) {
-        jobs::stop(&ssh, &request.id).await.map_err(unexpected)?;
-        clean_up(resolver, id).await.map_err(unexpected)?;
+        jobs::stop(ssh, job).await?;
+        clean_up(resolver, id).await?;
     }
     Ok(())
 }
@@ -971,15 +980,52 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
     Ok(())
 }
 
+/// How long a file that a person deletes is left to that request. Then the hourly clean-up takes over.
+const DELETE_MINUTES: i64 = 15;
+
 /// Deletes a backup and its file. With `keep_file` only the panel forgets it, for a bucket that is
 /// gone. The inner error says why storage did not delete the file; the backup then stays.
+///
+/// It is marked before its file goes, so that no restore begins from it meanwhile.
 pub async fn remove(
     user: &User,
     resolver: &Resolver,
     backup: &Backup,
     keep_file: bool,
 ) -> laravel::Result<Result<(), StorageError>> {
-    if !keep_file && let (Some(connection), Some(key)) = (backup.storage_connection.as_ref(), &backup.object_key) {
+    let until = laravel::now().plus(DELETE_MINUTES.minutes()).timestamp();
+    let backup = db::transaction(async |_| {
+        let mut backup = Backup::query()
+            .filter(Backup::id.eq(backup.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        if backup.status.active() {
+            invalid!(backup => "This backup is still on its way. Stop it first.");
+        }
+        if backup.being_restored().await? {
+            invalid!(backup => "A restore is reading this backup. Delete it when that is done.");
+        }
+        if keep_file {
+            forget(user, &backup, true).await?;
+            return Ok(None);
+        }
+        let before = backup.clone();
+        if matches!(backup.status, BackupStatus::Succeeded | BackupStatus::Expired) {
+            update!(backup {
+                status: BackupStatus::Expired,
+                clean_up_at: Some(until),
+            })
+            .await?;
+        }
+        Ok(Some(before))
+    })
+    .await?;
+    let Some(mut backup) = backup else {
+        return Ok(Ok(()));
+    };
+    backup.load(Backup::storage_connection).await?;
+    if let (Some(connection), Some(key)) = (backup.storage_connection.as_ref(), &backup.object_key) {
         let removed = if backup.upload_open {
             Box::pin(sweep(connection, resolver, key, backup.upload_id.as_deref())).await
         } else if matches!(backup.status, BackupStatus::Succeeded | BackupStatus::Expired) {
@@ -991,9 +1037,22 @@ pub async fn remove(
             Ok(())
         };
         if let Err(error) = removed {
+            let marked = Backup::query()
+                .filter(Backup::id.eq(backup.id) & Backup::status.eq(BackupStatus::Expired))
+                .filter(Backup::clean_up_at.eq(until));
+            update!(marked {
+                status: backup.status,
+                clean_up_at: backup.clean_up_at,
+            })
+            .await?;
             return Ok(Err(error));
         }
     }
+    db::transaction(async |_| forget(user, &backup, false).await).await?;
+    Ok(Ok(()))
+}
+
+async fn forget(user: &User, backup: &Backup, keep_file: bool) -> laravel::Result<()> {
     Backup::query().filter(Backup::id.eq(backup.id)).delete().await?;
     AuditLog::for_team(
         user,
@@ -1004,7 +1063,7 @@ pub async fn remove(
         Some(json!({ "file_kept": keep_file, "backup_at": backup.created_at })),
     )
     .await?;
-    Ok(Ok(()))
+    Ok(())
 }
 
 #[cfg(test)]

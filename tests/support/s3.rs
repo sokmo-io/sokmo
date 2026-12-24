@@ -30,6 +30,8 @@ pub enum Mode {
     /// Never stops answering a read.
     Floods,
     Hangs,
+    /// Answers `method` only after it behaves in another way.
+    Holds(&'static str),
     /// Starts the answer to a completed upload with 200 and then fails.
     FailsLate,
     /// Completes an upload, but the answer gets lost.
@@ -65,8 +67,7 @@ impl FakeS3 {
         let (contents, seen, mode) = (server.contents.clone(), server.seen.clone(), server.mode.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let mode = *mode.lock().unwrap();
-                answer(stream, mode, &contents, &seen);
+                answer(stream, &mode, &contents, &seen);
             }
         });
         server
@@ -116,7 +117,7 @@ pub fn send(method: &str, url: &str, body: &[u8]) -> (u16, Vec<u8>) {
     (status, answer.split_off(end + 4))
 }
 
-fn answer(mut stream: TcpStream, mode: Mode, contents: &Mutex<Contents>, seen: &Mutex<Vec<String>>) {
+fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Contents>, seen: &Mutex<Vec<String>>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
@@ -137,6 +138,11 @@ fn answer(mut stream: TcpStream, mode: Mode, contents: &Mutex<Contents>, seen: &
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     seen.lock().unwrap().push(format!("{method} {target}"));
+    let mut mode = *behaves.lock().unwrap();
+    while matches!(mode, Mode::Holds(held) if held == method) {
+        std::thread::sleep(Duration::from_millis(10));
+        mode = *behaves.lock().unwrap();
+    }
 
     let error =
         |code: &str| format!("<Error><Code>{code}</Code><Message>{ACCESS_KEY} is wrong</Message></Error>").into_bytes();

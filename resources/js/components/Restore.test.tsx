@@ -202,6 +202,31 @@ it('shows what is lost before it goes back, and how much space a removal gives',
     expect(document.querySelector('dialog[open] figure')!.textContent).toMatch(/Comes back 9\.5\sMB/);
     act(() => inDialog('Remove database').click());
     expect(remove.mock.calls[1][0]).toBe('/restores/restore-1');
+    expect(remove.mock.calls[1][1]!.data).toEqual({ database: 'shop_before_20261223_050607' });
+});
+
+it('removes only the database that the dialog showed when it opened', () => {
+    const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
+    show(ready);
+    act(() => buttons('Remove')[0].click());
+    const dialog = () => document.querySelector('dialog[open]')!;
+    const name = 'shop_restored_20261223_040506';
+    expect(boxes(dialog())[1]).toContain(name);
+    act(() => inDialog('Remove database').click());
+    expect(remove.mock.calls[0][1]!.data).toEqual({ database: name });
+
+    // Somebody else switches meanwhile. The dialog says so, and its picture stays.
+    show(live);
+    expect(dialog().textContent).toContain('Remove the restored database?');
+    expect(boxes(dialog())[1]).toContain(name);
+    expect(dialog().textContent).toContain('This restore has moved on.');
+    expect(inDialog('Remove database').disabled).toBe(true);
+
+    // What opens next shows the state of now.
+    act(() => inDialog('Cancel').click());
+    act(() => buttons('Remove the old one')[0].click());
+    expect(dialog().textContent).toContain('Remove the old database?');
+    expect(inDialog('Remove database').disabled).toBe(false);
 });
 
 it('says what the copy holds, and leads to an older one when there is one', () => {

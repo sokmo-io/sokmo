@@ -82,7 +82,7 @@ pub struct RestoreTests {
     next_at: Option<Timestamp>,
     /// Oldest first, from the week of the first test on.
     weeks: Vec<Week>,
-    /// No backup was tested for three weeks, although tests were due.
+    /// No backup was tested for three weeks. A test that failed is said on its own.
     overdue: bool,
     /// Why the server cannot test the newest backup.
     refused: Option<String>,
@@ -130,10 +130,9 @@ impl RestoreTests {
         let failed_at = tests()
             .find(|test| test.status == RestoreStatus::Failed)
             .and_then(|test| test.finished_at);
-        let first_try = tests().next_back().map(|test| test.created_at);
         let planned = plan.is_some_and(|plan| plan.every != BackupEvery::Off);
         let turned_on_at = plan.and_then(|plan| plan.turned_on_at);
-        let waits_since = passed_at.max(failed_at).or(first_try).max(turned_on_at);
+        let waits_since = passed_at.max(failed_at).max(turned_on_at);
 
         Ok(Self {
             last: last.map(|test| Ended {
@@ -156,9 +155,7 @@ impl RestoreTests {
                 None => None,
             },
             weeks: weeks(&recent, monday, &zone),
-            overdue: planned
-                && (passed.is_some() || first_try.is_some())
-                && waits_since.is_some_and(|at| at <= long_ago),
+            overdue: planned && waits_since.is_some_and(|at| at <= long_ago),
             passed: passed.zip(passed_at).map(|(test, at)| Passed {
                 at,
                 backup_at: test.backup_at,

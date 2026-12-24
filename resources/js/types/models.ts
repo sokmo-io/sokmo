@@ -1298,6 +1298,15 @@ export interface Restore {
     finished_at: Timestamp | null;
 }
 
+/** The database of a restore that stands beside the one that the site uses. */
+export interface DatabaseCopy {
+    name: string;
+    backup_at: Timestamp;
+    /** Since when it is the site’s old one; null for a restored one that the site does not use. */
+    switched_at: Timestamp | null;
+    bytes: number | null;
+}
+
 /** The schedule that new sites get by themselves. */
 export interface NewSitesPlan {
     every: BackupEvery;
@@ -1318,7 +1327,7 @@ export interface BackupPlan {
     /** The last one failed twice. */
     failing: boolean;
     /** Nothing is deleted for now, because there is no recent good backup. */
-    keeps_old: boolean;
+    keeps_old: 'backup' | 'restore_test' | null;
 }
 
 /** The team's backup key. The private half is only in the file the owner downloads. */

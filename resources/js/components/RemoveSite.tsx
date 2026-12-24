@@ -9,7 +9,8 @@ import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { Cut, Line, Side, StepOf } from '@/components/RemovalPicture';
-import { formatList } from '@/lib/format';
+import { Time } from '@/components/Time';
+import { formatBytes, formatList } from '@/lib/format';
 import { asDraft, asWish, errorsOf, isWhole, type AnswerDraft } from '@/lib/visitors';
 import type { SiteDetail } from '@/types/models';
 import type { SiteShowPageProps, VisitorSite } from '@/types/pages';
@@ -24,6 +25,8 @@ interface RemoveSiteProps {
     site: SiteDetail;
     database: SiteShowPageProps['database_choice'];
     databaseHost: SiteShowPageProps['database_host'];
+    /** A second database, which a restore left. It goes or stays with the first. */
+    databaseCopy?: SiteShowPageProps['database_copy'];
     access: SiteShowPageProps['ssh_access'];
 }
 
@@ -37,6 +40,7 @@ export function RemoveSite({
     site,
     database,
     databaseHost,
+    databaseCopy,
     access,
     insteadSites,
 }: RemoveSiteProps & { insteadSites?: VisitorSite[] | null }) {
@@ -47,6 +51,8 @@ export function RemoveSite({
     const steps: Step[] = answers.length > 0 ? ['picture', 'instead', 'type'] : ['picture', 'type'];
     const at = steps.indexOf(step);
     const [instead, setInstead] = useState<AnswerDraft>(suggested);
+    /** The second database that the picture showed. */
+    const [seenCopy, setSeenCopy] = useState<string | null>(null);
     const form = useForm({ confirmation: '', drop_database: false });
     const confirmed = form.data.confirmation === site.name;
     const errors: Record<string, string> = form.errors;
@@ -64,16 +70,26 @@ export function RemoveSite({
         event.preventDefault();
         if (form.processing) return;
         if (!typing) {
+            if (step === 'picture') {
+                setSeenCopy(databaseCopy?.name ?? null);
+                form.clearErrors();
+            }
             setStep(steps[at + 1]);
             return;
         }
         if (!confirmed) return;
         form.clearErrors();
-        form.transform((data) => (answers.length > 0 ? { ...data, instead: asWish(instead) } : data));
+        form.transform((data) => ({
+            ...data,
+            ...(data.drop_database && seenCopy && { database_copy: seenCopy }),
+            ...(answers.length > 0 && { instead: asWish(instead) }),
+        }));
         form.delete('/sites/' + site.id, {
             onSuccess: close,
             onError: (errors) => {
                 if (Object.keys(errors).some((key) => key.startsWith('instead.'))) setStep('instead');
+                // What goes with the site is no longer what the picture showed.
+                else if (errors.drop_database) setStep('picture');
             },
             onNetworkError: () => {
                 form.setError('confirmation', 'Connection lost. Check the site before retrying.');
@@ -104,7 +120,7 @@ export function RemoveSite({
                         <div key="type" className="grid gap-3 motion-safe:animate-fade-in">
                             <p className="text-pretty text-fg-muted">
                                 {form.data.drop_database
-                                    ? 'The site, its files and its database are gone after this. '
+                                    ? `The site, its files and its ${seenCopy ? 'two databases' : 'database'} are gone after this. `
                                     : 'The site is gone after this. '}
                                 This cannot be undone.
                             </p>
@@ -151,6 +167,7 @@ export function RemoveSite({
                             site={site}
                             database={database}
                             databaseHost={databaseHost}
+                            databaseCopy={databaseCopy}
                             access={access}
                             dropped={form.data.drop_database}
                             onDrop={(drop) => form.setData('drop_database', drop)}
@@ -195,6 +212,7 @@ function WhatGoes({
     site,
     database,
     databaseHost,
+    databaseCopy,
     access,
     dropped,
     onDrop,
@@ -208,6 +226,21 @@ function WhatGoes({
     );
     const shared = access?.shared_sites ?? [];
     const databaseAt = databaseHost?.name ?? server;
+    const copy = hasDatabase && databaseCopy && (
+        <Line icon="database">
+            {databaseCopy.switched_at ? (
+                <>
+                    Its old database, kept since <Time at={databaseCopy.switched_at} mode="near" />
+                </>
+            ) : (
+                <>
+                    The database restored from the backup of <Time at={databaseCopy.backup_at} mode="near" />
+                </>
+            )}
+            {databaseCopy.bytes !== null && `, ${formatBytes(databaseCopy.bytes)}`}
+            <Path>{databaseCopy.name}</Path>
+        </Line>
+    );
     return (
         <div className="grid gap-3 motion-safe:animate-fade-in">
             <div className="grid sm:grid-cols-[minmax(0,1fr)_2.75rem_minmax(0,1fr)]">
@@ -231,6 +264,7 @@ function WhatGoes({
                         )}
                         <Line icon="history">Its deploys, checks and history</Line>
                         {dropped && <Line icon="database">Its database and database user</Line>}
+                        {dropped && copy}
                     </Side>
                 )}
                 <Cut />
@@ -244,6 +278,7 @@ function WhatGoes({
                                 : (!gone || databaseHost) && ', with its login switched off'}
                         </Line>
                     )}
+                    {!dropped && copy}
                     {hasDatabase && <Line icon="backup">Backups you already have</Line>}
                     <Line icon="domain">DNS records of {named(addresses)}</Line>
                     {!gone && shared.length > 0 && access && (
@@ -259,18 +294,23 @@ function WhatGoes({
                     tone="danger"
                     checked={dropped}
                     onCheckedChange={onDrop}
-                    label="Also delete the database"
+                    label={copy ? 'Also delete both databases' : 'Also delete the database'}
                     description={
                         dropped
                             ? `Every table and row on ${databaseAt} goes with the site.`
-                            : `It stays on ${databaseAt} unless you choose this.`
+                            : `${copy ? 'They stay' : 'It stays'} on ${databaseAt} unless you choose this.`
                     }
                 />
             )}
             {!gone && (
                 <p className="flex items-start gap-2.5 rounded-md border border-attention-line bg-attention-muted px-3 py-2.5 text-[12.5px] leading-5 text-pretty text-fg">
                     <Icon name="backup" size={16} className="mt-0.5 shrink-0 text-attention-fg" />
-                    <span>Sokmo makes no backup of this now. Copy what you want to keep first.</span>
+                    <span>
+                        Sokmo makes no backup of this now. Copy what you want to keep first.
+                        {dropped &&
+                            databaseCopy?.switched_at &&
+                            ' What the app saved between the backup and the switch is only in the old database.'}
+                    </span>
                 </p>
             )}
         </div>

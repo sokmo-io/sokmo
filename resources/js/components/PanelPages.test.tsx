@@ -772,6 +772,12 @@ it('shows the domain and database outcome in the Diary after site removal', () =
         root.render(
             <Audit
                 entries={[
+                    {
+                        ...entry,
+                        id: 5,
+                        target: 'store.test',
+                        meta: { database: 'dropped', names: ['store', 'store_2'] },
+                    },
                     { ...entry, id: 4, target: 'shop.test', meta: { database: 'dropped' } },
                     { ...entry, id: 3, target: 'blog.test', meta: { database: 'kept' } },
                 ]}
@@ -780,6 +786,7 @@ it('shows the domain and database outcome in the Diary after site removal', () =
             />,
         ),
     );
+    expect(document.body.textContent).toContain('store.test and deleted its databases store and store_2.');
     expect(document.body.textContent).toContain('shop.test and deleted its database and role');
     expect(document.body.textContent).toContain('blog.test and kept its database with access revoked');
 });

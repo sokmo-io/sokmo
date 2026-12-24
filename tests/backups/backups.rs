@@ -579,6 +579,94 @@ async fn deleting_removes_exactly_one_file(app: Application) -> laravel::Result<
 }
 
 #[laravel::test(app = local_storage)]
+async fn trouble_in_the_panel_does_not_throw_a_backup_away(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    next_read_fails("backups").await?;
+    let (_, started) = world.start(&backup).await?;
+    assert!(reads_work_again("backups").await?);
+    let backup = Backup::find_or_fail(backup.id).await?;
+    assert!(started && backup.job_id.is_some());
+    assert_eq!((backup.status, backup.error), (BackupStatus::Running, None));
+    assert!(backup.upload_open);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn no_restore_begins_from_a_backup_that_is_being_deleted(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, _) = world.finished().await?;
+    let path = format!("/backups/{}", backup.public_id);
+    let delete = async |body: serde_json::Value| {
+        world
+            .app
+            .delete(&path)
+            .acting_as(&world.owner)
+            .with_session(confirmed())
+            .json(body)
+            .await
+    };
+    let restore = async || {
+        world
+            .app
+            .post(format!("{path}/restore"))
+            .acting_as(&world.owner)
+            .json(json!({}))
+            .await
+    };
+
+    // Storage did not delete it, so it is a good one again.
+    world.s3.behave(Mode::Refuses("DELETE", 503, "SlowDown"));
+    delete(json!({})).await.assert_status(422).assert_invalid(&["backup"]);
+    let after = Backup::find_or_fail(backup.id).await?;
+    assert_eq!((after.status, after.clean_up_at), (BackupStatus::Succeeded, None));
+
+    world.s3.behave(Mode::Holds("DELETE"));
+    let before = world.s3.seen().len();
+    let (deleted, ()) = tokio::join!(delete(json!({})), async {
+        while world.s3.seen().len() == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let asked = restore().await;
+        let half = Backup::find_or_fail(backup.id).await.unwrap();
+        world.s3.behave(Mode::Works);
+        asked.assert_status(422).assert_invalid(&["restore"]);
+        // If the panel stopped now, the hourly clean-up would finish the work.
+        assert_eq!(half.status, BackupStatus::Expired);
+        assert!(half.clean_up_at.unwrap() > laravel::now().timestamp());
+    });
+    deleted.assert_redirect();
+    world.app.assert_database_empty("backup_restores").await;
+    world.app.assert_database_empty("backups").await;
+    assert!(world.s3.contents().objects.is_empty());
+
+    // Neither way takes a backup from a restore that reads it.
+    world.app.travel(1.minute());
+    let (backup, _) = world.finished().await?;
+    let path = format!("/backups/{}", backup.public_id);
+    world
+        .app
+        .post(format!("{path}/restore"))
+        .acting_as(&world.owner)
+        .json(json!({}))
+        .await
+        .assert_redirect();
+    for keep_file in [true, false] {
+        world
+            .app
+            .delete(&path)
+            .acting_as(&world.owner)
+            .with_session(confirmed())
+            .json(json!({ "keep_file": keep_file }))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["backup"]);
+    }
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, BackupStatus::Succeeded);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn a_connection_that_holds_backups_stays_where_it_is(app: Application) -> laravel::Result<()> {
     let world = World::ready(app).await?;
     let (backup, _) = world.finished().await?;

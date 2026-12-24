@@ -11,6 +11,7 @@ import type {
     AuditEntry,
     ChannelTypeOption,
     Daemon,
+    DatabaseCopy,
     DeployChanges,
     DeploymentCause,
     DeploymentDetail,
@@ -874,6 +875,8 @@ export interface SiteShowPageProps {
     /** Used and total bytes of the disk the database is on; null when the server has not told lately. */
     database_disk?: [number, number] | null;
     database_choice?: 'local' | 'server' | 'file' | 'none';
+    /** Goes with the site’s database; for the Settings tab and a removal that failed. */
+    database_copy?: DatabaseCopy | null;
     /** The database program that its setup waits for, or failed on. */
     setup_database?: (ProgramInstallation & { server_id: PublicId; server_name: string }) | null;
     /** Null when Sokmo looks after no database of this site. */

@@ -343,7 +343,7 @@ it('offers a shorter time only to people who may delete backups', () => {
         turned_on_by: 'Ada',
         state: 'problem',
         failing: true,
-        keeps_old: true,
+        keeps_old: 'backup',
     };
     const open = (can_manage: boolean) => {
         act(() =>
@@ -358,6 +358,14 @@ it('offers a shorter time only to people who may delete backups', () => {
     act(() => root.unmount());
     root = createRoot(document.body.appendChild(document.createElement('div')));
     expect(open(true)).toEqual([]);
+
+    // The backups work, and only their restore test fails.
+    const tested: BackupPlan = { ...plan, state: 'good', failing: false, keeps_old: 'restore_test' };
+    act(() => root.unmount());
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, plan: tested }} />));
+    expect(text()).toContain('Until a restore test works, Sokmo deletes no old copies.');
+    expect(text()).not.toContain('Until a new backup works');
 });
 
 it('turns on daily backups for one site with one press', () => {

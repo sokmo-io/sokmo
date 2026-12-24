@@ -202,6 +202,32 @@ impl RestoreState {
     }
 }
 
+/// The database of a restore that stands beside the one that the site uses.
+#[derive(Serialize)]
+pub struct DatabaseCopy {
+    pub name: String,
+    pub backup_at: Timestamp,
+    /// Since when it is the site's old one. Null for a restored one that the site does not use.
+    pub switched_at: Option<Timestamp>,
+    pub bytes: Option<i64>,
+}
+
+impl From<&BackupRestore> for DatabaseCopy {
+    fn from(restore: &BackupRestore) -> Self {
+        let live = restore.resting() == RestoreStatus::Live;
+        Self {
+            name: restore.copy().to_owned(),
+            backup_at: restore.backup_at,
+            switched_at: restore.switched_at.filter(|_| live),
+            bytes: if live {
+                restore.live_bytes
+            } else {
+                restore.restored_bytes
+            },
+        }
+    }
+}
+
 /// The project a page is about or filtered by.
 #[derive(Serialize)]
 pub struct ProjectRef {

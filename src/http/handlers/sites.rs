@@ -24,7 +24,7 @@ use crate::actions::site_look::WhereItStops;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
-use crate::actions::{app_readings, failed_builds, php_versions, projects, site_data, sites, status_pages};
+use crate::actions::{app_readings, failed_builds, php_versions, projects, restores, site_data, sites, status_pages};
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
 use crate::http::checks::{self, PulseStrip};
@@ -41,7 +41,7 @@ use crate::http::handlers::site_php::SitePhp;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
-use crate::http::resources::{METRICS_FRESH_SECONDS, ProjectRef, PulseCheck, SiteDetail};
+use crate::http::resources::{DatabaseCopy, METRICS_FRESH_SECONDS, ProjectRef, PulseCheck, SiteDetail};
 use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::jobs::SetUpSite;
 use crate::models::{
@@ -821,6 +821,14 @@ pub async fn show(
             })),
             database_host => inertia::lazy(page.callback(async |page| database_host(&page.site).await)),
             database_choice => &page.site.database,
+            // Who deletes the database sees that this one goes too.
+            database_copy => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Settings) && page.site.removal_error.is_none() {
+                    return Ok(None);
+                }
+                let restore = restores::with_copy(&page.site).await?;
+                Ok::<_, laravel::Error>(restore.as_ref().map(DatabaseCopy::from))
+            })),
             database_logins => inertia::lazy(page.callback(async move |page| {
                 if !matches!(tab, SiteTab::Database) {
                     return Ok(DatabaseLogins::later(&page.site));
@@ -1147,6 +1155,8 @@ pub struct DeleteSite {
     pub confirmation: String,
     #[serde(default)]
     pub drop_database: bool,
+    /// The database of a restore that the person saw beside the site's own. It goes with it.
+    pub database_copy: Option<String>,
     /// What visitors without a site get instead, when this site is what they see now.
     pub instead: Option<Wish>,
 }
@@ -1162,6 +1172,7 @@ pub async fn destroy(
         &site,
         &input.confirmation,
         input.drop_database,
+        input.database_copy.as_deref(),
         input.instead,
     ))
     .await?;

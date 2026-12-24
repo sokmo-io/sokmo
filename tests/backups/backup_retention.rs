@@ -191,6 +191,28 @@ async fn nothing_goes_while_backups_do_not_work(app: Application) -> laravel::Re
 }
 
 #[laravel::test(app = local_storage)]
+async fn nothing_goes_while_restore_tests_fail(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    for days in [1, 2, 3, 40] {
+        good(&world, &world.site, days).await?;
+    }
+    let failing = async |since: Option<Timestamp>| {
+        update!(BackupPlan::query().filter(BackupPlan::site_id.eq(world.site.id)) {
+            test_failing_since: since
+        })
+        .await
+    };
+    failing(Some(laravel::now().timestamp())).await?;
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [1, 2, 3, 40]);
+
+    failing(None).await?;
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [1, 2, 3]);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn backups_of_removed_sites_of_people_and_without_a_plan_stay(app: Application) -> laravel::Result<()> {
     let world = world(app).await?;
     let old = [1, 2, 3, 60, 70];

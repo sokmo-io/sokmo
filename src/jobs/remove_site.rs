@@ -93,6 +93,12 @@ impl RemoveSite {
                 _ if site.drop_database => "dropped",
                 _ => "kept",
             };
+            let mut meta = json!({"database":database, "drop_database":site.drop_database});
+            if database == "dropped"
+                && let Some(restore) = restores::with_copy(&site).await?
+            {
+                meta["names"] = json!([restore.database_name, restore.copy()]);
+            }
             create!(AuditLog {
                 team_id: site.team_id,
                 actor_type: ActorType::Sokmo,
@@ -100,7 +106,7 @@ impl RemoveSite {
                 action: "site.delete",
                 target: &site.domain,
                 result: "succeeded",
-                meta: json!({"database":database, "drop_database":site.drop_database}),
+                meta,
             })
             .await?;
             site.delete().await?;

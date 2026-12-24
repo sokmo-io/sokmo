@@ -13,7 +13,7 @@ use sokmo_engine::www_counterpart;
 
 use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::server_visitors::{self, Wish};
-use crate::actions::{database_people, php_versions, server_removal};
+use crate::actions::{database_people, php_versions, restores, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
     AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server, ServerDatabase,
@@ -739,11 +739,13 @@ pub enum Removal {
 }
 
 /// `instead` takes the place of a site that visitors without a site get, see [`server_visitors`].
+/// `copy` names the second database that the person saw: a restore keeps one, and it goes with the first.
 pub async fn remove(
     user: &User,
     site: &Site,
     confirmation: &str,
     drop_database: bool,
+    copy: Option<&str>,
     instead: Option<Wish>,
 ) -> laravel::Result<Removal> {
     use sokmo_engine::agent;
@@ -802,6 +804,14 @@ pub async fn remove(
         }
         if drop_database && let Some(gone) = servers.iter().find(|server| server.unreachable_since().is_some()) {
             invalid!(drop_database => format!("{} does not answer, so Sokmo cannot delete the database.", gone.name));
+        }
+        // A switch locks the site first, so the copy is the same until this is saved.
+        if drop_database
+            && let Some(restore) = restores::with_copy(&site).await?
+            && copy != Some(restore.copy())
+        {
+            let name = restore.copy();
+            invalid!(drop_database => format!("This site also has the database {name}. Look again at what goes with it."));
         }
         if app.unreachable_since().is_some() {
             return Ok(Some(Box::pin(server_removal::forget(user, vec![site])).await?));

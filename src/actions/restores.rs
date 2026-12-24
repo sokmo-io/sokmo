@@ -33,7 +33,7 @@ use crate::models::{
 use crate::services::backup_files::{self, Unopened};
 use crate::services::jobs;
 use crate::services::public_http::Resolver;
-use crate::services::remote::Remote;
+use crate::services::remote::{Connection, Remote};
 use crate::support::counted;
 use crate::support::writes::won;
 
@@ -41,6 +41,9 @@ use crate::support::writes::won;
 const LINK_VALID: Duration = Duration::from_secs(24 * 60 * 60);
 /// A restore that could not start or be followed for so long is over.
 const GIVE_UP_HOURS: i64 = 24;
+/// A switch that no server has after so long is called off. The site's database is away for some
+/// seconds, so it happens while the person who pressed the button is still there, or not at all.
+const SWITCH_WITHIN_MINUTES: i64 = 5;
 /// How long a server may say that it does not know a job that was just sent.
 const ARRIVAL_MINUTES: i64 = 3;
 
@@ -66,6 +69,9 @@ pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, Bac
             .lock_for_update()
             .first_or_fail()
             .await?;
+        if backup.status == BackupStatus::Expired {
+            invalid!(restore => "This backup is being deleted. Restore another one.");
+        }
         let (BackupStatus::Succeeded, Some(at), Some(bytes)) = (backup.status, backup.started_at, backup.bytes) else {
             invalid!(restore => "Only a complete backup can be restored.");
         };
@@ -117,6 +123,11 @@ pub async fn current(site: &Site) -> laravel::Result<Option<BackupRestore>> {
         .filter(BackupRestore::purpose.eq(RestorePurpose::Keep))
         .first()
         .await
+}
+
+/// The restore whose copy stands beside the site's database now.
+pub async fn with_copy(site: &Site) -> laravel::Result<Option<BackupRestore>> {
+    Ok(current(site).await?.filter(|restore| restore.ready_at.is_some()))
 }
 
 /// What the site's page shows: the current restore, or for a day why the last one ended early.
@@ -242,12 +253,13 @@ pub async fn go_back(user: &User, restore: &BackupRestore) -> laravel::Result<()
     Ok(())
 }
 
-/// Removes the copy that the site does not use.
-pub async fn remove_copy(user: &User, restore: &BackupRestore) -> laravel::Result<()> {
+/// Removes the copy that the site does not use. `database` is the name that the person saw: a switch
+/// makes the other one the copy.
+pub async fn remove_copy(user: &User, restore: &BackupRestore, database: &str) -> laravel::Result<()> {
     let id = restore.id;
     db::transaction(async |_| {
         let (_, _, mut restore) = Box::pin(locked(id)).await?.or_abort(404)?;
-        if !matches!(restore.status, RestoreStatus::Ready | RestoreStatus::Live) {
+        if !matches!(restore.status, RestoreStatus::Ready | RestoreStatus::Live) || restore.copy() != database {
             invalid!(restore => "This restore has moved on. Look at the page again.");
         }
         begin(&mut restore, RestoreStatus::Removing).await?;
@@ -405,11 +417,47 @@ pub async fn move_along() -> laravel::Result<()> {
         } else if restore_tests::too_late(&restore) {
             // Said from here, because the queue may be what does not run.
             Box::pin(settle(&restore, End::Failed(restore_tests::never_started()))).await?;
+        } else if Box::pin(call_off_late_switch(&restore)).await? {
+            // The same.
         } else if RestoreStatus::MOVING.contains(&restore.status) {
             MoveRestore { restore_id: restore.id }.dispatch().await?;
         }
     }
     Ok(())
+}
+
+/// Before this a switch may still be sent.
+fn switch_deadline() -> Timestamp {
+    laravel::now().minus(SWITCH_WITHIN_MINUTES.minutes()).timestamp()
+}
+
+fn late_switch(restore: &BackupRestore) -> bool {
+    RestoreStatus::SWITCHES.contains(&restore.status)
+        && restore.job_id.is_none()
+        && restore.updated_at <= switch_deadline()
+}
+
+/// Returns whether it was too late for this one.
+async fn call_off_late_switch(restore: &BackupRestore) -> laravel::Result<bool> {
+    if !late_switch(restore) {
+        return Ok(false);
+    }
+    db::transaction(async |_| {
+        let current = BackupRestore::query()
+            .filter(BackupRestore::id.eq(restore.id))
+            .lock_for_update()
+            .first()
+            .await?;
+        // A worker can have sent it a moment ago.
+        let Some(restore) = current.filter(late_switch) else {
+            return Ok(false);
+        };
+        let why = "Sokmo could not start this in time, so nothing was changed. Try again.".to_owned();
+        record(&restore, &End::Failed(why.clone().into())).await?;
+        undone(restore, RestoreStatus::Failed, why).await?;
+        Ok(true)
+    })
+    .await
 }
 
 async fn forget(mut restore: BackupRestore) -> laravel::Result<()> {
@@ -441,7 +489,10 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
     {
         tracing::warn!(restore_id = id, %error, "could not stop a test for a restore");
     }
-    let restore = match Box::pin(claim(id)).await? {
+    if Box::pin(call_off_late_switch(&restore)).await? {
+        return Ok(false);
+    }
+    let mut restore = match Box::pin(claim(id)).await? {
         Claim::Taken(restore) => *restore,
         Claim::Waits => {
             let old = laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp();
@@ -456,7 +507,7 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
             return Ok(false);
         }
     };
-    match Box::pin(send(remote, resolver, &restore)).await {
+    match Box::pin(send(remote, resolver, &mut restore)).await {
         Ok(sent) => Ok(sent && restore.purpose != RestorePurpose::WeeklyTest),
         Err(reason) => {
             Box::pin(settle(&restore, End::Failed(reason))).await?;
@@ -546,8 +597,9 @@ impl Why {
     }
 }
 
-/// Sends the job.
-async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore) -> Result<bool, Why> {
+/// Sends the job, and returns whether it may be running now. From the moment that it can be there,
+/// `restore` has its ID, and an error is what the server said about it.
+async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRestore) -> Result<bool, Why> {
     let id = restore.id;
     let unexpected = |error: laravel::Error| {
         tracing::error!(restore_id = id, %error, "could not start a step of the restore");
@@ -594,8 +646,11 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore)
     };
     // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
     let job: Uuid = request.id.parse().map_err(|_| "Could not name the job.".to_owned())?;
-    let expected = BackupRestore::query()
+    let mut expected = BackupRestore::query()
         .filter(BackupRestore::id.eq(id) & BackupRestore::status.eq(restore.status) & BackupRestore::job_id.is_null());
+    if RestoreStatus::SWITCHES.contains(&restore.status) {
+        expected = expected.filter(BackupRestore::updated_at.gt(switch_deadline()));
+    }
     let running = match restore.status {
         RestoreStatus::Queued => RestoreStatus::Restoring,
         status => status,
@@ -617,6 +672,8 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore)
     {
         return Ok(false);
     }
+    restore.status = running;
+    restore.job_id = Some(job);
     let answer = match jobs::start(&ssh, &request).await {
         Ok(answer) => answer,
         Err(error) => {
@@ -647,17 +704,34 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &BackupRestore)
             .into());
         }
     }
+    // The server works from here on. Trouble in the panel does not end that, and the minute's check
+    // finds the job by its ID.
+    Ok(match Box::pin(still_wanted(remote, &ssh, restore, server.id)).await {
+        Ok(wanted) => wanted,
+        Err(error) => {
+            tracing::error!(restore_id = id, %error, "could not look at a restore after its job began");
+            true
+        }
+    })
+}
+
+/// Stops a job that nobody wants any more. `sent` is the restore with that job.
+async fn still_wanted(
+    remote: &dyn Remote,
+    ssh: &Connection,
+    sent: &BackupRestore,
+    server_id: u64,
+) -> laravel::Result<bool> {
     // Someone can have stopped the restore before the job arrived there.
-    let current = BackupRestore::query().find(id).await.map_err(unexpected)?;
-    if current.is_none_or(|current| current.job_id != Some(job) || current.status != running) {
-        jobs::stop(&ssh, &request.id).await.map_err(unexpected)?;
+    if let Some(job) = sent.job_id
+        && !still(sent).exists().await?
+    {
+        jobs::stop(ssh, &job.to_string()).await?;
         return Ok(false);
     }
     // A deploy or a person's restore can have begun while the test was on its way.
-    if restore.purpose.is_test() && restore_tests::in_the_way(server.id).await.map_err(unexpected)? {
-        restore_tests::make_way(remote, &[server.id])
-            .await
-            .map_err(unexpected)?;
+    if sent.purpose.is_test() && restore_tests::in_the_way(server_id).await? {
+        restore_tests::make_way(remote, &[server_id]).await?;
         return Ok(false);
     }
     Ok(true)
@@ -922,8 +996,10 @@ async fn settle(seen: &BackupRestore, end: End) -> laravel::Result<bool> {
             RestoreStatus::Queued => RestoreStatus::Restoring,
             status => status,
         };
+        // Who saw no job cannot say that the one of now failed. A person can still stop it.
+        let blind = seen.job_id.is_none() && !matches!(end, End::Failed(_));
         let same = |restore: &BackupRestore| {
-            begun(restore.status) == begun(seen.status) && (seen.job_id.is_none() || restore.job_id == seen.job_id)
+            begun(restore.status) == begun(seen.status) && (blind || restore.job_id == seen.job_id)
         };
         let Some(restore) = current.filter(same) else {
             return Ok(false);

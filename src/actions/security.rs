@@ -510,8 +510,6 @@ struct Tested {
     site: Uuid,
     site_id: i64,
     passed: Option<Timestamp>,
-    failed: Option<Timestamp>,
-    first_try: Option<Timestamp>,
 }
 
 async fn backups(server: &Server) -> laravel::Result<Vec<SiteBackup>> {
@@ -521,9 +519,7 @@ async fn backups(server: &Server) -> laravel::Result<Vec<SiteBackup>> {
     }
     let server_id = i64::try_from(server.id)?;
     let tests: Vec<Tested> = db::query!(
-        "SELECT sites.public_id AS site, sites.id AS site_id, max(tests.ready_at) AS passed,
-            max(tests.finished_at) FILTER (WHERE tests.purpose <> 'keep' AND tests.status = 'failed') AS failed,
-            min(tests.created_at) FILTER (WHERE tests.purpose <> 'keep') AS first_try
+        "SELECT sites.public_id AS site, sites.id AS site_id, max(tests.ready_at) AS passed
          FROM sites LEFT JOIN backup_restores tests ON tests.site_id = sites.id
          WHERE sites.server_id = {server_id} OR sites.database_server_id = {server_id}
          GROUP BY sites.id"
@@ -536,12 +532,7 @@ async fn backups(server: &Server) -> laravel::Result<Vec<SiteBackup>> {
         .into_iter()
         .filter_map(|site| {
             let tested = tests.get(&site.id)?;
-            let tries = tested.passed.or(tested.first_try).is_some();
-            let waits_since = tested
-                .passed
-                .max(tested.failed)
-                .or(tested.first_try)
-                .max(site.turned_on_at);
+            let waits_since = tested.passed.max(site.turned_on_at);
             Some(SiteBackup {
                 site: u64::try_from(tested.site_id).ok()?,
                 state: match site.state {
@@ -552,7 +543,8 @@ async fn backups(server: &Server) -> laravel::Result<Vec<SiteBackup>> {
                 },
                 last: site.last_good_at.map(|at| at.as_second()),
                 tested: tested.passed.map(|at| at.as_second()),
-                test_overdue: site.every != BackupEvery::Off && tries && waits_since.is_some_and(|at| at <= long_ago),
+                test_overdue: site.every != BackupEvery::Off && waits_since.is_some_and(|at| at <= long_ago),
+                test_failed: site.test_failed,
                 name: site.name,
             })
         })

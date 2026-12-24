@@ -258,17 +258,10 @@ pub struct RemoveBackup {
 
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
-    mut backup: Backup,
+    backup: Backup,
     resolver: Inject<Resolver>,
     Valid(input): Valid<RemoveBackup>,
 ) -> laravel::Result<Redirect> {
-    if backup.status.active() {
-        invalid!(backup => "This backup is still on its way. Stop it first.");
-    }
-    if backup.being_restored().await? {
-        invalid!(backup => "A restore is reading this backup. Delete it when that is done.");
-    }
-    backup.load(Backup::storage_connection).await?;
     match Box::pin(backups::remove(&user, &resolver, &backup, input.keep_file)).await? {
         Ok(()) if input.keep_file => inertia::flash(
             "success",
