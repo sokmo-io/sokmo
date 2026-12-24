@@ -103,6 +103,7 @@ async function signIn() {
         failed: server((row) => row.status === 'failed'),
         longDeploy: (await deploysOf(longSite))[0].id,
         deploy: (await deploysOf(shop)).find((row) => row.status === 'rolled_back').id,
+        liveDeploy: (await deploysOf(shop)).find((row) => row.status === 'succeeded').id,
     };
 }
 

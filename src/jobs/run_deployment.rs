@@ -12,7 +12,7 @@ use sokmo_engine::{
 use crate::actions;
 use crate::actions::deployments::DEPLOY_STEPS;
 use crate::config::sokmo::Sokmo;
-use crate::jobs::{FetchFavicon, ReadRelease};
+use crate::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Server, Site, SiteStatus, StepStatus,
 };
@@ -245,6 +245,10 @@ impl RunDeployment {
         }
         if ending.status == DeploymentStatus::Succeeded {
             let site_id = site.id;
+            let deployment_id = deployment.id;
+            if let Err(error) = (NoteDeployChanges { deployment_id }).dispatch().await {
+                tracing::warn!(site_id, %error, "could not queue the list of what is new in the deploy");
+            }
             if let Err(error) = (FetchFavicon { site }).dispatch().await {
                 tracing::warn!(site_id, %error, "could not queue the site favicon");
             }

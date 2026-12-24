@@ -1,14 +1,17 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { Icon } from '@/components/Icon';
 import { StatusChip } from '@/components/SettingsNav';
+import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
+import { goesAndStays } from '@/lib/deployChanges';
 import { shortSha } from '@/lib/format';
-import type { DeploymentRow, SiteDetail } from '@/types/models';
+import { panelJson } from '@/lib/panelHttp';
+import type { DeploymentRow, GoingBack, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
 interface RollbackDialogProps {
@@ -52,10 +55,7 @@ export function RollbackDialog({ site, target, live, busy, close, restore }: Rol
                             note={target.built_with && `built with ${target.built_with}`}
                         />
                     </div>
-                    <ul className="grid gap-x-4 gap-y-1.5 rounded-md border border-line bg-raised px-3 py-2.5 text-[12.5px] leading-[18px] text-fg-2 sm:grid-cols-2">
-                        <Fact icon="restart">The app and its workers restart</Fact>
-                        <Fact icon="database">The database keeps its migrations and data</Fact>
-                    </ul>
+                    <Difference key={target.release_id} siteId={site.id} />
                     <ActionBar cancel={close} busy={busy} focusCancel>
                         <Button variant="destructive" icon="rollback" loading={busy} onClick={restore}>
                             Roll back
@@ -111,12 +111,67 @@ function ReleaseBox({
     );
 }
 
-function Fact({ icon, children }: { icon: 'restart' | 'database'; children: ReactNode }) {
+/** What goes away and what stays. The dialog asks when it opens, and works without the answer. */
+function Difference({ siteId }: { siteId: string }) {
+    const [back, setBack] = useState<GoingBack | null>(null);
+    const [asking, setAsking] = useState(true);
+    useEffect(() => {
+        const controller = new AbortController();
+        panelJson<GoingBack | null>({
+            method: 'get',
+            url: `/sites/${siteId}/rollback`,
+            signal: controller.signal,
+        })
+            .then(setBack, () => {})
+            .finally(() => controller.signal.aborted || setAsking(false));
+        return () => controller.abort();
+    }, [siteId]);
+    const facts = back && goesAndStays(back);
     return (
-        <li className="flex items-start gap-2">
-            <Icon name={icon} size={14} className="mt-0.5 shrink-0 text-fg-muted" />
-            <span className="min-w-0">{children}</span>
-        </li>
+        <div className="overflow-hidden rounded-md border border-line bg-raised text-[12.5px] leading-[18px] text-fg-2">
+            <div className="grid divide-line max-sm:divide-y sm:min-h-[104px] sm:grid-cols-2 sm:divide-x">
+                <Part title="Goes away" asking={asking}>
+                    <li>{facts?.goes ?? 'The code of the release that is live'}</li>
+                    {facts?.titles.map((title, index) => (
+                        <li key={index} title={title} className="line-clamp-1 [overflow-wrap:anywhere] text-fg-muted">
+                            {title}
+                        </li>
+                    ))}
+                </Part>
+                <Part title="Stays as it is" asking={asking}>
+                    {facts?.stays.map((what) => (
+                        <li key={what} title={what} className="line-clamp-3 [overflow-wrap:anywhere]">
+                            {what}
+                        </li>
+                    ))}
+                    <li>
+                        {facts?.stays.length
+                            ? 'All data in the database'
+                            : 'The database with its migrations and data, and the environment'}
+                    </li>
+                </Part>
+            </div>
+            <p className="flex items-center gap-2 border-t border-line px-3 py-2">
+                <Icon name="restart" size={14} className="shrink-0 text-fg-muted" />
+                The app and its workers restart.
+            </p>
+        </div>
+    );
+}
+
+function Part({ title, asking, children }: { title: string; asking: boolean; children: ReactNode }) {
+    return (
+        <section className="min-w-0 px-3 py-2.5">
+            <h3 className="font-semibold text-fg">{title}</h3>
+            {asking ? (
+                <div role="status" aria-label="Reading what changed" className="mt-1.5 grid gap-2">
+                    <Skeleton className="w-4/5" />
+                    <Skeleton className="w-3/5" />
+                </div>
+            ) : (
+                <ul className="mt-1 grid gap-0.5">{children}</ul>
+            )}
+        </section>
     );
 }
 

@@ -3,6 +3,7 @@
 //! The container holds one [`GitHub`] over `reqwest`. Tests swap in [`GitHub::fake`], which answers
 //! from the crate's `FakeHttpClient`, so the code below runs unchanged in tests.
 
+pub mod compare;
 mod discovery;
 pub use discovery::{Catalog, Detection};
 

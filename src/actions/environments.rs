@@ -16,7 +16,8 @@ use sokmo_mcp::{EnvKey, EnvType};
 use super::databases;
 use crate::jobs::PushEnvironment;
 use crate::models::{
-    AuditLog, Deployment, DeploymentStatus, Runtime, SetupStatus, Site, SitePolicy, SiteStatus, User, environment_key,
+    AuditLog, Deployment, DeploymentStatus, KeyChange, Runtime, SetupStatus, Site, SitePolicy, SiteStatus, User,
+    environment_key,
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
@@ -310,8 +311,15 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
             {
                 invalid!(key => "Retry the failed DATABASE_URL change or replace it before editing another key.");
             }
+            let mut kinds = BTreeMap::new();
             for input in changes {
+                let known = contents(&latest)
+                    .lines()
+                    .any(|line| environment_key(line) == Some(input.key.as_str()));
                 let changed = input.store(&mut latest).await?;
+                if changed {
+                    kinds.insert(input.key.as_str(), input.kind_of_change(known));
+                }
                 if changed && !keys.contains(&input.key) {
                     keys.push(input.key.clone());
                 }
@@ -329,7 +337,9 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                 "env.update",
                 &latest.domain,
                 if queue { "queued" } else { "succeeded" },
-                Some(json!({"key":names, "removed":removed, "restart":queue && restart, "restarted":false})),
+                Some(json!({
+                    "key":names, "kinds": kinds, "removed":removed, "restart":queue && restart, "restarted":false,
+                })),
             )
             .await?;
             if !queue {
@@ -375,6 +385,14 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
 }
 
 impl UpdateEnvironment {
+    fn kind_of_change(&self, known: bool) -> KeyChange {
+        match (self.remove, known) {
+            (true, _) => KeyChange::Removed,
+            (false, true) => KeyChange::Changed,
+            (false, false) => KeyChange::New,
+        }
+    }
+
     async fn store(&self, site: &mut Site) -> laravel::Result<bool> {
         let mut config = site.environment_config_keys.0.clone();
         let environment = self.apply(contents(site), &mut config)?;

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use app::models::{AccessToken, Project, Server, Site, StatusPage, TokenScope, User};
+use app::models::{AccessToken, Deployment, DeploymentStatus, Project, Server, Site, StatusPage, TokenScope, User};
 use app::{console, notifications, seeders};
 use laravel::db;
 use laravel::queue;
@@ -229,6 +229,17 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         "/domains",
     ] {
         pages.push(format!("/sites/{}{tab}", site.public_id));
+    }
+    pages.push(format!("/sites/{}/rollback", site.public_id));
+    // A release that is live, and one that another took the place of.
+    let deploys = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id) & Deployment::status.eq(DeploymentStatus::Succeeded))
+        .order_by(Deployment::id.desc())
+        .limit(100)
+        .pluck(Deployment::public_id)
+        .await?;
+    for deploy in [deploys.first(), deploys.last()].into_iter().flatten() {
+        pages.push(format!("/deployments/{deploy}"));
     }
     pages.push(format!("/sites?project={}", project.public_id));
     pages.push(format!("/sites?project={}&extension=imagick", project.public_id));

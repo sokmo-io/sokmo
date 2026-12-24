@@ -16,6 +16,8 @@ const mock = vi.hoisted(() => ({
     start: vi.fn(),
     stop: vi.fn(),
 }));
+const panelJson = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/panelHttp', () => ({ panelJson, responseStatus: () => 502 }));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: mock,
@@ -72,6 +74,8 @@ let root: Root;
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
+    panelJson.mockReset();
+    panelJson.mockRejectedValue(new Error('offline'));
     history.replaceState(null, '', '/sites/shop');
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
@@ -110,7 +114,7 @@ const primary = () =>
         .map((item) => item.textContent?.trim());
 const openDialog = () => document.querySelector('dialog[open]')?.textContent ?? '';
 
-it('has one banner and one primary button on the page of a site that is down', () => {
+it('has one banner and one primary button on the page of a site that is down', async () => {
     showSite({
         outage: { id: 9, kind: 'site', name: 'shop', url: '/', since: t, reacted_at: null, reacted_by: null },
     });
@@ -119,11 +123,30 @@ it('has one banner and one primary button on the page of a site that is down', (
     expect(primary()).toEqual(['Roll back to b7e21d0']);
     expect(document.querySelector('[role="alert"] [aria-label="I am on it: shop"]')).not.toBeNull();
 
-    act(() => named('Roll back to b7e21d0')!.click());
+    await act(async () => named('Roll back to b7e21d0')!.click());
     expect(openDialog()).toContain('Roll shop back?');
     expect(openDialog()).toContain('Comes back');
-    expect(openDialog()).toContain('The database keeps its migrations');
+    // Without an answer it says what is always so.
+    expect(openDialog()).toContain('The database with its migrations and data, and the environment');
     expect(mock.post).not.toHaveBeenCalled();
+});
+
+it('says in the rollback dialog what goes away and what stays', async () => {
+    panelJson.mockResolvedValue({
+        commits: 6,
+        titles: ['Ship gift cards'],
+        deploys: 1,
+        migrations: { names: ['create_gift_cards'], count: 1 },
+        keys: ['GIFT_CARD_KEY'],
+        more_keys: 0,
+        php: [],
+    });
+    showSite();
+    await act(async () => named('Roll back to b7e21d0')!.click());
+    expect(panelJson).toHaveBeenCalledWith(expect.objectContaining({ url: '/sites/shop/rollback' }));
+    expect(openDialog()).toContain('6 commitsShip gift cards');
+    expect(openDialog()).toContain('1 migration: create_gift_cards');
+    expect(openDialog()).toContain('1 environment key: GIFT_CARD_KEY');
 });
 
 it('keeps the banner to one line on the other tabs', () => {

@@ -42,7 +42,7 @@ use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
     Runtime, Server, ServerMetric, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy, SiteStatus,
-    StorageConnection, Team, Trigger, User, short_sha,
+    StorageConnection, Team, TeamRole, Trigger, User, short_sha,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -659,8 +659,7 @@ pub async fn show(
         site,
         user,
         with_server: OnceCell::new(),
-        can_manage: OnceCell::new(),
-        can_deploy: OnceCell::new(),
+        role: OnceCell::new(),
     });
 
     Ok(inertia::render(
@@ -780,8 +779,10 @@ pub async fn show(
                 if !matches!(tab, SiteTab::Backups) {
                     return Ok(None);
                 }
-                let (can_start, can_manage) = laravel::task::try_join!(page.can_deploy(), page.can_manage())?;
-                SiteBackups::load(&page.site, &page.user, can_start, can_manage).await.map(Some)
+                let Some(role) = page.role().await? else {
+                    return Ok(None);
+                };
+                SiteBackups::load(&page.site, role).await.map(Some)
             })),
             domains => inertia::lazy(page.callback(async |page| SiteDomains::load(page.with_server().await?).await)),
             env_plain => inertia::lazy(page.callback(async |page| {
@@ -814,8 +815,7 @@ struct SitePage {
     site: Site,
     user: User,
     with_server: OnceCell<Site>,
-    can_manage: OnceCell<bool>,
-    can_deploy: OnceCell<bool>,
+    role: OnceCell<Option<TeamRole>>,
 }
 
 impl SitePage {
@@ -837,18 +837,23 @@ impl SitePage {
             .await
     }
 
-    async fn can_manage(&self) -> laravel::Result<bool> {
-        self.can_manage
-            .get_or_try_init(|| self.user.can(SitePolicy::update, &self.site))
+    /// Which buttons the page shows comes from one look at the role. Each action asks its policy again.
+    async fn role(&self) -> laravel::Result<Option<TeamRole>> {
+        self.role
+            .get_or_try_init(async || {
+                let membership = self.user.teams().joined().find(self.site.team_id).await?;
+                Ok(membership.map(|membership| membership.join.role))
+            })
             .await
             .copied()
     }
 
+    async fn can_manage(&self) -> laravel::Result<bool> {
+        Ok(self.role().await?.is_some_and(TeamRole::can_manage))
+    }
+
     async fn can_deploy(&self) -> laravel::Result<bool> {
-        self.can_deploy
-            .get_or_try_init(|| self.user.can(SitePolicy::deploy, &self.site))
-            .await
-            .copied()
+        Ok(self.role().await?.is_some_and(TeamRole::can_deploy))
     }
 }
 

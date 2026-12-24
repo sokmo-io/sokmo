@@ -148,12 +148,18 @@ impl WhatChanged {
     }
 }
 
-async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Result<Vec<Change>> {
+/// The names that the Diary has for a site: its main domain, now and before.
+pub(super) async fn names_of(site: &Site) -> laravel::Result<Vec<String>> {
     let mut domains = SiteDomainChange::query()
         .filter(SiteDomainChange::site_id.eq(site.id) & SiteDomainChange::state.eq(DomainChangeState::Done))
         .pluck(SiteDomainChange::from_domain)
         .await?;
     domains.push(site.domain.clone());
+    Ok(domains)
+}
+
+async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Result<Vec<Change>> {
+    let domains = names_of(site).await?;
     let names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
     let mut entries = AuditLog::query()
         .filter(AuditLog::team_id.eq(site.team_id))

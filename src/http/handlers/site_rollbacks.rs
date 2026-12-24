@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::actions;
+use crate::actions::deploy_changes::GoingBack;
 use crate::actions::deployments::{Actor, SiteBusy};
 use crate::http::handlers::deployments;
 use crate::models::{Release, Site, SitePolicy, User};
@@ -14,6 +15,15 @@ pub struct RollbackSite {
     pub release_id: u64,
     pub sha: String,
     pub live_id: u64,
+}
+
+/// What goes away and what stays with the rollback that is on offer. The dialog asks when it opens.
+pub async fn show(Authenticated(user): Authenticated<User>, site: Site) -> laravel::Result<Json<Option<GoingBack>>> {
+    user.authorize(SitePolicy::deploy, &site).await?;
+    let Some(release) = actions::deployments::rollback_target(&site).await? else {
+        return Ok(Json(None));
+    };
+    Ok(Json(Some(Box::pin(GoingBack::to(&site, release.id)).await?)))
 }
 
 /// Switches the site back to a kept release. Migrations stay as they are, which the page warns about...

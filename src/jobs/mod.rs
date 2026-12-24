@@ -11,6 +11,7 @@ mod deploy_workflow_run;
 mod fetch_favicon;
 mod follow_backup;
 mod move_restore;
+mod note_deploy_changes;
 mod note_failed_build;
 mod provision_server;
 mod push_environment;
@@ -38,6 +39,7 @@ pub use deploy_workflow_run::DeployWorkflowRun;
 pub use fetch_favicon::FetchFavicon;
 pub use follow_backup::FollowBackup;
 pub use move_restore::MoveRestore;
+pub use note_deploy_changes::NoteDeployChanges;
 pub use note_failed_build::NoteFailedBuild;
 pub use provision_server::ProvisionServer;
 pub use push_environment::PushEnvironment;
@@ -103,6 +105,7 @@ mod tests {
             FetchFavicon::options(),
             FollowBackup::options(),
             MoveRestore::options(),
+            NoteDeployChanges::options(),
             NoteFailedBuild::options(),
             StartBackup::options(),
             StartPanelUpdate::options(),

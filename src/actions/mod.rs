@@ -10,6 +10,7 @@ pub mod database_logins;
 pub mod database_passwords;
 pub mod database_people;
 pub mod databases;
+pub mod deploy_changes;
 pub mod deployments;
 pub mod droplets;
 pub mod environment_imports;

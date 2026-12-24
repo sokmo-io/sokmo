@@ -727,6 +727,76 @@ export interface DeploymentDetail extends DeploymentRow {
     built_with?: string | null;
     /** The release a rollback restored, when there was one. */
     previous_sha?: string | null;
+    /** The branch it was built from, when known. */
+    branch?: string | null;
+}
+
+/** What was new in a deploy that went live. Names and messages come from other people: show them as text. */
+export interface DeployChanges {
+    /** `listed`, or why there is no list of commits. */
+    source:
+        | 'pending'
+        | 'unknown'
+        | 'listed'
+        | 'first'
+        | 'same'
+        | 'rollback'
+        | 'older'
+        | 'rewritten'
+        | 'not_github'
+        | 'not_found'
+        | 'missing';
+    /** The newest first, at most 250. */
+    commits: { sha: string; title: string; author: string }[];
+    total: number;
+    /** `more`: GitHub counted only the first 300. */
+    files: { total: number; app: number; pages: number; tests: number; database: number; more: boolean } | null;
+    /** The names of environment keys, never a value. */
+    keys: DeployKeyChange[];
+    more_keys: number;
+    php: { what: string; by: string; at: Timestamp }[];
+    migrations: DeployMigrations;
+    compare_url: string | null;
+    before: { sha: string; message: string; deployment: PublicId | null; live_ms: number | null } | null;
+    live: boolean;
+    live_from: Timestamp | null;
+    live_until: Timestamp | null;
+    /** The deploy that took its place. */
+    next: { id: PublicId; sha: string; message: string } | null;
+    health: { verdict: 'same' | 'slower' | 'failing'; before: HealthSide; now: HealthSide } | null;
+}
+
+export interface DeployKeyChange {
+    name: string;
+    /** `set`: from before Sokmo kept whether a key was new. */
+    what: 'new' | 'changed' | 'removed' | 'set';
+    by: string;
+    agent: boolean;
+    at: Timestamp;
+}
+
+export interface DeployMigrations {
+    names: string[];
+    count: number;
+}
+
+export interface HealthSide {
+    minutes: number;
+    checks: number;
+    failed: number;
+    ms: number | null;
+}
+
+/** What a rollback takes away, and what it leaves as it is. */
+export interface GoingBack {
+    /** `null` when Sokmo has no list of all of them. */
+    commits: number | null;
+    titles: string[];
+    deploys: number;
+    migrations: DeployMigrations;
+    keys: string[];
+    more_keys: number;
+    php: string[];
 }
 
 export interface DeploymentStep {
