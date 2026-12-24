@@ -14,6 +14,10 @@ last there, and which parts differ. A press on a row shows its lines, with the s
 often, the page says since when. All of it counts the lines that are on the page, and says how many. A short log
 shows only its lines. When a log cannot be read, the page says why and offers one step.
 
+The logs read the level that an app gives its own line. A `CRITICAL` or `EMERGENCY` line of Laravel for PHP is an error now;
+before, it looked like any other line. An `INFO` line that only mentions an error is not one, and neither is a request to a page
+with "error" in its address, unless the answer is 500 or more.
+
 The page of a site that is down shows **Where it stops**: visitors, the web server, the app and its database in a row, with a
 cross on the part or on the line between two parts that does not work. The frame of the server is around what lives on it. For
 this the panel asks the server when somebody opens the page: whether the web server and the app run, what the app answers there,
