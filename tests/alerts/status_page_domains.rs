@@ -498,7 +498,7 @@ async fn a_name_in_use_is_refused_without_saying_who_has_it(app: Application) ->
 }
 
 #[laravel::test(app = on_panel_host)]
-async fn a_site_cannot_take_the_domain_of_a_page(app: Application) -> laravel::Result<()> {
+async fn a_site_cannot_take_the_domain_of_a_page_or_of_the_panel(app: Application) -> laravel::Result<()> {
     let (user, _, site, _) = setup(Some(DOMAIN)).await?;
     let _queue = queue::fake();
     let server = site.server().first_or_fail().await?;
@@ -514,12 +514,19 @@ async fn a_site_cannot_take_the_domain_of_a_page(app: Application) -> laravel::R
             "binary_name": "blog",
         }))
     };
-    create(DOMAIN, json!([]))
-        .await
-        .assert_invalid_messages(&[("domain", "This domain is already taken")]);
-    create("blog.example.org", json!([DOMAIN]))
-        .await
-        .assert_invalid_messages(&[("aliases.0", "This domain is already taken")]);
+    for taken in [DOMAIN, PANEL] {
+        create(taken, json!([]))
+            .await
+            .assert_invalid_messages(&[("domain", "This domain is already taken")]);
+        create("blog.example.org", json!([taken]))
+            .await
+            .assert_invalid_messages(&[("aliases.0", "This domain is already taken")]);
+        app.post(format!("/sites/{}/domains", site.public_id))
+            .acting_as(&user)
+            .json(json!({"domain": taken, "role": "serve"}))
+            .await
+            .assert_invalid_messages(&[("domain", "This domain is already taken")]);
+    }
     create("blog.example.org", json!([])).await.assert_redirect();
     Ok(())
 }

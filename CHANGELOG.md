@@ -7,7 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
-Sokmo sets up to four servers up at the same time. Before, the second server waited until the first was ready, and its page
+A site can no longer get the address of the panel itself. The form says that it is already taken.
+
+Sokmo sets up as many as four servers at the same time. Before, the second server waited until the first was ready, and its page
 said "running" all that time. When a setup does wait for its turn, the page says so. An installed panel gets this with the
 next update.
 
