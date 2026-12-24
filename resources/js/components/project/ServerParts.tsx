@@ -117,11 +117,6 @@ export function ServerHead({
             className={cn(
                 'relative flex shrink-0 items-center gap-3 rounded-t-[7px] px-4 transition-colors duration-100',
                 low ? 'h-[68px]' : 'h-16',
-                bad
-                    ? 'bg-[radial-gradient(90%_150%_at_0_0,color-mix(in_srgb,var(--color-danger-fg)_13%,transparent),transparent_70%)]'
-                    : keeps
-                      ? 'bg-[radial-gradient(90%_150%_at_0_0,color-mix(in_srgb,var(--color-info-fg)_13%,transparent),transparent_70%)]'
-                      : 'bg-[radial-gradient(90%_150%_at_0_0,color-mix(in_srgb,var(--color-mark)_10%,transparent),transparent_70%)]',
                 className,
             )}
         >

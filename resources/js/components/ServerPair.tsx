@@ -105,16 +105,7 @@ export function PairCard({
 }) {
     return (
         <section aria-label={label} className={cn('plane min-w-0 overflow-hidden', bad && 'border-danger-line!')}>
-            <div
-                className={cn(
-                    'relative flex h-16 items-center gap-3 px-4',
-                    bad
-                        ? 'bg-[radial-gradient(90%_150%_at_0_0,color-mix(in_srgb,var(--color-danger-fg)_13%,transparent),transparent_70%)]'
-                        : role === 'app'
-                          ? 'bg-[radial-gradient(90%_150%_at_0_0,color-mix(in_srgb,var(--color-mark)_10%,transparent),transparent_70%)]'
-                          : 'bg-[radial-gradient(90%_150%_at_0_0,color-mix(in_srgb,var(--color-info-fg)_13%,transparent),transparent_70%)]',
-                )}
-            >
+            <div className="relative flex h-16 items-center gap-3 px-4">
                 <IconBox
                     icon={role === 'app' ? 'site' : 'database'}
                     className={bad ? 'text-danger-fg' : role === 'app' ? 'text-accent-fg' : databaseInk}
