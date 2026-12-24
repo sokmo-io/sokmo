@@ -8,9 +8,10 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::actions::server_changes;
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, DomainChangeState, HealthCheck, Server, ServerMetric, Site,
-    SiteDomainChange, SiteStatus, short_sha,
+    ActorType, AuditLog, Deployment, DeploymentStatus, DomainChangeState, HealthCheck, Server, ServerChange,
+    ServerMetric, Site, SiteDomainChange, SiteStatus, short_sha,
 };
 use crate::notifications::SiteMonitor;
 
@@ -76,6 +77,8 @@ pub enum ChangeKind {
     Restart,
     Backup,
     Server,
+    /// Packages that the server installed.
+    Packages,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -105,6 +108,8 @@ pub struct WhatChanged {
     pub changes: Vec<Change>,
     /// Older ones that are not in the list.
     pub more: usize,
+    /// Its servers note what they install by themselves.
+    pub sees_updates: bool,
 }
 
 impl WhatChanged {
@@ -128,6 +133,7 @@ impl WhatChanged {
         let servers = servers(site).await?;
         let mut changes = diary(site, &servers, since).await?;
         changes.extend(starts(&servers, since).await?);
+        changes.extend(packages(&servers, since).await?);
         changes.sort_by_key(|change| std::cmp::Reverse(change.at));
         good_times(site, since, &mut changes).await?;
         let more = changes.len().saturating_sub(LISTED);
@@ -137,6 +143,7 @@ impl WhatChanged {
             hours: HOURS,
             changes,
             more,
+            sees_updates: servers.iter().all(server_changes::supported),
         })
     }
 
@@ -497,6 +504,42 @@ async fn starts(servers: &[Server], since: Timestamp) -> laravel::Result<Vec<Cha
         });
     }
     Ok(starts)
+}
+
+/// What the servers installed, as their agents noted it.
+async fn packages(servers: &[Server], since: Timestamp) -> laravel::Result<Vec<Change>> {
+    let rows = ServerChange::query()
+        .filter(ServerChange::server_id.is_in(servers.iter().map(|server| server.id).collect::<Vec<_>>()))
+        .filter(ServerChange::happened_at.ge(since.minus(HOURS.hours())))
+        // The checks can fail while the packages are being unpacked.
+        .filter(ServerChange::happened_at.le(since.plus(LATE_MINUTES.minutes())))
+        .order_by(ServerChange::happened_at.desc())
+        .limit(READ)
+        .get()
+        .await?;
+    Ok(rows
+        .into_iter()
+        // An update of the agent that Sokmo made is in the diary.
+        .filter(|row| row.automatic || row.programs.0.iter().any(|program| program.source != "sokmo-agent"))
+        .filter_map(|row| {
+            let server = servers.iter().find(|server| server.id == row.server_id)?;
+            Some(Change {
+                kind: ChangeKind::Packages,
+                what: row.said_programs()?,
+                note: Some(if row.automatic {
+                    format!("{} installed it by itself.", server.name)
+                } else {
+                    format!("On {}.", server.name)
+                }),
+                by: None,
+                agent: false,
+                at: row.happened_at.min(since),
+                good_minutes: None,
+                deployment: None,
+                server: Some(server.public_id),
+            })
+        })
+        .collect())
 }
 
 /// Sokmo keeps the checks of one hour, so an older deploy says nothing about them.

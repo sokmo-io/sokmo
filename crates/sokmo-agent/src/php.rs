@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -741,24 +741,33 @@ fn check_key(host: &impl Host) -> Result<()> {
 
 /// unattended-upgrades updates in small steps and the hook runs after each. PHP must not start
 /// again between two of them, when an extension can be missing.
-pub fn wait_for_dpkg(lock: &str) -> Result<()> {
+///
+/// `look` is asked again and again while this waits.
+pub fn while_dpkg_works(lock: impl AsRef<Path>, mut look: impl FnMut() -> Result<()>) -> Result<()> {
     let Ok(file) = File::open(lock) else {
         return Ok(());
     };
     let give_up = Instant::now() + Duration::from_secs(60 * 60);
-    while Instant::now() < give_up {
-        let mut holder: libc::flock = unsafe { std::mem::zeroed() };
-        holder.l_type = libc::F_WRLCK as libc::c_short;
-        ensure!(
-            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut holder) } == 0,
-            "Could not read the lock of dpkg"
-        );
-        if holder.l_type == libc::F_UNLCK as libc::c_short {
-            break;
-        }
+    while Instant::now() < give_up && is_held(&file)? {
+        look()?;
         std::thread::sleep(Duration::from_secs(1));
     }
     Ok(())
+}
+
+/// Whether apt or dpkg is at work.
+pub fn dpkg_is_busy(lock: impl AsRef<Path>) -> Result<bool> {
+    File::open(lock).map_or(Ok(false), |file| is_held(&file))
+}
+
+fn is_held(file: &File) -> Result<bool> {
+    let mut holder: libc::flock = unsafe { std::mem::zeroed() };
+    holder.l_type = libc::F_WRLCK as libc::c_short;
+    ensure!(
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut holder) } == 0,
+        "Could not read the lock of dpkg"
+    );
+    Ok(holder.l_type != libc::F_UNLCK as libc::c_short)
 }
 
 pub mod extensions;

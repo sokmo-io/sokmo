@@ -10,6 +10,11 @@ write /etc/apt/apt.conf.d/55sokmo-updates
 /usr/bin/systemctl reenable sokmo-updates.timer
 /usr/bin/systemctl restart sokmo-updates.timer
 /usr/bin/systemctl --no-block start sokmo-updates.service
+write /etc/systemd/system/sokmo-changes.service
+write /etc/systemd/system/sokmo-changes.timer
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reenable sokmo-changes.timer
+/usr/bin/systemctl restart sokmo-changes.timer
 write /etc/systemd/system/sokmo-php-repair.service
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable sokmo-php-repair.service

@@ -82,10 +82,15 @@ fn unit(block: &str) -> Option<UnitLook> {
 /// `Some(0)` when it gives no answer, and `None` when it was not asked.
 fn answer(host: &impl Host, site: &SiteTarget, path: &str, app: Option<UnitLook>) -> Option<u16> {
     match app?.state {
-        UnitState::Running => {}
+        UnitState::Running => ask(host, site, path),
         // A request to the socket of a PHP site would start it, and this only reads.
-        _ => return Some(0),
+        _ => Some(0),
     }
+}
+
+/// Asks a site on its own socket or port. `Some(0)` when it gives no answer, and `None` when a PHP site
+/// has no release.
+pub fn ask(host: &impl Host, site: &SiteTarget, path: &str) -> Option<u16> {
     if site.php.is_none() {
         return Some(host.web_page(site.port, &site.domain, path, ANSWER).unwrap_or(0));
     }

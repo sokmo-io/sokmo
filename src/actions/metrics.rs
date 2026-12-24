@@ -11,7 +11,7 @@ use crate::config::sokmo::Sokmo;
 use crate::jobs::{CollectServerMetrics, ServerUpkeep};
 use crate::models::{METRICS_KEPT_DAYS, Server, ServerMetric, ServerStatus, Site};
 use crate::services::health_report::{self, Disk, Memory, Reboot, ReportError};
-use crate::services::remote::Remote;
+use crate::services::remote::{Connection, Remote};
 
 /// Deletes snapshots older than [`METRICS_KEPT_DAYS`] and queues a collection for each ready
 /// server.
@@ -74,6 +74,9 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         return Ok(None);
     }
     record_connection(server, remote, None).await?;
+    if let Err(error) = Box::pin(ask_what_changed(&connection, server)).await {
+        tracing::warn!(server_id = server.id, %error, "could not read what changed on the server");
+    }
 
     // The same connection reads each site's units, so the site pages show what is running.
     let sites = Site::query()
@@ -139,6 +142,19 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     }
 
     Ok(metric)
+}
+
+/// A site that just began to fail waits for this answer, and the upkeep that also reads it can be busy
+/// with another server for a long time.
+async fn ask_what_changed(connection: &Connection, server: &Server) -> laravel::Result<()> {
+    if !actions::server_changes::wanted(server).await? {
+        return Ok(());
+    }
+    actions::updates::refresh(connection, server).await?;
+    if actions::server_changes::at_work(server).await? {
+        actions::server_changes::ask_again(server).await?;
+    }
+    Ok(())
 }
 
 /// Quick retries tell a short break from a dead server. A dead one costs a few seconds per check, so

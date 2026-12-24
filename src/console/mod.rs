@@ -6,7 +6,7 @@ use laravel::time::ToSpan;
 
 use crate::actions::{
     backup_plans, backup_retention, backups, builds, connect, droplets, favicons, health, metrics, panel_updates,
-    php_versions, recovery, restore_tests, restores, retention, status_domains,
+    php_versions, recovery, restore_tests, restores, retention, server_changes, status_domains,
 };
 use crate::jobs::CheckSites;
 use crate::notifications;
@@ -106,6 +106,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(restore_tests::tell)
         .name("restores.tell")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(server_changes::tell)
+        .name("servers.tell-changes")
         .every_minute()
         .without_overlapping_for(5.minutes());
 

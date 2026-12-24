@@ -11,6 +11,10 @@ use crate::RemoteCommand;
 use crate::agent::HELPER;
 use crate::known::Known;
 
+pub mod changes;
+
+use changes::ServerChanges;
+
 /// The first sokmo-agent that answers `updates status`.
 pub const UPDATES_AGENT: (u64, u64, u64) = (0, 13, 0);
 
@@ -31,6 +35,9 @@ pub struct UpdatesStatus {
     pub waiting: Option<Known<WaitingUpdate>>,
     /// What still runs files that an update replaced.
     pub old_files: Known<OldFiles>,
+    /// What changed by itself. `None` from an agent before 0.15.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<ServerChanges>,
 }
 
 /// A place where packages come from.
@@ -270,6 +277,7 @@ mod tests {
             sources: vec![source(SourceKind::Ubuntu, Some(1)), source(SourceKind::Php, Some(2))].into(),
             waiting: Some(Known::default()),
             old_files: Known::default(),
+            changes: None,
         }
     }
 

@@ -80,6 +80,7 @@ describe('a change just before a site went down', () => {
         since: '2026-12-21T10:02:00Z',
         hours: 48,
         more: 0,
+        sees_updates: true,
         changes: [
             {
                 kind: 'environment' as const,

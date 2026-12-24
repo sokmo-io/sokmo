@@ -23,6 +23,7 @@ import {
     SiGooglecloud,
     SiHetzner,
     SiPhp,
+    SiRedis,
     SiRust,
     SiUbuntu,
     SiUpcloud,
@@ -73,6 +74,7 @@ const software: Record<string, Brand> = {
     mysql: { name: 'MySQL', mark: SiMysql },
     mariadb: { name: 'MariaDB', mark: SiMariadb },
     sqlite: { name: 'SQLite', mark: SiSqlite },
+    redis: { name: 'Redis', mark: SiRedis },
     // These have no logo in the package, so they get a plain icon.
     sqlserver: { name: 'SQL Server', mark: Database },
     queue: { name: 'Queue', mark: Worker },
@@ -112,6 +114,7 @@ const partTints: Record<string, string> = {
     mysql: 'text-[#3a6c93] dark:text-[#6ba3cf]',
     mariadb: 'text-[#00506b] dark:text-[#5fa9c4]',
     sqlite: 'text-[#0f6292] dark:text-[#5aa9d8]',
+    redis: 'text-[#d82c20] dark:text-[#ff6257]',
 };
 
 function Chip({

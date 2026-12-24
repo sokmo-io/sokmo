@@ -42,6 +42,7 @@ import type {
     SiteAnswerTimes,
     ServerOption,
     ServerSummary,
+    ServerInstalls,
     ServerUpdates,
     OutputLine,
     SiteDetail,
@@ -439,6 +440,8 @@ export interface ServerShowPageProps {
     metrics_week?: MetricsWeek;
     /** What waits and what uses old files. Missing until the server is set up. */
     updates?: ServerUpdates | null;
+    /** What it installed, on the updates tab. */
+    installs?: ServerInstalls;
     metric_limits?: { cpu: number; memory: number; disk: number };
     /** On the overview. */
     contents?: ServerContents;

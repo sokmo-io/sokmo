@@ -501,6 +501,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     );
     report.step("PHP source", crate::php::configure(host));
     report.step("updates", crate::updates::configure(host));
+    report.step("changes", crate::changes::configure(host));
     if role.has_sites() {
         report.step("PHP changes", crate::change::configure(host));
         report.step("PHP usage", crate::usage::configure(host));

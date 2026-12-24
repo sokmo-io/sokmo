@@ -8,8 +8,12 @@ use laravel::time::Timestamp;
 use sokmo_engine::ProvisionOutcome;
 
 use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS};
+use crate::actions::server_changes;
 use crate::actions::what_changed::WhatChanged;
-use crate::models::{Deployment, DeploymentStatus, PROVISION_STEPS, Release, Server, Site, SiteStatus, Trigger};
+use crate::models::{
+    Deployment, DeploymentStatus, LostService, PROVISION_STEPS, Release, Server, ServerChange, Site, SiteStatus,
+    Trigger,
+};
 use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify_quietly, panel_url, truncate};
 use crate::support::redact::Redactor;
 
@@ -362,6 +366,107 @@ pub(crate) fn server_down(server: &Server, since: Timestamp, down: &[String]) ->
             facts,
         },
     }
+}
+
+/// The one alert for all sites that began to fail next to a change of their server, each with the time
+/// of its first failed check.
+pub(crate) fn sites_stopped(server: &Server, change: &ServerChange, down: &[(&Site, Timestamp)]) -> Notice {
+    let since = down.iter().map(|(_, since)| *since).min().unwrap_or(change.happened_at);
+    let domains: Vec<String> = down.iter().map(|(site, _)| site.domain.clone()).collect();
+    let who = match down {
+        [(site, _)] => site.name.clone(),
+        many => format!("{} sites", many.len()),
+    };
+    let text = if change.restarted {
+        let verb = if down.len() == 1 { "does" } else { "do" };
+        format!(
+            "{who} {verb} not answer since {} was started again at {}.",
+            server.name,
+            clock(change.happened_at)
+        )
+    } else {
+        format!(
+            "{who} stopped answering at {}, right after {}.",
+            clock(since),
+            change
+                .said_programs()
+                .unwrap_or_else(|| "packages were updated".to_owned())
+        )
+    };
+    let mut facts = vec![
+        Fact::new("Server", &server.name),
+        Fact::new(if down.len() == 1 { "Site" } else { "Sites" }, some_of(&domains)),
+    ];
+    facts.extend(about_change(change));
+
+    Notice {
+        team_id: server.team_id,
+        event: EventType::SiteDown,
+        also: None,
+        message: Message {
+            title: match down {
+                [(site, _)] => format!("{} is down", site.name),
+                many => format!("{} sites on {} are down", many.len(), server.name),
+            },
+            text: format!("{text} Checks continue every minute; you'll hear when each one is back."),
+            severity: Severity::Danger,
+            url: Some(panel_url(&match down {
+                [(site, _)] => format!("/sites/{}", site.public_id),
+                _ => format!("/servers/{}/updates", server.public_id),
+            })),
+            facts,
+        },
+    }
+}
+
+/// The message when services did not come back while every site answers.
+pub(crate) fn services_stopped(server: &Server, change: &ServerChange) -> Notice {
+    let names: Vec<String> = change.services.0.iter().map(LostService::name).collect();
+    let who = match names.as_slice() {
+        [one] => server_changes::capital(one),
+        many => format!("{} services", many.len()),
+    };
+    let after = match change.said_programs() {
+        Some(programs) if !change.restarted => format!("{programs} at {}", clock(change.happened_at)),
+        _ => format!("{} was started again at {}", server.name, clock(change.happened_at)),
+    };
+    let mut facts = vec![Fact::new("Server", &server.name)];
+    facts.extend(about_change(change));
+
+    Notice {
+        team_id: server.team_id,
+        event: EventType::ServiceStopped,
+        also: Some(EventType::SiteDown),
+        message: Message {
+            title: format!("{who} did not come back on {}", server.name),
+            text: format!("{who} did not come back after {after}."),
+            severity: Severity::Danger,
+            url: Some(panel_url(&format!("/servers/{}/updates", server.public_id))),
+            facts,
+        },
+    }
+}
+
+fn about_change(change: &ServerChange) -> Vec<Fact> {
+    let updated: Vec<String> = change
+        .programs
+        .0
+        .iter()
+        .map(|program| {
+            let (from, to) = program.versions();
+            format!("{} {from} → {to}", program.name())
+        })
+        .collect();
+    let services: Vec<String> = change.services.0.iter().map(LostService::name).collect();
+    [("Updated", updated), ("Did not come back", services)]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(label, names)| Fact::new(label, some_of(&names)))
+        .collect()
+}
+
+fn clock(at: Timestamp) -> String {
+    at.strftime("%H:%M UTC").to_string()
 }
 
 /// The message when Sokmo reaches a server again. `with_sites` says the alert spoke for its sites too.

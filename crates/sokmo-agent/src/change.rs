@@ -304,7 +304,7 @@ fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, Option
 }
 
 /// Whether a release task runs, or a deploy is between two of its commands.
-fn busy(host: &impl Host, site: &SiteTarget) -> Result<bool> {
+pub fn busy(host: &impl Host, site: &SiteTarget) -> Result<bool> {
     Ok(deploying(host, site.id)? || release::runs(host, site)?)
 }
 

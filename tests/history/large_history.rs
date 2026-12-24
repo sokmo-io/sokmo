@@ -18,7 +18,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
 /// Tables that grow with every deploy, backup and message.
-const HISTORY: [&str; 8] = [
+const HISTORY: [&str; 9] = [
     "audit_logs",
     "backup_restores",
     "backups",
@@ -27,6 +27,7 @@ const HISTORY: [&str; 8] = [
     "github_deliveries",
     "notification_deliveries",
     "releases",
+    "server_changes",
 ];
 /// A few rows for each of the 400 sites.
 const HISTORY_ROWS: i64 = 6_000;
@@ -299,6 +300,9 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         .await?;
     watch
         .check("tell about backups", None, app::actions::backup_plans::tell())
+        .await?;
+    watch
+        .check("tell about updates", None, app::actions::server_changes::tell())
         .await?;
     watch
         .check("start restore tests", None, app::actions::restore_tests::start_due())

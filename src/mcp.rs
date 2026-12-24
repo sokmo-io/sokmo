@@ -472,7 +472,51 @@ async fn measurements(server: &Server, window: sokmo_mcp::MetricsWindow) -> Resu
         status,
         latest,
         history,
+        installed: Vec::new(),
     })
+}
+
+/// `allowed` holds the sites of a token that may not see all of them.
+async fn installed(server: &Server, allowed: Option<&[u64]>) -> Result<Vec<sokmo_mcp::ServerInstall>> {
+    let may_see = |id: u64| allowed.is_none_or(|allowed| allowed.contains(&id));
+    let rows = actions::server_changes::newest(server.id, 10).await.map_err(internal)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| sokmo_mcp::ServerInstall {
+            at: row.happened_at.to_string(),
+            restarted: row.restarted,
+            automatic: row.automatic,
+            programs: row
+                .programs
+                .0
+                .iter()
+                .map(|program| {
+                    let (from, to) = program.versions();
+                    sokmo_mcp::InstalledProgram {
+                        name: program.name(),
+                        from: from.to_owned(),
+                        to: to.to_owned(),
+                        packages: program.packages,
+                    }
+                })
+                .collect(),
+            more_programs: row.more_programs,
+            sites: allowed.is_none().then_some(row.sites),
+            stopped_sites: row
+                .stopped_list()
+                .into_iter()
+                .filter(|site| may_see(site.id))
+                .map(|site| site.name.clone())
+                .collect(),
+            stopped_services: row
+                .services
+                .0
+                .iter()
+                .filter(|service| service.site.as_ref().is_none_or(|site| may_see(site.id)))
+                .map(crate::models::LostService::name)
+                .collect(),
+        })
+        .collect())
 }
 
 impl PanelApi for Panel {
@@ -529,7 +573,9 @@ impl PanelApi for Panel {
                 {
                     return Err(PanelError::NotFound("Server not found in this team.".into()));
                 }
-                measurements(&server, window).await
+                let mut found = measurements(&server, window).await?;
+                found.installed = installed(&server, allowed_sites(caller).as_deref()).await?;
+                Ok(found)
             })
             .await
     }

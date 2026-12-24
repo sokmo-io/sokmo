@@ -44,11 +44,11 @@ pub use panel::{
     AppCommand, AppLog, AppPhp, BackupState, Backups, BranchList, BuildState, BuildWorkflow, Caller, ChangedBefore,
     CommandResult, ConnectCommand, Daemon, DaemonKind, DaemonRestarted, DatabaseChoice, DatabaseQueued, DeployLog,
     Deployment, DeploymentStarted, DeploymentStatus, DeploymentStep, DnsRecord, DnsStatus, EnvKey, EnvList, EnvType,
-    EnvValue, FailedJob, FailureKind, FolderApp, Found, HealthCheck, JobRetried, MAX_APP_LOG_LINES, MeasurementStatus,
-    Member, MemberList, MemberRole, MetricPoint, MetricsSnapshot, MetricsWindow, NewServer, NewSite, PanelApi,
-    PanelError, Provider, QueueCounts, QueueState, QueueStatus, Release, Repository, RepositoryApp, RepositoryList,
-    Runtime, Server, ServerList, ServerMetrics, ServerStatus, SetEnv, Site, SiteChange, SiteCreated, SiteList,
-    SiteState, SiteStatus, StepStatus, StopsAt, Trigger, WebServer, WrongDnsRecord,
+    EnvValue, FailedJob, FailureKind, FolderApp, Found, HealthCheck, InstalledProgram, JobRetried, MAX_APP_LOG_LINES,
+    MeasurementStatus, Member, MemberList, MemberRole, MetricPoint, MetricsSnapshot, MetricsWindow, NewServer, NewSite,
+    PanelApi, PanelError, Provider, QueueCounts, QueueState, QueueStatus, Release, Repository, RepositoryApp,
+    RepositoryList, Runtime, Server, ServerInstall, ServerList, ServerMetrics, ServerStatus, SetEnv, Site, SiteChange,
+    SiteCreated, SiteList, SiteState, SiteStatus, StepStatus, StopsAt, Trigger, WebServer, WrongDnsRecord,
 };
 pub use scope::{ParseScopeError, Scope, authorize};
 pub use server::{FORBIDDEN, SokmoMcp};

@@ -24,6 +24,17 @@ as long as "Site recovered" is ticked.
 
 Channels that hear "Site down" also hear "Backup failed", "No good backup" and "Restore test failed". See [backups](backups.md#alerts).
 
+## After an update or a restart of a server
+
+A server installs security updates by itself. When sites stop answering at that moment, they share one message, with the
+program and both versions: "3 sites stopped answering at 06:12 UTC, right after Nginx was updated from 1.30.1 to 1.30.2." It
+says what came before, not that it was the cause. When every site answers, there is no message. The list is on the
+**Updates** page of the server.
+
+The message counts as "Site down". Each site then sends its own message when it is back. An alert waits at most 4 minutes for
+the server to say what it installed, and then goes out as usual. "Service did not come back" is for a service, such as Redis
+or a queue worker, that no longer runs while the sites answer. Both need agent 0.15.0 on the server.
+
 ## Quiet hours
 
 Pick a start, an end and a time zone. They may run over midnight, and summer time is taken care of. Messages that come in

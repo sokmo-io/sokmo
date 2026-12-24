@@ -15,6 +15,8 @@ interface ShortListProps<T> {
     rows: T[];
     /** One of the rows, such as "site". */
     noun: string;
+    /** Several of them, where an "s" is not enough. */
+    nouns?: string;
     label: string;
     placeholder: string;
     textOf: (row: T) => [name: string, address: string];
@@ -29,6 +31,7 @@ interface ShortListProps<T> {
 export function ShortList<T>({
     rows,
     noun,
+    nouns,
     label,
     placeholder,
     textOf,
@@ -47,7 +50,7 @@ export function ShortList<T>({
     function showAll() {
         flushSync(() => setWhole(true));
         // The button is gone, so the keyboard goes on at the first new row.
-        list.current?.children[FEW]?.querySelector<HTMLElement>('a')?.focus({ preventScroll: true });
+        list.current?.children[FEW]?.querySelector<HTMLElement>('a, summary')?.focus({ preventScroll: true });
     }
 
     return (
@@ -73,7 +76,7 @@ export function ShortList<T>({
                         />
                     </label>
                     <p role="status" className="sr-only">
-                        {typed && `${formatNumber(found.length)} of ${plural(rows.length, noun)}.`}
+                        {typed && `${formatNumber(found.length)} of ${plural(rows.length, noun, nouns)}.`}
                     </p>
                 </div>
             )}
@@ -90,7 +93,7 @@ export function ShortList<T>({
             {shown.length < found.length && (
                 <div className="border-t border-line px-[5px] py-2">
                     <Button size="sm" variant="invisible" onClick={showAll}>
-                        Show all {plural(rows.length, noun)}
+                        Show all {plural(rows.length, noun, nouns)}
                     </Button>
                 </div>
             )}

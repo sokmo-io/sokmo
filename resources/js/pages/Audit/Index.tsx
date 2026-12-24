@@ -308,6 +308,14 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'project.renamed' && entry.meta?.previous_name) {
         return `renamed the project ${entry.meta.previous_name} to ${target}.`;
     }
+    if (entry.action === 'server.packages' || entry.action === 'server.restarted') {
+        const { installed, answered } = entry.meta ?? {};
+        const what =
+            entry.action === 'server.packages'
+                ? `saw an update on ${target}: ${installed}.`
+                : `saw that ${target} was started again.`;
+        return answered ? `${what} ${answered}.` : what;
+    }
     if (entry.action === 'server.address') {
         const { from, to } = entry.meta ?? {};
         return to

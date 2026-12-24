@@ -3,6 +3,7 @@
 //! Every 3 hours `look` reads each package source by itself, so that a broken one cannot hide
 //! behind the others. `refresh` runs after each change of packages: a PHP site keeps the old files
 //! until it is reloaded. Neither of them installs anything; unattended-upgrades does that.
+//! After `refresh`, [`crate::changes`] asks the sites whether they still answer.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,21 +18,22 @@ use sokmo_engine::updates::{
 };
 
 use crate::SYSTEMCTL;
+use crate::changes::Changes;
 use crate::host::{self, Host, System};
-use crate::php::{self, Php, wait_for_dpkg};
+use crate::php::{self, Php};
 use crate::registry::{self, Record};
 use crate::system::change;
 
 mod waiting;
 
 const STATE: &str = "/var/lib/sokmo/updates.json";
-const LOOK_LOCK: &str = "/run/sokmo-updates.lock";
+pub const LOOK_LOCK: &str = "/run/sokmo-updates.lock";
 /// Older agents refresh under this lock too.
 const REFRESH_LOCK: &str = "/run/sokmo-php.lock";
-const DPKG_LOCK: &str = "/var/lib/dpkg/lock-frontend";
+pub const DPKG_LOCK: &str = "/var/lib/dpkg/lock-frontend";
 /// apt's own daily work holds this lock while it reads the lists and while unattended-upgrades
 /// installs. See `apt.systemd.daily`.
-const DAILY_LOCK: &str = "/var/lib/apt/daily_lock";
+pub const DAILY_LOCK: &str = "/var/lib/apt/daily_lock";
 
 const SERVICE_PATH: &str = "/etc/systemd/system/sokmo-updates.service";
 const SERVICE: &str = "# Managed by the sokmo-agent package.
@@ -103,17 +105,26 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     let updates = Updates::new(&System);
     match args {
         ["status"] => {
-            let status = updates.status(&records()?)?;
-            println!("{}", serde_json::to_string(&status)?);
+            println!("{}", serde_json::to_string(&answer(&updates)?)?);
             Ok(())
         }
         ["look"] => updates.look(),
         ["refresh"] => {
-            let _lock = host::lock(REFRESH_LOCK)?;
-            wait_for_dpkg(DPKG_LOCK)?;
-            let reloaded = updates.reload_sites();
-            updates.recount(true)?;
-            reloaded
+            let changes = Changes::new(&System);
+            // Now, because apt's daily work can end while this waits.
+            let mut automatic = changes.daily_work()?;
+            let refreshed = (|| {
+                let _lock = host::lock(REFRESH_LOCK)?;
+                automatic = changes.wait(automatic)?;
+                let reloaded = updates.reload_sites();
+                updates.recount(true)?;
+                reloaded
+            })();
+            refreshed.and(changes.check(automatic))
+        }
+        ["check"] => {
+            let changes = Changes::new(&System);
+            changes.check(changes.daily_work()?)
         }
         ["restart"] => {
             let _lock = host::lock(REFRESH_LOCK)?;
@@ -129,11 +140,20 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             {
                 std::thread::sleep(Duration::from_secs(1));
             }
-            println!("{}", serde_json::to_string(&updates.status(&records)?)?);
+            println!("{}", serde_json::to_string(&answer(&updates)?)?);
             restarted
         }
         _ => bail!("Unknown operation"),
     }
+}
+
+fn answer(updates: &Updates<'_, System>) -> Result<UpdatesStatus> {
+    let mut status = updates.status(&records()?)?;
+    status.changes = Changes::new(&System)
+        .status()
+        .inspect_err(|error| eprintln!("Cannot tell what changed: {error:#}"))
+        .ok();
+    Ok(status)
 }
 
 /// On every server, whatever its role. The package's postinst comes here while dpkg runs, so this
@@ -337,6 +357,7 @@ impl<'a, H: Host> Updates<'a, H> {
             sources: sources.into(),
             waiting: state.waiting.map(Known::from),
             old_files: self.old_files(records)?.into(),
+            changes: None,
         })
     }
 
@@ -659,12 +680,12 @@ struct OldUnit {
 const PHP_HOST: &str = "packages.sury.org";
 const POSTGRESQL_HOST: &str = "apt.postgresql.org";
 
-fn now() -> Result<u64> {
+pub fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
 /// `shop-worker@2.service` comes from the file `shop-worker@.service`.
-fn template(unit: &str) -> String {
+pub fn template(unit: &str) -> String {
     match (unit.split_once('@'), unit.rsplit_once('.')) {
         (Some((name, _)), Some((_, kind))) => format!("{name}@.{kind}"),
         _ => unit.into(),

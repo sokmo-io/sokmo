@@ -10,6 +10,7 @@ mod install_command;
 mod provision_server_job;
 mod server_agents;
 mod server_host_keys;
+mod server_installs;
 mod server_jobs;
 mod server_lists;
 mod server_logs;
