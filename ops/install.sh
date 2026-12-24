@@ -1007,6 +1007,9 @@ put_site_back() {
     { read -r file && read -r old; } <"$site_note" || true
     if [[ $old == none ]]; then
         rm -f "$file"
+    elif [[ $old -ef $file ]]; then
+        # Cut off before the new file came: two names of one file, which mv refuses.
+        rm -f "$old"
     elif [[ -f $old ]]; then
         mv -fT "$old" "$file"
     fi

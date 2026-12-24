@@ -315,6 +315,13 @@ keeps_site() {
         cmp -s "$1" "$2" || die "$next did not bring the old file ${2##*/} back"
         no_leftovers "$next after a killed run"
     done
+    # The power went when the old file had its second name and the new one was not there yet.
+    cp "$1" "$2"
+    ln "$2" "$2.old.cutoff"
+    printf '%s\n' "$2" "$2.old.cutoff" >"$root/var/lib/sokmo-installer/site-before"
+    boot || die "boot with two names of one file"
+    cmp -s "$1" "$2" || die "the old file ${2##*/} is gone"
+    no_leftovers "two names of one file"
     # The power went before anything checked the new file. At its next start the web server refuses it.
     local service=caddy
     [[ $2 != *.conf ]] || service=nginx
