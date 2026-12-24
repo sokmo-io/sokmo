@@ -488,6 +488,8 @@ async fn only_an_admin_chooses_values_and_only_ones_that_make_sense(app: Applica
         json!({ "start": "sometimes" }),
         json!({ "memory": "128\nuser = root" }),
         json!({ "max_memory": 5000 }),
+        json!({ "job_memory": 127 }),
+        json!({ "job_memory": 4097 }),
         json!({ "block_commands": "exec" }),
         json!({ "more": { "error_log": 1 } }),
         json!({ "more": { "max_file_uploads": 501 } }),
@@ -543,6 +545,7 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
         .equals("php_values.usual.processes", 16)
         .equals("php_values.usual.start", "ready")
         .equals("php_values.limits.memory", json!([32, 2048]))
+        .equals("php_values.limits.job_memory", json!([128, 4096]))
         .equals("php_values.max_memory_since", "8.5")
         .equals("php_values.commands.5", "proc_open")
         .has_count("php_values.more", 8)
@@ -565,7 +568,7 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
         &owner,
         &site,
         json!({
-            "memory": 256, "processes": 8, "start": "needed", "block_commands": true,
+            "memory": 256, "processes": 8, "start": "needed", "job_memory": 512, "block_commands": true,
             "more": { "max_file_uploads": 50, "pm.max_requests": 500 }
         }),
     )
@@ -582,6 +585,7 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
         memory: Some(256),
         processes: Some(8),
         start: Some(PhpStart::Needed),
+        job_memory: Some(512),
         block_commands: true,
         more: serde_json::from_value(json!({ "max_file_uploads": 50, "pm.max_requests": 500 })).unwrap(),
         ..PhpSettings::default()
@@ -609,6 +613,7 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
         "memory for one request from 128 MB to 256 MB",
         "processes from automatic to 8",
         "processes ready from automatic to when needed",
+        "memory for one job from no limit to 512 MB",
         "system commands from web pages from allowed to blocked",
         "files in one upload from 20 to 50",
         "requests for one process from 1000 to 500"
@@ -703,6 +708,38 @@ async fn values_that_do_not_work_leave_the_site_as_it_was(app: Application) -> l
         assert!(error.starts_with(words), "{error}");
         assert!(Site::find_or_fail(site.id).await?.php_settings.is_none());
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_limit_for_background_work_speaks_of_the_workers(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    choose(&app, &owner, &site, json!({ "job_memory": 256 }))
+        .await
+        .assert_redirect();
+    let change = SitePhpChange::query().first_or_fail().await?;
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+    let (change, _) = step(&change, &runner).await?;
+    let runner = FakeRunner::new();
+    let restarting = job("change_php", "running", "restarting_workers", json!({}));
+    runner.on_key("job.status", restarting);
+    let (change, _) = step(&change, &runner).await?;
+    let words = "Restarting the workers. They finish their jobs first";
+    assert!(change.log.iter().any(|line| line.text == words), "{:?}", change.log);
+    let runner = FakeRunner::new();
+    runner.on_key("php.status", versions(&["8.4"], Some((site.id, "8.4"))));
+    let failed = json!({ "problem": "php_undone" });
+    runner.on_key("job.status", job("change_php", "failed", "restoring", failed));
+    let (change, _) = step(&change, &runner).await?;
+    assert!(
+        change
+            .error
+            .unwrap()
+            .starts_with("The workers did not start with the new limit")
+    );
     Ok(())
 }
 
@@ -1465,6 +1502,23 @@ async fn the_first_page_names_the_worst_limit_until_the_values_change(app: Appli
     let shown = limit(&app, &owner, &site, "").await;
     assert_eq!((&shown["of"], &shown["count"]), (&json!("memory"), &json!(3)));
     assert_eq!(limit(&app, &owner, &site, "/logs").await, Value::Null);
+
+    // A limit for background work is none for web pages.
+    create!(SitePhpChange {
+        site_id: site.id,
+        actor: "Alex",
+        from_version: "8.5",
+        to_version: "8.5",
+        state: PhpChangeState::Done,
+        from_settings: Some(Json(PhpSettings::default())),
+        to_settings: Some(Json(PhpSettings {
+            job_memory: Some(256),
+            ..PhpSettings::default()
+        })),
+        finished_at: laravel::now().timestamp(),
+    })
+    .await?;
+    assert_eq!(limit(&app, &owner, &site, "").await["of"], json!("memory"));
 
     // What happened before the values changed says nothing about the new ones.
     create!(SitePhpChange {

@@ -99,6 +99,10 @@ the scheduler and the terminal go on as before. **Most memory a request may ask 
 more and more memory, with PHP 8.5 or later. And **More PHP settings** is a list with a search for the values that few apps
 need, such as the number of files in one upload.
 
+**Background work** on the same page sets the most memory that one job of a worker or one scheduled command may take. It is off
+at first, so nothing changes by itself. The commands that the scheduler starts get it too, and web pages keep their own limit.
+Only the workers restart for it, after the jobs that they hold. This needs sokmo-agent 0.15.0.
+
 The page also shows what the site really used in the last 7 days: the largest page, the most processes that were busy at once,
 the largest upload and the slowest request, each inside the line of its limit. When visitors ran into a limit, it says how
 often and when, and suggests values that help and still fit the server. When none did, one sentence at the top says so.
@@ -859,6 +863,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   behind its socket, which loses no request, and the old values come back when the site does not answer.
 - The same job keeps web pages from starting programs, sets the most memory that a request may ask for (PHP 8.5 or later), and
   changes eight more values from a fixed list. Each has a range, and nothing else gets into a file.
+- The same job sets the most memory for one job of a worker or one scheduled command of a site, from 128 MB to 4 GB. It restarts
+  only the workers. What a job or the scheduler starts gets the limit too, and web pages and the terminal never do.
 - The same job adds PHP extensions to one site, from a fixed list, for its web pages, workers, scheduler and terminal. Other
   sites do not get them. In the trial PHP must also say that it loaded each one, because it starts without a broken one.
 - Another PHP version brings the extensions of a site along. When the server cannot install one for that version, the change is

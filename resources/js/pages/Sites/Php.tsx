@@ -22,6 +22,7 @@ import { cn } from '@/lib/cn';
 import { formatList, formatMonth, plural } from '@/lib/format';
 import { canChoose } from '@/lib/phpExtensions';
 import {
+    jobMemory,
     maxMemory,
     megabytes,
     phpChanges,
@@ -266,11 +267,7 @@ function Values({
                                 title="Memory and processes"
                                 icon="memory"
                                 description={
-                                    values.used?.requests ? (
-                                        <UsedLegend used={values.used} />
-                                    ) : (
-                                        'For its web pages. Workers and commands have no limit.'
-                                    )
+                                    values.used?.requests ? <UsedLegend used={values.used} /> : 'For its web pages'
                                 }
                             />
                             <div className="divide-y divide-line-muted border-t border-line-muted">
@@ -374,6 +371,28 @@ function Values({
                                 </PhpNumberRow>
                                 <PhpNumberRow {...row('fields')}>
                                     PHP drops what is above it, and the visitor sees no error.
+                                </PhpNumberRow>
+                            </div>
+                        </Card>
+                        <Card as="section" aria-labelledby="php-jobs-title" className="max-xl:order-4">
+                            <CardHeader
+                                id="php-jobs-title"
+                                title="Background work"
+                                icon="worker"
+                                description="For its workers and scheduler"
+                            />
+                            <div className="divide-y divide-line-muted border-t border-line-muted">
+                                <PhpNumberRow
+                                    about={jobMemory}
+                                    value={draft.job_memory ?? 0}
+                                    saved={chosen.job_memory ?? 0}
+                                    usual={0}
+                                    limits={limits.job_memory}
+                                    onChange={(value) => set('job_memory', value || undefined)}
+                                >
+                                    {draft.job_memory
+                                        ? 'A job or scheduled command that needs more is stopped.'
+                                        : 'A job or scheduled command may take as much as it needs.'}
                                 </PhpNumberRow>
                             </div>
                         </Card>
@@ -514,7 +533,10 @@ function Review({
     const [now, next] = [phpUse(values, chosen), phpUse(values, draft)];
     const changed = phpChanges(values, chosen, draft);
     const normal = draft.memory ?? values.usual.memory;
-    const small = changed.some(({ key }) => key.endsWith('memory')) && phpTooSmall(values, draft);
+    const small = changed.some(({ key }) => key === 'memory' || key === 'max_memory') && phpTooSmall(values, draft);
+    const jobs = changed.some(({ key }) => key === 'job_memory');
+    // Web pages do not get it, so there is nothing to try.
+    const onlyJobs = jobs && changed.length === 1;
     const cell = 'min-w-0 px-3 max-sm:px-2 py-2 [overflow-wrap:anywhere]';
 
     function save() {
@@ -540,8 +562,12 @@ function Review({
             onClose={close}
             locked={saving}
             className="w-[min(600px,calc(100vw-2rem))]"
-            title={`Give ${site.name} these values?`}
-            description={`Sokmo tries them beside the running site first. Visitors get them only when ${site.health_path} answers. Otherwise nothing changes.`}
+            title={onlyJobs ? `Give ${site.name} this value?` : `Give ${site.name} these values?`}
+            description={
+                onlyJobs
+                    ? 'Only its workers and scheduler get it. Web pages do not notice.'
+                    : `Sokmo tries them beside the running site first. Visitors get them only when ${site.health_path} answers. Otherwise nothing changes.`
+            }
         >
             <div className="flex flex-col gap-4 text-[12.5px]">
                 <div className="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1.1fr)] max-sm:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.25fr)]">
@@ -550,7 +576,7 @@ function Review({
                         <Column title="Now" tone="ok" chip="in use" />
                     </span>
                     <span className={cn(cell, 'ml-2 rounded-t-md border border-b-0 border-dashed border-line-strong')}>
-                        <Column title="New" tone="info" chip="tried first" />
+                        <Column title="New" tone="info" chip={onlyJobs ? 'for new jobs' : 'tried first'} />
                     </span>
                     {changed.map(({ key, name, was, now: wanted }, index) => {
                         const last = index === changed.length - 1 && !(now && next && now.most !== next.most);
@@ -629,13 +655,28 @@ function Review({
                             error.
                         </li>
                     )}
-                    <li>No request is lost. Deploys wait until it is done, a few seconds.</li>
+                    {jobs && draft.job_memory && (
+                        <>
+                            <li>
+                                A job or scheduled command that needs more than {sayValue(jobMemory, draft.job_memory)}{' '}
+                                is stopped. The next job starts 2 seconds later.
+                            </li>
+                            <li>
+                                Laravel runs the stopped job again, or counts it as failed, after 90 seconds or the{' '}
+                                <code>retry_after</code> of the app.
+                            </li>
+                        </>
+                    )}
+                    {jobs && <li>The workers finish their jobs, then start again. Deploys wait for that.</li>}
+                    {!onlyJobs && (
+                        <li>No request is lost.{!jobs && ' Deploys wait until it is done, a few seconds.'}</li>
+                    )}
                     <li>The old values stay one press away on this page, and in the Diary.</li>
                 </ul>
                 <FormAlert messages={Object.values(errors)} />
                 <ActionBar cancel={close} busy={saving}>
                     <Button onClick={save} data-autofocus loading={saving} loadingText="Starting…">
-                        Try and save
+                        {onlyJobs ? 'Save' : 'Try and save'}
                     </Button>
                 </ActionBar>
             </div>

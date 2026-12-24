@@ -348,6 +348,13 @@ fn explain_change(job: &JobStatus, change: &SitePhpChange) -> String {
         return explain_extensions(job, change, &answered, php_extensions::called(added.and(removed)));
     }
     match job.problem.filter(|_| change.to_settings.is_some()) {
+        Some(JobProblem::PhpUndone) if change.only_jobs() => {
+            "The workers did not start with the new limit, so they have the old one again.".into()
+        }
+        Some(JobProblem::PhpNotRestored) if change.only_jobs() => {
+            "The workers did not start with the new limit, and going back did not work either. Look at their log."
+                .into()
+        }
         Some(JobProblem::SiteUnhealthy) => {
             "The site does not answer on its health page now. Repair it first, then change its PHP values.".into()
         }
@@ -1000,11 +1007,21 @@ fn running(change: &SitePhpChange) -> db::Builder<SitePhpChange> {
 
 /// What a step looks like in the output.
 fn words(step: JobStep, change: &SitePhpChange) -> Option<String> {
+    if change.only_jobs() {
+        let words = match step {
+            JobStep::Changing => "Giving the limit to the workers and the scheduler",
+            JobStep::RestartingWorkers => "Restarting the workers. They finish their jobs first",
+            JobStep::Restoring => "Going back to the limit of before",
+            _ => return None,
+        };
+        return Some(words.to_owned());
+    }
     if change.to_settings.is_some() {
         let words = match step {
             JobStep::Checking => "Checking that the site answers",
             JobStep::Trying => "Trying the new values beside the running site",
             JobStep::Changing => "The trial worked. Giving the values to the site",
+            JobStep::RestartingWorkers => "The site answers. Restarting the workers",
             JobStep::Restoring => "Going back to the values of before",
             _ => return None,
         };

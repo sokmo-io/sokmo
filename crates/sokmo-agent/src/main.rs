@@ -379,6 +379,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     system::peer(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
     if site.php.is_some() {
         close_folders(host, web_server, &site)?;
+        change::offer_job_memory(host, &files)?;
     }
     let front = &files.site;
     let visible = host.config(&front.path)?.as_ref() != Some(&front.contents);

@@ -27,6 +27,9 @@ export const startWords = { ready: 'Always', needed: 'When needed' };
 
 export const COMMANDS = { name: 'Block system commands', ini: 'disable_functions' };
 
+/** For background work. The first step above Laravel's own 128 MB, after which a worker starts afresh anyway. */
+export const jobMemory: About = { name: 'Memory for one job', ini: 'memory_limit', unit: 'MB', step: 64, fromOff: 256 };
+
 /** What an app may give one request by itself. After "Off" comes twice what each request has anyway. */
 export const maxMemory = (memory: number, most: number): About => ({
     name: 'Most memory a request may ask for',
@@ -70,6 +73,7 @@ export function phpChanges(
             },
         ]),
         ['max_memory', memory.name, ({ max_memory }) => sayValue(memory, max_memory ?? 0)],
+        ['job_memory', jobMemory.name, ({ job_memory }) => sayValue(jobMemory, job_memory ?? 0)],
         [
             'start',
             START.name,

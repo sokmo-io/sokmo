@@ -615,6 +615,23 @@ more() {
     same "blog can still start one" "$(grep -c disable_functions "$units/blog-web.conf" || true)" 0
     whole 1 8.4
 
+    echo "== Memory for background work"
+    # What PHP says in the environment of the worker that runs now, also as the child of another PHP.
+    job_memory() {
+        local own
+        mapfile -t own < <(tr '\0' '\n' <"/proc/$(main_pid acme-worker@1.service)/environ" |
+            grep -E '^(PHP_INI_SCAN_DIR|SOKMO_JOB_MEMORY)=')
+        env "${own[@]}" php8.4 -r 'passthru(PHP_BINARY . " -r \"echo ini_get(\\\"memory_limit\\\");\"");'
+    }
+    same "a worker has no limit" "$(job_memory)" -1
+    pid=$(main_pid acme-web.service)
+    check "acme gets one" gives_well '{"job_memory":256}'
+    same "a worker has it" "$(job_memory)" 256M
+    check "so has the scheduler" grep -qx 'Environment=SOKMO_JOB_MEMORY=256M' "$units/acme-scheduler.service"
+    same "the web pages went on" "$(main_pid acme-web.service)" "$pid"
+    same "the terminal has none" "$(as 1 php8.4 -r 'echo ini_get("memory_limit");')" -1
+    whole 1 8.4
+
     echo "== A site that needs a command, found by the trial"
     check "back to the defaults" gives_well '{}'
     pack cdcdcdc needs_a_command

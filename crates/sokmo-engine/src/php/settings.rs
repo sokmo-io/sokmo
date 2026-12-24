@@ -1,4 +1,4 @@
-//! The PHP values a person can choose for the web pages of a site.
+//! The PHP values a person can choose for a site: for its web pages, and one for its background work.
 
 use std::ops::RangeInclusive;
 
@@ -23,6 +23,10 @@ pub const FIELDS: RangeInclusive<u32> = 100..=100_000;
 pub const MAX_MEMORY: RangeInclusive<u16> = 32..=4096;
 /// The first PHP that has such a limit. Without it an app can take as much as it wants.
 pub const MAX_MEMORY_SINCE: PhpVersion = PhpVersion::V8_5;
+
+/// Megabytes that one job of a worker or one scheduled command may use. The least is what PHP gives a web
+/// page, so an app that runs can also start its worker.
+pub const JOB_MEMORY: RangeInclusive<u16> = 128..=4096;
 
 /// The functions of PHP that start a program on the server.
 pub const COMMANDS: [&str; 7] = [
@@ -79,6 +83,9 @@ pub struct PhpSettings {
     /// See [`MAX_MEMORY`]. It waits while the site runs a PHP before [`MAX_MEMORY_SINCE`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_memory: Option<u16>,
+    /// See [`JOB_MEMORY`]. Without it, background work has no limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_memory: Option<u16>,
     /// Web pages cannot use [`COMMANDS`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub block_commands: bool,
@@ -93,6 +100,15 @@ impl PhpSettings {
         *self == Self::default()
     }
 
+    /// Without what only background work has. When this stays the same, no web page notices a change.
+    #[must_use]
+    pub fn for_pages(self) -> Self {
+        Self {
+            job_memory: None,
+            ..self
+        }
+    }
+
     /// Checks every value against its range.
     pub fn validate(&self) -> Result<(), ValidationError> {
         fn within<T: PartialOrd>(value: Option<T>, range: &RangeInclusive<T>) -> bool {
@@ -104,6 +120,7 @@ impl PhpSettings {
             && within(self.seconds, &SECONDS)
             && within(self.fields, &FIELDS)
             && within(self.max_memory, &MAX_MEMORY)
+            && within(self.job_memory, &JOB_MEMORY)
             && self.max_memory.is_none_or(|most| most >= self.memory())
             && self.more.valid();
         if valid {
@@ -131,7 +148,7 @@ impl PhpSettings {
         self.upload.unwrap_or(DEFAULT_UPLOAD)
     }
 
-    /// The lines of PHP-FPM's pool file that a choice adds. The app can still raise its memory, time and
+    /// The lines of PHP-FPM's pool file that a choice adds. Background work does not read it. The app can still raise its memory, time and
     /// fields while it runs, as many packages for exports do.
     pub fn directives(&self, version: PhpVersion) -> String {
         let most = self.max_memory.filter(|_| version >= MAX_MEMORY_SINCE);
@@ -169,6 +186,7 @@ mod tests {
         seconds: Some(120),
         fields: Some(5000),
         max_memory: None,
+        job_memory: Some(512),
         block_commands: false,
         more: PhpMore::empty(),
     };
@@ -271,6 +289,14 @@ mod tests {
             },
             PhpSettings {
                 fields: Some(99),
+                ..ALL
+            },
+            PhpSettings {
+                job_memory: Some(127),
+                ..ALL
+            },
+            PhpSettings {
+                job_memory: Some(4097),
                 ..ALL
             },
         ];

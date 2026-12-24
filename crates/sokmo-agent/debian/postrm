@@ -27,6 +27,8 @@ if [ "${1:-}" = purge ]; then
     # `php` is then the newest installed version again, as Debian has it.
     if [ -f /usr/lib/sokmo-php ]; then update-alternatives --remove php /usr/lib/sokmo-php; fi
     rm -f /usr/lib/sokmo-php /etc/sokmo-php
+    rm -f /usr/lib/sokmo-php-jobs/memory.ini
+    if [ -d /usr/lib/sokmo-php-jobs ]; then rmdir --ignore-fail-on-non-empty /usr/lib/sokmo-php-jobs; fi
     if command -v nft >/dev/null; then nft destroy table inet sokmo_guard; fi
     rm -f /etc/sokmo-guard.nft
     rm -f /etc/ssh/sshd_config.d/90-sokmo.conf /etc/sudoers.d/sokmo

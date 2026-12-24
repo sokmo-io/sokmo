@@ -38,6 +38,7 @@ const values: PhpValues = {
         seconds: [5, 3600],
         fields: [100, 100_000],
         max_memory: [32, 4096],
+        job_memory: [128, 4096],
     },
     commands: ['exec', 'proc_open'],
     more: [
@@ -214,6 +215,32 @@ it('has the most memory a request may ask for only where PHP has it', () => {
     );
     press('Try and save');
     expect(put.mock.calls[0]![1]).toEqual({ max_memory: 256, processes: 10 });
+});
+
+it('gives background work a limit of its own, without a trial for web pages', () => {
+    show();
+    expect(text()).toContain('may take as much as it needs');
+    press('More: Memory for one job');
+    expect(text()).toContain('A job or scheduled command that needs more is stopped.');
+    expect(text()).toContain('Fits, also when all are busy');
+    press('Review and save');
+    expect(text()).toContain('Web pages do not notice.');
+    expect(text()).toContain('needs more than 256 MB is stopped');
+    expect(text()).not.toContain('No request is lost');
+    press('Save');
+    expect(put.mock.calls[0]![1]).toEqual({ job_memory: 256 });
+});
+
+it('takes the limit for background work away, and tries what comes with it', () => {
+    show({ chosen: { job_memory: 128 } });
+    press('Less: Memory for one job');
+    press('More: Time');
+    press('Review and save');
+    expect(text()).toContain('Sokmo tries them beside the running site first');
+    expect(text()).toContain('The workers finish their jobs');
+    expect(text()).not.toContain('is stopped');
+    press('Try and save');
+    expect(put.mock.calls[0]![1]).toEqual({ seconds: 40 });
 });
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();

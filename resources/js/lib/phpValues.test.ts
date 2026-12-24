@@ -132,6 +132,7 @@ const used = (more: object = {}, hits: object = {}): PhpValues =>
             seconds: [5, 3600],
             fields: [100, 100_000],
             max_memory: [32, 4096],
+            job_memory: [128, 4096],
         },
         used: { read_at: at, since: at, requests: 9, processes: { most: 5, at }, ...more, hits },
     }) as unknown as PhpValues;

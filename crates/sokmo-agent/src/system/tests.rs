@@ -221,6 +221,10 @@ impl Host for Machine {
             }
             ("/usr/bin/dpkg-query", _) => "",
             ("/usr/bin/cat", _) => "MemTotal: 4194304 kB",
+            ("/usr/bin/install", _) => {
+                assert_eq!(args, ["-d", "-m", "0755", sokmo_engine::php::jobs::FOLDER]);
+                ""
+            }
             ("/usr/bin/df", _) => "Size\n60000000000",
             ("/usr/sbin/swapon", "--show=NAME") => self.swap.get().unwrap_or("/dev/sda2"),
             ("/usr/bin/dash", "-c") if args.get(2) == Some(&"pg-tls") => {
@@ -2043,6 +2047,21 @@ fn an_upgrade_gives_php_sites_the_new_pool_with_a_reload() -> Result<()> {
     assert_eq!((host.config(pool)?, reloads(&host)), (Some(new), 1));
     let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
     reconcile(&host, &record, std::slice::from_ref(&record), None)?;
+    assert_eq!(reloads(&host), 0);
+
+    // Only a site with a limit for its background work needs the file for it, and gets it back.
+    use sokmo_engine::php::jobs;
+    assert_eq!(host.config(jobs::FILE)?, None);
+    let mut limited = record.clone();
+    limited.site.php_settings.job_memory = Some(256);
+    let files = registry::render(&host, &limited.site.target()?)?;
+    limited.remember(&files);
+    for file in [&files.worker, &files.scheduler] {
+        host.install(&file.path, Some(&file.contents))?;
+    }
+    host.calls.take();
+    reconcile(&host, &limited, std::slice::from_ref(&limited), None)?;
+    assert_eq!(host.config(jobs::FILE)?.as_deref(), Some(jobs::INI));
     assert_eq!(reloads(&host), 0);
     Ok(())
 }

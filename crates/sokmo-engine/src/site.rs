@@ -26,8 +26,8 @@ use std::time::Duration;
 use crate::deploy::as_user_prefix;
 use crate::error::{PlanError, ValidationError};
 use crate::laravel_php;
-use crate::php::extensions;
 use crate::php::room::PhpPool;
+use crate::php::{extensions, jobs};
 use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep};
@@ -223,6 +223,7 @@ impl SiteTemplates {
             .php_ini_folder()
             .map(|folder| format!("Environment={}\n", extensions::variable(&folder)))
             .unwrap_or_default();
+        let jobs = jobs::environment(site.php_ini_folder().as_deref(), site.php_settings.job_memory);
         let processes = php_pool.map(|usual| site.php_settings.pool(usual).directives());
         let chosen = site
             .php
@@ -244,6 +245,7 @@ impl SiteTemplates {
             ("public", laravel_php::PUBLIC),
             ("entry", laravel_php::ENTRY),
             ("php_extensions", extensions.as_str()),
+            ("php_jobs", jobs.as_str()),
             ("php_background", when_php(PHP_BACKGROUND)),
             ("php_limits", when_php(&php_limits)),
             ("web_server", self.web_server.name()),
@@ -1115,6 +1117,21 @@ mod tests {
             assert_eq!(with.contents.replace(&line, ""), without.contents);
         }
         assert_eq!((&with.php.unwrap(), &with.site), (&php, &files.site));
+
+        // The memory for one job is only in the units for background work.
+        let mut limited = site.clone();
+        limited.php_settings.job_memory = Some(256);
+        let after = templates.render(&limited, 150, Some(pool)).unwrap();
+        for (after, before) in [(&after.worker, &with.worker), (&after.scheduler, &with.scheduler)] {
+            let lines = format!(
+                "{}:{}\nEnvironment=SOKMO_JOB_MEMORY=256M\n",
+                line.trim_end(),
+                jobs::FOLDER
+            );
+            assert_eq!(after.contents, before.contents.replace(&line, &lines), "{}", after.path);
+        }
+        assert_eq!((&after.web, &after.site), (&with.web, &with.site));
+        assert_eq!(after.php.unwrap(), php);
         assert!(php.pool.contents.contains("pm.max_children = 8\n"));
         assert!(files.site.contents.contains("unix//run/app-example-com-web.sock"));
         assert!(SitePlan::new(&server("root"), &site, &other, None).is_err());

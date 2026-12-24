@@ -195,6 +195,7 @@ jobs:
                       text=${text//"{{worker_stop_timeout}}"/150}
                       text=${text//"{{app}}"/"$base/current/app"}
                       text=${text//"{{php_extensions}}"/}
+                      text=${text//"{{php_jobs}}"/}
                       text=${text//"{{php_background}}"/}
                       text=${text//"{{php_limits}}"/}
                       text=${text//"{{web_server}}"/Caddy}

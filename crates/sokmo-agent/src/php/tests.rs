@@ -2,6 +2,8 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 
+use sokmo_engine::php::jobs;
+
 use crate::tests::spec;
 
 const NOW: PhpVersion = PhpVersion::V8_4;
@@ -635,6 +637,7 @@ fn a_purge_takes_php_away_again() {
     let postrm = include_str!("../../debian/postrm");
     assert!(postrm.contains(&format!("update-alternatives --remove php {TERMINAL_PATH}")));
     assert!(postrm.contains(&format!("rm -f {TERMINAL_PATH} {CHOICE_PATH}\n")));
+    assert!(postrm.contains(&format!("rm -f {}\n", jobs::FILE)));
     assert!(TERMINAL.contains(&format!("read -r sokmo_version <{CHOICE_PATH}\n")));
 }
 
@@ -743,6 +746,9 @@ fn php_is_the_version_of_the_site_whose_folder_this_is() {
         String::from_utf8(output.stdout).unwrap().trim_end().to_owned()
     };
     let old = format!(":{folders}/shop/8.6-2");
+    // What a worker or the scheduler starts keeps the limit for one job, with the folder of this site.
+    let jobs = format!(":{}", jobs::FOLDER);
+    let [own_jobs, old_jobs] = [&own, &old].map(|folder| format!("{folder}{jobs}"));
     for (folder, before, expected) in [
         ("home/acme/shop/current", None, own.as_str()),
         ("home/acme/shop", Some(old.as_str()), &own),
@@ -750,6 +756,10 @@ fn php_is_the_version_of_the_site_whose_folder_this_is() {
         ("home/acme/shop", Some(""), ""),
         ("home/acme/blog", None, "none"),
         ("units", Some(old.as_str()), "none"),
+        ("home/acme/shop", Some(&old_jobs), &own_jobs),
+        ("home/acme/shop", Some(&jobs), &own_jobs),
+        ("units", Some(&old_jobs), &jobs),
+        ("units", Some(&jobs), &jobs),
     ] {
         assert_eq!(reads(folder, before), expected, "{folder} {before:?}");
     }
