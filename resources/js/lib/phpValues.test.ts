@@ -13,6 +13,7 @@ import {
     phpMost,
     phpNumbers,
     phpRaised,
+    phpTooSmall,
     phpUse,
     withMore,
     withPhp,
@@ -172,14 +173,24 @@ it('suggests a limit when the app gives a page more memory than the limit says',
     // What a page took before the values changed says nothing about them.
     expect(phpRaised({ ...page(143), changed_at: '2026-12-23T11:00:00Z' })).toBeNull();
     const large = { total: 63_000, kept: 1500 };
-    expect(phpCap({ ...page(143), memory: large }, {})).toEqual({ max_memory: 192 });
+    // Both, because PHP gives nothing to an app that asks for more than the most.
+    expect(phpCap({ ...page(143), memory: large }, {})).toEqual({ memory: 256, max_memory: 256 });
     // With room to grow: 250 of 256 MB would be the next page that fails.
-    expect(phpCap({ ...page(250), memory: large }, {})).toEqual({ max_memory: 384 });
+    expect(phpCap({ ...page(250), memory: large }, {})).toEqual({ memory: 512, max_memory: 512 });
     // No fewer processes than were busy at once.
-    const quiet = { ...page(143), memory: { total: 3915, kept: 1176 } };
-    quiet.used = { ...quiet.used!, processes: { most: 5, at: '2026-12-23T10:00:00Z' } };
-    expect(phpCap(quiet, {})).toEqual({ max_memory: 192, processes: 14 });
-    quiet.used = { ...quiet.used, processes: { most: 15, at: '2026-12-23T10:00:00Z' } };
+    const quiet = page(143);
+    expect(phpCap(quiet, {})).toEqual({ memory: 256, max_memory: 256, processes: 10 });
+    quiet.used = { ...quiet.used!, processes: { most: 11, at: '2026-12-23T10:00:00Z' } };
     expect(phpCap(quiet, {})).toBeNull();
     expect(phpCap({ ...page(4000), memory: large }, {})).toBeNull();
+});
+
+it('knows when the largest page has no room any more', () => {
+    const page = (mb: number) => used({ memory: { most: mb * 1024 ** 2, at: '2026-12-23T10:00:00Z' } });
+    expect(phpTooSmall(page(100), {})).toBeNull();
+    expect(phpTooSmall(page(100), { memory: 64 })).toBe(100);
+    expect(phpTooSmall(page(203), { max_memory: 160 })).toBe(203);
+    expect(phpTooSmall(page(203), { memory: 256, max_memory: 256 })).toBeNull();
+    // It raises its own limit, so a lower normal one changes nothing for it.
+    expect(phpTooSmall(page(203), { memory: 64 })).toBeNull();
 });

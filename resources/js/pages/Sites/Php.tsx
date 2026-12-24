@@ -28,7 +28,9 @@ import {
     phpHit,
     phpMost,
     phpNumbers,
+    phpTooSmall,
     phpUse,
+    sayPhp,
     sayValue,
     START,
     startWords,
@@ -306,7 +308,9 @@ function Values({
                                         onChange={(value) => set('max_memory', value || undefined)}
                                     >
                                         {draft.max_memory
-                                            ? 'No page gets more than this, also when the app asks for it.'
+                                            ? draft.max_memory > memory
+                                                ? `No page gets more than this. One that asks for even more keeps ${sayPhp('memory', memory)}.`
+                                                : 'No page gets more than this, also when the app asks for it.'
                                             : 'An app can give one of its pages more memory, without any limit.'}
                                     </PhpNumberRow>
                                 )}
@@ -509,6 +513,8 @@ function Review({
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [now, next] = [phpUse(values, chosen), phpUse(values, draft)];
     const changed = phpChanges(values, chosen, draft);
+    const normal = draft.memory ?? values.usual.memory;
+    const small = changed.some(({ key }) => key.endsWith('memory')) && phpTooSmall(values, draft);
     const cell = 'min-w-0 px-3 max-sm:px-2 py-2 [overflow-wrap:anywhere]';
 
     function save() {
@@ -610,10 +616,17 @@ function Review({
                             the scheduler and the terminal keep them.
                         </li>
                     )}
+                    {small && (
+                        <li>
+                            The largest page of the last days took {sayPhp('memory', Math.ceil(small))}. It would get an
+                            error.
+                        </li>
+                    )}
                     {draft.max_memory && draft.max_memory !== chosen.max_memory && (
                         <li>
-                            No page gets more than {sayValue(maxMemory(0, 0), draft.max_memory)}. Laravel can show an
-                            error when the app asks for more.
+                            No page gets more than {sayPhp('memory', draft.max_memory)}. One that asks for more{' '}
+                            {draft.max_memory > normal ? `keeps ${sayPhp('memory', normal)}, and ` : ''}can get an
+                            error.
                         </li>
                     )}
                     <li>No request is lost. Deploys wait until it is done, a few seconds.</li>

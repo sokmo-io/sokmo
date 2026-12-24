@@ -92,8 +92,9 @@ often and when, and suggests values that help and still fit the server. When non
 The first page of a PHP site says when requests ran out of memory or time in the last seven days, with a button to the page
 where the limit is. It goes away when the limit changes.
 
-The PHP page says when the app gave one of its pages more memory than the limit. From PHP 8.5 it suggests a value for **Most
-memory a request may ask for** that leaves room for that page and still fits the server.
+The PHP page says when the app gave one of its pages more memory than the limit. From PHP 8.5 it suggests a limit
+that leaves room for that page and still fits the server. The question before saving names the largest page of the last days
+when the new values are too small for it.
 
 A site can have **PHP extensions** of its own, such as `imagick` for pictures or `soap` for older web services. The page PHP
 says in one sentence whether the app has everything it needs, from its `composer.json` and `composer.lock`, and adds what is
