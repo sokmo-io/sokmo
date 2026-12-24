@@ -69,6 +69,8 @@ pub struct OutputLine {
     pub stream: OutputStream,
     /// The text. Bytes that are not UTF-8 are replaced.
     pub text: String,
+    /// The line was too long, and `text` is only its beginning.
+    pub cut: bool,
 }
 
 impl OutputLine {
@@ -77,6 +79,7 @@ impl OutputLine {
         Self {
             stream: OutputStream::Stdout,
             text: text.into(),
+            cut: false,
         }
     }
 
@@ -85,6 +88,7 @@ impl OutputLine {
         Self {
             stream: OutputStream::Stderr,
             text: text.into(),
+            cut: false,
         }
     }
 }

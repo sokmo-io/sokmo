@@ -271,6 +271,8 @@ export interface FoundProgram {
     ports: number[];
     /** What a setup does to it. */
     effect: 'stays' | 'closed' | 'replaced' | 'in_the_way';
+    /** It started after the last answer. */
+    new?: boolean;
 }
 
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {

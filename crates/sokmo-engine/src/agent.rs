@@ -1,8 +1,10 @@
 //! The panel and helper share this protocol. Paths and unit names are always derived locally.
 
+use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
+use serde_json::ser::Formatter;
 
 use crate::database::DatabaseKind;
 use crate::laravel_php::ReleaseTask;
@@ -17,6 +19,25 @@ pub const USER: &str = "sokmo";
 pub const HELPER: &str = "sudo -n /usr/sbin/sokmo-agent";
 /// Reject incompatible helpers before switching login.
 pub const PROTOCOL: u32 = 1;
+
+/// An answer of the agent, with a line for each part: whoever reads it cuts a line that is too long.
+pub fn answer(answer: &impl Serialize) -> serde_json::Result<String> {
+    let mut text = Vec::new();
+    answer.serialize(&mut serde_json::Serializer::with_formatter(&mut text, Lines))?;
+    String::from_utf8(text).map_err(serde::ser::Error::custom)
+}
+
+struct Lines;
+
+impl Formatter for Lines {
+    fn begin_array_value<W: ?Sized + io::Write>(&mut self, to: &mut W, first: bool) -> io::Result<()> {
+        to.write_all(if first { b"\n" } else { b",\n" })
+    }
+
+    fn begin_object_key<W: ?Sized + io::Write>(&mut self, to: &mut W, first: bool) -> io::Result<()> {
+        self.begin_array_value(to, first)
+    }
+}
 
 /// Journal cursors are opaque, bounded tokens, never command options.
 pub fn valid_journal_cursor(cursor: &str) -> bool {

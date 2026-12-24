@@ -6,7 +6,8 @@
 #         SOKMO_POSTGRES_VERSION  optional; 15 and 16 need a newer agent than the others
 #         SOKMO_WITHOUT_AGENT  optional; 1 on the panel's own server, which gets no agent
 #         SOKMO_AGREED_PROGRAMS  optional; names of programs that run here already and that a person has
-#                              seen in the panel. With any other one the setup does not begin
+#                              seen in the panel. With any other one the setup does not begin,
+#                              and the message names all of them
 # Run as root: ssh root@<ip> 'bash -s' < 01-connect.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported (rerunning will not help)
 #             3 check failed · 75 temporary failure, such as no network (rerun later)
@@ -246,14 +247,16 @@ info "Host $(hostname), $cpus CPU, ${mem_mb} MB memory, ${disk_free_mb} MB free 
 
 # The panel's own server is checked by its installer.
 if [[ -z ${SOKMO_WITHOUT_AGENT:-} ]]; then
-    surprises=
+    met='' new=''
     while read -r name kind state ports; do
-        [[ -n $name && " ${SOKMO_AGREED_PROGRAMS:-} " != *" $name "* ]] || continue
+        [[ -n $name ]] || continue
         # A database that is stopped is only in the way where Sokmo installs the same one.
         [[ $state == running || ${SOKMO_SERVER_ROLE:-app_database} != app ]] || continue
-        surprises+="${surprises:+; }$name $kind $state $ports"
+        met+="${met:+; }$name $kind $state $ports"
+        [[ " ${SOKMO_AGREED_PROGRAMS:-} " == *" $name "* ]] || new=1
     done <<<"$(find_programs)"
-    [[ -z $surprises ]] || fail 3 "Programs run here already: $surprises. Nothing was changed on this server."
+    # The next answer replaces the last one, so it has to be about all of them.
+    [[ -z $new ]] || fail 3 "Programs run here already: $met. Nothing was changed on this server."
 fi
 
 hosts=()

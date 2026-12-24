@@ -588,6 +588,7 @@ roll_back() {
 # finding it here means this run, or one before it that was killed, did not finish.
 clean_up() {
     set +e
+    put_site_back
     if [[ -d $rollback_dir ]]; then
         # Not `( … ) ||`: bash would ignore set -e inside it.
         (
@@ -991,17 +992,34 @@ web_server_problem() {
     fi
 }
 
+# Puts the panel's site back as it was before a run that ended before the web server took the new one.
+# The old file needs no room on the disk: it is a second name, which the web server does not read.
+put_site_back() {
+    local file service
+    for file in /etc/caddy/sites/sokmo-panel.caddy /etc/nginx/sites/sokmo-panel.conf; do
+        rm -f "$file.new"
+        [[ -f $file.old ]] || continue
+        # An empty one says that there was no site before.
+        if [[ -s $file.old ]]; then mv -fT "$file.old" "$file"; else rm -f "$file"; fi
+        rm -f "$file.old"
+        if [[ $file == *.conf ]]; then service=nginx; else service=caddy; fi
+        # The run can have ended after the reload. A web server that does not run reads the file when it starts.
+        systemctl reload "$service.service" 2>/dev/null || true
+    done
+}
+
 configure_web_server() {
-    local name file previous='' problem_with
+    local name file problem_with
     name=$(web_server_name "$web_server")
     if [[ $web_server == nginx ]]; then
         file=/etc/nginx/sites/sokmo-panel.conf
     else
         file=/etc/caddy/sites/sokmo-panel.caddy
     fi
-    if [[ -f $file ]]; then previous=$(<"$file"); fi
-    "${web_server}_site" >"$file"
-    chmod 644 "$file"
+    { "${web_server}_site" >"$file.new" && chmod 644 "$file.new" && sync "$file.new"; } ||
+        fail 3 "Could not write the panel's site for $name. Check the free disk space. The previous one stays."
+    if [[ -f $file ]]; then ln "$file" "$file.old"; else : >"$file.old"; fi
+    mv -fT "$file.new" "$file"
     problem_with=$(web_server_problem)
     if [[ -n $problem_with ]]; then
         problem_with="$name rejected the panel's site: $problem_with"
@@ -1010,9 +1028,11 @@ configure_web_server() {
         problem_with="$name could not load the panel's site. See: journalctl -u $web_server -n 50"
     fi
     if [[ -n $problem_with ]]; then
-        if [[ -n $previous ]]; then printf '%s\n' "$previous" >"$file"; else rm -f "$file"; fi
+        put_site_back
         fail 3 "The previous $name configuration is back. $problem_with"
     fi
+    rm "$file.old"
+    sync "${file%/*}"
     ok "$name serves https://$domain"
 }
 
@@ -1085,6 +1105,8 @@ main() {
     trap 'exit 141' PIPE
     trap 'exit 143' TERM
     trap on_exit EXIT
+    # The provision steps may load the web server's files.
+    put_site_back
     choose_web_server
     if [[ $version == latest ]]; then
         version=$(latest_tag)

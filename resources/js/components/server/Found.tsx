@@ -124,8 +124,9 @@ export function Programs({ programs }: { programs: FoundProgram[] }) {
                                 <PartMark part={program.name} size={16} />
                             )}
                         </span>
-                        <span className="text-[13px] leading-[18px] font-medium text-fg [overflow-wrap:anywhere]">
-                            {foundName(program)}
+                        <span className="flex min-w-0 items-start justify-between gap-2 text-[13px] leading-[18px] font-medium text-fg">
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{foundName(program)}</span>
+                            {program.new && <ChoiceBadge mark="new" />}
                         </span>
                         <span className="col-start-2 text-[12.5px] leading-[18px] text-pretty text-fg-muted">
                             {whatHappens(program)}

@@ -5,13 +5,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::actions::deployments::{Actor, SiteBusy};
 use app::actions::{deployments, environments, php_extensions, php_versions};
-use app::jobs::{ServerUpkeep, SetUpSite};
+use app::jobs::{ChangeSitePhp, ServerUpkeep, SetUpSite};
 use app::models::{
     AccessToken, AppFacts, AuditLog, ChosenExtensions, Deployment, DeploymentStatus, DeploymentStep, LineTone,
     Membership, PHP_PROGRAM, PhpChangeState, PhpLeftover, Project, Release, Runtime, Server, ServerMetric, SetupStatus,
     Site, SiteAppReading, SitePhpChange, SitePhpUsage, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
 };
 use app::services::github::GitHub;
+use app::services::jobs::Next;
 use app::services::ssh_keys;
 use laravel::db::Json;
 use laravel::model::{create, joined, update};
@@ -786,7 +787,7 @@ async fn the_server_says_which_values_it_has_when_the_job_was_cut_off(app: Appli
 async fn step(change: &SitePhpChange, runner: &FakeRunner) -> laravel::Result<(SitePhpChange, bool)> {
     let remote = support::backups::remote(runner);
     let again = Box::pin(php_versions::advance(&remote, change.id)).await?;
-    Ok((SitePhpChange::find_or_fail(change.id).await?, again))
+    Ok((SitePhpChange::find_or_fail(change.id).await?, again != Next::Over))
 }
 
 #[laravel::test]
@@ -2006,6 +2007,201 @@ async fn the_panel_follows_what_the_server_has(app: Application) -> laravel::Res
     // A server that was set up again has none.
     upkeep(None).await;
     assert!(Site::find_or_fail(site.id).await?.php_extensions.is_none());
+    Ok(())
+}
+
+/// What the server says in a regular look, five minutes after the last one.
+async fn look(app: &Application, site: &Site, versions: Value, settings: Value) {
+    app.travel(5.minutes());
+    let runner = support::FakeRemote::new().install(app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+    );
+    runner.on_key("php.usage", FakeResponse::ok().stdout("[]"));
+    let versions: Vec<_> = versions
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(version, sites)| {
+            json!({ "version": version, "release": format!("{version}.14"), "ready": true, "sites": sites, "in_use": true })
+        })
+        .collect();
+    let status = json!({ "versions": versions, "terminal": null, "suggested": null, "settings": settings });
+    runner.on_key("php.status", FakeResponse::ok().stdout(status.to_string()));
+    let server_id = site.server_id;
+    app.job(ServerUpkeep { server_id }).await.assert_succeeded();
+}
+
+/// Sends the newest change to a server that takes it and then does not answer for hours.
+async fn lost(app: &Application) -> laravel::Result<SitePhpChange> {
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+    let (change, _) = step(&newest().await?, &runner).await?;
+    let ask = async || {
+        let silent = support::FakeRemote::new().refusing("Connection timed out");
+        Box::pin(php_versions::advance(&silent, change.id)).await?;
+        newest().await
+    };
+    // The panel was off for longer than two hours. One question without an answer says little.
+    app.travel(3.hours());
+    let waits = ask().await?;
+    assert_eq!(waits.state, PhpChangeState::Running);
+    assert!(
+        waits
+            .error
+            .unwrap()
+            .contains("The work goes on there, and Sokmo keeps asking.")
+    );
+    app.travel(119.minutes());
+    assert_eq!(ask().await?.state, PhpChangeState::Running);
+    app.travel(1.minute());
+    let over = ask().await?;
+    assert_eq!(over.state, PhpChangeState::Failed);
+    let error = over.error.as_deref().unwrap();
+    assert!(error.contains("for two hours") && error.ends_with("It looks again when the server answers."));
+    Ok(over)
+}
+
+#[laravel::test]
+async fn a_change_that_the_server_finished_during_an_outage_is_found_later(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let id = site.id;
+    look(&app, &site, json!({ "8.4": [id] }), json!([])).await;
+    let now = async || Site::find_or_fail(id).await;
+
+    ask(&app, &owner, &site, "8.5").await.assert_redirect();
+    lost(&app).await?;
+    // In the middle of a change, the server can name both.
+    look(&app, &site, json!({ "8.4": [id], "8.5": [id] }), json!([])).await;
+    assert_eq!(now().await?.php(), Some(PhpVersion::V8_4));
+    look(&app, &site, json!({ "8.4": [], "8.5": [id] }), json!([])).await;
+    app.travel(61.minutes());
+    look(&app, &site, json!({ "8.4": [], "8.5": [id] }), json!([])).await;
+    assert_eq!(now().await?.php(), Some(PhpVersion::V8_5));
+    assert_eq!(newest().await?.state, PhpChangeState::Done);
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.action", "site.php")
+        .equals("entries.0.result", "succeeded")
+        .equals("entries.0.meta.from", "8.4")
+        .equals("entries.0.meta.to", "8.5")
+        .equals(
+            "entries.0.meta.reason",
+            "The server had it already, and Sokmo had not heard of it.",
+        );
+    app.get(format!("/sites/{}", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("php.version", "8.5")
+        .missing("php.change");
+
+    // The way back is open, and while a change runs its own answer counts.
+    ask(&app, &owner, &site, "8.4").await.assert_redirect();
+    app.travel(61.minutes());
+    look(&app, &site, json!({ "8.6": [id] }), json!([])).await;
+    assert_eq!(now().await?.php(), Some(PhpVersion::V8_5));
+    Ok(())
+}
+
+#[laravel::test]
+async fn values_that_the_server_got_during_an_outage_are_found_later(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let on = json!({ "8.4": [site.id] });
+    look(&app, &site, on.clone(), json!([])).await;
+    choose(&app, &owner, &site, json!({ "memory": 256 }))
+        .await
+        .assert_redirect();
+    lost(&app).await?;
+    // One look is enough, although the last one was not an hour ago.
+    let has = json!([{ "site": site.id, "settings": { "memory": 256 } }]);
+    look(&app, &site, on.clone(), has).await;
+    assert_eq!(Site::find_or_fail(site.id).await?.chosen_php().memory, Some(256));
+    assert_eq!(newest().await?.state, PhpChangeState::Done);
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.action", "site.php_settings")
+        .equals(
+            "entries.0.meta.changed",
+            json!(["memory for one request from 128 MB to 256 MB"]),
+        );
+
+    // Values that this Sokmo cannot read are not the standard ones.
+    app.travel(61.minutes());
+    let newer = json!([{ "site": site.id, "settings": { "memory": "all" } }]);
+    look(&app, &site, on.clone(), newer).await;
+    assert_eq!(Site::find_or_fail(site.id).await?.chosen_php().memory, Some(256));
+    app.travel(61.minutes());
+    look(&app, &site, on, json!([])).await;
+    assert!(Site::find_or_fail(site.id).await?.php_settings.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_worker_lets_go_of_a_server_that_does_not_answer(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let silent = support::FakeRemote::new().refusing("Connection timed out");
+    let connections = silent.connections.clone();
+    silent.install(&app);
+    let looks = async |change_id| {
+        app.job(ChangeSitePhp { change_id }).await.assert_succeeded();
+        connections.swap(0, std::sync::atomic::Ordering::Relaxed)
+    };
+    let name = Server::find_or_fail(site.server_id).await?.name;
+    let note = format!("Sokmo cannot reach {name} right now. The work goes on there, and Sokmo keeps asking.");
+
+    ask(&app, &owner, &site, "8.5").await.assert_redirect();
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("change_php", "running", "starting", json!({})));
+    let (sent, _) = step(&newest().await?, &runner).await?;
+    assert_eq!(looks(sent.id).await, 2);
+    let mut change = newest().await?;
+    assert_eq!(change.state, PhpChangeState::Running);
+    assert_eq!(change.error.as_ref(), Some(&note));
+
+    // The same for the removal of the version that a failed try left.
+    update!(change {
+        state: PhpChangeState::Failed,
+        leftover: Some(PhpLeftover::Removing),
+        removal_job_id: Some(laravel::str::uuid7()),
+        removal_sent_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    assert_eq!(looks(change.id).await, 2);
+    let change = newest().await?;
+    assert_eq!(change.leftover, Some(PhpLeftover::Removing));
+    assert_eq!(change.removal_error, Some(note));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_that_the_site_has_already_is_done(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.14.0").await?;
+    for (has, state) in [("8.4", PhpChangeState::Failed), ("8.5", PhpChangeState::Done)] {
+        app.travel(1.minute());
+        ask(&app, &owner, &site, "8.5").await.assert_redirect();
+        let runner = support::backups::server("0.14.0");
+        runner.on_key("php.status", versions(&["8.4", "8.5"], Some((site.id, has))));
+        let refusal = "Error: This site already runs PHP 8.5 with these settings";
+        runner.on_key("job.start", FakeResponse::exit(1).stderr(refusal));
+        runner.on_key("job.status", support::backups::unknown());
+        let (change, _) = step(&newest().await?, &runner).await?;
+        assert_eq!(change.state, state, "{:?}", change.error);
+        assert_eq!(Site::find_or_fail(site.id).await?.php_version.as_deref(), Some(has));
+    }
     Ok(())
 }
 

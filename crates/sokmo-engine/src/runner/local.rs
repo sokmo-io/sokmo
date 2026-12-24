@@ -66,7 +66,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::runner::{OutputLine, OutputStream};
+    use crate::runner::OutputLine;
 
     fn command(script: &str, timeout: Duration) -> RemoteCommand {
         RemoteCommand {
@@ -96,10 +96,7 @@ mod tests {
         assert_eq!(exit.code, Some(3));
         assert!(lines.contains(&OutputLine::stdout("one")));
         assert!(lines.contains(&OutputLine::stderr("two")));
-        assert!(lines.contains(&OutputLine {
-            stream: OutputStream::Stdout,
-            text: "three".into()
-        }));
+        assert!(lines.contains(&OutputLine::stdout("three")));
     }
 
     #[tokio::test]

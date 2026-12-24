@@ -32,6 +32,30 @@ when you saw it. Before, **Also delete the database** took it along without a wo
 Removing a database after a restore removes the one that you saw. When somebody switched the site in the meantime, an old
 page could remove the other one, with the newest data in it. Now Sokmo refuses and asks you to look again.
 
+Servers that do not answer no longer hold up the deploys of others for long. When a server stays silent twice in a row
+during a change of PHP, the removal of a PHP version or the installation of a database program, the worker goes on with
+other work, and the minute's check asks again.
+
+A server can have hundreds of PHP sites. From about 100 on, the answer of the agent was too long for the panel: new PHP
+sites could not be set up, and the numbers of PHP stopped. The server needs sokmo-agent 0.15.0 for it. When an answer is
+still too long, the panel says so.
+
+A full disk or a power cut during a panel update can no longer take the panel off its domain. The installer writes the web
+server's file for the panel beside the old one, and keeps the old one until the web server took the new one. What a
+stopped run left is put back by the next run, or when the server starts.
+
+After a long outage the panel finds out which PHP version and values a site has. When a server finished a change that the
+panel had given up, the regular look corrects the site and writes it into the Diary. This needs sokmo-agent 0.15.0. The
+panel gives up after two hours without an answer, no longer two hours after the start, and a change that the site has
+already counts as done.
+
+A server can no longer be removed between two steps of its setup, or while an old server moves to the agent. Before, the
+setup went on alone on a server that Sokmo did not know any more.
+
+The setup asks once about the programs that run on a server. When another one starts after your answer, the page shows all
+of them again and marks the one that is **New**. Before, the setup could ask in turns, about the old ones and the new one,
+without an end.
+
 A command of Sokmo no longer gets lost while somebody guesses SSH passwords on the server. The SSH server then hangs up on
 new connections at random. Sokmo tries again, up to three times, when the server hung up before the sign-in. A command that
 may have started never runs twice.
@@ -1039,6 +1063,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.15.0 — not published yet
 
+- Every answer is printed over several lines, so the panel can read the ones about hundreds of PHP sites. A panel from
+  before reads them too.
 - One address can have at most 10 open sign-ins over SSH, and the server takes 30 before it turns new ones away. So one
   machine that guesses passwords can no longer keep Sokmo out.
 - `security look` answers with facts about the security of the server, for the panel to judge. It only reads, and sends no

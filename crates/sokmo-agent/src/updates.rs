@@ -105,10 +105,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     ensure!(data.is_empty(), "Unexpected input");
     let updates = Updates::new(&System);
     match args {
-        ["status"] => {
-            println!("{}", serde_json::to_string(&answer(&updates)?)?);
-            Ok(())
-        }
+        ["status"] => crate::say(&answer(&updates)?),
         ["look"] => updates.look(),
         ["refresh"] => {
             let changes = Changes::new(&System);
@@ -141,7 +138,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             {
                 std::thread::sleep(Duration::from_secs(1));
             }
-            println!("{}", serde_json::to_string(&answer(&updates)?)?);
+            crate::say(&answer(&updates)?)?;
             restarted
         }
         _ => bail!("Unknown operation"),

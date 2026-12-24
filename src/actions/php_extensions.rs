@@ -8,7 +8,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::php::extensions::{EXTENSIONS, Extension, ExtensionChoice, ExtensionKind, MINUTES, PhpExtensions};
-use sokmo_engine::php::{self as engine, PhpStatus, PhpVersion};
+use sokmo_engine::php::{PhpStatus, PhpVersion};
 
 use super::php_versions;
 use crate::models::{
@@ -46,13 +46,19 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
         .value(ServerPhpReport::answered_at)
         .await?;
     let old = laravel::now().minus(fresh.minutes()).timestamp();
-    if !over && (last.is_some_and(|last| last > old) || !Site::query().filter(php).exists().await?) {
+    // The server can have finished a change that ended here without its answer.
+    let failed = SitePhpChange::state.eq(PhpChangeState::Failed) & SitePhpChange::finished_at.gt(last);
+    let own = SitePhpChange::site_id.is_in(Site::query().filter(php.clone()).pluck(Site::id).await?);
+    let doubtful = last.is_some() && SitePhpChange::query().filter(own & failed).exists().await?;
+    let recent = last.is_some_and(|last| last > old);
+    if !over && !doubtful && (recent || !Site::query().filter(php).exists().await?) {
         return Ok(());
     }
     let asked_at = laravel::now().timestamp();
     let status = php_versions::status(connection).await?;
     remember(server.id, &status).await?;
-    follow(server.id, &status.site_extensions, asked_at).await
+    php_versions::correct(server.id, &status, asked_at).await?;
+    follow(server.id, &status, asked_at).await
 }
 
 /// The temporary extensions of a site whose time is over in so many minutes, or since long ago. The site
@@ -88,7 +94,8 @@ pub(super) fn ended(site: &Site, next: PhpExtensions) -> Option<PhpExtensions> {
 }
 
 /// The server decides when the two differ, such as after a change whose end the panel never heard of.
-async fn follow(server_id: u64, sites: &[engine::SiteExtensions], asked_at: Timestamp) -> laravel::Result<()> {
+async fn follow(server_id: u64, status: &PhpStatus, asked_at: Timestamp) -> laravel::Result<()> {
+    let sites = &status.site_extensions;
     let has = |id: u64| {
         let known = sites.iter().find(|one| one.site == id);
         let until = known.and_then(|one| Timestamp::from_second(i64::try_from(one.until?).ok()?).ok());
@@ -109,10 +116,7 @@ async fn follow(server_id: u64, sites: &[engine::SiteExtensions], asked_at: Time
     for id in some.iter().filter(|site| differs(site)).map(|site| site.id) {
         db::transaction(async |_| {
             let mut site = Site::query().lock_for_update().find_or_fail(id).await?;
-            // A change that ran meanwhile knows better than this answer.
-            let newer = SitePhpChange::state.is_in(PhpChangeState::MOVING) | SitePhpChange::updated_at.ge(asked_at);
-            let changes = SitePhpChange::query().filter(SitePhpChange::site_id.eq(id) & newer);
-            if changes.exists().await? {
+            if php_versions::known_better(id, asked_at).await? {
                 return Ok(());
             }
             // Somebody else can have been here since.
@@ -129,7 +133,7 @@ async fn follow(server_id: u64, sites: &[engine::SiteExtensions], asked_at: Time
                 php_extensions: Some(has).filter(|has| !has.on.is_empty()).map(Json)
             })
             .await?;
-            Ok(())
+            php_versions::worked_after_all(&site, status).await
         })
         .await?;
     }

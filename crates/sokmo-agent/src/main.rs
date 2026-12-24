@@ -52,6 +52,12 @@ fn input(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+/// Prints what the panel asked for.
+fn say(answer: &impl serde::Serialize) -> Result<()> {
+    println!("{}", sokmo_engine::agent::answer(answer)?);
+    Ok(())
+}
+
 fn main() -> Result<()> {
     // This binary never starts a thread. Reset inherited state before spawning anything.
     unsafe {
@@ -126,8 +132,7 @@ fn main() -> Result<()> {
             System.check_directory(registry::DIR)?;
             registry::check_parents()?;
             let look = look::look(&System, &registry::load()?, id.parse()?, path, since.parse()?)?;
-            println!("{}", serde_json::to_string(&look)?);
-            return Ok(());
+            return say(&look);
         }
         ["db", report @ ("status" | "queue"), id] => {
             ensure!(data.is_empty(), "Unexpected input");
@@ -166,8 +171,7 @@ fn main() -> Result<()> {
                 _ => bail!("Unknown operation"),
             };
             let facts = security::look(&System, since.parse()?, certificates)?;
-            println!("{}", serde_json::to_string(&facts)?);
-            return Ok(());
+            return say(&facts);
         }
         // Jobs have their own lock: a deploy or a removal must not wait for one.
         ["job", rest @ ..] => return jobs::execute(rest, &data),
