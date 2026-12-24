@@ -1,18 +1,21 @@
 use crate::support;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use app::actions;
 use app::actions::deployments::Actor;
 use app::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease, RunDeployment};
 use app::models::{
-    AuditLog, DaemonKind, DaemonStatus, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus,
-    StepStatus, Trigger, User,
+    AuditLog, DaemonKind, DaemonStatus, Deployment, DeploymentStatus, DeploymentStep, Release, Server, Site,
+    SiteStatus, StepStatus, Trigger, User,
 };
+use app::services::dns::Resolver;
 use app::services::github::GitHub;
+use laravel::model::update;
 use laravel::queue;
 use laravel::testing::prelude::*;
-use sokmo_engine::{FakeHealthChecker, FakeResponse};
+use sokmo_engine::{FakeHealth, FakeHealthChecker, FakeResponse};
 use sokmo_github::FakeHttpClient;
 
 use crate::support::{queued_deploy, switch_from};
@@ -91,6 +94,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
             "deploy.switch",
             "deploy.restart",
             "deploy.schedule_interrupt",
+            "deploy.prune",
             "site.status",
             "site.releases",
             "site.app_key",
@@ -319,6 +323,7 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
             "deploy.switch",
             "deploy.restart",
             "deploy.schedule_interrupt",
+            "deploy.prune",
             "site.status",
             "site.releases",
             "site.app_key"
@@ -355,7 +360,7 @@ async fn a_deployment_runs_only_once(app: Application) -> laravel::Result<()> {
     .await
     .assert_succeeded();
 
-    assert_eq!(runner.keys().len(), 10);
+    assert_eq!(runner.keys().len(), 11);
 
     queue.assert_pushed_times::<FetchFavicon>(1);
     Ok(())
@@ -448,6 +453,61 @@ async fn a_server_problem_keeps_the_new_release_and_stores_only_findings(app: Ap
     let after = Site::find_or_fail(site.id).await?;
     assert_eq!(after.current_release_id, Some(releases[1].id));
     assert_eq!(after.status, SiteStatus::Down);
+    Ok(())
+}
+
+/// PostgreSQL on this server matters only to a site that has its data there.
+#[laravel::test(app = support::single_health_attempt)]
+async fn a_postgresql_that_the_site_does_not_use_keeps_no_broken_release(app: Application) -> laravel::Result<()> {
+    let stopped = include_str!("../../crates/sokmo-engine/src/diagnosis/healthy.json")
+        .replace(r#""postgres": {"active":true"#, r#""postgres": {"active":false"#);
+    assert!(stopped.contains(r#""active":false"#));
+    for (database, goes_back) in [("server", true), ("file", true), ("none", true), ("local", false)] {
+        let runner = support::FakeRemote::new()
+            .with_health(FakeHealthChecker::new([
+                FakeHealth::Status(500),
+                FakeHealth::Status(200),
+            ]))
+            .install(&app);
+        let (mut site, releases, deployment, _) = queued_deploy(&app).await?;
+        switch_from(&runner, &releases[0].sha);
+        let database_kind = if database == "file" { "sqlite" } else { "postgresql" };
+        laravel::model::update!(site {
+            database,
+            database_kind
+        })
+        .await?;
+        let mut server = app::models::Server::find_or_fail(site.server_id).await?;
+        let keys = app::services::ssh_keys::generate("agent@test")?;
+        laravel::model::update!(server {
+            ssh_user: "sokmo",
+            agent_private_key: keys.private_key,
+            agent_version: "0.12.0",
+        })
+        .await?;
+        runner.on_key("site.diagnose", FakeResponse::ok().stdout(stopped.as_str()));
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+
+        let deployment = Deployment::find_or_fail(deployment.id).await?;
+        let (status, cause) = if goes_back {
+            (DeploymentStatus::RolledBack, "app")
+        } else {
+            (DeploymentStatus::Failed, "server")
+        };
+        assert_eq!(deployment.status, status, "{database}");
+        assert_eq!(deployment.cause.as_deref(), Some(cause), "{database}");
+        let said = json!(deployment.findings).to_string();
+        assert_eq!(
+            said.contains("PostgreSQL is not running"),
+            !goes_back,
+            "{database} {said}"
+        );
+        assert_eq!(runner.keys().contains(&"deploy.rollback".to_owned()), goes_back);
+    }
     Ok(())
 }
 
@@ -777,6 +837,121 @@ async fn a_failed_deploy_still_shows_its_version_but_not_text_that_is_no_version
         assert_eq!(deployment.status, DeploymentStatus::Failed);
         let release = Release::find_or_fail(deployment.release_id).await?;
         assert_eq!(release.built_with.as_deref(), stored);
+    }
+    Ok(())
+}
+
+/// Setting up a server, or an update from its own terminal, does not tell the panel which agent it has now.
+#[laravel::test]
+async fn a_new_agent_is_used_also_when_the_panel_did_not_know_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for known in [None, Some("0.12.0")] {
+        let runner = support::FakeRemote::new().install(&app);
+        let (site, releases, deployment, _http) = queued_deploy(&app).await?;
+        let mut server = Server::find_or_fail(site.server_id).await?;
+        update!(server {
+            ssh_user: "sokmo",
+            agent_private_key: app::services::ssh_keys::generate("sokmo@test")?.private_key,
+            agent_version: known.map(str::to_owned),
+        })
+        .await?;
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+        );
+        runner.on_key("site.answer", FakeResponse::ok().stdout("500"));
+        switch_from(&runner, &releases[0].sha);
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+        let ended = Deployment::find_or_fail(deployment.id).await?;
+        assert_eq!(ended.status, DeploymentStatus::RolledBack, "{known:?}");
+        let server = Server::find_or_fail(server.id).await?;
+        assert_eq!(server.agent_version.as_deref(), Some("0.15.0"));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_server_hears_which_releases_never_worked(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, releases, deployment, _http) = queued_deploy(&app).await?;
+    let team = site.team().first_or_fail().await?;
+    let (_, others) = support::site_with_releases(&team, 3).await?;
+    for (release, status) in others.iter().zip([
+        DeploymentStatus::Failed,
+        DeploymentStatus::RolledBack,
+        DeploymentStatus::Failed,
+    ]) {
+        update!(Release::query().filter(Release::id.eq(release.id)) { site_id: site.id }).await?;
+        support::deployed(&site, release, status).await?;
+    }
+    // The last one worked before.
+    support::deployed(&site, &others[2], DeploymentStatus::Succeeded).await?;
+    switch_from(&runner, &releases[0].sha);
+    app.job(RunDeployment { deployment }).await.assert_succeeded();
+    let history = runner.history();
+    let prune = history.iter().find(|command| command.key == "deploy.prune").unwrap();
+    let named: Vec<bool> = others
+        .iter()
+        .map(|release| prune.script.contains(&release.sha))
+        .collect();
+    assert_eq!(named, [true, true, false]);
+    Ok(())
+}
+
+struct LeadsTo(IpAddr);
+
+#[async_trait::async_trait]
+impl Resolver for LeadsTo {
+    async fn addresses(&self, _: &str) -> laravel::Result<Vec<IpAddr>> {
+        Ok(vec![self.0])
+    }
+}
+
+#[laravel::test]
+async fn the_app_has_to_answer_on_its_own_server(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let old_server = IpAddr::from([198, 51, 100, 7]);
+    for (agent, answer, asked, ends) in [
+        ("0.12.0", "500", false, DeploymentStatus::Succeeded),
+        ("0.15.0", "500", true, DeploymentStatus::RolledBack),
+        ("0.15.0", "200", true, DeploymentStatus::Succeeded),
+    ] {
+        let runner = support::FakeRemote::new().install(&app);
+        app.swap_as(Arc::new(LeadsTo(old_server)) as Arc<dyn Resolver>);
+        let (site, releases, deployment, _http) = queued_deploy(&app).await?;
+        let mut server = Server::find_or_fail(site.server_id).await?;
+        update!(server {
+            ssh_user: "sokmo",
+            agent_private_key: app::services::ssh_keys::generate("sokmo@test")?.private_key,
+            agent_version: agent,
+        })
+        .await?;
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout(format!("sokmo-agent {agent} protocol 1 configured")),
+        );
+        runner.on_key("site.answer", FakeResponse::ok().stdout(answer));
+        switch_from(&runner, &releases[0].sha);
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+
+        let deployment = Deployment::find_or_fail(deployment.id).await?;
+        assert_eq!(deployment.status, ends, "{agent} {answer}");
+        assert_eq!(runner.keys().contains(&"site.answer".to_owned()), asked, "{agent}");
+        let health = &steps(&deployment).await?[6].output;
+        assert_eq!(
+            health.contains("so another server can answer there"),
+            asked && answer == "200",
+            "{health}"
+        );
     }
     Ok(())
 }

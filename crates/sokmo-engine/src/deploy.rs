@@ -10,14 +10,16 @@
 //!    `APP_KEY`, generate one on the server with the app's own `key:generate --show`.
 //! 3. `migrate`: `./<bin> migrate --force`, from the new release.
 //! 4. `switch`: point `current` at the release with `ln -sfn` plus `mv -T` (one atomic rename),
-//!    then delete releases beyond the newest 5 (never the new or the previous one). A release has the
-//!    mark `.sokmo-not-live` from its download until its switch, and again after step 8. Marked ones
-//!    do not count, and only the newest of them stays.
+//!    A release has the mark `.sokmo-not-live` from its download until its switch, and again after
+//!    step 8. Only the newest marked one stays.
 //! 5. `restart`: for Go, `./<bin> queue:restart` first, once (a warning if it fails), then
 //!    `systemctl restart <slug>-web.service <slug>-worker@1.service ...`, every worker instance.
 //! 6. `schedule_interrupt`: `./<bin> schedule:interrupt` (a warning if it fails).
-//! 7. `health_check`: `GET https://<domain><health_path>` until it answers `200` 3 times in a row
-//!    (2 s apart), for up to 30 s.
+//! 7. `health_check`: the agent asks the app on its own server until it answers `200` 3 times in a row
+//!    (2 s apart), for up to 30 s. Then `GET https://<domain><health_path>` has to answer `200` once, for
+//!    up to 30 s more. Without an agent that can ask, the public address has to do it 3 times.
+//!    Only then releases beyond the newest 5 go (never the new or the previous one). Marked ones do
+//!    not count.
 //! 8. `rollback`: only when step 5, 6 or 7 failed, or the switch was cut off after it read
 //!    `current`: diagnose, then restore and check the previous release unless the server failed.
 //!
@@ -37,8 +39,9 @@ use tokio::time::Instant;
 use crate::error::{PlanError, ValidationError};
 use crate::health::HealthChecker;
 use crate::laravel_php::ReleaseTask;
-use crate::runner::{RemoteCommand, Runner};
+use crate::runner::{OutputStream, RemoteCommand, Runner};
 use crate::shell::quote;
+use crate::site::LOCK_ENV;
 use crate::step::{self, Observer, PlannedStep, StepEvent, run_command_step};
 use crate::target::{
     Release, Runtime, ServerTarget, SiteTarget, parse_built_with, parse_release_folder, redact_url, release_folder,
@@ -67,6 +70,16 @@ pub struct DeployOptions {
     /// How many `200` answers in a row the health check needs. More than one, so a release that
     /// answers once and then crashes (systemd restarts it every 5 seconds) is not taken as healthy.
     pub health_passes: u32,
+    /// Whether the agent can ask the app on its own server, see [`SITE_ANSWER_AGENT`](crate::agent::SITE_ANSWER_AGENT).
+    pub ask_app: bool,
+    /// The domain leads to another address than the server's own, so another server can answer for it.
+    pub domain_elsewhere: bool,
+    /// The site keeps its data in PostgreSQL on its own server. For all others a stopped PostgreSQL is no
+    /// reason to keep a release that does not answer.
+    pub postgres_here: bool,
+    /// Folders of releases that were deployed and never worked. They are no good ones, also when they went live
+    /// for a while or come from before the mark.
+    pub never_worked: Vec<String>,
     /// How long the download may take.
     pub download_timeout: Duration,
     /// How long `migrate --force` may take.
@@ -82,6 +95,10 @@ impl Default for DeployOptions {
             health_timeout: Duration::from_secs(30),
             health_interval: Duration::from_secs(2),
             health_passes: 3,
+            ask_app: false,
+            domain_elsewhere: false,
+            postgres_here: true,
+            never_worked: Vec::new(),
             download_timeout: Duration::from_secs(15 * 60),
             migrate_timeout: Duration::from_secs(15 * 60),
             command_timeout: Duration::from_secs(120),
@@ -383,17 +400,18 @@ where
         let started = step::start(observer, planned);
         let mut last_status = None;
         let result = if planned.key == keys::HEALTH_CHECK {
-            let check = health_check(plan.site(), &plan.options, health, observer, planned).await;
+            let check = health_check(plan.site(), &plan.options, runner, health, observer, planned).await;
             last_status = check.last_status;
-            if check.result.is_ok()
-                && let Some(reload) = plan.reload_command()
-                && let Err(error) = step::run_command(runner, observer, planned, &reload).await.result
-            {
-                step::say(
-                    observer,
-                    planned,
-                    format!("The release is healthy, but the web server did not reload: {error}"),
-                );
+            if check.result.is_ok() {
+                if let Some(reload) = plan.reload_command()
+                    && let Err(error) = step::run_command(runner, observer, planned, &reload).await.result
+                {
+                    let line = format!("The release is healthy, but the web server did not reload: {error}");
+                    step::say(observer, planned, line);
+                }
+                let folder = release_folder(&plan.release.sha, plan.release.build_id);
+                let prune = plan.scripts.prune_command(&folder, previous.as_deref());
+                prune_releases(&prune, runner, observer, planned).await;
             }
             check.result
         } else {
@@ -409,6 +427,9 @@ where
                         LiveRelease::Unchanged
                     };
                 }
+            }
+            if planned.key == keys::RESTART && run.lost {
+                new_or_unknown = LiveRelease::Unknown;
             }
             run.result
         };
@@ -658,6 +679,7 @@ where
     let steps = &plan.steps;
     let mut previous = None;
     let mut switched = false;
+    let mut interrupted = false;
     let mut since = switch_time();
     let mut failure = None;
     for (index, (planned, command)) in steps.iter().zip(&plan.commands).enumerate() {
@@ -667,6 +689,7 @@ where
             switched = has_control(&run.control, "switched") || run.result.is_ok();
             previous = previous_release(&run.control, &plan.folder);
         }
+        interrupted |= planned.key == keys::RESTART && run.lost;
         if let Err(reason) = run.result {
             if !switched {
                 skip_from(observer, steps, index + 1, "An earlier step failed.");
@@ -701,10 +724,14 @@ where
             step,
             reason: with_findings(reason, &cause),
             switched,
-            interrupted: false,
+            interrupted,
             cause,
             restored_healthy: Some(false),
         };
+    }
+    if failure.is_none() {
+        let prune = plan.scripts.prune_command(&plan.folder, previous.as_deref());
+        prune_releases(&prune, runner, observer, planned).await;
     }
     step::finish(observer, planned, started, &Ok(()));
     if let Some((step, reason)) = failure {
@@ -712,7 +739,7 @@ where
             step,
             reason,
             switched,
-            interrupted: false,
+            interrupted,
             cause: Cause::Unknown,
             restored_healthy: Some(true),
         };
@@ -720,6 +747,18 @@ where
     RollbackOutcome::Succeeded {
         sha: plan.sha.clone(),
         previous,
+    }
+}
+
+/// Old releases that stay are no reason to fail: the next deploy tries again.
+async fn prune_releases<R, O>(prune: &RemoteCommand, runner: &R, observer: &mut O, planned: &PlannedStep)
+where
+    R: Runner + ?Sized,
+    O: Observer + ?Sized,
+{
+    if let Err(error) = step::run_command(runner, observer, planned, prune).await.result {
+        let line = format!("The release is healthy, but old ones are still there: {error}");
+        step::say(observer, planned, line);
     }
 }
 
@@ -753,40 +792,143 @@ struct HealthReport {
     last_status: Option<u16>,
 }
 
-/// Polls the health URL until it answers `200` or the time runs out.
-async fn health_check<H, O>(
+/// Checks the site after a switch. When the agent can, the app itself has to answer on its own server
+/// first: the domain can still lead to another server, which answers `200` for a site that is broken here.
+async fn health_check<R, H, O>(
     site: &SiteTarget,
     options: &DeployOptions,
+    runner: &R,
     health: &H,
     observer: &mut O,
     planned: &PlannedStep,
 ) -> HealthReport
 where
+    R: Runner + ?Sized,
     H: HealthChecker + ?Sized,
     O: Observer + ?Sized,
 {
+    if !options.ask_app {
+        let public = Asked::<R, H>::Public(health, site.health_url());
+        return poll(&public, options.health_passes, options, observer, planned).await;
+    }
+    let app = match crate::agent::site_answer(site.id, &site.health_path) {
+        Ok(command) => Asked::<R, H>::App(runner, command, &site.health_path),
+        Err(error) => {
+            return HealthReport {
+                result: Err(error.to_string()),
+                last_status: None,
+            };
+        }
+    };
+    let report = poll(&app, options.health_passes, options, observer, planned).await;
+    if report.result.is_err() {
+        return report;
+    }
+    step::say(observer, planned, "The app answers on this server.".into());
+    if options.domain_elsewhere {
+        let domain = &site.domain;
+        let line = format!("{domain} leads to another address than this server, so another server can answer there.");
+        step::say(observer, planned, line);
+    }
+    // The app has shown that it stays up.
+    let mut report = poll(
+        &Asked::<R, H>::Public(health, site.health_url()),
+        1,
+        options,
+        observer,
+        planned,
+    )
+    .await;
+    match &mut report.result {
+        Ok(()) => step::say(observer, planned, "The public address answers.".into()),
+        Err(reason) => reason.push_str(". The app itself answers on its server"),
+    }
+    report
+}
+
+/// Who a health check asks.
+enum Asked<'a, R: ?Sized, H: ?Sized> {
+    /// The app on its own server, through the agent, for this path.
+    App(&'a R, RemoteCommand, &'a str),
+    /// The public address.
+    Public(&'a H, String),
+}
+
+impl<R: Runner + ?Sized, H: HealthChecker + ?Sized> Asked<'_, R, H> {
+    /// The status, and for the public address how long it took. `Err` without an answer.
+    async fn ask(&self) -> Result<(u16, Option<Duration>), String> {
+        let (runner, command) = match self {
+            Self::App(runner, command, _) => (runner, command),
+            Self::Public(health, url) => {
+                let response = health.check(url).await.map_err(|error| error.to_string())?;
+                return Ok((response.status, Some(response.elapsed)));
+            }
+        };
+        let mut running = runner.run(command).await.map_err(|error| error.to_string())?;
+        let (mut status, mut last) = (None, String::new());
+        while let Some(line) = running.next_line().await {
+            if line.stream == OutputStream::Stdout {
+                status = line.text.trim().parse().ok();
+            }
+            last = line.text;
+        }
+        let exit = running.wait().await.map_err(|error| error.to_string())?;
+        match status {
+            Some(0) if exit.success() => Err("gave no answer".into()),
+            Some(status) if exit.success() => Ok((status, None)),
+            _ => Err(format!("could not be asked: {last}")),
+        }
+    }
+
+    /// The request, as the log shows it.
+    fn request(&self) -> String {
+        match self {
+            Self::App(_, _, path) => format!("GET {path} on this server"),
+            Self::Public(_, url) => format!("GET {url}"),
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::App(..) => "The app itself",
+            Self::Public(_, url) => url,
+        }
+    }
+}
+
+/// Asks until the answer was `200` for `needed` times in a row or the time runs out.
+async fn poll<R, H, O>(
+    asked: &Asked<'_, R, H>,
+    needed: u32,
+    options: &DeployOptions,
+    observer: &mut O,
+    planned: &PlannedStep,
+) -> HealthReport
+where
+    R: Runner + ?Sized,
+    H: HealthChecker + ?Sized,
+    O: Observer + ?Sized,
+{
+    let (request, name) = (asked.request(), asked.name());
     let mut last_status = None;
-    let url = site.health_url();
     let deadline = Instant::now() + options.health_timeout;
-    let needed = options.health_passes.max(1);
+    let needed = needed.max(1);
     let mut attempt = 0u32;
     let mut in_a_row = 0u32;
     let mut ever_up = false;
     let result = loop {
         attempt += 1;
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let last = match tokio::time::timeout(remaining.max(Duration::from_millis(1)), health.check(&url)).await {
-            Ok(Ok(response)) if response.is_up() => {
-                last_status = Some(response.status);
+        let last = match tokio::time::timeout(remaining.max(Duration::from_millis(1)), asked.ask()).await {
+            Ok(Ok((200, elapsed))) => {
+                last_status = Some(200);
                 in_a_row += 1;
                 ever_up = true;
+                let took = elapsed.map_or(String::new(), |elapsed| format!(" in {} ms", elapsed.as_millis()));
                 step::say(
                     observer,
                     planned,
-                    format!(
-                        "Attempt {attempt}: GET {url} answered 200 in {} ms ({in_a_row} of {needed} in a row)",
-                        response.elapsed.as_millis()
-                    ),
+                    format!("Attempt {attempt}: {request} answered 200{took} ({in_a_row} of {needed} in a row)"),
                 );
                 if in_a_row >= needed {
                     break Ok(());
@@ -796,14 +938,14 @@ where
             other => {
                 in_a_row = 0;
                 let last = match other {
-                    Ok(Ok(response)) => {
-                        last_status = Some(response.status);
-                        format!("answered {}", response.status)
+                    Ok(Ok((status, _))) => {
+                        last_status = Some(status);
+                        format!("answered {status}")
                     }
-                    Ok(Err(error)) => error.to_string(),
+                    Ok(Err(error)) => error,
                     Err(_) => "did not answer in time".to_owned(),
                 };
-                step::say(observer, planned, format!("Attempt {attempt}: GET {url} {last}"));
+                step::say(observer, planned, format!("Attempt {attempt}: {request} {last}"));
                 last
             }
         };
@@ -811,11 +953,11 @@ where
             let seconds = options.health_timeout.as_secs();
             break Err(if ever_up {
                 format!(
-                    "{url} answered 200 but did not stay up: it must answer 200 {needed} times in a row within \
+                    "{name} answered 200 but did not stay up: it must answer 200 {needed} times in a row within \
                      {seconds} seconds (last: {last})"
                 )
             } else {
-                format!("{url} did not answer 200 within {seconds} seconds (last: {last})")
+                format!("{name} did not answer 200 within {seconds} seconds (last: {last})")
             });
         }
         tokio::time::sleep(options.health_interval).await;
@@ -955,8 +1097,10 @@ done' sh "$base" {} + || fail "The release has a link that leads out of the site
 "#;
 
 /// Caches from the build or from an earlier environment must not decide which database is migrated.
-/// The release that serves keeps its own until `optimize` replaces them.
+/// The release that serves keeps its own until `optimize` replaces them, and migrates without it, see
+/// [`MIGRATE_CONFIG`](crate::laravel_php::MIGRATE_CONFIG).
 const PHP_PREPARE: &str = r#"mkdir -p -- "$rel/bootstrap/cache"
+rm -f -- "$rel/{migrate_config}"
 if [ ! -L current ] || [ "$(basename "$(readlink current)")" != "$folder" ]; then
   rm -f -- "$rel/bootstrap/cache/config.php" "$rel/bootstrap/cache/events.php" "$rel"/bootstrap/cache/routes-*.php
 fi
@@ -978,6 +1122,8 @@ struct Scripts {
     root: bool,
     agent: bool,
     keep_releases: usize,
+    postgres_here: bool,
+    never_worked: Vec<String>,
     command_timeout: Duration,
 }
 
@@ -997,6 +1143,8 @@ impl Scripts {
             root: !server.needs_sudo(),
             agent,
             keep_releases: options.keep_releases,
+            postgres_here: options.postgres_here,
+            never_worked: options.never_worked.clone(),
             command_timeout: options.command_timeout,
         })
     }
@@ -1010,7 +1158,7 @@ impl Scripts {
         options: &DeployOptions,
         since: u64,
     ) -> Result<(), (String, Cause)> {
-        let check = health_check(&self.site, options, health, observer, planned).await;
+        let check = health_check(&self.site, options, runner, health, observer, planned).await;
         if let Err(error) = check.result {
             let cause = self
                 .diagnose(runner, observer, planned, since, check.last_status, true)
@@ -1030,7 +1178,7 @@ impl Scripts {
         last_status: Option<u16>,
         restored: bool,
     ) -> Cause {
-        let mut cause = diagnosis::inspect(runner, &self.site, self.agent, self.root, since)
+        let mut cause = diagnosis::inspect(runner, &self.site, self.agent, self.root, self.postgres_here, since)
             .await
             .unwrap_or_else(|| {
                 step::say(observer, planned, "Diagnosis unavailable.".into());
@@ -1254,7 +1402,9 @@ built_with
             (
                 format!(
                     "{PHP_LINKS_STAY_INSIDE}{}",
-                    PHP_PREPARE.replace("{user}", self.web_server.user())
+                    PHP_PREPARE
+                        .replace("{user}", self.web_server.user())
+                        .replace("{migrate_config}", crate::laravel_php::MIGRATE_CONFIG)
                 ),
                 "  key=base64:$(head -c 32 /dev/urandom | base64)\n",
             )
@@ -1281,7 +1431,7 @@ for item in .env storage; do
   ln -s "$base/shared/$item" "$rel/$item"
 done
 echo "Linked shared/.env and shared/storage into $rel"
-{prepare}if [ "$key_missing" -eq 1 ]; then
+{prepare}{LOCK_ENV}if [ "$key_missing" -eq 1 ] && ! grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env; then
 {new_key}  case "$key" in
     base64:?*) ;;
     *) fail "key:generate --show did not print a key." ;;
@@ -1342,10 +1492,48 @@ cd "$rel"
         ))
     }
 
+    /// Removes the good releases beyond the newest ones. Only for a release that passed its health check:
+    /// one that is taken back must not have pushed out another.
+    fn prune_command(&self, folder: &str, previous: Option<&str>) -> RemoteCommand {
+        let body = format!(
+            r#"{header}previous={previous}
+for name in {never_worked}; do
+  if [ "$name" != "$folder" ] && [ -f "releases/$name/.sokmo-release" ]; then
+    : > "releases/$name/.sokmo-not-live"
+  fi
+done
+n=0
+for name in $(kept); do
+  if [ -f "releases/$name/.sokmo-not-live" ]; then continue; fi
+  n=$((n + 1))
+  if [ "$n" -le {keep} ] || [ "$name" = "$folder" ] || [ "$name" = "$previous" ]; then
+    continue
+  fi
+  # The marker goes first, so a prune cut short never leaves a release that looks complete.
+  if rm -f -- "releases/$name/.sokmo-release" && rm -rf -- "releases/$name"; then
+    echo "Removed old release $name"
+  else
+    echo "Could not remove old release $name" >&2
+  fi
+done
+"#,
+            header = self.header(folder),
+            previous = quote(previous.unwrap_or_default()),
+            never_worked = self
+                .never_worked
+                .iter()
+                .map(|name| quote(name))
+                .collect::<Vec<_>>()
+                .join(" "),
+            keep = self.keep_releases,
+        );
+        let display = "remove old releases".to_owned();
+        self.command("prune", self.as_app(body), display, self.command_timeout)
+    }
+
     fn switch_command(&self, folder: &str) -> RemoteCommand {
         let body = format!(
-            r#"{header}{PRUNE_NOT_LIVE}keep={keep}
-linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
+            r#"{header}{PRUNE_NOT_LIVE}linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
 {links}previous=''
 if [ -L current ]; then
   previous=$(basename "$(readlink current)")
@@ -1364,25 +1552,10 @@ mv -T -- current.sokmo-new current
 echo "sokmo:switched"
 echo "sokmo:switched_at=$(date +%s)"
 echo "current now points at $rel"
-n=0
-for name in $(kept); do
-  if [ -f "releases/$name/.sokmo-not-live" ]; then continue; fi
-  n=$((n + 1))
-  if [ "$n" -le "$keep" ] || [ "$name" = "$folder" ] || [ "$name" = "$previous" ]; then
-    continue
-  fi
-  # The marker goes first, so a prune cut short never leaves a release that looks complete.
-  if rm -f -- "releases/$name/.sokmo-release" && rm -rf -- "releases/$name"; then
-    echo "Removed old release $name"
-  else
-    echo "Could not remove old release $name" >&2
-  fi
-done
 prune_not_live "$previous"
 "#,
             header = self.header(folder),
             links = self.links_stay_inside(),
-            keep = self.keep_releases,
         );
         self.command(
             keys::SWITCH,

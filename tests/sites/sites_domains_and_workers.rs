@@ -9,6 +9,7 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::TestRequest;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 
 #[laravel::test]
 async fn a_new_site_takes_aliases_a_www_redirect_workers_and_queues(app: Application) -> laravel::Result<()> {
@@ -541,6 +542,59 @@ async fn the_setup_writes_aliases_the_redirect_and_every_worker(app: Application
     );
     assert!(caddy.script.contains("lb_try_duration 10s"));
 
+    Ok(())
+}
+
+/// The setup read the old ones already.
+#[laravel::test]
+async fn settings_cannot_be_saved_while_a_setup_runs(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        setup_status: SetupStatus::Running
+    })
+    .await?;
+    app.put(format!("/sites/{}", site.public_id))
+        .acting_as(&user)
+        .json(json!({"workers": 3}))
+        .await
+        .assert_status(422);
+    let kept = Site::find_or_fail(site.id).await?;
+    assert_eq!((kept.workers, kept.setup_waiting_at), (site.workers, None));
+    Ok(())
+}
+
+/// The setup before it holds its lock a moment longer than its status says, and then the new one is not queued.
+#[laravel::test(app = support::database_queue)]
+async fn a_change_whose_setup_was_not_queued_is_sent_again(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    for change in ["workers", "domain"] {
+        let site = Site::factory().recycle(&team).create().await?;
+        let request = if change == "workers" {
+            app.put(format!("/sites/{}", site.public_id))
+                .json(json!({"workers": 3}))
+        } else {
+            app.post(format!("/sites/{}/domains", site.public_id))
+                .json(json!({"domain": "new.example.com", "role": "serve"}))
+        };
+        request.acting_as(&user).await.assert_redirect();
+        let waiting = Site::find_or_fail(site.id).await?;
+        assert!(waiting.setup_waiting_at.is_some(), "{change}");
+
+        // One that waits for its turn is left alone.
+        app.travel(2.minutes());
+        app::actions::recovery::recover_lost_runs().await?;
+        app.assert_database_count("jobs", 1).await;
+        // As if it had never been queued. The lock of its setup is over by then.
+        db::query!("DELETE FROM jobs").delete().await?;
+        app.travel(46.minutes());
+        app::actions::recovery::recover_lost_runs().await?;
+        app.assert_database_count("jobs", 1).await;
+        db::query!("DELETE FROM jobs").delete().await?;
+        update!(Site::query().filter(Site::id.eq(site.id)) { setup_waiting_at: None::<laravel::time::Timestamp> })
+            .await?;
+    }
     Ok(())
 }
 

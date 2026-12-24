@@ -136,6 +136,14 @@ fn main() -> Result<()> {
             let look = look::look(&System, &registry::load()?, id.parse()?, path, since.parse()?)?;
             return say(&look);
         }
+        ["site", "answer", id, path] => {
+            ensure!(data.is_empty(), "Unexpected input");
+            System.check_directory("/var/lib/sokmo")?;
+            System.check_directory(registry::DIR)?;
+            registry::check_parents()?;
+            println!("{}", look::health(&System, &registry::load()?, id.parse()?, path)?);
+            return Ok(());
+        }
         ["db", report @ ("status" | "queue"), id] => {
             ensure!(data.is_empty(), "Unexpected input");
             System.check_directory("/var/lib/sokmo")?;
@@ -366,13 +374,15 @@ fn diagnose(host: &impl Host, records: &[Record], id: u64, since: Option<u64>) -
     let (record, site, _, _) = registered(host, records, id)?;
     let place = if record.site.database_kind != DatabaseKind::Postgresql {
         DatabasePlace::Mysql
-    } else if look::database_address(host, &site).is_ok_and(|address| {
-        // The agent has no record of a database on another server. The app's own address says it.
-        address.is_some_and(|address| address.kind() != DatabaseKind::Postgresql)
-    }) {
-        DatabasePlace::MysqlElsewhere
     } else {
-        DatabasePlace::Postgresql
+        // The agent has no record of a database on another server. The app's own address says it.
+        match look::database_address(host, &site) {
+            Ok(Some(address)) if address.kind() != DatabaseKind::Postgresql => DatabasePlace::MysqlElsewhere,
+            _ if !system::role(host)?.needs("postgresql") => DatabasePlace::Elsewhere,
+            Ok(Some(address)) if address.is_local() => DatabasePlace::Postgresql,
+            Ok(_) => DatabasePlace::Elsewhere,
+            Err(_) => DatabasePlace::Postgresql,
+        }
     };
     let script = sokmo_engine::diagnosis::script(&site, place, Some(record.uid), since);
     let output = host.exec("/usr/bin/dash", &["-c", &script])?;

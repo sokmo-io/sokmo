@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use sokmo_engine::laravel_php::{ReleaseTask, VIEWS};
+use sokmo_engine::laravel_php::{MIGRATE_CONFIG, ReleaseTask, VIEWS};
 use sokmo_engine::php::extensions::VARIABLE;
 use sokmo_engine::target::parse_release_folder;
 use sokmo_engine::{SiteFiles, SiteTarget, agent::CURRENT};
@@ -107,6 +107,9 @@ pub fn prepare(
         // A client that goes away does not stop the unit.
         format!("--property=RuntimeMaxSec={}", limit(task.as_str()).as_secs()),
     ]);
+    if task == ReleaseTask::Migrate {
+        args.push(format!("--setenv=APP_CONFIG_CACHE={release}/{MIGRATE_CONFIG}"));
+    }
     args.extend(
         protections(&files.scheduler.contents)?
             // Laravel makes `public/storage` here. The deploy checks where every link leads.

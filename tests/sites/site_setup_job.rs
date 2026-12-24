@@ -2092,6 +2092,7 @@ async fn a_setup_waits_for_an_environment_update_but_not_for_a_removal(app: Appl
         .await
         .assert_released_after(15.seconds());
 
+    // The setup that runs already looks for changes at its end.
     for removing in [true, false] {
         update!(site {
             setup_waiting_at: laravel::now(),
@@ -2104,7 +2105,8 @@ async fn a_setup_waits_for_an_environment_update_but_not_for_a_removal(app: Appl
         })
         .await?;
         app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
-        assert_eq!(Site::find_or_fail(site.id).await?.setup_waiting_at, None);
+        let waits = Site::find_or_fail(site.id).await?.setup_waiting_at.is_some();
+        assert_eq!(waits, !removing);
     }
     assert!(runner.keys().is_empty());
     Ok(())

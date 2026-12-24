@@ -937,8 +937,8 @@ export interface SiteBackups {
     last_good: Backup | null;
     backup_key: BackupKey | null;
     can_download_key: boolean;
-    /** Where the `APP_KEY` is; null before the first deploy made one. */
-    app_key: 'saved' | 'server' | null;
+    /** Where the `APP_KEY` is; null before the first deploy made one. `changing`: the server may still have the old one. */
+    app_key: 'saved' | 'changing' | 'server' | null;
     /** The one the site used last comes first. */
     storage: StorageOption[];
     can_start: boolean;

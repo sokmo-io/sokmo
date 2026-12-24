@@ -95,7 +95,8 @@ pub struct ReleaseChanged;
 #[error("{0}")]
 pub struct RollbackRefused(String);
 
-/// A release is eligible until tried, then only if its latest attempt succeeded here.
+/// A release is eligible until tried, then only if its latest attempt succeeded here. One that was skipped
+/// because a newer build was live already is never tried, and a person has to choose it.
 pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
     let latest = site
         .deployments()
@@ -106,10 +107,27 @@ pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
         .filter(Deployment::id.is_in(latest) & Deployment::status.ne(DeploymentStatus::Succeeded))
         .select_column(Deployment::release_id);
     // After the site changed to another branch, the old one's builds are only for going back.
-    let eligible = site
-        .releases()
-        .filter(Release::id.is_not_in(unavailable))
-        .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null());
+    let of_branch = || {
+        site.releases()
+            .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null())
+    };
+    let went_live = site
+        .deployments()
+        .filter(Deployment::status.eq(DeploymentStatus::Succeeded))
+        .select_column(Deployment::release_id);
+    let newest_live = of_branch()
+        .filter(Release::id.is_in(went_live) & Release::github_run_id.is_not_null())
+        .order_by(Release::github_run_id.desc())
+        .first()
+        .await?
+        .and_then(|release| release.github_run_id);
+    let mut eligible = of_branch().filter(Release::id.is_not_in(unavailable));
+    if let Some(newest_live) = newest_live {
+        let tried = site.deployments().select_column(Deployment::release_id);
+        eligible = eligible.filter(
+            Release::id.is_in(tried) | Release::github_run_id.is_null() | Release::github_run_id.ge(newest_live),
+        );
+    }
 
     let newest = eligible
         .order_by(Release::created_at.desc())
@@ -126,9 +144,11 @@ pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
     newest.first().await
 }
 
-/// The newest build of the site's branch, whatever became of it.
+/// The newest build of the site's branch that was deployed, whatever became of it.
 pub async fn last_tried(site: &Site) -> laravel::Result<Option<Release>> {
+    let tried = site.deployments().select_column(Deployment::release_id);
     site.releases()
+        .filter(Release::id.is_in(tried))
         .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null())
         .order_by(Release::created_at.desc())
         .order_by(Release::id.desc())
@@ -284,7 +304,8 @@ pub async fn resume_build(site: &Site, build: Build) -> laravel::Result<Option<D
 }
 
 /// Whether a newer build of the site's branch went live, so that this one came too late. A person who
-/// starts an old build again on GitHub wants it: then only what went live after that counts.
+/// starts an old build again on GitHub wants it: then only what went live after that counts, also when its
+/// deploy had begun before.
 async fn newer_build_deployed(site: &Site, build: Build) -> laravel::Result<bool> {
     let newer = site
         .releases()
@@ -298,7 +319,7 @@ async fn newer_build_deployed(site: &Site, build: Build) -> laravel::Result<bool
         let Some(received_at) = build.received_at else {
             return Ok(false);
         };
-        deployed = deployed.filter(Deployment::created_at.ge(received_at));
+        deployed = deployed.filter(Deployment::finished_at.ge(received_at));
     }
     deployed.exists().await
 }
@@ -358,6 +379,11 @@ async fn record_queued(
 // A command holds this through SSH. Deploys hold it only until the queued row is visible.
 pub(super) fn release_lock(site: &Site) -> laravel::Result<cache::Lock> {
     cache::lock(&format!("site:release:{}", site.public_id), 2.minutes())
+}
+
+/// The same lock, for as long as a restart may take.
+pub(crate) fn restart_lock(site: &Site) -> laravel::Result<cache::Lock> {
+    cache::lock(&format!("site:release:{}", site.public_id), 4.minutes())
 }
 
 pub(crate) async fn active(site: &Site) -> laravel::Result<bool> {

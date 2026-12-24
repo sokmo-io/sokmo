@@ -1,11 +1,16 @@
 use crate::support;
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use app::actions::health;
-use app::models::{HealthCheck, Site, SiteStatus};
+use app::models::{HealthCheck, Server, Site, SiteStatus};
+use app::services::remote::{Connection, Remote};
 use laravel::model::update;
 use laravel::testing::prelude::*;
 use serde_json::json;
-use sokmo_engine::{FakeHealth, FakeHealthChecker};
+use sokmo_engine::error::HealthError;
+use sokmo_engine::{FakeHealth, FakeHealthChecker, HealthChecker, HealthResponse};
 
 #[laravel::test]
 async fn a_failing_site_is_marked_down_and_recovers(app: Application) -> laravel::Result<()> {
@@ -134,5 +139,91 @@ async fn a_missing_site_list_fails_the_health_check(_app: Application) -> larave
     let checker = FakeHealthChecker::always(200);
     assert!(health::check_all(&checker).await.is_err());
     assert!(checker.requests().is_empty());
+    Ok(())
+}
+
+/// One site answers, some refuse at once, and the others take the connection and say nothing.
+struct Outage {
+    answers: String,
+    refuses: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl HealthChecker for Outage {
+    async fn check(&self, url: &str) -> Result<HealthResponse, HealthError> {
+        if self.refuses.iter().any(|domain| url.contains(domain.as_str())) {
+            return Err(HealthError::Request("connection refused".into()));
+        }
+        // After the refusals, so that they come before anybody knows that the panel is online.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if url.contains(&self.answers) {
+            return Ok(HealthResponse {
+                status: 200,
+                elapsed: Duration::from_millis(3),
+            });
+        }
+        std::future::pending().await
+    }
+}
+
+struct OutageRemote(support::FakeRemote, Arc<Outage>);
+
+#[async_trait::async_trait]
+impl Remote for OutageRemote {
+    async fn scan_host_key(&self, server: &Server) -> Option<String> {
+        self.0.scan_host_key(server).await
+    }
+
+    async fn connect_with_timeout(&self, server: &Server, limit: Option<Duration>) -> laravel::Result<Connection> {
+        self.0.connect_with_timeout(server, limit).await
+    }
+
+    fn health(&self) -> Arc<dyn HealthChecker> {
+        self.1.clone()
+    }
+
+    async fn panel_online(&self) -> bool {
+        panic!("a site answered, so nobody has to ask")
+    }
+
+    async fn answers_outside(&self, _: std::net::IpAddr) -> Option<bool> {
+        None
+    }
+
+    async fn reaches(&self, _: std::net::SocketAddr) -> bool {
+        true
+    }
+}
+
+#[laravel::test]
+async fn silent_sites_do_not_hold_back_the_answers_of_the_others(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let mut sites = Vec::new();
+    for _ in 0..40 {
+        sites.push(support::site_with_releases(&team, 1).await?.0);
+    }
+    let (last, refusing) = (&sites[39], &sites[..3]);
+    let outage = Outage {
+        answers: last.domain.clone(),
+        refuses: refusing.iter().map(|site| site.domain.clone()).collect(),
+    };
+    let remote = OutageRemote(support::FakeRemote::new(), Arc::new(outage));
+
+    // The silent ones never end, so the round does not either.
+    let round = tokio::time::timeout(Duration::from_secs(3), health::check_all_while_online(&remote)).await;
+    assert!(round.is_err());
+
+    let saved = async |site: &Site| {
+        HealthCheck::query()
+            .filter(HealthCheck::site_id.eq(site.id))
+            .pluck(HealthCheck::status_code)
+            .await
+    };
+    assert_eq!(saved(last).await?, [200]);
+    for site in refusing {
+        assert_eq!(saved(site).await?, [0]);
+        assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Down);
+    }
+    assert_eq!(saved(&sites[10]).await?, Vec::<i32>::new());
     Ok(())
 }

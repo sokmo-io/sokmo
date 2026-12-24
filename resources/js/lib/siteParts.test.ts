@@ -35,6 +35,10 @@ it('marks a part only when somebody has to look at it', () => {
     ).toEqual(['Deployments 1', 'Environment 1', 'Backups 2', 'Queue 1']);
 });
 
+it('asks for the backups together with whether there is a database', () => {
+    expect(siteTabVisit('backups').only).toEqual(expect.arrayContaining(['backups', 'database_choice']));
+});
+
 it('opens a part at once with the title that the server will give it', () => {
     const open = (tab: 'logs' | 'overview', title: string) => {
         const props = siteTabVisit(tab).pageProps as (current: object) => Record<string, unknown>;

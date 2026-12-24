@@ -102,7 +102,8 @@ async fn happy_path_runs_every_step_in_order() {
             "deploy.migrate",
             "deploy.switch",
             "deploy.restart",
-            "deploy.schedule_interrupt"
+            "deploy.schedule_interrupt",
+            "deploy.prune"
         ]
     );
     // Three answers of 200 in a row.
@@ -333,6 +334,128 @@ async fn a_health_check_that_recovers_passes() {
     assert_eq!(health.requests().len(), 5);
 }
 
+/// A site whose server can ask the app itself, while the domain can lead anywhere.
+fn asking(domain_elsewhere: bool) -> DeployOptions {
+    DeployOptions {
+        ask_app: true,
+        domain_elsewhere,
+        ..DeployOptions::default()
+    }
+}
+
+fn plan_asking(domain_elsewhere: bool) -> DeployPlan {
+    let site = site(Runtime::Rust);
+    DeployPlan::new(&server("sokmo"), site, release(NEW), asking(domain_elsewhere)).unwrap()
+}
+
+fn said(events: &[StepEvent]) -> Vec<String> {
+    let line = |event: &StepEvent| match event {
+        StepEvent::Output { line, .. } => Some(line.text.clone()),
+        _ => None,
+    };
+    events.iter().filter_map(line).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_server_that_answers_does_not_make_a_deploy_green() {
+    let runner = fake_server();
+    runner.on_key("site.answer", FakeResponse::ok().stdout("500"));
+    let health = FakeHealthChecker::always(200);
+    let mut events = Vec::new();
+    let outcome = run_deploy(&plan_asking(true), &runner, &health, &mut |e| events.push(e)).await;
+
+    let DeployOutcome::RolledBack {
+        step,
+        reason,
+        restored,
+        restored_healthy,
+        ..
+    } = outcome
+    else {
+        panic!("expected a rollback: {outcome:?}")
+    };
+    assert_eq!((step, restored.as_str()), ("health_check", OLD));
+    assert!(!restored_healthy, "the release from before does not answer either");
+    assert!(reason.contains("The app itself did not answer 200"), "{reason}");
+    assert!(health.requests().is_empty(), "it says nothing about this app");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_app_answers_first_and_then_the_public_address() {
+    for elsewhere in [false, true] {
+        let runner = fake_server();
+        let asked = AtomicU32::new(0);
+        runner.on(
+            move |command| command.key == "site.answer" && asked.fetch_add(1, Ordering::Relaxed) < 2,
+            FakeResponse::ok().stdout("0"),
+        );
+        runner.on_key("site.answer", FakeResponse::ok().stdout("200"));
+        let health = FakeHealthChecker::always(200);
+        let mut events = Vec::new();
+        let outcome = run_deploy(&plan_asking(elsewhere), &runner, &health, &mut |e| events.push(e)).await;
+
+        assert!(matches!(outcome, DeployOutcome::Succeeded { .. }), "{outcome:?}");
+        let asked = runner.keys().iter().filter(|key| *key == "site.answer").count();
+        assert_eq!((asked, health.requests().len()), (5, 1), "three in a row are enough");
+        let said = said(&events);
+        let line = |text: &str| said.iter().position(|line| line.contains(text));
+        assert!(line("The app answers on this server.") < line("The public address answers."));
+        assert!(line("The app answers on this server.").is_some(), "{said:?}");
+        assert_eq!(
+            line("so another server can answer there").is_some(),
+            elsewhere,
+            "{said:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_public_address_that_fails_is_still_a_failure() {
+    let runner = fake_server();
+    runner.on_key("site.answer", FakeResponse::ok().stdout("200"));
+    let outcome = run_deploy(
+        &plan_asking(false),
+        &runner,
+        &FakeHealthChecker::always(502),
+        &mut |_| {},
+    )
+    .await;
+    let DeployOutcome::RolledBack { reason, .. } = outcome else {
+        panic!("expected a rollback: {outcome:?}")
+    };
+    assert!(reason.contains("https://example.com/up did not answer 200"), "{reason}");
+    assert!(reason.contains("The app itself answers on its server"), "{reason}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rollback_asks_the_app_too() {
+    let roll_back = async |answer: FakeResponse| {
+        let runner = fake_server();
+        runner.on_key("site.answer", answer);
+        let plan = RollbackPlan::new(&server("sokmo"), site(Runtime::Rust), NEW, asking(true)).unwrap();
+        run_rollback(&plan, &runner, &FakeHealthChecker::always(200), &mut |_| {}).await
+    };
+    let fine = roll_back(FakeResponse::ok().stdout("200")).await;
+    assert!(matches!(fine, RollbackOutcome::Succeeded { .. }), "{fine:?}");
+    for broken in [
+        FakeResponse::ok().stdout("500"),
+        FakeResponse::exit(1).stderr("Error: no release"),
+    ] {
+        let outcome = roll_back(broken).await;
+        assert!(
+            matches!(
+                &outcome,
+                RollbackOutcome::Failed {
+                    step: "health_check",
+                    switched: true,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+}
+
 #[test]
 fn the_plan_has_8_steps_and_hides_the_signed_url() {
     let plan = plan(Runtime::Rust);
@@ -535,7 +658,12 @@ async fn a_manual_rollback_switches_restarts_and_checks() {
     );
     assert_eq!(
         runner.keys(),
-        ["deploy.switch", "deploy.restart", "deploy.schedule_interrupt"]
+        [
+            "deploy.switch",
+            "deploy.restart",
+            "deploy.schedule_interrupt",
+            "deploy.prune"
+        ]
     );
     assert!(unwrapped(&runner.history()[0].script).contains(&format!("folder='{OLD}'")));
     // A manual rollback never runs migrations.
@@ -609,6 +737,7 @@ impl Lab {
                 flag = root.join("fail-systemctl").display()
             ),
         );
+        write_exec(&root.join("bin/flock"), &format!("#!/bin/sh\n{}\n", crate::site::FLOCK));
         // GNU mv has -T. BSD mv (macOS) gets the same effect from -h.
         write_exec(
             &root.join("bin/mv"),
@@ -852,6 +981,104 @@ async fn builds_that_never_went_live_do_not_push_out_good_releases() {
         DeployOutcome::Succeeded { .. }
     ));
     assert!(!not_live(10).exists());
+}
+
+#[tokio::test]
+async fn a_release_that_is_taken_back_pushes_out_no_good_one() {
+    let lab = Lab::new("taken-back");
+    let runner = lab.runner();
+    let deploy = async |n: usize, status: u16| {
+        let plan = lab.plan(Runtime::Rust, lab.artifact(&sha(n), Runtime::Rust, true), fast());
+        let outcome = run_deploy(&plan, &runner, &FakeHealthChecker::always(status), &mut |_| {}).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        outcome
+    };
+    for n in 1..=5 {
+        assert!(matches!(deploy(n, 200).await, DeployOutcome::Succeeded { .. }));
+    }
+    for n in [6, 7] {
+        assert!(matches!(deploy(n, 502).await, DeployOutcome::RolledBack { .. }));
+        let kept = lab.releases();
+        assert!((1..=5).all(|good| kept.contains(&sha(good))), "{kept:?}");
+    }
+    assert!(matches!(deploy(8, 200).await, DeployOutcome::Succeeded { .. }));
+    assert_eq!(lab.releases(), [2, 3, 4, 5, 7, 8].map(sha));
+}
+
+/// It went live and stayed because of the server, or its folder is from before the mark.
+#[tokio::test]
+async fn a_release_that_never_worked_is_not_one_of_the_good_ones() {
+    let lab = Lab::new("never-worked");
+    let runner = lab.runner();
+    let health = FakeHealthChecker::always(200);
+    let deploy = async |n: usize, never_worked: Vec<String>| {
+        let options = DeployOptions { never_worked, ..fast() };
+        let plan = lab.plan(Runtime::Rust, lab.artifact(&sha(n), Runtime::Rust, true), options);
+        let outcome = run_deploy(&plan, &runner, &health, &mut |_| {}).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(matches!(outcome, DeployOutcome::Succeeded { .. }), "{outcome:?}");
+    };
+    for n in 1..=5 {
+        deploy(n, vec![]).await;
+    }
+    deploy(6, vec![]).await;
+    assert_eq!(lab.releases(), [2, 3, 4, 5, 6].map(sha));
+    // 6 did not work after all. Neither did 9, and that one is gone already.
+    deploy(7, vec![sha(6), sha(9)]).await;
+    assert_eq!(lab.releases(), [2, 3, 4, 5, 6, 7].map(sha));
+    let options = DeployOptions {
+        never_worked: vec![sha(6)],
+        ..fast()
+    };
+    let back = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), &sha(5), options).unwrap();
+    let outcome = run_rollback(&back, &runner, &health, &mut |_| {}).await;
+    assert!(matches!(outcome, RollbackOutcome::Succeeded { .. }), "{outcome:?}");
+    assert!(
+        [2, 3, 4, 5, 7]
+            .map(sha)
+            .iter()
+            .all(|good| lab.releases().contains(good))
+    );
+}
+
+/// `current` leads to the new release, and nobody knows whether anything runs it.
+#[tokio::test]
+async fn a_restart_that_the_server_never_confirmed_leaves_the_release_unknown() {
+    let gone = || FakeResponse::exit(255).stderr("Connection closed by remote host");
+    for (restart, live) in [
+        (gone(), LiveRelease::Unknown),
+        (FakeResponse::exit(1).stderr("Job failed"), LiveRelease::New),
+    ] {
+        let runner = fake_server();
+        runner.on_key("deploy.restart", restart.clone());
+        runner.on_key("deploy.rollback", gone());
+        let outcome = run_deploy(
+            &plan(Runtime::Rust),
+            &runner,
+            &FakeHealthChecker::always(200),
+            &mut |_| {},
+        )
+        .await;
+        assert!(
+            matches!(&outcome, DeployOutcome::Failed { live: seen, .. } if *seen == live),
+            "{outcome:?}"
+        );
+
+        let runner = FakeRunner::new();
+        runner.on_key(
+            "deploy.switch",
+            FakeResponse::ok()
+                .stdout(format!("sokmo:previous={NEW}"))
+                .stdout("sokmo:switched"),
+        );
+        runner.on_key("deploy.restart", restart);
+        let back = RollbackPlan::new(&server("ubuntu"), site(Runtime::Rust), OLD, fast()).unwrap();
+        let outcome = run_rollback(&back, &runner, &FakeHealthChecker::always(200), &mut |_| {}).await;
+        assert!(
+            matches!(&outcome, RollbackOutcome::Failed { interrupted, .. } if *interrupted == (live == LiveRelease::Unknown)),
+            "{outcome:?}"
+        );
+    }
 }
 
 /// A switch that was cut off can leave the mark on the live release.
@@ -1166,8 +1393,8 @@ async fn real_scripts_work_when_connected_as_root() {
     assert_eq!(lab.current(), format!("releases/{}", sha(1)));
 
     let log = lab.log();
-    // download, link, migrate, switch, restart (queue:restart), interrupt; twice; plus the rollback's 3.
-    assert_eq!(log.matches("runuser -u site_1").count(), 15, "{log}");
+    // download, link, migrate, switch, restart (queue:restart), interrupt; twice; plus the first one's prune and the rollback's 3.
+    assert_eq!(log.matches("runuser -u site_1").count(), 16, "{log}");
     assert!(!log.contains("sudo"));
     assert_eq!(log.matches("queue:restart").count(), 3);
 }
@@ -1818,6 +2045,69 @@ async fn a_manual_rollback_checks_and_diagnoses_the_chosen_release() {
             ..
         }
     ));
+}
+
+/// The app server of a pair has no PostgreSQL, and that is no reason to keep a broken release.
+#[tokio::test(start_paused = true)]
+async fn a_database_on_another_server_never_keeps_a_broken_release() {
+    let stopped = HEALTHY.replace(r#""postgres": {"active":true"#, r#""postgres": {"active":false"#);
+    assert_ne!(stopped, HEALTHY);
+    for postgres_here in [true, false] {
+        let options = DeployOptions {
+            postgres_here,
+            ..fast()
+        };
+        let plan = DeployPlan::new(&server("sokmo"), site(Runtime::Rust), release(NEW), options).unwrap();
+        let runner = fake_server();
+        runner.on_key("site.diagnose", FakeResponse::ok().stdout(stopped.as_str()));
+        let outcome = run_deploy(&plan, &runner, &FakeHealthChecker::always(500), &mut |_| {}).await;
+        let as_expected = if postgres_here {
+            matches!(outcome, DeployOutcome::ServerProblem { .. })
+        } else {
+            matches!(
+                outcome,
+                DeployOutcome::RolledBack {
+                    cause: Cause::App(_),
+                    ..
+                }
+            )
+        };
+        assert!(as_expected, "{outcome:?}");
+    }
+}
+
+/// The part of the probe that a site without PostgreSQL on its server gets.
+#[test]
+fn a_site_without_postgresql_here_is_not_asked_about_it() {
+    let script = diagnosis::script(
+        &site(Runtime::Rust),
+        diagnosis::DatabasePlace::Elsewhere,
+        Some(1234),
+        None,
+    );
+    let stubs = r#"
+systemctl() {
+    test "$1" = show || exit 9
+    for unit do :; done
+    printf 'Id=%s\nActiveState=active\nSubState=running\nResult=success\nNRestarts=0\nExecMainStatus=0\n' "$unit"
+}
+awk() {
+    test "${2:-}" = /proc/meminfo || return 1
+    printf 'MemTotal: 1000\nMemAvailable: 500\nSwapTotal: 0\nSwapFree: 0\n'
+}
+pg_lsclusters() { exit 9; }
+runuser() { exit 9; }
+df() { printf 'Avail Use%% Mounted on\n999999999 20%% /\n'; }
+journalctl() { :; }
+"#;
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("{stubs}\n{script}"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = crate::Diagnosis::from_report(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(crate::classify(&report), Cause::Unknown);
 }
 
 #[test]

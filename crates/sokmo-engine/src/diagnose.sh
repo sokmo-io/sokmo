@@ -22,7 +22,10 @@ for group in "$slice" "$slice/$web"; do
     echo "oom_kill: ${count:-0}"
 done
 
-if [ "$database" = postgresql ]; then
+if [ "$database" = no-postgresql ]; then
+    printf '[postgres]\nelsewhere\n'
+    data=/
+elif [ "$database" = postgresql ]; then
     echo '[postgres]'
     # The umbrella service can stay active when the main cluster has stopped.
     cluster=$(pg_lsclusters --no-header | awk '$2=="main" && $3==5432 && $5=="postgres" {print $1, $6; exit}')
@@ -35,7 +38,8 @@ if [ "$database" = postgresql ]; then
     state=$(systemctl is-active "$service" || true)
     echo "$state"
     if [ "$state" = active ]; then
-        printf '%s\n' "SELECT current_setting('max_connections'), count(*), count(*) FILTER (WHERE usename = :'role') FROM pg_stat_activity;" |
+        # Without the processes of PostgreSQL itself and this question. PostgreSQL 15 has no reserved_connections.
+        printf '%s\n' "SELECT current_setting('max_connections'), count(*) FILTER (WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()), count(*) FILTER (WHERE usename = :'role'), current_setting('superuser_reserved_connections')::int + COALESCE(current_setting('reserved_connections', true)::int, 0) FROM pg_stat_activity;" |
             runuser -u postgres -- /usr/bin/psql -XAtq -v ON_ERROR_STOP=1 -v "role=$role" -p 5432 -d postgres || true
     fi
 else

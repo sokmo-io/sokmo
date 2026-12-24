@@ -1123,6 +1123,7 @@ pub async fn update(
         }
         if reconfigure {
             update!(site { port, ..&input }).await?;
+            sites::changes_wait(&mut site).await?;
         } else if let Some(name) = input.name.present().filter(|name| **name != old_name) {
             update!(site { name }).await?;
         }

@@ -232,12 +232,15 @@ for link do
   esac
 done'\'' sh "$base" {} + || fail "The release has a link that leads out of the site (above). Remove it from the build."
 mkdir -p -- "$rel/bootstrap/cache"
+rm -f -- "$rel/bootstrap/cache/config.migrate.php"
 if [ ! -L current ] || [ "$(basename "$(readlink current)")" != "$folder" ]; then
   rm -f -- "$rel/bootstrap/cache/config.php" "$rel/bootstrap/cache/events.php" "$rel"/bootstrap/cache/routes-*.php
 fi
 setfacl -m u:caddy:x -- "$rel"
 setfacl -R -m u:caddy:rX,d:u:caddy:rx -- "$rel/public"
-if [ "$key_missing" -eq 1 ]; then
+exec 9< "$base/shared"
+flock -w 50 9 || { echo '\''Another change of shared/.env is still going. Try again in a minute.'\'' >&2; exit 5; }
+if [ "$key_missing" -eq 1 ] && ! grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env; then
   key=base64:$(head -c 32 /dev/urandom | base64)
   case "$key" in
     base64:?*) ;;

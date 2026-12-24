@@ -22,7 +22,7 @@ if [ -f "$LAB/fail-$5" ]; then
   exit 1
 fi
 case "$5" in
-  migrate) [ ! -e bootstrap/cache/config.php ] || echo 'migrated with an old configuration' >> "$LAB/log" ;;
+  migrate) [ ! -e bootstrap/cache/config.migrate.php ] || echo 'migrated with an old configuration' >> "$LAB/log" ;;
   optimize) cat .env > bootstrap/cache/config.php; echo 'sokmo:switched_at=1' ;;
   link) ln -sfn "$(cat "$LAB/link-to" 2>/dev/null || echo "$LAB/site/shared/storage/app/public")" public/storage ;;
 esac
@@ -175,6 +175,30 @@ async fn a_release_is_checked_migrated_and_cached_before_the_switch() {
     let (outcome, _) = lab.deploy_php(2, 200).await;
     assert!(succeeded(&outcome), "{outcome:?}");
     assert_eq!(std::fs::read_to_string(lab.root.join("site/shared/.env")).unwrap(), env);
+}
+
+/// The agent migrates with a file of its own for the cached configuration, which must not exist.
+#[tokio::test]
+async fn the_live_release_migrates_with_the_new_settings_and_keeps_its_cache_until_then() {
+    let lab = lab("php-again");
+    assert!(succeeded(&lab.deploy_php(1, 200).await.0));
+    let env = lab.root.join("site/shared/.env");
+    let changed = std::fs::read_to_string(&env).unwrap() + "APP_NAME=Changed\n";
+    std::fs::write(&env, changed).unwrap();
+    let cache = lab.root.join("site/current/bootstrap/cache");
+    // A migration can have cached the configuration itself.
+    std::fs::write(cache.join("config.migrate.php"), "old").unwrap();
+
+    lab.flag("fail-migrate");
+    stopped(&lab.deploy_php(1, 200).await.0, "migrate");
+    let cached = || std::fs::read_to_string(cache.join("config.php")).unwrap();
+    assert!(!cached().contains("APP_NAME=Changed"), "visitors still use it");
+
+    std::fs::remove_file(lab.root.join("fail-migrate")).unwrap();
+    std::fs::write(cache.join("config.migrate.php"), "old").unwrap();
+    assert!(succeeded(&lab.deploy_php(1, 200).await.0));
+    assert!(!lab.log().contains("old configuration"), "{}", lab.log());
+    assert!(cached().contains("APP_NAME=Changed"));
 }
 
 #[tokio::test]

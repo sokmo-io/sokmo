@@ -76,10 +76,12 @@ mod tests {
     }
 
     #[test]
-    fn live_release_checks_have_one_short_attempt() {
+    fn live_release_checks_have_one_attempt_with_time_for_a_restart() {
         let options = CheckLiveRelease::options();
         assert_eq!(options.tries, Some(1));
-        assert!(options.timeout.is_some_and(|timeout| timeout.as_secs() <= 15));
+        // The web process and the workers, and two looks of 8 seconds. A server that is away costs one look.
+        let needed = 2 * sokmo_engine::UNIT_RESTART_TIMEOUT.as_secs() + 16;
+        assert!(options.timeout.is_some_and(|timeout| timeout.as_secs() > needed));
     }
 
     #[test]

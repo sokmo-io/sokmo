@@ -841,11 +841,11 @@ export default function SitesShow({
                     thin={tab !== 'overview'}
                     // #224, part 2: `said` takes the last line of the app's own log here, once the deploy engine keeps it.
                     onRollback={() => setRollback(rollback_target)}
-                    onRestartWeb={() =>
+                    onRestart={(target) =>
                         // Its result, and any error, show under Processes.
                         tab === 'overview'
-                            ? setRestartAsk('web')
-                            : router.visit(`${siteTabHref(site.id, 'overview')}?confirm=restart-web`)
+                            ? setRestartAsk(target)
+                            : router.visit(`${siteTabHref(site.id, 'overview')}?confirm=restart-${target}`)
                     }
                     onAppLog={() => (tab === 'logs' ? setLogSource('web') : openTab('logs'))}
                     onRedeploy={() => previewDeploy(site.id, undefined, latest?.release_id ?? undefined)}
@@ -1048,15 +1048,17 @@ export default function SitesShow({
                         {site.setup_waiting && (
                             <Banner
                                 role="status"
-                                title={`Waiting for ${
+                                title={
                                     environmentPending
-                                        ? 'the environment update'
+                                        ? 'Waiting for the environment update to finish'
                                         : deploying
-                                          ? 'the deploy'
-                                          : 'other work on this site'
-                                } to finish`}
+                                          ? 'Waiting for the deploy to finish'
+                                          : 'Your changes are on their way to the server'
+                                }
                             >
-                                The saved domains and settings reach the server right after it.
+                                {environmentPending || deploying
+                                    ? 'The saved domains and settings reach the server right after it.'
+                                    : 'This takes a moment, or longer when other work on this site has to finish first.'}
                             </Banner>
                         )}
                         <SiteDomainsCard site={site} domains={domains} canManage={canManage} />

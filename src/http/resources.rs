@@ -691,6 +691,9 @@ pub struct SiteDetail {
     pub release_id: Option<u64>,
     pub repeated_releases: Vec<u64>,
     pub release_unknown: bool,
+    /// The app still runs this release, although `release_sha` is in place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_sha: Option<String>,
     /// What compiled the live release, such as `Go 1.27.1`.
@@ -812,6 +815,10 @@ impl From<&Site> for SiteDetail {
             release_id: site.current_release_id,
             repeated_releases: Vec::new(),
             release_unknown: site.release_unknown(),
+            running_sha: site
+                .running_release
+                .as_ref()
+                .map(|folder| folder.chars().take(7).collect()),
             release_sha: release_sha(site),
             built_with: site
                 .current_release

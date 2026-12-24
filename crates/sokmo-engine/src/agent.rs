@@ -320,6 +320,22 @@ pub fn site_look(id: u64, health_path: &str, since: i64) -> Result<RemoteCommand
     })
 }
 
+/// Ask a site's app for its health page on its own server.
+pub const SITE_ANSWER_AGENT: (u64, u64, u64) = (0, 15, 0);
+
+/// Prints the HTTP status that the app itself gives, and `0` when it gives none. Unlike [`site_look`] it
+/// also asks a PHP site that sleeps.
+pub fn site_answer(id: u64, health_path: &str) -> Result<RemoteCommand, ValidationError> {
+    crate::target::validate_health_path(health_path)?;
+    Ok(RemoteCommand {
+        key: "site.answer".into(),
+        script: format!("{HELPER} site answer {id} {}", crate::shell::quote(health_path)),
+        display: format!("Ask site {id} on its server"),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(15),
+    })
+}
+
 /// Writes what visitors without a site get. The agent tries it, and puts back what was there when it
 /// does not work. Needs [`crate::visitors::VISITORS_AGENT`].
 pub fn visitors(visitors: &crate::visitors::Visitors) -> Result<RemoteCommand, crate::visitors::VisitorsError> {
@@ -762,6 +778,9 @@ pub const SERVER_LOGS_AGENT: (u64, u64, u64) = (0, 15, 0);
 
 /// Set another password for a site's database without a trace in PostgreSQL's log.
 pub const DATABASE_PASSWORD_AGENT: (u64, u64, u64) = (0, 15, 0);
+
+/// Migrate the live release of a PHP site with the new `.env`, and not with the settings in its cache.
+pub const MIGRATE_LIVE_AGENT: (u64, u64, u64) = (0, 15, 0);
 
 /// In place of a release's folder: the one that is live.
 pub const CURRENT: &str = "current";

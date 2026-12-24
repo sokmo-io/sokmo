@@ -172,7 +172,16 @@ pub fn create_database(name: &str, password: &str, owner: &str) -> laravel::Resu
     })
 }
 
+/// Prints where `current` leads, and then for each part of the app that runs the folder it was started
+/// from: `web /home/shop/shop/releases/abc1234`, or `web ?` when that could not be read. A PHP site's web pages follow the link by themselves.
 pub fn read_current(site: &SiteTarget, agent: bool) -> RemoteCommand {
+    let web = site.php.is_none().then(|| ("web", site.web_unit()));
+    let workers = site.worker_units().into_iter().map(|unit| ("worker", unit));
+    let running: String = web
+        .into_iter()
+        .chain(workers)
+        .map(|(part, unit)| format!("runs {part} {}\n", quote(&unit)))
+        .collect();
     let body = format!(
         "set -eu
 cd {}
@@ -185,7 +194,17 @@ elif [ ! -e current ]; then
     echo absent
 else
     exit 1
-fi",
+fi
+runs() {{
+    pid=$(systemctl show -p MainPID --value -- \"$2\" 2>/dev/null) || pid='?'
+    case $pid in
+    0) return 0 ;;
+    '' | *[!0-9]*) folder='?' ;;
+    *) folder=$(readlink -- \"/proc/$pid/cwd\" 2>/dev/null) || folder='?' ;;
+    esac
+    printf '%s %s\\n' \"$1\" \"$folder\"
+}}
+{running}",
         quote(&site.base_dir)
     );
     RemoteCommand {
@@ -700,8 +719,35 @@ mod agent_tests {
         site.base_dir = dir.path().display().to_string();
         let command = read_current(&site, true);
         let script = command.script.replace("sudo -n -u shop /usr/bin/dash", "sh");
-        let read = || Command::new("sh").args(["-c", &script]).output().unwrap();
-        assert_eq!(read().stdout, b"absent\n");
+        // Stands in for systemd and /proc: the web process runs the old release, and the worker is stopped.
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let tools = [
+            ("systemctl", "case $6 in *-web.service) echo 41 ;; *) echo 0 ;; esac"),
+            (
+                "readlink",
+                "case $2 in /proc/41/cwd) echo /srv/releases/old (deleted) ;; /proc/*) exit 1 ;; *) exec /usr/bin/readlink \"$2\" ;; esac",
+            ),
+        ];
+        for (name, body) in tools {
+            let file = bin.join(name);
+            fs::write(
+                &file,
+                format!("#!/bin/sh\n{}\n", body.replace("old (deleted)", "'old (deleted)'")),
+            )
+            .unwrap();
+            fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let read = || {
+            Command::new("sh")
+                .args(["-c", &script])
+                .env("PATH", &path)
+                .output()
+                .unwrap()
+        };
+        let web = "web /srv/releases/old (deleted)\n";
+        assert_eq!(read().stdout, format!("absent\n{web}").as_bytes());
         symlink("releases/abc1234", dir.path().join("current")).unwrap();
         assert!(!read().status.success());
         let release = dir.path().join("releases/abc1234");
@@ -712,7 +758,26 @@ mod agent_tests {
         fs::write(release.join(".sokmo-release"), "abc1234\n").unwrap();
         let output = read();
         assert!(output.status.success());
-        assert_eq!(output.stdout, b"releases/abc1234\n");
+        assert_eq!(output.stdout, format!("releases/abc1234\n{web}").as_bytes());
+
+        // systemd did not answer, or the folder of a running process could not be read.
+        for tool in ["systemctl", "readlink"] {
+            let file = bin.join(tool);
+            let kept = fs::read(&file).unwrap();
+            let body = if tool == "systemctl" {
+                "exit 1".to_owned()
+            } else {
+                "case $2 in /proc/*) exit 1 ;; *) exec /usr/bin/readlink \"$2\" ;; esac".to_owned()
+            };
+            fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+            let said = String::from_utf8(read().stdout).unwrap();
+            assert!(said.contains("web ?\n"), "{tool}: {said}");
+            fs::write(&file, kept).unwrap();
+        }
+
+        let mut php = target();
+        php.php = Some(sokmo_engine::php::PhpVersion::V8_4);
+        assert!(!read_current(&php, true).script.contains("-web.service"));
     }
 
     #[test]

@@ -12,7 +12,7 @@ import { changeHref, changeIcon } from '@/lib/whatChanged';
 /** What a step does here, for the steps that are not a link. */
 export interface StoryActions {
     onRollback?: () => void;
-    onRestartWeb?: () => void;
+    onRestart?: (target: 'web' | 'all') => void;
     onAppLog?: () => void;
     onRedeploy?: () => void;
     onLogLine?: (line: number) => void;
@@ -38,7 +38,9 @@ function look(step: StoryStep, siteId: string, actions: StoryActions): StepLook 
                     : { href: `/sites/${siteId}?confirm=rollback` }),
             };
         case 'restart-web':
-            return { label: 'Restart the web server', icon: 'restart', onClick: actions.onRestartWeb };
+            return { label: 'Restart the web server', icon: 'restart', onClick: () => actions.onRestart?.('web') };
+        case 'restart-all':
+            return { label: 'Restart the app', icon: 'restart', onClick: () => actions.onRestart?.('all') };
         case 'deploy-log':
             return {
                 label: step.running ? 'Follow the deploy' : 'See the deploy log',

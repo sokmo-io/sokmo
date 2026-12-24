@@ -212,19 +212,21 @@ These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0
 1. Download the artifact into `releases/<sha>/`.
 2. Link `shared/.env` and `shared/storage/` into it.
 3. `./<bin> migrate --force`. Run it once, from one server.
-4. Point `current` at the new release (an atomic `ln -sfn` plus a rename). The five newest releases that went live stay. One that never did holds the file `.sokmo-not-live`, does not count, and only the newest of those stays.
+4. Point `current` at the new release (an atomic `ln -sfn` plus a rename). A release that never went live holds the file `.sokmo-not-live`, and only the newest of those stays. The five newest that did stay too: older ones go after the health check, so a release that is taken back pushes out no good one.
 5. For Go, run `./<bin> queue:restart` once. Restart the web unit and all workers through the agent, or directly through systemctl on root servers.
 6. `./<bin> schedule:interrupt`. This matters only when the app has sub-minute tasks, and is harmless otherwise.
-7. Poll `https://<domain>/up` until it answers `200`, for up to 30 seconds.
-8. On failure after the switch, check the units, memory, disk, PostgreSQL and recent web journal. Agent 0.6.0 runs `site diagnose` for registered sites. Root connections run the same probes. Save only findings and suggested actions.
+7. Ask the app for `/up` on its own server, through the agent (0.15.0 or later), until it answers `200` three times in a row, for up to 30 seconds. Then `https://<domain>/up` has to answer `200` too: the domain alone proves nothing while it still leads to another server. The log says so when it does. With an older agent only the public address is asked, three times.
+8. On failure after the switch, check the units, memory, disk, PostgreSQL and recent web journal. Agent 0.6.0 runs `site diagnose` for registered sites. Root connections run the same probes. PostgreSQL counts only for a site that has its data in PostgreSQL on this server: the panel decides that itself, so it holds for older agents too. A line of the log counts only with a sign of PostgreSQL. Save only findings and suggested actions.
 9. If the server is the cause, leave `current` in place. Otherwise restore the previous release, restart the units and check its health. Diagnose again if it also fails. An unavailable diagnosis still allows rollback.
 
 **Laravel PHP** sites follow the same steps, always through the agent (0.13.0 or later). What differs:
 
 - Step 2 also checks the PHP version and the extensions the release needs, refuses links that lead out of the site, opens `public/` to the web server, and makes the first `APP_KEY` without the app.
-- Step 3 runs `migrate --force`, `optimize` and `storage:link`. The agent runs each as the site's user, in the sandbox of its scheduler. Compiled views are in the release, not in the shared `storage`.
+- Step 3 runs `migrate --force`, `optimize` and `storage:link`. The agent runs each as the site's user, in the sandbox of its scheduler. `migrate` never reads a cached configuration: when the live release is deployed again, its cache still has the settings of before. `optimize` then replaces that cache in one move. Compiled views are in the release, not in the shared `storage`.
 - Step 5 restarts the workers. PHP-FPM reads the new release from the next request on, and reloads after step 7 to empty its cache of older ones. If that reload fails, the deploy shows a warning.
 - A rollback runs `optimize` again before it reloads, and one that a person starts also repeats the check. Saving the environment with a restart does the same: `optimize`, then a reload.
+
+When a deploy is cut off, nobody knows which release is live. The job `deployments.check_live_release` then reads where `current` points and the working folder of the web process and the workers. A part that still runs another release restarts once. If that does not help, `sites.running_release` keeps the folder, the site page says it, and the job looks again every five minutes. On a PHP site only the workers count.
 
 The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults to 20 seconds and must stay below systemd's `TimeoutStopSec`.
 

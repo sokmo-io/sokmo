@@ -5,6 +5,7 @@ use laravel::model::update;
 use laravel::task;
 use laravel::time::{Dates, ToSpan};
 use sokmo_engine::{DeployOptions, HealthChecker, HealthError, HealthResponse, SiteTarget};
+use tokio::sync::Mutex;
 
 use crate::actions::incidents;
 use crate::models::{ANSWER_DAYS, DomainChangeState, HealthCheck, PULSE_LENGTH, Site, SiteDomainChange, SiteStatus};
@@ -14,32 +15,61 @@ use crate::support::writes::once;
 
 pub(crate) type Answer = Result<HealthResponse, HealthError>;
 
-/// How many sites are checked at once.
-const CONCURRENCY: usize = 16;
+/// How many sites are checked at once. A site that says nothing costs 10 seconds, so 400 of them take 40.
+/// 100 open requests need about 10 MiB and 100 connections.
+const CONCURRENCY: usize = 100;
 
 /// Checks each deployed site that is up or down (not one that is deploying or waiting for its
 /// first deploy), stores the result, keeps only the last [`PULSE_LENGTH`] checks per site, and
 /// marks the site up on a `200` and down otherwise. A run of failed checks long enough to count
 /// as an incident alerts the team once, and the first `200` after it says the site is back.
 pub async fn check_all(health: &dyn HealthChecker) -> laravel::Result<()> {
-    record_all(ask_all(health).await?).await;
+    let round = Round {
+        online: true,
+        held: Vec::new(),
+    };
+    ask_all(health, round).await?;
     Ok(())
 }
 
 /// [`check_all`], but when no site answers at all and the panel itself is offline, the round is left
 /// out: that time is unknown, and nobody's site was down.
 pub async fn check_all_while_online(remote: &dyn Remote) -> laravel::Result<()> {
-    let answers = ask_all(&*remote.polling_health()).await?;
-    let silent = !answers.is_empty() && answers.iter().all(|(_, answer)| answer.is_err());
-    if silent && !remote.panel_online().await {
+    let held = ask_all(&*remote.polling_health(), Round::default()).await?;
+    if !held.is_empty() && !remote.panel_online().await {
         tracing::warn!("skipped the site checks: the panel has no network connection");
         return Ok(());
     }
-    record_all(answers).await;
+    for (site, answer) in held {
+        save(&site, answer).await;
+    }
     Ok(())
 }
 
-async fn ask_all(health: &dyn HealthChecker) -> laravel::Result<Vec<(Site, Answer)>> {
+/// One round of checks. A failure is only believed once the panel is known to be online, and the first
+/// site that answers anything shows that.
+#[derive(Default)]
+struct Round {
+    online: bool,
+    held: Vec<(Site, Answer)>,
+}
+
+impl Round {
+    async fn take(&mut self, site: Site, answer: Answer) {
+        self.online |= answer.is_ok();
+        if !self.online {
+            self.held.push((site, answer));
+            return;
+        }
+        save(&site, answer).await;
+        for (site, answer) in std::mem::take(&mut self.held) {
+            save(&site, answer).await;
+        }
+    }
+}
+
+/// Saves each answer as soon as it is there, and returns the failures of a round without any answer.
+async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Vec<(Site, Answer)>> {
     // Between its old and its new main domain a site has no address to judge it by.
     let moving = SiteDomainChange::query()
         .filter(SiteDomainChange::state.eq(DomainChangeState::Running))
@@ -51,19 +81,21 @@ async fn ask_all(health: &dyn HealthChecker) -> laravel::Result<Vec<(Site, Answe
         .get()
         .await?;
 
+    // One is saved at a time, so a round needs few of the panel's database connections.
+    let round = Mutex::new(round);
     task::map(sites, CONCURRENCY, async |site| {
         let url = format!("https://{}{}", site.domain, site.health_path);
         let answer = health.check(&url).await;
-        Ok::<_, laravel::Error>((site, answer))
+        round.lock().await.take(site, answer).await;
+        Ok::<_, laravel::Error>(())
     })
-    .await
+    .await?;
+    Ok(round.into_inner().held)
 }
 
-async fn record_all(answers: Vec<(Site, Answer)>) {
-    for (site, answer) in answers {
-        if let Err(error) = record_answer(&site, answer).await {
-            tracing::warn!(site_id = site.id, %error, "could not record health check");
-        }
+async fn save(site: &Site, answer: Answer) {
+    if let Err(error) = record_answer(site, answer).await {
+        tracing::warn!(site_id = site.id, %error, "could not record health check");
     }
 }
 

@@ -3,16 +3,21 @@ use laravel::container::Inject;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::queue::{Queueable, job};
+use sokmo_engine::agent::{MIGRATE_LIVE_AGENT, SITE_ANSWER_AGENT};
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::{
-    Cause, DeployOutcome, DeployPlan, LiveRelease, PlannedStep, Release as EngineRelease, RollbackOutcome,
-    RollbackPlan, run_deploy, run_rollback,
+    Cause, DeployOptions, DeployOutcome, DeployPlan, LiveRelease, PlannedStep, Release as EngineRelease,
+    RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
 };
 
 use crate::actions;
 use crate::actions::deployments::DEPLOY_STEPS;
 use crate::config::sokmo::Sokmo;
 use crate::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease};
-use crate::models::{Deployment, DeploymentStatus, DeploymentStep, Release, Server, Site, SiteStatus, StepStatus};
+use crate::models::{
+    Deployment, DeploymentStatus, DeploymentStep, Release, Runtime, Server, Site, SiteStatus, StepStatus,
+};
+use crate::services::dns;
 use crate::services::github::GitHub;
 use crate::services::public_http::Resolver;
 use crate::services::remote::{Connection, Remote};
@@ -40,6 +45,7 @@ impl RunDeployment {
         remote: Inject<dyn Remote>,
         github: Inject<GitHub>,
         resolver: Inject<Resolver>,
+        dns: Inject<dyn dns::Resolver>,
         config: Section<Sokmo>,
     ) -> laravel::Result<()> {
         // Claim the deployment so a duplicate dispatch does nothing...
@@ -69,6 +75,7 @@ impl RunDeployment {
         let mut server = Server::clone(&site.server);
         let mut release = Release::clone(&deployment.release);
         let resting_status = resting_status(&site);
+        let unknown = site.release_unknown();
 
         update!(site {
             status: SiteStatus::Deploying
@@ -87,15 +94,31 @@ impl RunDeployment {
         let connection = remote.connect(&server).await;
         let ready = match &connection {
             Err(error) => Err(error.to_string()),
-            Ok(connection) => Box::pin(actions::agent_updates::ready_for(connection, &mut server, &site))
-                .await
-                .map(|()| connection),
+            Ok(connection) => {
+                let mut ready = Box::pin(actions::agent_updates::ready_for(connection, &mut server, &site)).await;
+                if !actions::log_sources::has_agent(&server, SITE_ANSWER_AGENT)
+                    && let Err(error) = Box::pin(actions::agent_updates::note_version(connection, &mut server)).await
+                {
+                    tracing::warn!(server_id = server.id, %error, "could not read the version of the agent");
+                }
+                if ready.is_ok() && !is_rollback && settings_changed(&site) {
+                    ready = match live_release(&*remote, &server, &site, unknown).await {
+                        Ok(live) if live == Some(release.id) => {
+                            Box::pin(actions::agent_updates::ready_to_migrate_live(connection, &mut server)).await
+                        }
+                        other => other.map(|_| ()),
+                    };
+                }
+                ready.map(|()| connection)
+            }
         };
+        let mut options = Box::pin(options(&config, &server, &site, &*dns)).await;
+        options.never_worked = actions::releases::never_worked(&site).await?;
         let result = match ready {
             Err(error) => Err(error),
             Ok(connection) if is_rollback => {
                 Box::pin(actions::restore_tests::make_way_for(&*remote, &site)).await;
-                Box::pin(rollback(connection, &*remote, &config, &site, &release, &mut sink)).await
+                Box::pin(rollback(connection, &*remote, options, &site, &release, &mut sink)).await
             }
             Ok(connection) => {
                 if let Err(error) = Box::pin(actions::backups::give_way(&*remote, &resolver, &site)).await {
@@ -106,7 +129,7 @@ impl RunDeployment {
                     connection,
                     &*remote,
                     &github,
-                    &config,
+                    options,
                     &site,
                     &mut release,
                     &mut sink,
@@ -165,6 +188,7 @@ impl RunDeployment {
                     } else {
                         SiteStatus::Down
                     },
+                    running_release: None::<String>,
                 })
                 .await?
             }
@@ -176,6 +200,7 @@ impl RunDeployment {
                     } else {
                         SiteStatus::Down
                     },
+                    running_release: None::<String>,
                 })
                 .await?
             }
@@ -186,7 +211,8 @@ impl RunDeployment {
             Live::Unknown => {
                 update!(site {
                     current_release_id: None::<u64>,
-                    status: SiteStatus::Down
+                    status: SiteStatus::Down,
+                    running_release: None::<String>,
                 })
                 .await?
             }
@@ -319,7 +345,7 @@ async fn deploy(
     connection: &Connection,
     remote: &dyn Remote,
     github: &GitHub,
-    config: &Sokmo,
+    options: DeployOptions,
     site: &Site,
     release: &mut Release,
     sink: &mut DeploymentSteps,
@@ -353,8 +379,8 @@ async fn deploy(
         artifact_url,
         artifact_sha256: release.artifact_digest.clone(),
     };
-    let plan = DeployPlan::new(&connection.target, target, engine_release, config.deploy_options())
-        .map_err(|error| error.to_string())?;
+    let plan =
+        DeployPlan::new(&connection.target, target, engine_release, options).map_err(|error| error.to_string())?;
     let synced = sink.plan(plan.steps()).await;
 
     let health = remote.health();
@@ -409,14 +435,14 @@ async fn deploy(
 async fn rollback(
     connection: &Connection,
     remote: &dyn Remote,
-    config: &Sokmo,
+    options: DeployOptions,
     site: &Site,
     release: &Release,
     sink: &mut DeploymentSteps,
 ) -> Run {
     let target = site.target().map_err(|error| error.to_string())?;
-    let plan = RollbackPlan::new(&connection.target, target, &release.folder(), config.deploy_options())
-        .map_err(|error| error.to_string())?;
+    let plan =
+        RollbackPlan::new(&connection.target, target, &release.folder(), options).map_err(|error| error.to_string())?;
     let synced = sink.plan(plan.steps()).await;
 
     let health = remote.health();
@@ -450,6 +476,40 @@ async fn rollback(
     };
 
     Ok((ending, synced.and(stored)))
+}
+
+/// Lets the engine ask the app itself, so that another server cannot answer for it. An older agent cannot.
+async fn options(config: &Sokmo, server: &Server, site: &Site, dns: &dyn dns::Resolver) -> DeployOptions {
+    let ask_app = actions::log_sources::has_agent(server, SITE_ANSWER_AGENT);
+    let domain_elsewhere = ask_app
+        && dns::status(dns, &site.domain, &server.public_addresses())
+            .await
+            .is_ok_and(|found| found.status == "elsewhere");
+    DeployOptions {
+        ask_app,
+        domain_elsewhere,
+        postgres_here: site.database == "local" && site.database_program() == DatabaseKind::Postgresql,
+        ..config.deploy_options()
+    }
+}
+
+/// The live release of a PHP site has a cached configuration from before the last change of `.env`.
+fn settings_changed(site: &Site) -> bool {
+    site.runtime == Runtime::Php && matches!(site.environment_status(), Some("saved" | "failed"))
+}
+
+/// Asks the server only when the panel does not know it and the agent is too old to migrate any release.
+async fn live_release(remote: &dyn Remote, server: &Server, site: &Site, unknown: bool) -> Result<Option<u64>, String> {
+    if !unknown || actions::log_sources::has_agent(server, MIGRATE_LIVE_AGENT) {
+        return Ok(site.current_release_id);
+    }
+    match Box::pin(actions::releases::live(remote, site)).await {
+        Ok(Some(live)) => Ok(live.release_id),
+        _ => Err(
+            "Sokmo could not read which build is live, and the settings changed since. Try again in a minute."
+                .to_owned(),
+        ),
+    }
 }
 
 /// The status a site goes back to when a deploy leaves its current release serving...

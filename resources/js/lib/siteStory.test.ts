@@ -236,6 +236,22 @@ describe('the banner of a site', () => {
         expect(kinds(story({ latest: failed, failedBuild: older }))).toEqual(['deploy-log', 'build']);
     });
 
+    it('names both releases when the app did not follow the switch', () => {
+        const behind = { ...site, running_sha: 'a1b2c3d' };
+        const told = story({ site: behind, latest: failed });
+        expect(told).toMatchObject({
+            tone: 'warn',
+            title: 'b7e21d0 is in place, but the app still runs a1b2c3d.',
+        });
+        expect(kinds(told)).toEqual(['restart-all', 'deploy-log']);
+        expect(kinds(story({ site: behind, latest: failed, canRestart: false }))).toEqual(['deploy-log']);
+
+        const alsoDown = story({ site: { ...down, running_sha: 'a1b2c3d' }, latest: failed });
+        expect(alsoDown?.title).toBe('This site is down.');
+        expect(alsoDown?.facts[0]).toContain('the app still runs a1b2c3d');
+        expect(kinds(alsoDown)).toEqual(['restart-all', 'deploy-log']);
+    });
+
     it('does not call a site down when only the release is unknown', () => {
         const told = story({ site: { ...down, release_unknown: true, release_sha: null }, toldDown: true });
         expect(told).toMatchObject({ tone: 'warn', title: 'The live release is unknown.' });

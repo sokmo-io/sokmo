@@ -279,7 +279,7 @@ it('asks for the backups again only when the browser brings an old page back', (
     arrive('visit');
     expect(reload).not.toHaveBeenCalled();
     arrive('history');
-    expect(reload).toHaveBeenCalledExactlyOnceWith({ only: ['backups'] });
+    expect(reload).toHaveBeenCalledExactlyOnceWith({ only: ['backups', 'database_choice'] });
 });
 
 const site = (number: number, more: Partial<BackupSite> = {}): BackupSite => ({
@@ -735,6 +735,10 @@ it('says where the app key is, and saves it with one press', () => {
     show({ app_key: 'server', can_start: false });
     expect(text()).toContain('The app key is only on the server');
     expect(button('Save it in Sokmo')).toBeUndefined();
+
+    show({ app_key: 'changing' });
+    expect(text()).toContain('The server does not have the new app key yet');
+    expect(text()).not.toContain('Sokmo has a copy');
 
     show({ app_key: 'saved' });
     expect(text()).not.toContain('only on the server');
