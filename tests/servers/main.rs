@@ -9,6 +9,7 @@ mod database_sizes;
 mod droplets;
 mod found_programs;
 mod install_command;
+mod own_pairs;
 mod provision_server_job;
 mod server_agents;
 mod server_databases;

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{ErrorKind, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,6 +13,7 @@ use crate::fastcgi::{self, Page};
 use crate::follow;
 use crate::listen::{self, Hear};
 use crate::look;
+use crate::proof;
 use crate::registry::{self, Record};
 use crate::usage;
 
@@ -88,6 +90,11 @@ pub trait Host {
     /// The HTTP status of a page that an app gives on its own port. See [`look::web_page`].
     fn web_page(&self, port: u16, domain: &str, path: &str, limit: Duration) -> Result<u16> {
         look::web_page(port, domain, path, limit)
+    }
+
+    /// Gives a word to the first caller from one address. See [`proof::hand_over`].
+    fn hand_over(&self, address: IpAddr, port: u16, source: IpAddr, word: &str, limit: Duration) -> Result<bool> {
+        proof::hand_over(address, port, source, word, limit)
     }
 
     /// What a site's PHP-FPM says about itself, as JSON.

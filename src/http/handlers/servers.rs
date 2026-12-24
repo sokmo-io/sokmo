@@ -16,7 +16,7 @@ use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::found_programs::FoundRow;
 use crate::actions::server_changes::ServerInstalls;
 use crate::actions::updates::ServerUpdates;
-use crate::actions::{connect, server_removal};
+use crate::actions::{connect, server_pairs, server_removal};
 use crate::config::sokmo::Sokmo;
 use crate::http::changes::Changes;
 use crate::http::checks::AnswerTimes;
@@ -310,6 +310,9 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             postgres_versions => PostgresChoice::offered(),
             postgres_default => POSTGRES_DEFAULT,
             missing_address => crate::actions::connect::missing_address(),
+            attempt => laravel::str::uuid(),
+            pair_databases => server_pairs::choices(),
+            pair_servers => super::server_pairs::own::choices(user.current_team_id).await?,
         },
     ))
 }
@@ -637,22 +640,8 @@ pub async fn show(
         confirmation,
         active: token.used_at.is_none() && token.expires_at > laravel::now().timestamp(),
         host_changed: token.report.as_ref().is_some_and(|r| r["host_changed"] == true),
-        checks: token
-            .report
-            .as_ref()
-            .and_then(|report| {
-                let facts: crate::actions::connect::Report = serde_json::from_value(report["facts"].clone()).ok()?;
-                Some(facts.checks(report))
-            })
-            .unwrap_or_default(),
-        failures: token
-            .report
-            .as_ref()
-            .and_then(|r| r["failures"].as_array())
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect(),
+        checks: token.checks(),
+        failures: token.failures(),
     });
     let mut databases = Vec::new();
     let mut hosted_names = std::collections::HashSet::new();

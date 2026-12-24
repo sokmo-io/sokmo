@@ -7,6 +7,7 @@ import { formatNumber, plural, pluralWord } from '@/lib/format';
 import { sitesOn, type MapApp, type MapGroup } from '@/lib/projectMap';
 import type { ProjectServer, ProjectSite } from '@/types/pages';
 
+import { ConnectRow, ConnectThem, TestAgain } from './Connect';
 import {
     DatabaseName,
     DatabaseRow,
@@ -105,6 +106,7 @@ const middles = (count: number, from: number, height: number) =>
 export function Pair({ group, project, sites }: PartProps & { group: MapGroup }) {
     const { keeper } = group;
     const [app] = group.apps;
+    const { manage } = usePermissions();
     const own = sitesOn(sites, app.server.id, keeper.id);
     const users = usersOf(own, keeper);
     return (
@@ -119,13 +121,18 @@ export function Pair({ group, project, sites }: PartProps & { group: MapGroup })
                     <NoSites server={app.server} project={project} />
                     <MoreSites server={app.server} project={project} shown={own.length} />
                     <Elsewhere app={app} keeper={keeper} />
+                    {manage && <TestAgain app={app} />}
                 </ul>
             </Card>
-            <Wire
-                link={app.link}
-                facts={linkWords(app.link, app.server.name, app.server, keeper)}
-                rows={middles(users.length, ROWS_FROM, ROW)}
-            />
+            {manage && app.link.can_connect ? (
+                <ConnectThem app={app.server} keeper={keeper} />
+            ) : (
+                <Wire
+                    link={app.link}
+                    facts={linkWords(app.link, app.server.name, app.server, keeper)}
+                    rows={middles(users.length, ROWS_FROM, ROW)}
+                />
+            )}
             <Card
                 as="section"
                 aria-label={keeper.name}
@@ -155,6 +162,7 @@ const lowHead =
 /** A few app servers with one database server, which has a part for each of them. */
 export function Several({ group, project, sites }: PartProps & { group: MapGroup }) {
     const { keeper, apps } = group;
+    const { manage } = usePermissions();
     const broken = apps.some(({ link }) => link.state === 'broken');
     return (
         <div
@@ -207,6 +215,8 @@ export function Several({ group, project, sites }: PartProps & { group: MapGroup
                             <NoSites server={app.server} project={project} />
                             <MoreSites server={app.server} project={project} shown={own.length} />
                             <Elsewhere app={app} keeper={keeper} />
+                            {manage && app.link.can_connect && <ConnectRow app={app.server} keeper={keeper} />}
+                            {manage && <TestAgain app={app} />}
                         </ul>
                     </Card>
                 );

@@ -425,17 +425,17 @@ async fn other_settings_for_a_failed_server_keep_the_pair(app: Application) -> l
 }
 
 /// Two servers that are ready, each with its own runner.
-struct World {
-    user: User,
-    team: Team,
-    web: Server,
-    data: Server,
-    remote: Two,
+pub struct World {
+    pub user: User,
+    pub team: Team,
+    pub web: Server,
+    pub data: Server,
+    pub remote: Two,
 }
 
-struct Two {
-    app: FakeRemote,
-    data: FakeRemote,
+pub struct Two {
+    pub app: FakeRemote,
+    pub data: FakeRemote,
     data_id: u64,
 }
 
@@ -510,7 +510,7 @@ async fn ready_server(team: &Team, role: ServerRole, end: u8, network: Option<&s
 }
 
 impl World {
-    async fn new(kind: &str, version: &str, networks: [Option<&str>; 2]) -> laravel::Result<Self> {
+    pub async fn new(kind: &str, version: &str, networks: [Option<&str>; 2]) -> laravel::Result<Self> {
         let (user, team) = support::owner().await?;
         let web = ready_server(&team, ServerRole::App, 11, networks[0]).await?;
         let data = ready_server(&team, ServerRole::Database, 12, networks[1]).await?;
@@ -542,14 +542,14 @@ impl World {
         Self::new("postgresql", "18", [Some(NETWORK); 2]).await
     }
 
-    async fn step(&self) -> laravel::Result<ServerPair> {
+    pub async fn step(&self) -> laravel::Result<ServerPair> {
         let pair = pair().await?;
         Box::pin(server_pairs::advance(&self.remote, pair.id)).await?;
         ServerPair::find_or_fail(pair.id).await
     }
 
     /// What the database server was asked about its firewall.
-    fn asked(&self) -> Vec<Value> {
+    pub fn asked(&self) -> Vec<Value> {
         let history = self.remote.data.runner.history();
         let firewall = history.iter().filter(|command| command.key.starts_with("database."));
         firewall
@@ -557,7 +557,7 @@ impl World {
             .collect()
     }
 
-    fn probes(&self) -> Vec<String> {
+    pub fn probes(&self) -> Vec<String> {
         let history = self.remote.app.runner.history();
         history.iter().map(|command| command.script.clone()).collect()
     }
@@ -672,8 +672,10 @@ async fn two_networks_with_the_same_addresses_are_not_one(_app: Application) -> 
             (pair.state, pair.network),
             (PairState::Connected, Some(PairNetwork::Encrypted))
         );
-        assert!(world.asked().iter().all(|request| request["public"] == true));
-        assert!(world.probes()[0].contains("(\"203.0.113.12\",5432)"));
+        let asked = world.asked();
+        let opened = asked.iter().filter(|request| request["operation"] != "prove");
+        assert!(opened.into_iter().all(|request| request["public"] == true));
+        assert!(world.probes().last().unwrap().contains("(\"203.0.113.12\",5432)"));
     }
     Ok(())
 }

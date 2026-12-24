@@ -57,7 +57,7 @@ export function FoundQuestion({ server }: { server: ServerDetail }) {
             <Programs programs={programs} />
             <fieldset>
                 <legend className="sr-only">What should Sokmo do?</legend>
-                <div className="grid gap-2">
+                <div className="@container grid grid-cols-1 gap-2">
                     <Choice
                         name={group}
                         checked={answer === 'setup'}
@@ -101,7 +101,7 @@ export function FoundQuestion({ server }: { server: ServerDetail }) {
 }
 
 /** The same answer for a server whose command stopped at such a program. */
-export function AnotherServer({ server }: { server: ServerDetail }) {
+export function AnotherServer({ server }: { server: { id: string } }) {
     const form = useForm({});
     return (
         <Button variant="default" loading={form.processing} onClick={() => form.delete(`/servers/${server.id}/found`)}>
@@ -110,7 +110,7 @@ export function AnotherServer({ server }: { server: ServerDetail }) {
     );
 }
 
-function Programs({ programs }: { programs: FoundProgram[] }) {
+export function Programs({ programs }: { programs: FoundProgram[] }) {
     const closes = programs.some(({ effect }) => effect === 'closed');
     return (
         <div className="rounded-lg border border-line bg-subtle">
@@ -142,7 +142,7 @@ function Programs({ programs }: { programs: FoundProgram[] }) {
     );
 }
 
-function Choice({
+export function Choice({
     mark,
     title,
     suggested,
@@ -161,11 +161,11 @@ function Choice({
         <label
             className={cn(
                 'ui-lift grid min-h-14 cursor-pointer grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-lg border border-line bg-subtle px-3 py-2.5',
-                'hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted sm:grid-cols-[32px_minmax(0,1fr)_auto_auto]',
+                'hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted @min-[22rem]:grid-cols-[32px_minmax(0,1fr)_auto_auto]',
                 'has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)',
             )}
         >
-            <span aria-hidden="true" className="grid place-items-center max-sm:row-span-2">
+            <span aria-hidden="true" className="grid place-items-center @max-[22rem]:row-span-2">
                 {mark}
             </span>
             <span className="grid min-w-0">
@@ -175,13 +175,13 @@ function Choice({
             {suggested && (
                 <ChoiceBadge
                     mark="suggested"
-                    className="max-sm:col-start-2 max-sm:row-start-2 max-sm:mt-1.5 max-sm:justify-self-start"
+                    className="@max-[22rem]:col-start-2 @max-[22rem]:row-start-2 @max-[22rem]:mt-1.5 @max-[22rem]:justify-self-start"
                 />
             )}
             <input
                 type="radio"
                 {...input}
-                className="col-start-3 row-start-1 size-3.5 accent-accent-fg focus-visible:outline-none max-sm:row-span-2 sm:col-start-4"
+                className="col-start-3 row-start-1 size-3.5 accent-accent-fg focus-visible:outline-none @max-[22rem]:row-span-2 @min-[22rem]:col-start-4"
             />
         </label>
     );

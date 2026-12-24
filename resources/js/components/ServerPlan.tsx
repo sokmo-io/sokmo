@@ -1,4 +1,3 @@
-import { Link } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
 import { ChevronRight } from '@/components/icons';
@@ -17,16 +16,7 @@ const card =
     'group/plan ui-lift grid grid-cols-[132px_minmax(0,1fr)] overflow-hidden rounded-xl border border-line bg-subtle hover:border-line-strong has-checked:border-accent-fg has-checked:bg-accent-muted has-checked:shadow-[0_0_0_3px_var(--color-accent-muted)] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) max-[359px]:grid-cols-[112px_minmax(0,1fr)] sm:grid-cols-1';
 
 /** What the new server or servers are for. */
-export function ServerPlan({
-    value,
-    onChange,
-    pairHref,
-}: {
-    value: Plan;
-    onChange: (plan: Plan) => void;
-    /** Where two servers are made, when that is another page. */
-    pairHref?: string;
-}) {
+export function ServerPlan({ value, onChange }: { value: Plan; onChange: (plan: Plan) => void }) {
     const radio = (plan: Plan) => ({
         type: 'radio',
         name: 'servers',
@@ -52,25 +42,14 @@ export function ServerPlan({
                         }
                     />
                 </label>
-                {pairHref ? (
-                    <Link href={pairHref} className={card}>
-                        <Picture two />
-                        <Words
-                            title="App and database on two servers"
-                            text="Sokmo makes both in your DigitalOcean account."
-                            after={<ChevronRight size={16} aria-hidden="true" className="text-fg-muted" />}
-                        />
-                    </Link>
-                ) : (
-                    <label className={cn(card, 'cursor-pointer')}>
-                        <Picture two />
-                        <Words
-                            before={<input {...radio('two')} className={dot} />}
-                            title="App and database on two servers"
-                            text="Each has its own memory and storage."
-                        />
-                    </label>
-                )}
+                <label className={cn(card, 'cursor-pointer')}>
+                    <Picture two />
+                    <Words
+                        before={<input {...radio('two')} className={dot} />}
+                        title="App and database on two servers"
+                        text="Each has its own memory and storage."
+                    />
+                </label>
             </div>
             <label className="group/part ui-lift mt-2 flex min-h-12 cursor-pointer items-center gap-2.5 rounded-[10px] border border-line px-3.5 py-2 text-[13px] leading-[17px] text-fg-2 hover:border-line-strong has-checked:border-accent-fg has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring) sm:mt-3.5 sm:min-h-[42px] sm:px-4">
                 <input {...radio('part')} className="sr-only" />

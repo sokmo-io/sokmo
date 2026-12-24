@@ -11,10 +11,11 @@ use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 use sokmo_engine::database::DatabaseKind;
 
+use crate::actions::server_pairs;
 use crate::http::resources::METRICS_FRESH_SECONDS;
 use crate::models::{
-    ProgramState, Project, Provider, Runtime, Server, ServerDatabaseReport, ServerProgram, ServerRole, ServerStatus,
-    Site, SiteStatus,
+    PairNetwork, PairState, ProgramState, Project, Provider, Runtime, Server, ServerDatabaseReport, ServerPair,
+    ServerProgram, ServerRole, ServerStatus, Site, SiteStatus,
 };
 
 /// What a server said about its database programs counts this long: six missed answers.
@@ -89,6 +90,8 @@ pub enum LinkState {
     Broken,
     /// Nothing is connected yet.
     Waiting,
+    /// The two are connected, and no site uses that yet.
+    Ready,
     /// None of the sites is up, but nothing says that the database is why.
     Unknown,
 }
@@ -103,6 +106,11 @@ pub struct Link {
     sites: i64,
     up: i64,
     down: i64,
+    /// Both servers are ready, and nobody has connected them.
+    can_connect: bool,
+    /// The two as a pair, when another test may find a private network by now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    test_again: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -154,8 +162,9 @@ impl Group {
 impl ProjectMap {
     pub async fn load(project: &Project) -> laravel::Result<Self> {
         let (groups, servers) = task::try_join!(groups(project), Box::pin(servers(project)))?;
-        let (programs, stopped) = task::try_join!(Server::programs_of(&servers), stopped(&servers))?;
-        let links = links(&servers, &groups, &stopped);
+        let (programs, stopped, pairs) =
+            task::try_join!(Server::programs_of(&servers), stopped(&servers), pairs(&servers))?;
+        let links = links(&servers, &groups, &stopped, &pairs);
         let total = groups.iter().map(|group| group.sites).sum();
         let (sites, largest) = if in_detail(&servers, &links, total) {
             let most = if total <= SITES_IN_DETAIL {
@@ -237,7 +246,22 @@ async fn stopped(servers: &[Server]) -> laravel::Result<HashMap<u64, Vec<Databas
         .collect())
 }
 
-fn links(servers: &[Server], groups: &[Group], stopped: &HashMap<u64, Vec<DatabaseKind>>) -> Vec<Link> {
+async fn pairs(servers: &[Server]) -> laravel::Result<Vec<ServerPair>> {
+    if !servers.iter().any(|server| server.role == ServerRole::Database) {
+        return Ok(Vec::new());
+    }
+    ServerPair::query()
+        .filter(ServerPair::app_server_id.is_in(servers.iter().map(|server| server.id)))
+        .get()
+        .await
+}
+
+fn links(
+    servers: &[Server],
+    groups: &[Group],
+    stopped: &HashMap<u64, Vec<DatabaseKind>>,
+    pairs: &[ServerPair],
+) -> Vec<Link> {
     let by_id: HashMap<i64, &Server> = servers.iter().map(|server| (server.id.cast_signed(), server)).collect();
     let mut used: BTreeMap<(i64, i64), Vec<&Group>> = BTreeMap::new();
     for group in groups.iter().filter(|group| group.remote) {
@@ -254,6 +278,28 @@ fn links(servers: &[Server], groups: &[Group], stopped: &HashMap<u64, Vec<Databa
         })
         .collect();
 
+    for pair in pairs {
+        let ids = (pair.app_server_id.cast_signed(), pair.database_server_id.cast_signed());
+        let (Some(app), Some(keeper)) = (by_id.get(&ids.0), by_id.get(&ids.1)) else {
+            continue;
+        };
+        let is_theirs = |link: &Link| (link.server_id, link.database_server_id) == (app.public_id, keeper.public_id);
+        if !links.iter().any(|(_, _, link)| is_theirs(link)) {
+            let mut link = link(app, keeper, &[], &[]);
+            if pair.state == PairState::Connected {
+                link.network = pair.network.map(|network| match network {
+                    PairNetwork::Private => "private".to_owned(),
+                    PairNetwork::Encrypted => "public".to_owned(),
+                });
+                if link.state == LinkState::Waiting {
+                    link.state = LinkState::Ready;
+                }
+                link.test_again = server_pairs::can_test_again(pair, false).then_some(pair.public_id);
+            }
+            links.push((app.name.as_str(), keeper.name.as_str(), link));
+        }
+    }
+
     // A new app server belongs to the project's database server, when there is no doubt which one.
     let mut keepers = servers.iter().filter(|server| server.role == ServerRole::Database);
     if let (Some(keeper), None) = (keepers.next(), keepers.next()) {
@@ -261,7 +307,22 @@ fn links(servers: &[Server], groups: &[Group], stopped: &HashMap<u64, Vec<Databa
         let alone = servers
             .iter()
             .filter(|server| server.role == ServerRole::App && !linked.contains(&server.public_id));
-        links.extend(alone.map(|app| (app.name.as_str(), keeper.name.as_str(), link(app, keeper, &[], &[]))));
+        let taken = pairs.iter().any(|pair| pair.database_server_id == keeper.id)
+            || groups
+                .iter()
+                .any(|group| group.remote && group.keeper_id == Some(keeper.id.cast_signed()));
+        let new: Vec<_> = alone
+            .map(|app| {
+                let mut link = link(app, keeper, &[], &[]);
+                link.can_connect = !taken
+                    && app.project_id == keeper.project_id
+                    && app.status == ServerStatus::Ready
+                    && keeper.status == ServerStatus::Ready
+                    && !pairs.iter().any(|pair| pair.app_server_id == app.id);
+                (app.name.as_str(), keeper.name.as_str(), link)
+            })
+            .collect();
+        links.extend(new);
     }
     links.sort_by_key(|(app, keeper, link)| (*app, link.server_id, Reverse(link.sites), *keeper));
     links.into_iter().map(|(_, _, link)| link).collect()
@@ -295,6 +356,8 @@ fn link(app: &Server, keeper: &Server, off: &[DatabaseKind], groups: &[&Group]) 
         sites: sum(|group| group.sites),
         up,
         down: sum(|group| group.down),
+        can_connect: false,
+        test_again: None,
     }
 }
 

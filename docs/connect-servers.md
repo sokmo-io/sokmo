@@ -21,6 +21,44 @@ A new, empty server is best. A server that is in use works too, but read the nex
 
 A command works for one hour and one server. When a check fails, fix it and run the same command again.
 
+## An app server and a database server
+
+Your sites run on one server, and their databases are on the other. Both need what is in the list above. A database server with
+MySQL needs 2 GB of memory.
+
+1. Press **Servers → Add a server** and choose **App and database on two servers**. Stay on **Connect your servers**: the other
+   choice orders new servers at DigitalOcean.
+2. Give both a name, and choose the web server and the database. Is one of them in Sokmo already? Choose **Already in Sokmo** on
+   its card. Its programs and its sites stay as they are.
+3. Press **Get both commands**. Run the app command on the app server and the database command on the database server. The order
+   does not matter.
+4. Each card shows the checks and the setup of its own server. When both are ready, Sokmo connects them and tests the way.
+
+Sokmo shows a command only once. After you load the page again, press **Get a new app command** or **Get a new database
+command** if you did not run it. The last command of that server stops working, and the other server is not touched.
+
+**The network.** Sokmo looks for a private network between the two, and uses it only after a test through it. Without one, the
+connection goes over the internet, encrypted. For a private one, put both servers into one private network at your provider and
+press **Test again**. This works until a site uses the connection.
+
+**The firewall** of the database server lets in only the app server, and only when a site needs it. A firewall at your provider
+is not Sokmo's: open the port of the database there for the app server when the test fails.
+
+**Two servers of a project that are ready but not connected** show **Connect them** on the page of the project. It does the same
+without a command. One app server and one
+database server make a pair.
+
+### The database server has an old MySQL
+
+Sokmo does not touch it. You choose:
+
+- **Add PostgreSQL**, for your new sites. The old MySQL keeps running with its data.
+- **Use another server**. This one stays as it is, and the page gives you a command for the next one.
+
+Does your app server use the old MySQL now? Leave **Keep MySQL open for** ticked. The new firewall then lets that server in and
+nobody else. Sokmo needs the address of the app server for this, so run the app command first. When you remove the app server
+from Sokmo later, this rule stays on the database server. Delete it there with `ufw` when you no longer need it.
+
 ## When something runs there already
 
 The command looks for web servers, databases and other programs that answer on the network. When it finds one that Sokmo did not

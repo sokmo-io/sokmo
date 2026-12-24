@@ -1,4 +1,15 @@
-import type { DatabaseKind, PublicId, ServerReading, ServerStatus, StepStatus, Timestamp, WebServer } from './models';
+import type {
+    DatabaseKind,
+    FoundProgram,
+    PublicId,
+    ServerDetail,
+    ServerReading,
+    ServerStatus,
+    StepStatus,
+    Timestamp,
+    WebServer,
+} from './models';
+import type { Use } from './pages';
 
 /** A database program that a new pair of servers can have. */
 export interface PairDatabase {
@@ -9,7 +20,27 @@ export interface PairDatabase {
     least_memory_mb: number;
 }
 
+/** A server in Sokmo that can be half of a new pair. */
+export interface PairServer {
+    id: PublicId;
+    name: string;
+    project_id: PublicId;
+    /** It keeps databases and nothing else, so it is no app server. */
+    keeps: boolean;
+    provider: string;
+    region: string | null;
+    ip_address: string;
+    memory: Use | null;
+    storage: Use | null;
+    web_server: WebServer;
+    sites: number;
+    program: DatabaseKind;
+    version: string;
+}
+
 export interface MakingStep {
+    /** Such as `firewall`, or the program that it installs. */
+    key: string;
     label: string;
     status: StepStatus;
     /** Only while it runs. */
@@ -38,6 +69,28 @@ export interface MakingServer {
     } | null;
     /** It waits for a person, who has to look at its page. */
     waits_for_you: boolean;
+    /** Sokmo ordered it at DigitalOcean. Any other one has a command. */
+    droplet: boolean;
+    provider: string;
+    ip_address: string;
+    ssh_port: number;
+    size_label: string;
+    os_version: string | null;
+    /** Sites that run on it already. */
+    sites: number;
+    connection?: NonNullable<ServerDetail['connection']>;
+    /** What ran there before Sokmo, while somebody has to say what happens to it. */
+    question?: {
+        programs: FoundProgram[];
+        /** This PostgreSQL takes the place of the MySQL that the server was to get. */
+        postgresql: number | null;
+        /** An old database that the app server can go on using. */
+        keep?: {
+            ports: number[];
+            app: string;
+            /** Whether Sokmo knows the address of the app server. */ known: boolean;
+        };
+    };
     reading?: ServerReading;
 }
 
@@ -54,6 +107,8 @@ export interface MakingPair {
     shares_network: boolean | null;
     /** The firewall is open for the test. */
     open: boolean;
+    /** Another test may find a private network by now. */
+    can_test_again: boolean;
     kind: DatabaseKind;
     version: string;
     app: MakingServer;

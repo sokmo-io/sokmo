@@ -11,6 +11,8 @@
 # Input:  SOKMO_PANEL_IP  optional; the panel's public address(es), IPv4 or IPv6,
 #                         with an optional /prefix, separated by spaces or commas.
 #                         fail2ban never bans them.
+#         SOKMO_KEEP_OPEN optional; ports of a database that ran here before Sokmo, each for one
+#                         address, separated by spaces: 3306@203.0.113.9. Everybody else is kept out.
 # Run as root: ssh root@<ip> "SOKMO_PANEL_IP=198.51.100.7 bash -s" < 06-firewall.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
 #             3 check failed (a fail2ban config that was replaced is restored)
@@ -61,6 +63,14 @@ for a in sys.argv[1:]: ipaddress.ip_network(a, strict=False)' "${panel_ips[@]}" 
         fail 2 "SOKMO_PANEL_IP must be IP addresses or networks (such as 198.51.100.7 or 2001:db8::/64), got: ${SOKMO_PANEL_IP}"
 fi
 
+read -r -a keep_open <<<"${SOKMO_KEEP_OPEN:-}"
+for rule in "${keep_open[@]}"; do
+    if ! [[ $rule =~ ^([1-9][0-9]{0,4})@[0-9a-fA-F:.]+$ ]] || ((BASH_REMATCH[1] > 65535)) ||
+        ! python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "${rule#*@}" 2>/dev/null; then
+        fail 2 "SOKMO_KEEP_OPEN must be ports with an address (such as 3306@203.0.113.9), got: ${SOKMO_KEEP_OPEN}"
+    fi
+done
+
 # The SSH ports come from the server's own config and sockets, so they are
 # right under sudo too (sudo drops SSH_CONNECTION). Every source is added up.
 install -d -m 755 /run/sshd
@@ -107,6 +117,10 @@ if [[ ${SOKMO_SERVER_ROLE:-app_database} != database ]]; then
     wanted_ports+='80/tcp|443/tcp|443/udp|'
     open+=', 80, 443'
 fi
+for rule in "${keep_open[@]}"; do
+    ufw allow from "${rule#*@}" to any port "${rule%%@*}" proto tcp comment 'Old database (Sokmo)' >/dev/null
+    open+=", ${rule%%@*} for ${rule#*@}"
+done
 # `ufw default` reloads the whole firewall even when nothing changes, and packets are lost meanwhile.
 grep -q '^DEFAULT_INPUT_POLICY="DROP"' /etc/default/ufw || ufw default deny incoming >/dev/null
 grep -q '^DEFAULT_OUTPUT_POLICY="ACCEPT"' /etc/default/ufw || ufw default allow outgoing >/dev/null
@@ -115,7 +129,7 @@ ufw --force enable >/dev/null
 [[ $(ufw status) == *'Status: active'* ]] || fail 3 "ufw did not turn on."
 
 # Rules someone added by hand stay; list them so the operator knows.
-extra=$(ufw show added | grep '^ufw ' | grep -Ev "allow (${wanted_ports%|})( |$)" || true)
+extra=$(ufw show added | grep '^ufw ' | grep -Ev "allow (${wanted_ports%|})( |$)|'Old database \\(Sokmo\\)'" || true)
 if [[ -n $extra ]]; then
     warn "Other firewall rules are present and were kept:"
     while IFS= read -r rule; do warn "  $rule"; done <<<"$extra"

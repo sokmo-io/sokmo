@@ -298,8 +298,30 @@ function empty() {
     });
 }
 
+/** Two servers that nobody has connected. Sites on the app server have no database there. */
+function apart() {
+    const names = ['webhooks', 'shop'];
+    const state = pair({ total: 2, deploys: 4 });
+    state.servers[0].sites = 2;
+    state.servers[1].databases = [{ kind: 'mysql', version: '8.4', count: 0, bytes: null }];
+    state.sites = names.map((name) => site(name, 'app-1', null, { database: null }));
+    state.links = [link('app-1', 'db-1', 0, { state: 'waiting', network: null, can_connect: true })];
+    return state;
+}
+
+/** Connected, and no site uses it yet: `encrypted` can be tested again. */
+function joined(more = {}) {
+    const state = apart();
+    state.links = [link('app-1', 'db-1', 0, { state: 'ready', ...more })];
+    return state;
+}
+
 const states = {
     pair,
+    apart,
+    'apart-long': () => long(apart()),
+    joined,
+    'joined-encrypted': () => joined({ network: 'public', test_again: 'pair' }),
     'pair-long': () => long(pair()),
     down,
     'down-long': () => long(down()),

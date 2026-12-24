@@ -1723,6 +1723,7 @@ fn describe(entry: &AuditLog) -> String {
         ("server.droplet.create", "queued") => format!("asked for a new droplet for {target}."),
         ("server.droplet.create", "succeeded") => format!("created the droplet for {target}."),
         ("server.droplet.create", _) => format!("couldn’t create the droplet for {target}."),
+        ("server.pair.create", _) => format!("put an app server and {target} together."),
         ("server.pair.connect", "succeeded") => format!("connected an app server to {target}."),
         ("server.pair.connect", _) => format!("couldn’t connect an app server to {target}."),
         ("digitalocean.connect", _) => "connected a DigitalOcean account.".to_owned(),

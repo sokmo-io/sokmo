@@ -13,7 +13,8 @@ use sokmo_engine::{
 };
 
 use crate::models::{
-    Runtime, Server, ServerDatabase, ServerRole, ServerStatus, SetupStatus, Site, SiteDatabase, SiteDatabaseLogin,
+    PairNetwork, Runtime, Server, ServerDatabase, ServerPair, ServerRole, ServerStatus, SetupStatus, Site,
+    SiteDatabase, SiteDatabaseLogin,
 };
 use crate::services::{
     commands,
@@ -276,10 +277,14 @@ pub async fn create(
     Box::pin(ready_for(&db, &mut server, kind)).await?;
     Box::pin(ready_for(connection, app, kind)).await?;
     let password = laravel::str::random(32);
+    // The test of a pair knows more than the addresses: two networks can use the same ones.
+    let apart = ServerPair::first_where(ServerPair::app_server_id.eq(app.id))
+        .await?
+        .is_some_and(|pair| pair.database_server_id == server.id && pair.network == Some(PairNetwork::Encrypted));
     let private = app
         .private_ip_address
         .zip(server.private_ip_address)
-        .filter(|(a, b)| agent::private_pair(*a, *b));
+        .filter(|(a, b)| !apart && agent::private_pair(*a, *b));
     let mut candidates =
         private
             .into_iter()

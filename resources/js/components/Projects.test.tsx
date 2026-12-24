@@ -114,7 +114,14 @@ const overview = (
     />
 );
 const add = (
-    <Create missing_address={null} postgres_default={18} postgres_versions={[{ version: 18, until: '2030-11-14' }]} />
+    <Create
+        missing_address={null}
+        postgres_default={18}
+        postgres_versions={[{ version: 18, until: '2030-11-14' }]}
+        attempt="attempt-1"
+        pair_databases={[{ kind: 'mysql', suggested: '8.4', versions: [], least_memory_mb: 2048 }]}
+        pair_servers={[]}
+    />
 );
 
 const text = () => document.body.textContent ?? '';

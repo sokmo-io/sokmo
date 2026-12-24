@@ -11,6 +11,7 @@ mod logs;
 mod look;
 mod openings;
 mod php;
+mod proof;
 mod registry;
 mod release;
 mod remote_db;

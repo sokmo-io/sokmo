@@ -4,6 +4,7 @@
 use laravel::model::update;
 use serde::{Deserialize, Serialize};
 
+use super::own_pairs;
 use crate::models::{AuditLog, Server, ServerRole, User, WebServer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +54,9 @@ pub struct Found {
     /// What a person has seen and agreed to. Another role or another program needs a new answer.
     #[serde(default)]
     pub agreed: Vec<Agreed>,
+    /// The ports of an old database that the app server of the pair still reaches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<u16>,
 }
 
 /// One of them for the page of the server.
@@ -153,6 +157,14 @@ pub fn in_the_way(programs: &[FoundProgram], role: ServerRole, web_server: WebSe
         .collect()
 }
 
+/// The ports of databases that others reach now, and that the new firewall would close.
+pub fn old_database_ports(rows: &[FoundRow]) -> Vec<u16> {
+    rows.iter()
+        .filter(|row| row.kind == ProgramKind::Database && row.effect == Effect::Closed)
+        .flat_map(|row| row.ports.iter().copied())
+        .collect()
+}
+
 fn agreement(rows: &[FoundRow]) -> Vec<Agreed> {
     rows.iter()
         .map(|row| Agreed {
@@ -191,16 +203,13 @@ pub fn merged(server: &Server, programs: Vec<FoundProgram>) -> Option<Found> {
     if programs.is_empty() {
         return None;
     }
-    let agreed = server
-        .found
-        .as_ref()
-        .map(|found| found.agreed.clone())
-        .unwrap_or_default();
-    Some(Found { programs, agreed })
+    let old = server.found.as_ref().map(|found| found.0.clone()).unwrap_or_default();
+    Some(Found { programs, ..old })
 }
 
-/// A person has seen what happens to them. `seen` are the names that the page showed.
-pub async fn agree(user: &User, server: &mut Server, seen: &[String]) -> laravel::Result<()> {
+/// A person has seen what happens to them. `seen` are the names that the page showed. With `keep` the
+/// port of an old database stays open for the app server.
+pub async fn agree(user: &User, server: &mut Server, seen: &[String], keep: bool) -> laravel::Result<()> {
     let rows = server.found_rows();
     if rows.iter().map(|row| &row.name).ne(seen) {
         laravel::validation::invalid!(server => "Something else runs on this server now. Reload the page and look again.");
@@ -210,8 +219,20 @@ pub async fn agree(user: &User, server: &mut Server, seen: &[String]) -> laravel
     }
     let mut found = server.found.as_ref().map(|found| found.0.clone()).unwrap_or_default();
     found.agreed = agreement(&rows);
+    found.keep = Vec::new();
+    if keep && let Some(app) = own_pairs::app_of(server).await? {
+        found.keep = old_database_ports(&rows);
+        if app.ip_address.is_unspecified() && !found.keep.is_empty() {
+            laravel::validation::invalid!(keep_open => format!(
+                "Sokmo does not know the address of {} yet. Run its command first.", app.name
+            ));
+        }
+    }
     let programs: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
-    let meta = serde_json::json!({"server": server.public_id, "programs": programs});
+    let mut meta = serde_json::json!({"server": server.public_id, "programs": programs});
+    if !found.keep.is_empty() {
+        meta["kept_open"] = serde_json::json!(found.keep);
+    }
     AuditLog::user(user, "server.found.agree", &server.name, "succeeded", Some(meta)).await?;
     update!(server { found: Some(found) }).await
 }

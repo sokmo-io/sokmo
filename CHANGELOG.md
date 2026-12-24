@@ -7,6 +7,20 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Connect two servers that you have.** **App and database on two servers** now works for servers that you own already, from
+any provider. You get one command for each. Run them in any order: each server has its own command, checks and setup on
+one page, and a new command for one leaves the other alone. One of the two, or both, can be in Sokmo already. What runs on
+it stays.
+
+When both are ready, Sokmo looks for a private network between them. It counts only when the app server brings back a word
+that the database server alone knows. Without one, the connection goes over the internet, encrypted. Put both into one
+private network later and press **Test again**, as long as no site uses the connection.
+
+A database server with an old MySQL gets PostgreSQL beside it. The port of the old MySQL stays open for your app server,
+unless you untick it, and the new firewall closes it for everybody else.
+
+Two servers of one project that are not connected have a button for it: **Connect them**.
+
 **A server that is in use is safe to connect.** The install command first says the name and the kind of the server in
 Sokmo. Then it looks for web servers, databases and other programs that answer on the network. When Sokmo did not install
 one of them, the setup waits until you answer. The page says what happens to each program: which one keeps running, which
@@ -990,6 +1004,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   connects.
 - `db remote` can open the port of PostgreSQL or MySQL for one app server to test the way, without a login, and closes it by itself
   after 10 minutes if nobody does.
+- `db remote` can also prove that two servers share a private network: the database server hands a word to one address, once.
 - A new question tells where a site that is down stops: whether the web server and the app run, what the app answers on its own
   socket or port, whether the app's login gets into its database, and the newest error of its log with how often it came. It only
   reads and starts nothing. No password leaves the server, and it is never in a command line.

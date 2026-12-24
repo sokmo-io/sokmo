@@ -5,9 +5,9 @@ use laravel::inertia;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::actions::{connect, found_programs, server_removal};
+use crate::actions::{connect, found_programs, own_pairs, server_removal};
 use crate::http::handlers::servers;
-use crate::models::{ConnectToken, Project, Server, ServerPolicy, ServerStatus, User};
+use crate::models::{ConnectToken, Project, Server, ServerPair, ServerPolicy, ServerStatus, User};
 use crate::services::remote::Remote;
 
 #[laravel::input]
@@ -19,6 +19,13 @@ pub struct Answer {
     /// What stood in the way was stopped there, so the first step looks again.
     #[serde(default)]
     again: bool,
+    /// The app server of the pair still reaches the old database.
+    #[serde(default = "yes")]
+    keep_open: bool,
+}
+
+const fn yes() -> bool {
+    true
 }
 
 pub async fn store(
@@ -29,7 +36,8 @@ pub async fn store(
     let started = laravel::db::transaction(async |_| {
         let mut current = waiting(&server).await?;
         if !input.again {
-            found_programs::agree(&user, &mut current, &input.seen).await?;
+            found_programs::agree(&user, &mut current, &input.seen, input.keep_open).await?;
+            own_pairs::take_postgresql(&mut current).await?;
         }
         let token = ConnectToken::for_server(current.id).await?;
         let ready = !current.ip_address.is_unspecified()
@@ -55,6 +63,9 @@ pub async fn store(
         Ok(ready && access)
     })
     .await?;
+    if ServerPair::of(server.id).await?.is_some() {
+        return Ok(Redirect::back());
+    }
     if started {
         inertia::flash(
             "started",
@@ -78,6 +89,11 @@ pub async fn destroy(
     let has_key = report.is_none_or(|report| report["facts"]["installed"] == true);
     let project = Project::find_or_fail(current.project_id).await?.public_id;
     let clean = connect::take_key_off(&current, &*remote).await || !has_key;
+    let paired = laravel::db::transaction(async |_| {
+        connect::lock_user(&user).await?;
+        own_pairs::wait_for_another(&user, &current).await
+    })
+    .await?;
     Box::pin(server_removal::remove(&user, &current, None)).await?;
     let name = &current.name;
     if clean {
@@ -89,6 +105,9 @@ pub async fn destroy(
                 "{name} is no longer in Sokmo, but its key is still on it. Remove the line that ends with sokmo@bootstrap from /root/.ssh/authorized_keys."
             ),
         )?;
+    }
+    if paired {
+        return Ok(Redirect::to(format!("/projects/{project}")));
     }
     Ok(Redirect::to(format!("/servers/create?project={project}")))
 }

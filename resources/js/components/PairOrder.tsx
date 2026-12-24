@@ -49,7 +49,8 @@ interface PairForm {
 type Role = 'app' | 'database';
 type Errors = Partial<Record<string, string>>;
 
-const NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+/** A name that a new server can have. */
+export const NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 const roles = {
     app: { title: 'App server', text: 'Runs your sites', suggested: 2048 },
     database: { title: 'Database server', text: 'Keeps their data', suggested: 4096 },
@@ -443,7 +444,7 @@ export function PairOrder({
 }
 
 /** One of a list: a field with its label, or a row that opens a sheet on a phone. */
-function Pick({
+export function Pick({
     roomy,
     loading,
     label,
@@ -496,7 +497,7 @@ const RowError = ({ children }: { children: ReactNode }) => (
 );
 
 /** A setting of one server. On a phone it is a row that says what is chosen, and a press opens the rest. */
-function Setting({
+export function Setting({
     roomy,
     label,
     of,
@@ -691,7 +692,7 @@ function SizeChoice({
 }
 
 /** A few programs with their logos, next to each other where there is room. */
-function Tiles<T extends string>({
+export function Tiles<T extends string>({
     legend,
     name,
     options,

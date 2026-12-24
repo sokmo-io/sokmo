@@ -13,6 +13,7 @@ import { connectStates } from './connectStates.mjs';
 import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
 import { projectStates } from './projectStates.mjs';
+import { ownPairPages } from './ownPairStates.mjs';
 import { pairPages } from './serverPairs.mjs';
 import { visitorPages } from './visitors.mjs';
 
@@ -1403,6 +1404,7 @@ export function pages({
         { name: 'server-create-postgres', path: '/servers/create', press: ['PostgreSQL 18'] },
         ...pairPages(longProject),
         ...visitorPages({ server: longServer, site: longSite }),
+        ...ownPairPages(longProject),
         { name: 'server-long', path: `/servers/${longServer}` },
         { name: 'server-sites', path: `/servers/${longServer}/sites` },
         {

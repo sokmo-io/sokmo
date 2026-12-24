@@ -278,6 +278,16 @@ impl Host for Server {
         Ok(self.file(path))
     }
 
+    fn hand_over(&self, address: IpAddr, port: u16, source: IpAddr, word: &str, _: Duration) -> Result<bool> {
+        let call = format!("hand over {word} to {source} on {address} {port}");
+        self.calls.borrow_mut().push(call.clone());
+        ensure!(
+            self.broken.get().is_empty() || !call.contains(self.broken.get()),
+            "planted"
+        );
+        Ok(self.apps.get() == 0)
+    }
+
     fn names(&self, folder: &str) -> Result<Vec<String>> {
         assert_eq!(folder, DATA);
         Ok(self.data.borrow().iter().cloned().collect())
@@ -382,6 +392,10 @@ impl Host for Server {
                 let addresses = self.addresses.get().split(' ');
                 let addresses: Vec<_> = addresses.map(|ip| serde_json::json!({ "local": ip })).collect();
                 serde_json::json!([{ "ifname": "eth0", "addr_info": addresses }]).to_string()
+            }
+            ("/usr/sbin/runuser", "-u") => {
+                assert_eq!(input, b"SHOW listen_addresses;");
+                "localhost,10.8.2.8\n".into()
             }
             ("/usr/sbin/ufw", "status") => "Status: active\n".into(),
             ("/usr/sbin/ufw", _) => String::new(),
@@ -1004,6 +1018,43 @@ fn a_port_opens_for_one_address_and_nobody_can_sign_in() -> Result<()> {
         "{error}"
     );
     assert!(server.called("ufw allow") == 0 && server.file(STATE).is_none());
+    Ok(())
+}
+
+#[test]
+fn a_word_is_handed_over_on_a_port_that_closes_again() -> Result<()> {
+    const WORD: &str = "0123456789abcdef0123456789ABCDEF";
+    let prove = |source: &str, address: &str, port: u16, word: &str| serde_json::json!({ "operation": "prove", "source": source, "address": address, "port": port, "word": word });
+    let rule = "allow from 10.8.1.4 to any port 61234 proto tcp comment Test (Sokmo)";
+    let server = database_server();
+    remote(&server, &prove(NEAR, HERE, 61234, WORD))?;
+    let handed = server.position(&format!("hand over {WORD} to {NEAR} on {HERE} 61234"));
+    assert!(server.position("write /var/lib/sokmo/openings.json") < server.position(&format!("ufw {rule}")));
+    assert!(server.position(&format!("ufw {rule}")) < handed);
+    assert!(handed < server.position(&format!("--force delete {rule}")));
+    assert_eq!(server.file("/var/lib/sokmo/openings.json").unwrap(), "[]");
+    assert_eq!(server.restarts.get(), 0, "no database has a part in it");
+
+    // Nobody came, or the port was taken: it is closed all the same.
+    for (apps, broken) in [(1, ""), (0, "hand over")] {
+        let server = database_server();
+        server.apps.set(apps);
+        server.broken.set(broken);
+        assert!(remote(&server, &prove(NEAR, HERE, 61234, WORD)).is_err());
+        assert_eq!(server.called(&format!("--force delete {rule}")), 1);
+    }
+    let server = database_server();
+    for (source, address, port, word) in [
+        ("203.0.113.4", HERE, 61234, WORD),
+        (NEAR, "10.8.2.9", 61234, WORD),
+        (NEAR, HERE, 22, WORD),
+        (NEAR, HERE, 3306, WORD),
+        (NEAR, HERE, 61234, "short"),
+        (NEAR, HERE, 61234, "0123456789abcdef 123456789ABCDEF"),
+    ] {
+        assert!(remote(&server, &prove(source, address, port, word)).is_err());
+    }
+    assert_eq!(server.called("ufw allow"), 0);
     Ok(())
 }
 

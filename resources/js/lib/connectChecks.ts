@@ -65,7 +65,12 @@ const wrong: Record<string, string> = {
     'Host key matches': 'Another host key',
 };
 
-export function checkGroups(server: ServerDetail): CheckGroup[] {
+/** What a server has to tell about itself. */
+type Checked = Pick<ServerDetail, 'connection' | 'size_label' | 'ip_address' | 'ssh_port'> & {
+    os_version?: string | null;
+};
+
+export function checkGroups(server: Checked): CheckGroup[] {
     const { checks = [], failures = [] } = server.connection ?? {};
     // "3.8 GB · 2 vCPU · 85 GB"
     const measured = formatServerSize(server.size_label).split(' · ');

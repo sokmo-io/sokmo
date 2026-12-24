@@ -1,13 +1,14 @@
 use super::droplets::{self, Reporter};
 use super::found_programs::{self, FoundProgram};
-use super::server_addresses;
+use super::{server_addresses, server_pairs};
 use crate::models::{
     AccessToken, ActorType, AuditLog, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project, Provider, Server,
-    ServerRole, ServerStatus, SshKey, Team, TeamRole, User, WebServer, parse_public_key,
+    ServerPair, ServerRole, ServerStatus, SshKey, Team, TeamRole, User, WebServer, parse_public_key,
 };
 use crate::notifications::is_public_ip;
 use crate::services::remote::Remote;
 use crate::services::{health_report, ssh_keys};
+use laravel::db::exists;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -99,6 +100,11 @@ pub async fn draft(
                         .select_column(Server::id),
                 ),
             )
+            // Those have a command of their own, which must go on working.
+            .filter(!exists(ServerPair::query().filter(
+                ServerPair::app_server_id.eq(ConnectToken::server_id)
+                    | ServerPair::database_server_id.eq(ConnectToken::server_id),
+            )))
             .order_by(ConnectToken::id.desc())
             .first()
             .await?
@@ -120,21 +126,45 @@ pub async fn draft(
             return issue(user, &server, use_hostname, detect_provider).await;
         }
 
-        let keys = ssh_keys::generate("sokmo@bootstrap")?;
-        let server = create!(Server {
-            team_id: user.current_team_id,
-            project_id: project.id,
+        let postgres_version = postgres_version.unwrap_or(POSTGRES_DEFAULT);
+        let mut server = new_draft(
+            user,
+            &project,
+            name.unwrap_or("new-server"),
             role,
-            web_server: web_server.on(role),
-            name: name.unwrap_or("new-server"),
-            provider: provider.unwrap_or_default(),
-            ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            postgres_version: postgres_version.unwrap_or(POSTGRES_DEFAULT),
-            ssh_private_key: keys.private_key,
-            ssh_public_key: keys.public_key,
-        })
+            web_server,
+            postgres_version,
+        )
         .await?;
+        if let Some(provider) = provider {
+            update!(server { provider }).await?;
+        }
         issue(user, &server, name.is_none(), provider.is_none()).await
+    })
+    .await
+}
+
+/// A server that nobody knows an address of yet.
+pub(super) async fn new_draft(
+    user: &User,
+    project: &Project,
+    name: &str,
+    role: ServerRole,
+    web_server: WebServer,
+    postgres_version: i16,
+) -> laravel::Result<Server> {
+    let keys = ssh_keys::generate("sokmo@bootstrap")?;
+    create!(Server {
+        team_id: user.current_team_id,
+        project_id: project.id,
+        role,
+        web_server: web_server.on(role),
+        name,
+        provider: Provider::default(),
+        ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        postgres_version,
+        ssh_private_key: keys.private_key,
+        ssh_public_key: keys.public_key,
     })
     .await
 }
@@ -179,7 +209,7 @@ pub async fn expire_drafts() -> laravel::Result<()> {
             let Some((server, token)) = lock_draft(&candidate).await? else {
                 return Ok(());
             };
-            if token.expires_at >= cutoff {
+            if token.expires_at >= cutoff || partner_is_there(&server).await? {
                 return Ok(());
             }
             create!(AuditLog {
@@ -198,6 +228,18 @@ pub async fn expire_drafts() -> laravel::Result<()> {
         .await?;
     }
     Ok(())
+}
+
+/// Whether it is half of a pair whose other server answered already. That one still waits for it.
+async fn partner_is_there(server: &Server) -> laravel::Result<bool> {
+    let Some(pair) = ServerPair::of(server.id).await? else {
+        return Ok(false);
+    };
+    let partner = pair.partner_of(server.id);
+    Ok(!ConnectToken::unused_drafts()
+        .filter(ConnectToken::server_id.eq(partner))
+        .exists()
+        .await?)
 }
 
 pub async fn renew(user: &User, server: &Server) -> laravel::Result<Command> {
@@ -509,7 +551,7 @@ impl Report {
                 .into_iter()
                 .map(|(label, passed, _)| (label, state(passed))),
         );
-        checks.push(("Memory", state(self.ram_mb >= 900)));
+        checks.push(("Memory", state(self.ram_mb >= 900 && !found("small"))));
         checks.push(("Ubuntu mirrors", state(self.mirrors && self.failed_mirrors.is_empty())));
         if let Some(offer) = self.agent {
             checks.push(("Sokmo agent for this web server", state(offer == AgentOffer::Ok)));
@@ -681,7 +723,9 @@ pub(crate) async fn record(
         server.role,
         server.web_server,
     );
-    let mut state = json!({"host_changed":host_changed,"twice":twice.is_some(),"in_the_way":!in_the_way.is_empty()});
+    let small = server_pairs::too_small_for(&server, report.ram_mb).await?;
+    let mut state = json!({"host_changed":host_changed,"twice":twice.is_some(),"in_the_way":!in_the_way.is_empty(),
+        "small":small.is_some()});
     // The command prints it, so it is one line without quotes.
     let message = twice
         .iter()
@@ -689,7 +733,7 @@ pub(crate) async fn record(
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(" ");
-    failures.extend(twice.iter().cloned().chain(in_the_way));
+    failures.extend(twice.iter().cloned().chain(in_the_way).chain(small));
     if report.asks && failures.is_empty() {
         return Ok(json!({"add_key":true,"proceed":false,"connected":false,"retryable":true}));
     }

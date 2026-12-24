@@ -146,6 +146,12 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
         RemoteDatabase::Close {
             kind, source, address, ..
         } => openings::close(host, kind, source, address),
+        RemoteDatabase::Prove {
+            source,
+            address,
+            port,
+            word,
+        } => openings::prove(host, source, address, port, &word, now()?),
         RemoteDatabase::AddLogin { site, login } => add_login(host, grants, &site, &login),
         RemoteDatabase::RemoveLogin { site, login } => remove_login(host, grants, &site, &login.name),
         RemoteDatabase::Status { site, queue } => {
@@ -411,6 +417,15 @@ pub(crate) fn query(host: &impl Host, db: &str, sql: &str) -> Result<String> {
     )
 }
 
+/// Whether PostgreSQL has this address in its settings.
+pub(crate) fn listens(host: &impl Host, address: IpAddr) -> Result<bool> {
+    let listen = query(host, "postgres", "SHOW listen_addresses;")?;
+    Ok(listen
+        .trim()
+        .split(',')
+        .any(|one| one.trim() == "*" || one.trim().parse() == Ok(address)))
+}
+
 const ISSUE: &str = include_str!("postgres-tls.sh");
 
 pub(crate) fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
@@ -541,9 +556,14 @@ fn close(host: &impl Host, remaining: &[Grant], site: &DatabaseIdentity, source:
 }
 
 pub(crate) fn firewall(host: &impl Host, kind: DatabaseKind, source: IpAddr, allow: bool) -> Result<()> {
+    self::allow(host, kind.port(), kind.name(), source, allow)
+}
+
+/// Lets one address reach a port, or takes that away again.
+pub(crate) fn allow(host: &impl Host, port: u16, name: &str, source: IpAddr, allow: bool) -> Result<()> {
     let ip = source.to_string();
-    let port = kind.port().to_string();
-    let comment = format!("{} (Sokmo)", kind.name());
+    let port = port.to_string();
+    let comment = format!("{name} (Sokmo)");
     let mut args = Vec::new();
     if !allow {
         args.extend(["--force", "delete"]);

@@ -7,7 +7,7 @@ use laravel::queue::{Queueable, job};
 use serde_json::json;
 use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarget, run_provision};
 
-use crate::actions::{found_programs, server_agents, server_pairs, server_visitors};
+use crate::actions::{found_programs, own_pairs, server_agents, server_pairs, server_visitors};
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus};
 
@@ -73,12 +73,13 @@ impl ProvisionServer {
             step: steps[usize::from(completed)].0,
             reason,
         };
+        let kept_open = own_pairs::kept_open(&server).await?;
         let outcome = if completed == 7 || server.ssh_user == sokmo_engine::agent::USER {
             ProvisionOutcome::Succeeded
         } else {
             match remote.connect(&server).await {
                 Err(error) => failed(error.to_string()),
-                Ok(connection) => match plan(&server, &connection.target, &config) {
+                Ok(connection) => match plan(&server, &connection.target, &config, &kept_open) {
                     Err(reason) => failed(reason),
                     Ok(mut plan) => {
                         if !server.console_access && completed < 4 {
@@ -188,7 +189,7 @@ impl ProvisionServer {
     }
 }
 
-fn plan(server: &Server, target: &ServerTarget, config: &Sokmo) -> Result<ProvisionPlan, String> {
+fn plan(server: &Server, target: &ServerTarget, config: &Sokmo, kept_open: &[String]) -> Result<ProvisionPlan, String> {
     let scripts = ProvisionScripts::from_dir(
         &laravel::config().app.base_path.join("ops/provision"),
         target.web_server,
@@ -200,6 +201,9 @@ fn plan(server: &Server, target: &ServerTarget, config: &Sokmo) -> Result<Provis
         && ip.is_private()
     {
         env.push(("SOKMO_PRIVATE_IPV4".to_owned(), ip.to_string()));
+    }
+    if !kept_open.is_empty() {
+        env.push(("SOKMO_KEEP_OPEN".to_owned(), kept_open.join(" ")));
     }
     let agreed = server.agreed_programs();
     if !agreed.is_empty() {

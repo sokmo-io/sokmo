@@ -268,6 +268,8 @@ impl Host for Machine {
                 }
             }
             ("/usr/sbin/sysctl", _) => "10",
+            ("/usr/sbin/ip", "-json") => r#"[{"addr_info":[{"local":"10.8.2.8"},{"local":"203.0.113.9"}]}]"#,
+            (SYSTEMCTL, _) if args.contains(&"sokmo-openings.timer") => "",
             ("/usr/sbin/ufw", "status") => "Status: active",
             ("/usr/sbin/ufw", "allow" | "--force") => "",
             ("/usr/sbin/runuser", _) if args.contains(&"-XAtqw") => {
@@ -1867,6 +1869,24 @@ fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
             .any(|s| s.contains("SET listen_addresses = 'localhost,10.8.2.8'"))
     );
     assert!(!host.calls.borrow().iter().any(|s| s.contains("main restart")));
+    Ok(())
+}
+
+#[test]
+fn a_private_address_that_came_after_postgresql_is_added_to_it() -> Result<()> {
+    let host = Machine::default();
+    let open = serde_json::json!({"operation":"open","kind":"postgresql","source":"10.8.1.4",
+        "address":"10.8.2.8","public":false});
+    let called = |text: &str| host.calls.borrow().iter().filter(|call| call.contains(text)).count();
+    host.listen.set("localhost");
+    let error = remote(&host, open.clone()).unwrap_err().to_string();
+    assert!(error.starts_with("Restart PostgreSQL"), "{error}");
+    assert_eq!(called("SET listen_addresses = 'localhost,10.8.2.8'"), 1);
+    assert_eq!(called("ufw allow"), 0);
+    // PostgreSQL was restarted.
+    host.listen.set("localhost,10.8.2.8");
+    remote(&host, open)?;
+    assert_eq!(called("ufw allow from 10.8.1.4 to any port 5432"), 1);
     Ok(())
 }
 

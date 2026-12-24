@@ -200,6 +200,9 @@ pub fn routes(route: &mut Router) {
             )
             .middleware(Throttle::per_minute(10).bucket("server-pairs"));
         route
+            .post("/server-pairs/own", server_pairs::own::store)
+            .middleware(Throttle::per_minute(10).bucket("own-server-pairs"));
+        route
             .post("/servers/{server}/host-key", server_host_keys::store)
             .middleware(Throttle::per_minute(10).bucket("server-host-keys"));
         route.delete("/servers/{server}/host-key", server_host_keys::destroy);

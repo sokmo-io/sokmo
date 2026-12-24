@@ -18,7 +18,9 @@ import { stepStatusLabel } from '@/lib/status';
 import type { MakingPair, MakingServer, MakingStep } from '@/types/making';
 import type { ProjectServer } from '@/types/pages';
 
-import { stopped } from './pairLook';
+import type { Commands } from './commands';
+import { OwnPill, OwnServer } from './OwnServer';
+import { placeInLife, stopped } from './pairLook';
 import { CutName, Level } from './ServerParts';
 
 /** One of the two servers: its steps while it is made, and then what is on it. */
@@ -28,12 +30,14 @@ export function MakingCard({
     role,
     settled,
     manage,
+    commands,
 }: {
     pair: MakingPair;
     servers: ProjectServer[];
     role: 'app' | 'database';
     settled: boolean;
     manage: boolean;
+    commands: Commands;
 }) {
     const server = pair[role];
     const known = servers.find(({ id }) => id === server.id);
@@ -43,7 +47,7 @@ export function MakingCard({
     const left = steps.findIndex((step) => step.status !== 'ok');
     const done = left < 0 ? steps.length : left;
     const waiting = steps.filter((step) => step.status === 'pending').length;
-    const place = placeOf('digitalocean', server.region);
+    const place = placeOf(server.provider, server.region);
     const title = (
         <Link
             href={`/servers/${server.id}`}
@@ -54,13 +58,17 @@ export function MakingCard({
         </Link>
     );
 
-    if (settled) {
+    // One that was in Sokmo before: what is on it tells more than how it got there.
+    const here = !server.droplet && placeInLife(server) === 'ready' && !bad;
+    const old = here && (server.sites > 0 || !server.connection?.checks?.length);
+    if (settled || old) {
         const kind = role === 'app' ? server.web_server : pair.kind;
         return (
             <PairCard
                 role={role}
                 label={`${server.name}, ${words.toLowerCase()}`}
                 title={title}
+                aside={!settled && <OwnPill server={server} />}
                 text={
                     <>
                         {words}
@@ -85,16 +93,40 @@ export function MakingCard({
                             <PartMark part={kind} size={24} />
                         )}
                     </span>
-                    <span className="grid">
+                    <span className="grid min-w-0 flex-1">
                         <span className="text-[13px] leading-[18px] font-medium text-fg">
                             {partName(kind)}
                             {role === 'database' && ` ${pair.version}`}
                         </span>
                         <span className="text-[12px] leading-4 text-fg-muted">
-                            {role === 'app' ? 'Ready for your first site' : 'Ready for its database'}
+                            {role === 'database'
+                                ? 'Ready for its database'
+                                : server.sites > 0
+                                  ? `${plural(server.sites, 'site')} on it`
+                                  : 'Ready for your first site'}
                         </span>
                     </span>
+                    {!server.droplet && (
+                        <span className="font-mono text-[12px] text-fg-muted max-[359px]:hidden">
+                            {server.ip_address}
+                        </span>
+                    )}
                 </div>
+            </PairCard>
+        );
+    }
+
+    if (!server.droplet && !bad) {
+        return (
+            <PairCard
+                role={role}
+                bad={placeInLife(server) === 'check'}
+                label={`${server.name}, ${words.toLowerCase()}`}
+                title={title}
+                text={words}
+                aside={<OwnPill server={server} />}
+            >
+                <OwnServer pair={pair} role={role} commands={commands} manage={manage} />
             </PairCard>
         );
     }

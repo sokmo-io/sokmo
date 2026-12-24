@@ -604,12 +604,17 @@ export interface ProjectLink {
     /**
      * `works`: the database server answers, its program is not known to be stopped, and a site that uses it
      * is up. `broken`: it does not answer, or its program does not run. `waiting`: nothing is connected yet.
+     * `ready`: the two are connected, and no site uses that yet.
      */
-    state: 'works' | 'broken' | 'waiting' | 'unknown';
+    state: 'works' | 'broken' | 'waiting' | 'ready' | 'unknown';
     network: 'private' | 'public' | null;
     sites: number;
     up: number;
     down: number;
+    /** Both servers are ready, and nobody has connected them. */
+    can_connect?: boolean;
+    /** The ID of the pair, when another test may find a private network by now. */
+    test_again?: PublicId;
 }
 
 export interface ProjectSite {
