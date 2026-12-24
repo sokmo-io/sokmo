@@ -132,6 +132,15 @@ fn forward_answers((mut server, mut client): (TcpStream, TcpStream), lose: &Atom
 
 /// Every test has its own proxy and its own team in the one database.
 pub fn app_that_loses_answers() -> Application {
+    losing_answers(&[])
+}
+
+/// The same, and no job can be queued.
+pub fn app_without_a_queue() -> Application {
+    losing_answers(&[("QUEUE_CONNECTION", "database"), ("DB_QUEUE_CONNECTION", "missing")])
+}
+
+fn losing_answers(more: &[(&str, &str)]) -> Application {
     let usual = app::testing::configure().create();
     let database = &usual.config().database;
     let Source::Url(url) = &database.connections[&database.default].source else {
@@ -154,7 +163,10 @@ pub fn app_that_loses_answers() -> Application {
         .with_envs([
             ("DATABASE_URL", url.as_str()),
             ("SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS", "true"),
+            // Where a panel has its locks.
+            ("CACHE_STORE", "database"),
         ])
+        .with_envs(more.iter().copied())
         .create();
     app.swap(proxy);
     app

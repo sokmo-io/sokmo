@@ -723,6 +723,10 @@ pub struct JobStatus {
     /// Set with [`JobProblem::DiskSpace`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<Space>,
+    /// With [`JobProblem::ForeignDatabase`], the first file that Sokmo did not make in the folder of an
+    /// installation that was cut off. Anybody can have chosen the name, so it is a [`plain_line`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_the_way: Option<String>,
     /// What apt says, for a person who watches a job with packages. Empty from agents before 0.15.0.
     #[serde(default, skip_serializing_if = "JobOutput::is_empty")]
     pub output: JobOutput,
@@ -1110,7 +1114,16 @@ mod tests {
         let said = serde_json::to_string(&status).unwrap();
         assert!(
             [
-                "missing", "health", "old_php", "restored", "space", "output", "database", "release", "unsteady"
+                "missing",
+                "health",
+                "old_php",
+                "restored",
+                "space",
+                "in_the_way",
+                "output",
+                "database",
+                "release",
+                "unsteady"
             ]
             .iter()
             .all(|field| !said.contains(field))
@@ -1374,6 +1387,7 @@ mod tests {
                 bytes: 3,
             }),
             space: Some(Space { needed: 2, free: 1 }),
+            in_the_way: Some("/var/lib/mysql/shop.sql".into()),
             output: JobOutput {
                 before: 1,
                 lines: vec!["Setting up php8.5-cli (8.5.14-1) ...".into()],

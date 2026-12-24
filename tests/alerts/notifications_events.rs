@@ -18,7 +18,7 @@ use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
-use laravel::time::{Dates, ToSpan};
+use laravel::time::{Dates, Timestamp, ToSpan};
 use sokmo_engine::{FakeHealth, FakeHealthChecker, FakeResponse};
 use sokmo_github::FakeHttpClient;
 
@@ -807,5 +807,80 @@ async fn a_failed_push_retries_only_the_saved_delivery(app: Application) -> lara
     queue.assert_pushed_times::<app::notifications::DeliverNotification>(1);
     queue.assert_pushed_where::<app::notifications::DeliverNotification>(|job| job.delivery.id == delivery.id);
     assert_eq!(deliveries(&channel).await?.len(), 1);
+    Ok(())
+}
+
+async fn told(channel: &Channel) -> laravel::Result<Vec<String>> {
+    let sent = deliveries(channel).await?;
+    Ok(sent.into_iter().map(|sent| sent.message.0.text).collect())
+}
+
+/// A site that is checked, in a team that hears about it.
+async fn watched_site() -> laravel::Result<Channel> {
+    let (_, team) = support::owner().await?;
+    let channel = slack_channel(&team, "pager", vec![EventType::SiteDown, EventType::SiteRecovered]).await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    update!(site { health_path: "/health" }).await?;
+    Ok(channel)
+}
+
+#[laravel::test]
+async fn failures_before_a_time_without_checks_do_not_count(app: Application) -> laravel::Result<()> {
+    let _http = slack_fake();
+    app.travel_to("2026-12-19T09:00:00Z".parse::<Timestamp>()?);
+    let channel = watched_site().await?;
+    let down = FakeHealthChecker::always(503);
+    health::check_all(&down).await?;
+    app.travel(1.minutes());
+    health::check_all(&down).await?;
+
+    app.travel(6.hours());
+    health::check_all(&down).await?;
+    assert_eq!(told(&channel).await?, [""; 0]);
+    app.travel(1.minutes());
+    health::check_all(&down).await?;
+    assert_eq!(told(&channel).await?, [""; 0]);
+    app.travel(1.minutes());
+    health::check_all(&down).await?;
+    assert_eq!(told(&channel).await?.len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_end_of_an_outage_says_only_what_was_seen(app: Application) -> laravel::Result<()> {
+    let _http = slack_fake();
+    let (down, up) = (FakeHealthChecker::always(503), FakeHealthChecker::always(200));
+    app.travel_to("2026-12-19T09:00:00Z".parse::<Timestamp>()?);
+    let channel = watched_site().await?;
+    let fail = async |times: usize| {
+        for _ in 0..times {
+            health::check_all(&down).await?;
+            app.travel(1.minutes());
+        }
+        laravel::Result::<()>::Ok(())
+    };
+
+    fail(3).await?;
+    health::check_all(&up).await?;
+    assert_eq!(told(&channel).await?[1], "/health answers 200 again after 3 minutes.");
+
+    // From 09:03 to 09:05, and then no check until 15:06.
+    fail(3).await?;
+    app.travel(6.hours());
+    health::check_all(&up).await?;
+    assert_eq!(
+        told(&channel).await?[3],
+        "/health failed until 09:05 UTC and answers 200 again since 15:06 UTC. Not checked in between."
+    );
+
+    fail(3).await?;
+    app.travel(6.hours());
+    fail(2).await?;
+    assert_eq!(told(&channel).await?.len(), 5, "the alert that was sent stays open");
+    health::check_all(&up).await?;
+    assert_eq!(
+        told(&channel).await?[5],
+        "/health answers 200 again after 2 minutes. It was down before that too, with a time without checks in between."
+    );
     Ok(())
 }

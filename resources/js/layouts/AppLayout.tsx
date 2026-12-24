@@ -2,6 +2,7 @@ import { ConfirmIdentity } from '@/components/ConfirmIdentity';
 import { Tip } from '@/components/Tip';
 import { CameFrom, ReturnLink } from '@/components/PageHeader';
 import { Link, router, usePage } from '@inertiajs/react';
+import { ChecksStopped } from '@/components/ChecksStopped';
 import { useCallback, useEffect, useState, type ContextType, type ReactNode } from 'react';
 
 import { Help, Search } from '@/components/icons';
@@ -57,7 +58,7 @@ function PageFrame({ component, children }: { component: string; children: React
 export default function AppLayout({ children }: { children: ReactNode }) {
     const [crumbSlot, setCrumbSlot] = useState<HTMLElement | null>(null);
     const { url, component, props } = usePage();
-    const { auth, team, panel_updating } = props;
+    const { auth, team, fleet, panel_updating } = props;
     /** A place has a menu of its own. The main menu is a rail beside it, whatever this person chose elsewhere. */
     const server = component === 'Servers/Show' ? (props as unknown as ServerShowPageProps) : null;
     const site = component === 'Sites/Show' ? (props as unknown as SiteShowPageProps) : null;
@@ -175,6 +176,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                             done. Your apps keep running.
                         </p>
                     )}
+                    {fleet?.checks_stopped && <ChecksStopped since={fleet.checks_stopped.since} />}
                     <main
                         id="main"
                         tabIndex={-1}

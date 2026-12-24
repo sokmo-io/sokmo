@@ -245,6 +245,7 @@ pub struct ProvisionPlan {
     steps: Vec<PlannedStep>,
     commands: Vec<RemoteCommand>,
     owner_keys: Option<Vec<String>>,
+    sign_in: bool,
     restart: RestartWait,
     restarted_before: bool,
 }
@@ -310,6 +311,7 @@ impl ProvisionPlan {
             steps,
             commands,
             owner_keys: None,
+            sign_in: false,
             restart: RestartWait::default(),
             restarted_before: false,
         })
@@ -322,6 +324,12 @@ impl ProvisionPlan {
                 .filter(|key| panel.is_some_and(|own| own != key))
                 .collect(),
         );
+        self
+    }
+
+    /// Require also that somebody signed in with such a key. On root it shows only its public half.
+    pub fn require_sign_in(mut self) -> Self {
+        self.sign_in = true;
         self
     }
 
@@ -420,10 +428,14 @@ where
         let started = step::start(observer, connect);
         let run = step::run_command(runner, observer, connect, &plan.commands[0]).await;
         let result = run.result.and_then(|()| {
-            if run.control.iter().filter_map(|line| line.strip_prefix("root-key ")).any(|fingerprint| keys.iter().any(|key| key == fingerprint)) {
-                Ok(())
-            } else {
+            let said = |mark: &str, key: &str| run.control.iter().any(|line| line.strip_prefix(mark) == Some(key));
+            let mut on_root = keys.iter().filter(|key| said("root-key ", key)).peekable();
+            if on_root.peek().is_none() {
                 Err("Setup stopped before changing SSH passwords. Add an owner's SSH key to Settings and root's authorized_keys, or confirm provider console access. Then retry.".to_owned())
+            } else if plan.sign_in && !on_root.any(|key| said("signed-in ", key)) {
+                Err("Setup stopped before changing SSH passwords. Sign in once with your key, so you are not locked out, or confirm provider console access. Then retry.".to_owned())
+            } else {
+                Ok(())
             }
         });
         step::finish(observer, connect, started, &result);
@@ -673,6 +685,35 @@ mod tests {
             );
             assert!(runner.keys().iter().any(|k| k == "provision.ssh_keys_only"));
             assert!(!events.iter().any(|e| matches!(e, StepEvent::Output { .. })));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_key_on_root_has_to_be_the_one_that_signed_in() {
+        let plan = ProvisionPlan::new(&server("root"), scripts(), &[])
+            .unwrap()
+            .require_owner_key(vec!["SHA256:owner".into(), "SHA256:old".into()], Some("SHA256:panel"))
+            .require_sign_in();
+        for (signed_in, starts) in [
+            (&[][..], false),
+            (&["old"], false),
+            (&["panel"], false),
+            (&["old", "owner"], true),
+        ] {
+            for completed in [0, 3] {
+                let runner = FakeRunner::new();
+                let mut answer = FakeResponse::ok().stdout("sokmo:root-key SHA256:owner");
+                for key in signed_in {
+                    answer = answer.stdout(format!("sokmo:signed-in SHA256:{key}"));
+                }
+                runner.on_key("provision.connect", answer);
+                let outcome = run_provision(&plan, &runner, &mut |_| {}, completed).await;
+                assert_eq!(outcome == ProvisionOutcome::Succeeded, starts, "{signed_in:?}");
+                if let ProvisionOutcome::Failed { reason, .. } = outcome {
+                    assert!(reason.contains("Sign in once with your key"), "{reason}");
+                    assert_eq!(runner.keys(), ["provision.connect"]);
+                }
+            }
         }
     }
 

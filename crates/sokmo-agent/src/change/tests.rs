@@ -37,6 +37,8 @@ struct Server {
     workers_start: Cell<bool>,
     /// The errors of the release check.
     check: Cell<&'static str>,
+    /// The extensions that the live release asks for. The check names those that its PHP does not load.
+    release_needs: Cell<&'static [&'static str]>,
     current: Cell<&'static str>,
     task: Cell<&'static str>,
     codename: Cell<&'static str>,
@@ -76,6 +78,7 @@ impl Server {
             front_loads: Cell::new(true),
             workers_start: Cell::new(true),
             check: Cell::new(""),
+            release_needs: Cell::new(&[]),
             current: Cell::new("releases/1111111aaaaaaa-7\n"),
             task: Cell::new("inactive"),
             codename: Cell::new("noble"),
@@ -435,8 +438,19 @@ impl Host for Server {
     }
     fn outcome(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
         self.step(format!("{program} {}", args.join(" ")))?;
-        assert!(args.contains(&"--unit=app-1-artisan.service") && args.contains(&"/usr/bin/php8.5"));
+        assert!(args.contains(&"--unit=app-1-artisan.service"));
         assert!(args.contains(&"--working-directory=/home/site_1/app-1/releases/1111111aaaaaaa-7"));
+        let folder = args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--setenv=PHP_INI_SCAN_DIR=:"));
+        let modules = sokmo_engine::php::extensions::loaded(&self.modules("php", folder));
+        let needs = self.release_needs.get().iter();
+        let missing: Vec<_> = needs.filter(|name| !modules.contains(**name)).copied().collect();
+        if !missing.is_empty() {
+            let names = missing.join(", ");
+            let says = format!("This release needs PHP extensions that PHP on this server does not have: {names}.\n");
+            return Ok((false, says));
+        }
         Ok((self.check.get().is_empty(), self.check.get().into()))
     }
     fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {

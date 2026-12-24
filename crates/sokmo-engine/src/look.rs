@@ -27,6 +27,9 @@ pub struct SiteLook {
     pub log_read: bool,
     /// The newest error in it.
     pub error: Option<ErrorLook>,
+    /// Without an error: there was more to search than the agent reads, so an older one can be there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log_cut: bool,
 }
 
 /// What systemd says about a unit.

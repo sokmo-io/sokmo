@@ -441,6 +441,12 @@ it('asks for what changed since the last answer, and for all sites when one is g
         headers: { 'X-Sokmo-Since': '2026-12-22T10:00:00Z' },
     });
     expect(reload).not.toHaveBeenCalled();
+    page.props = { ...page.props, nights: { zone: 'Asia/Tokyo' } };
+    act(() => root.render(<Poll />));
+    expect(poll.ask!().headers).toEqual({
+        'X-Sokmo-Since': '2026-12-22T10:00:00Z',
+        'X-Sokmo-Zone': 'Asia/Tokyo',
+    });
     page.props = { sites: [{}, {}], sites_total: 1, read_at: '2026-12-22T10:00:04Z' };
     act(() => root.render(<Poll />));
     expect(reload).toHaveBeenCalledWith({ only: ['sites', 'sites_total', 'read_at', 'fleet'] });

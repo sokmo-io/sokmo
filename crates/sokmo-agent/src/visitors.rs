@@ -106,11 +106,8 @@ fn write(
     let files = visitors::files(web_server, visitors, answer, panel)?;
     for (path, content) in &files {
         let (folder, _) = path.rsplit_once('/').context("missing folder")?;
-        if content.is_some() && !host.exists(folder)? {
-            host.exec("/usr/bin/install", &["-d", "-m", "0755", folder])?;
-        }
         if content.is_some() {
-            host.check_directory(folder)?;
+            host.folder(folder)?;
         }
     }
 

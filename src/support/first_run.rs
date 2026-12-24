@@ -93,7 +93,8 @@ impl FirstRun {
     pub async fn for_member(user: &User, membership: &Membership) -> laravel::Result<Option<Self>> {
         let team_id = user.current_team_id;
         // The page counts the sites anyway, so most teams need no query here.
-        if FleetCounts::for_team(team_id).await?.sites_up > 0 {
+        let counts = FleetCounts::for_team(team_id).await?;
+        if counts.sites_up + counts.sites_unchecked > 0 {
             return Ok(None);
         }
         let Some(progress) = Progress::for_team(team_id).await? else {

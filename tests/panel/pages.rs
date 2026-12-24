@@ -26,6 +26,7 @@ fn fleet_counts() -> serde_json::Value {
         "sites_down": 0,
         "sites_deploying": 0,
         "sites_waiting": 0,
+        "sites_unchecked": 0,
         "servers_total": 2,
         "servers_waiting": 0,
         "servers_failed": 0,
@@ -64,7 +65,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
         .equals(
             "summary",
             json!({
-                "sites": { "down": 0, "slow": 0, "deploying": 0, "waiting": 0, "up": 3 },
+                "sites": { "down": 0, "slow": 0, "deploying": 0, "unchecked": 0, "waiting": 0, "up": 3 },
                 "servers": { "total": 2, "waiting": 0, "unreachable": 0, "failed": 0, "stopped": 0 },
                 "last_check_seconds": 60,
             }),
@@ -171,6 +172,7 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .equals("tuning_error", serde_json::Value::Null)
                 .equals("agent_required", "0.7.1")
                 .equals("console_access", false)
+                .equals("waits_for_sign_in", false)
                 .has("connection")
                 .equals("reboot_window", false)
                 .equals("postgres_restart_pending", false)

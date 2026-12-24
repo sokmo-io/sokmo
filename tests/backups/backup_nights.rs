@@ -329,3 +329,142 @@ async fn four_hundred_sites_need_no_more_queries_than_five(app: Application) -> 
     assert_eq!(queries(&site).await.0, few_on_site);
     Ok(())
 }
+
+/// What the open Backups page asks for while a backup runs.
+async fn again(world: &World, since: Timestamp, zone: &str) -> Value {
+    let first = world.app.get("/backups").acting_as(&world.owner).await;
+    let first = first.assert_inertia().page().clone();
+    let answer = world
+        .app
+        .get("/backups")
+        .acting_as(&world.owner)
+        .header("x-inertia", "true")
+        .header("x-inertia-version", first.version.as_str())
+        .header("x-inertia-partial-component", first.component.as_str())
+        .header("x-inertia-partial-data", "sites,sites_total,read_at,nights,summary")
+        .header("x-sokmo-since", since.to_string())
+        .header("x-sokmo-zone", zone)
+        .await;
+    answer.assert_ok();
+    answer.json()
+}
+
+#[laravel::test]
+async fn an_open_page_gets_only_the_sites_with_news(app: Application) -> laravel::Result<()> {
+    app.travel_to(at(23, "10:00"));
+    let world = World::new(app).await?;
+    let quiet = Site::factory()
+        .recycle(&world.team)
+        .create()
+        .name("quiet")
+        .domain("quiet.example.com")
+        .await?;
+    create!(SiteDatabase {
+        site: &quiet,
+        name: "quiet",
+        username: "quiet"
+    })
+    .await?;
+    for site in [&world.site, &quiet] {
+        planned(&world.team, site, at(1, "12:00"), 14).await?;
+        backup(site, at(22, "01:00"), BackupStatus::Succeeded, None).await?;
+    }
+    let whole = page(&world, "/backups").await;
+    assert_eq!(
+        (&whole["nights"]["zone"], &whole["sites_total"]),
+        (&json!(ZONE), &json!(2))
+    );
+
+    world.app.travel_to(at(23, "11:00"));
+    let since = at(23, "10:59");
+    let none = again(&world, since, ZONE).await;
+    assert_eq!(none["props"]["sites"], json!([]));
+
+    let mut running = backup(&world.site, at(23, "11:00"), BackupStatus::Running, None).await?;
+    let one = again(&world, since, ZONE).await;
+    let props = &one["props"];
+    assert_eq!(props["sites"].as_array().unwrap().len(), 1);
+    assert_eq!(props["sites"][0]["id"], json!(world.site.public_id));
+    assert_eq!(props["sites"][0]["active"], "running");
+    assert!(props["sites"][0]["nights"].as_str().unwrap().ends_with("sr"));
+    // The rest stays as the page has it.
+    assert_eq!((&props["sites_total"], props.get("nights")), (&json!(2), None));
+    assert_eq!(props["summary"], json!({ "next_run_at": at(28, "01:00") }));
+    assert_eq!(one["matchPropsOn"], json!(["sites.id"]));
+
+    // An end changes what is in storage, and a reason comes in words.
+    update!(running {
+        status: BackupStatus::Failed,
+        error: Some("The disk is full.".to_owned()),
+        finished_at: Some(at(23, "11:00"))
+    })
+    .await?;
+    let ended = again(&world, since, ZONE).await["props"].clone();
+    assert_eq!(ended["sites"][0]["night_reasons"], json!([[13, "The disk is full."]]));
+    assert_eq!(ended["summary"]["stored_bytes"], whole["summary"]["stored_bytes"]);
+
+    // Every night moves by one when a day begins, so the page gets the whole list.
+    world.app.travel_to(at(24, "00:01"));
+    let next_day = again(&world, at(23, "23:59"), ZONE).await;
+    assert_eq!(next_day["props"]["sites"].as_array().unwrap().len(), 2);
+    assert_eq!(next_day["props"]["nights"]["dates"][13], "2026-12-24");
+    assert!(next_day.get("mergeProps").is_none());
+    Ok(())
+}
+
+/// A row that is gone cannot say that it changed.
+#[laravel::test]
+async fn an_open_page_hears_that_a_backup_was_deleted(app: Application) -> laravel::Result<()> {
+    app.travel_to(at(23, "10:00"));
+    let world = World::new(app).await?;
+    planned(&world.team, &world.site, at(1, "12:00"), 14).await?;
+    let mut copy = backup(&world.site, at(22, "01:00"), BackupStatus::Succeeded, None).await?;
+    update!(copy {
+        storage_connection_id: Some(world.connection.id)
+    })
+    .await?;
+    let whole = page(&world, "/backups").await;
+    assert_eq!(whole["summary"]["stored_bytes"], 6_000_000);
+
+    world.app.travel_to(at(23, "11:00"));
+    let removed = backups::remove(&world.owner, &Resolver::default(), &copy, true).await?;
+    assert!(removed.is_ok());
+    let news = again(&world, at(23, "10:59"), ZONE).await["props"].clone();
+    assert_eq!(news["sites"][0]["id"], json!(world.site.public_id));
+    assert_eq!(news["sites"][0]["last_good_at"], Value::Null);
+    assert_eq!(news["summary"]["stored_bytes"], 0);
+
+    world.app.travel_to(at(23, "11:01"));
+    let later = again(&world, at(23, "11:01"), ZONE).await["props"].clone();
+    assert_eq!(later["sites"], json!([]));
+    Ok(())
+}
+
+/// Only the time makes a run late: no row changes, also when the scheduler does not run.
+#[laravel::test]
+async fn an_open_page_hears_that_a_run_did_not_come(app: Application) -> laravel::Result<()> {
+    app.travel_to(at(23, "10:00"));
+    let world = World::new(app).await?;
+    let mut plan = planned(&world.team, &world.site, at(1, "12:00"), 14).await?;
+    backup(&world.site, at(23, "01:00"), BackupStatus::Succeeded, None).await?;
+    let due = BackupPlan::next_run(BackupEvery::Daily, ZONE, world.site.public_id, at(24, "00:00"))?.unwrap();
+
+    // The scheduler stopped, or it went on to the next night without a backup.
+    for (saved, next_run_at) in [(due.minus(1.hour()), due), (due.plus(20.seconds()), at(28, "01:00"))] {
+        world.app.travel_to(saved);
+        update!(plan {
+            next_run_at: Some(next_run_at)
+        })
+        .await?;
+        let ask = async |seconds: i64| {
+            let now = due.plus(seconds.seconds());
+            world.app.travel_to(now);
+            again(&world, now.minus(4.seconds()), ZONE).await["props"]["sites"].clone()
+        };
+        assert_eq!(ask(14 * 60).await, json!([]));
+        let late = ask(15 * 60 + 2).await;
+        assert!(late[0]["nights"].as_str().unwrap().ends_with("sm"), "{late}");
+        assert_eq!(ask(20 * 60).await, json!([]));
+    }
+    Ok(())
+}

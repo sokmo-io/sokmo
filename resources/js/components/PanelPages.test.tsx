@@ -772,6 +772,35 @@ it('names the changed keys and restart outcome in the Diary', () => {
     expect(document.body.textContent).toContain('saved APP_ENV on shop.test without restarting');
 });
 
+it('does not say in the Diary that a server already took a key off', () => {
+    page.url = '/audit';
+    const entry = {
+        actor_type: 'user' as const,
+        actor_name: 'Ada',
+        target: 'shop.test',
+        created_at: '2026-12-21T10:00:00Z',
+        result: 'succeeded',
+        meta: { key: 'Laptop' },
+    };
+    act(() =>
+        root.render(
+            <Audit
+                entries={[
+                    { ...entry, id: 3, action: 'ssh_key.delete' },
+                    { ...entry, id: 2, action: 'ssh_access.revoke' },
+                    { ...entry, id: 1, action: 'ssh_key.delete', result: 'failed' },
+                ]}
+                activity={[]}
+                next_page={null}
+            />,
+        ),
+    );
+    const text = document.body.textContent;
+    expect(text).toContain('asked to take the SSH key Laptop off shop.test.');
+    expect(text).toContain('asked to revoke SSH access to shop.test');
+    expect(text).toContain('couldn’t remove the SSH key Laptop from shop.test.');
+});
+
 it('shows the domain and database outcome in the Diary after site removal', () => {
     page.url = '/audit';
     const entry = {

@@ -294,6 +294,173 @@ async fn deleting_a_key_takes_it_off_every_site(app: Application) -> laravel::Re
     Ok(())
 }
 
+/// The lists that the usual repair sends to the servers of these sites.
+async fn repaired_lists(sites: &[Site]) -> laravel::Result<Vec<Vec<String>>> {
+    let mut lists = Vec::new();
+    for site in sites {
+        let remote = support::FakeRemote::new();
+        let runner = remote.runner();
+        current_helper(&runner);
+        let mut server = Server::find_or_fail(site.server_id).await?;
+        let connection = remote.connect(&server).await?;
+        app::actions::site_keys::reconcile(&connection, &mut server).await?;
+        let asked = runner.keys().contains(&"site.keys".to_owned());
+        lists.push(if asked {
+            sent_keys(&runner)
+        } else {
+            vec!["nothing was sent".to_owned()]
+        });
+    }
+    Ok(lists)
+}
+
+/// A key of `user` on three sites, each on its own server, which all have it.
+async fn key_on_three_sites(
+    user: &app::models::User,
+    team: &app::models::Team,
+) -> laravel::Result<(SshKey, Vec<Site>)> {
+    let key = laravel::model::create!(SshKey {
+        user_id: user.id,
+        name: "MacBook",
+        public_key: KEY,
+        fingerprint: "SHA256:test",
+    })
+    .await?;
+    let mut sites = Vec::new();
+    for _ in 0..3 {
+        let mut site = agent_site(team).await?;
+        laravel::model::create!(SiteSshKey {
+            site_id: site.id,
+            ssh_key_id: key.id,
+            granted_by_id: Some(user.id),
+        })
+        .await?;
+        update!(site {
+            ssh_keys_version: 1,
+            ssh_keys_synced_version: 1,
+        })
+        .await?;
+        sites.push(site);
+    }
+    Ok((key, sites))
+}
+
+/// Sends the request and ends it while a server keeps it waiting.
+async fn delete_and_leave(app: &Application, user: &app::models::User, path: String) {
+    let mut remote = support::FakeRemote::new();
+    remote.connect_delay = Some(std::time::Duration::from_secs(3600));
+    remote.install(app);
+    let request = app.delete(path).acting_as(user).into_future();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), request).await;
+}
+
+#[laravel::test]
+async fn a_deleted_key_leaves_every_site_when_the_request_ends_early(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let (key, sites) = key_on_three_sites(&owner, &team).await?;
+    delete_and_leave(&app, &owner, format!("/settings/ssh-keys/{}", key.public_id)).await;
+
+    assert!(SshKey::find(key.id).await?.is_none());
+    assert_eq!(repaired_lists(&sites).await?, vec![Vec::<String>::new(); 3]);
+    let said = AuditLog::query().filter(AuditLog::action.eq("ssh_key.delete"));
+    assert_eq!(said.count().await?, 3);
+    Ok(())
+}
+
+#[laravel::test]
+async fn deleting_a_key_does_not_wait_for_a_server(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let (key, sites) = key_on_three_sites(&owner, &team).await?;
+    app.delete(format!("/settings/ssh-keys/{}", key.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect_to("/settings/ssh-keys");
+    assert!(runner.keys().is_empty());
+    queue.assert_pushed_times::<app::jobs::SyncSiteKeys>(3);
+    for site in &sites {
+        queue.assert_pushed_where::<app::jobs::SyncSiteKeys>(|job| job.site_id == site.id);
+    }
+
+    // At that moment nobody knows whether a server has done it.
+    let entries = AuditLog::query()
+        .filter(AuditLog::action.eq("ssh_key.delete"))
+        .get()
+        .await?;
+    let diary = app::http::resources::DiaryEntry::for_team(team.id, entries).await?;
+    assert!(
+        diary[0].text.contains("asked to take an SSH key off"),
+        "{}",
+        diary[0].text
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_member_who_deletes_a_key_and_is_removed_leaves_no_key_behind(app: Application) -> laravel::Result<()> {
+    let (member, team) = support::member(TeamRole::Deployer).await?;
+    let (owner, _) = support::owner().await?;
+    owner
+        .teams()
+        .attach((team.id, joined!(Membership { role: TeamRole::Owner })))
+        .await?;
+    let (key, sites) = key_on_three_sites(&member, &team).await?;
+    delete_and_leave(&app, &member, format!("/settings/ssh-keys/{}", key.public_id)).await;
+
+    let joined = member.teams().joined().find(team.id).await?.or_abort(404)?;
+    {
+        let _queue = laravel::queue::fake();
+        app::actions::team_members::remove(&owner, team.id, joined.join.public_id).await?;
+    }
+    assert_eq!(repaired_lists(&sites).await?, vec![Vec::<String>::new(); 3]);
+    Ok(())
+}
+
+#[path = "../../database/migrations/2026_12_24_000551_send_ssh_keys_once_more.rs"]
+mod send_once_more;
+
+#[laravel::test]
+async fn the_upgrade_sends_the_current_keys_to_every_site_that_ever_had_one(_app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let (_, mut sites) = key_on_three_sites(&owner, &team).await?;
+    // One that lost its last key, and one that never had any.
+    SiteSshKey::query()
+        .filter(SiteSshKey::site_id.eq(sites[0].id))
+        .delete()
+        .await?;
+    sites.push(agent_site(&team).await?);
+    let queue = laravel::queue::fake();
+    laravel::db::transaction(async |tx| send_once_more::migrate(tx).await).await?;
+    queue.assert_nothing_pushed();
+    let nothing = vec!["nothing was sent".to_owned()];
+    let key = vec![KEY.to_owned()];
+    assert_eq!(
+        repaired_lists(&sites).await?,
+        [vec![], key.clone(), key, nothing.clone()]
+    );
+    assert_eq!(repaired_lists(&sites).await?, vec![nothing; 4], "only once");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_key_taken_off_one_site_is_saved_before_the_server_hears_of_it(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let (key, sites) = key_on_three_sites(&owner, &team).await?;
+    let queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    app.delete(format!("/sites/{}/ssh-keys/{}", sites[0].public_id, key.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect();
+    assert!(runner.keys().is_empty(), "the request does not wait for SSH");
+    queue.assert_pushed_times::<app::jobs::SyncSiteKeys>(1);
+    assert_eq!(repaired_lists(&sites[..1]).await?, [Vec::<String>::new()]);
+    // The two others keep it.
+    assert_eq!(repaired_lists(&sites[1..]).await?, vec![["nothing was sent"]; 2]);
+    Ok(())
+}
+
 #[laravel::test]
 async fn only_managers_grant_and_only_team_keys_or_agent_servers(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
@@ -538,13 +705,10 @@ async fn deleting_a_personal_key_keeps_other_teams_sites_and_errors_out_of_the_s
         .await?
         .or_abort(404)?;
     assert_eq!(entry.target, site.domain);
-    assert_eq!(entry.result, "failed");
-    assert!(
-        entry.meta.unwrap()["reason"]
-            .as_str()
-            .unwrap()
-            .contains("other team SSH failure")
-    );
+    // The page of the site says why its server does not have the change yet.
+    let site = Site::find_or_fail(site.id).await?;
+    assert!(site.ssh_keys_synced_version < site.ssh_keys_version);
+    assert!(site.ssh_keys_error.unwrap().contains("other team SSH failure"));
     app.get("/audit")
         .acting_as(&owner)
         .await

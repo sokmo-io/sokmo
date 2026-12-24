@@ -105,6 +105,8 @@ pub struct FakeRemote {
     pub runner: sokmo_engine::FakeRunner,
     pub health: sokmo_engine::FakeHealthChecker,
     pub refuse: Option<String>,
+    /// A server that cannot be reached, while the others can.
+    pub away: Option<u64>,
     pub connect_delay: Option<std::time::Duration>,
     pub panel_offline: bool,
     /// What the panel sees of a server's second address, and which ones it tried.
@@ -120,6 +122,7 @@ impl FakeRemote {
             runner: sokmo_engine::FakeRunner::new(),
             health: sokmo_engine::FakeHealthChecker::always(200),
             refuse: None,
+            away: None,
             connect_delay: None,
             panel_offline: false,
             answers: Some(true),
@@ -184,6 +187,9 @@ impl app::services::remote::Remote for FakeRemote {
         }
         if let Some(reason) = &self.refuse {
             return Err(laravel::Error::msg(reason.clone()));
+        }
+        if self.away == Some(server.id) {
+            return Err(laravel::Error::msg("ssh: timed out"));
         }
 
         app::services::remote::private_key(server)?;

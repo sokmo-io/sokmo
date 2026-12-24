@@ -82,6 +82,45 @@ async fn a_viewer_loads_cached_site_facts_and_redacted_queue_details_on_demand(
 }
 
 #[laravel::test]
+async fn a_table_that_a_migration_holds_is_named(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    let name = site.database_name();
+    create!(SiteDatabase {
+        site: &site,
+        name: &name,
+        username: &name
+    })
+    .await?;
+    update!(site {
+        environment: "QUEUE_CONNECTION=database\n"
+    })
+    .await?;
+    let held = "psql:<stdin>:3: ERROR:  canceling statement due to lock timeout";
+    runner.on_key("site.database.status", FakeResponse::exit(3).stderr(held));
+    runner.on_key("site.queue.status", FakeResponse::exit(3).stderr(held));
+    let page = app
+        .get(format!("/sites/{}", site.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia();
+    page.reload_only(&["database", "queue_status"])
+        .await
+        .equals("database", "locked")
+        .equals("queue_status", "locked");
+    // Every other reason stays unknown.
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.database.status", FakeResponse::exit(2).stderr("no server"));
+    runner.on_key("site.queue.status", FakeResponse::exit(2).stderr("no server"));
+    page.reload_only(&["database", "queue_status"])
+        .await
+        .equals("database", json!(null))
+        .equals("queue_status", json!(null));
+    Ok(())
+}
+
+#[laravel::test]
 async fn deployers_manage_failures_with_the_current_binary_and_a_diary_entry(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     let (user, team) = support::member(TeamRole::Deployer).await?;

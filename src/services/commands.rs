@@ -82,6 +82,28 @@ pub async fn require(connection: &super::remote::Connection, command: &RemoteCom
     Ok(result)
 }
 
+/// The part of the first setup script that the connect script and single questions use too.
+pub fn connect_checks() -> &'static str {
+    let (_, checks) = include_str!("../../ops/provision/01-connect.sh")
+        .split_once("# BEGIN CONNECT CHECKS\n")
+        .expect("missing connect checks");
+    let (checks, _) = checks
+        .split_once("# END CONNECT CHECKS")
+        .expect("unterminated connect checks");
+    checks
+}
+
+/// Which keys signed in on the server lately, one on a line.
+pub fn signed_in_keys() -> RemoteCommand {
+    RemoteCommand {
+        key: "server.signed_in_keys".into(),
+        display: "see which SSH keys signed in".into(),
+        stdin: None,
+        timeout: Duration::from_secs(30),
+        script: format!("{}\nsigned_in_keys\n", connect_checks()),
+    }
+}
+
 pub fn add_root_key(key: &crate::models::ParsedKey) -> RemoteCommand {
     let body = key.line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
     RemoteCommand {

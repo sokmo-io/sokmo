@@ -14,7 +14,7 @@ use sokmo_engine::www_counterpart;
 use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::server_removal::LoginElsewhere;
 use crate::actions::server_visitors::{self, Wish};
-use crate::actions::{kept_databases, php_versions, restores, server_removal};
+use crate::actions::{kept_databases, open_logins, php_versions, restores, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
     AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server, ServerDatabase,
@@ -848,6 +848,17 @@ pub async fn remove(
         if drop_database && let Some(gone) = servers.iter().find(|server| server.unreachable_since().is_some()) {
             invalid!(drop_database => format!("{} does not answer, so Sokmo cannot delete the database.", gone.name));
         }
+        // The job stops a restore that has no database yet, when the databases stay.
+        if !gone
+            && let Some(restore) = restores::before_removal(&site, drop_database).await?
+            && (drop_database || !restores::can_stop(&restore))
+        {
+            let why = restores::removal_waits(&restore);
+            if drop_database {
+                invalid!(drop_database => why);
+            }
+            invalid!(confirmation => why);
+        }
         // A switch locks the site first, so the copy is the same until this is saved.
         if drop_database
             && let Some(restore) = restores::with_copy(&site).await?
@@ -857,12 +868,13 @@ pub async fn remove(
             invalid!(drop_database => format!("This site also has the database {name}. Look again at what goes with it."));
         }
         if gone {
-            return Ok(Some(Box::pin(server_removal::forget(user, &servers, vec![site], logins)).await?));
+            let open = Box::pin(server_removal::forget(user, &servers, vec![site], logins)).await?;
+            return Ok((Removal::Forgotten, open));
         }
         if app.ssh_user != agent::USER {
             invalid!(confirmation => "Switch the server to the Sokmo agent before removing this site.");
         }
-        server_removal::closes(&servers, std::slice::from_ref(&site), logins)?;
+        server_removal::check_logins(&servers, std::slice::from_ref(&site), logins)?;
         if !VisitorAnswer::by_site(site.id).await?.is_empty() {
             let Some(answer) = &instead else {
                 invalid!("instead.answer" => "Visitors without a site see this one. Choose what they see instead.");
@@ -892,7 +904,7 @@ pub async fn remove(
         }
         .dispatch()
         .await?;
-        Ok(None)
+        Ok((Removal::Queued, Vec::new()))
     })
     .await;
 
@@ -907,11 +919,7 @@ pub async fn remove(
         Box::pin(job.dispatch_failed(reason)).await?;
         invalid!(confirmation => reason);
     }
-    match result? {
-        Some(revokes) => {
-            server_removal::queue(revokes).await?;
-            Ok(Removal::Forgotten)
-        }
-        None => Ok(Removal::Queued),
-    }
+    let (removal, open) = result?;
+    Box::pin(open_logins::close(open)).await;
+    Ok(removal)
 }

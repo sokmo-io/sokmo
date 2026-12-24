@@ -159,27 +159,29 @@ async fn builds_from_pull_requests_or_forks_are_skipped(app: Application) -> lar
     let (user, team) = support::owner().await?;
     support::github_app(&team).await?;
     let (site, _) = support::site_with_releases(&team, 0).await?;
-    let http = Arc::new(FakeHttpClient::new());
-    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-    http.respond(200, branch_artifacts(&site.branch));
-    // The newest build came from a pull request, the next one from a fork: neither may deploy, so the
-    // oldest, a real push, is the one that ships.
-    http.respond(
-        200,
-        support::workflow_run_json(702, NEWEST, &site.branch, "pull_request", "success", 4242),
-    );
-    http.respond(
-        200,
-        support::workflow_run_json(700, OLDEST, &site.branch, "push", "success", 999),
-    );
-    app.swap(GitHub::fake(Arc::clone(&http)));
+    // The newest build came from a pull request, and the oldest one from a fork. Neither may be deployed,
+    // also not when somebody asks for its commit.
+    for sha in [NEWEST, OLDEST] {
+        let http = Arc::new(FakeHttpClient::new());
+        http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+        http.respond(200, branch_artifacts(&site.branch));
+        http.respond(
+            200,
+            support::workflow_run_json(702, NEWEST, &site.branch, "pull_request", "success", 4242),
+        );
+        http.respond(
+            200,
+            support::workflow_run_json(700, OLDEST, &site.branch, "push", "success", 999),
+        );
+        app.swap(GitHub::fake(Arc::clone(&http)));
 
-    app.post(format!("/sites/{}/deploy", site.public_id))
-        .acting_as(&user)
-        .form([("sha", NEWEST)])
-        .from(&format!("/sites/{}", site.public_id))
-        .await
-        .assert_redirect_back_with_errors(&["deploy"]);
+        app.post(format!("/sites/{}/deploy", site.public_id))
+            .acting_as(&user)
+            .form([("sha", sha)])
+            .from(&format!("/sites/{}", site.public_id))
+            .await
+            .assert_redirect_back_with_errors(&["deploy"]);
+    }
 
     app.assert_database_empty("deployments").await;
     queue.assert_nothing_pushed();

@@ -383,7 +383,44 @@ time.sleep(600)' &
     check "MySQL does not run" fails runs
     check "nobody can be its root" fails as_nobody --protocol=socket
     check "the status does not show it yet" lacks "$("$agent" database status)" mysql
-    check "a second try succeeds" is "$(job "$version" | field state)" succeeded
+    # Also a folder with a dot, and a name that is no UTF-8.
+    echo 'my only copy' >/var/lib/mysql/shop.sql
+    install -d /var/lib/mysql/old.data
+    touch /var/lib/mysql/$'caf\xe9.sql'
+    before=$(find /var/lib/mysql -mindepth 1 | sort)
+    answer=$(job "$version")
+    check "a second try stops at a file of somebody" is "$(field problem <<<"$answer")" foreign_database
+    check "and names the first one" has "$(field in_the_way <<<"$answer")" /var/lib/mysql/caf
+    check "nothing in the folder is gone" is "$(find /var/lib/mysql -mindepth 1 | sort)" "$before"
+    check "its text is there" is "$(</var/lib/mysql/shop.sql)" 'my only copy'
+    check "MySQL does not run" fails runs
+    rm /var/lib/mysql/shop.sql /var/lib/mysql/$'caf\xe9.sql'
+    rmdir /var/lib/mysql/old.data
+    # In a folder of MySQL itself too.
+    install -d /var/lib/mysql/mysql
+    echo 'my only copy' >/var/lib/mysql/mysql/shop.sql
+    before=$(find /var/lib/mysql -mindepth 1 | sort)
+    answer=$(job "$version")
+    check "it stops at a file in a folder of MySQL" is "$(field in_the_way <<<"$answer")" /var/lib/mysql/mysql/shop.sql
+    check "nothing is gone there either" is "$(find /var/lib/mysql -mindepth 1 | sort)" "$before"
+    rm /var/lib/mysql/mysql/shop.sql
+    echo 'my only copy' >/var/lib/mysql/mysql/general_log_backup.CSV
+    answer=$(job "$version")
+    check "it stops at a name that is only like one of MySQL" is "$(field in_the_way <<<"$answer")" \
+        /var/lib/mysql/mysql/general_log_backup.CSV
+    check "and its text is there" is "$(</var/lib/mysql/mysql/general_log_backup.CSV)" 'my only copy'
+    rm /var/lib/mysql/mysql/general_log_backup.CSV
+    # A folder that is a link to another place.
+    saved=$(mktemp -d)
+    echo 'my only copy' >"$saved/sys_config.ibd"
+    if [[ -e /var/lib/mysql/sys ]]; then mv /var/lib/mysql/sys "$saved.own"; fi
+    ln -s "$saved" /var/lib/mysql/sys
+    answer=$(job "$version")
+    check "it stops at a link" is "$(field in_the_way <<<"$answer")" /var/lib/mysql/sys
+    check "and what is behind it is there" is "$(<"$saved/sys_config.ibd")" 'my only copy'
+    rm /var/lib/mysql/sys
+    if [[ -e $saved.own ]]; then mv "$saved.own" /var/lib/mysql/sys; fi
+    check "without them the next try succeeds" is "$(job "$version" | field state)" succeeded
     set_up
 
     echo "== Stopped while dpkg works"
@@ -594,6 +631,7 @@ sites_elsewhere() {
     ip address delete "$here/24" dev sokmo-here
     check "MySQL starts without an address that is gone" systemctl restart mysql.service
     check "and listens on the other" is "$(bound)" "127.0.0.1:3306 $public:3306 "
+    check "a restart would not help yet" has "$("$agent" version)" database_restart_pending=false
     ip address add "$here/24" dev sokmo-here
     pid=$(main_pid)
     check "the address is back: it waits for a restart" has "$("$agent" version)" database_restart_pending=true
@@ -785,6 +823,10 @@ memory_of() { # until the job in $id ends: the most that its programs held toget
     done
     echo $((most / 1024))
 }
+large() { # <database>: rows and checksum of the table of 1 GB. `sql` gives up after 20 seconds
+    mysql --no-defaults --protocol=socket --user=root --batch --skip-column-names "$1" \
+        -e 'SELECT COUNT(*) FROM big; CHECKSUM TABLE big' | sed 's/.*\t//'
+}
 take_shop_away() {
     sql "DROP DATABASE IF EXISTS $shop; DROP DATABASE IF EXISTS ${shop}_restored; DROP DATABASE IF EXISTS other_1;
         DROP DATABASE IF EXISTS other_2; DROP USER IF EXISTS '$shop'@'127.0.0.1', '$shop'@'localhost', 'harm'@'%'" 2>/dev/null || true
@@ -800,6 +842,11 @@ backups() {
     local id first answer before held harm n at_first writer
     runs || { echo "Install MySQL first: $0 all <9.7|8.4>" >&2; exit 1; }
     [[ $(sql "SELECT COUNT(*) FROM mysql.user WHERE user = '$shop'") == 0 ]] || { echo "MySQL has a $shop already." >&2; exit 1; }
+    # These names are dropped at the end.
+    [[ $(sql "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name IN ('$shop', '${shop}_restored', 'other_1', 'other_2')") == 0 ]] || {
+        echo "MySQL has a database $shop, ${shop}_restored, other_1 or other_2 already. This would delete it." >&2
+        exit 1
+    }
     if ! command -v age >/dev/null || ! python3 -c 'import cryptography' 2>/dev/null; then
         echo "Install them first: apt-get install age python3-cryptography" >&2
         exit 1
@@ -887,6 +934,7 @@ backups() {
     opened good.age | mysql --no-defaults --user=root --binary-mode "${shop}_restored" 2>"$work/by-hand" || true
     check "MySQL takes all of it" test ! -s "$work/by-hand"
     check "from one moment: no money is lost, and every order is counted" is "$(true_in "${shop}_restored")" '33000000 0'
+    check "every row of the large table is the same" is "$(large "${shop}_restored")" "$(large "$shop")"
     check "names and text are the same" is "$(sql "SELECT name FROM ${shop}_restored.accounts LIMIT 1")" 'Zoë 🎁'
     check "and bytes" is "$(sql "SELECT SHA2(CONCAT(data, note), 256) FROM ${shop}_restored.\`odd \`\`name\`")" "$(sql "SELECT SHA2(CONCAT(data, note), 256) FROM $shop.\`odd \`\`name\`")"
     check "its view, function and procedure work" sql "SELECT COUNT(*) FROM ${shop}_restored.rich; CALL ${shop}_restored.hello()"

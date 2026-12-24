@@ -7,11 +7,11 @@ use std::time::Duration;
 use crate::support::FakeRemote;
 use crate::support::backups::*;
 use crate::support::s3::{ACCESS_KEY, Mode, SECRET_KEY, local_storage, send};
-use app::actions::backups;
+use app::actions::{backup_retention, backups};
 use app::jobs::{FollowBackup, StartBackup};
 use app::models::{
     AuditLog, Backup, BackupKey, BackupStatus, BackupTrigger, Deployment, DeploymentStatus, Release, Server, Site,
-    Team, TeamRole, Trigger, User,
+    StopCause, Team, TeamRole, Trigger, User,
 };
 use app::services::public_http::Resolver;
 use app::services::remote::Remote;
@@ -531,6 +531,32 @@ async fn stop_says_when_the_backup_was_done_before_it(app: Application) -> larav
 }
 
 #[laravel::test(app = local_storage)]
+async fn the_server_page_shows_the_age_of_the_data(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (good, _) = world.finished().await?;
+    let (late, _) = world.finished().await?;
+    let began = good.started_at.unwrap();
+    // It began before the other one, and storage had it later.
+    update!(Backup::query().filter(Backup::id.eq(late.id)) {
+        started_at: Some(began.minus(6.hours())),
+        finished_at: Some(began.plus(6.hours())),
+    })
+    .await?;
+    let mut server = Server::find_or_fail(world.site.server_id).await?;
+    update!(server {
+        host_key: "ssh-ed25519 AAAA"
+    })
+    .await?;
+    let page = world
+        .app
+        .get(format!("/servers/{}", server.public_id))
+        .acting_as(&world.owner)
+        .await;
+    page.assert_inertia().equals("contents.last_backup_at", json!(began));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn what_a_failed_backup_leaves_is_removed_later(app: Application) -> laravel::Result<()> {
     let world = World::ready(app).await?;
     let (backup, _) = world.sent().await?;
@@ -684,6 +710,98 @@ async fn a_backup_stopped_while_it_starts_never_reaches_the_server(app: Applicat
     Ok(())
 }
 
+/// A deploy reads the backup, then a worker sends its job, and then the deploy stops what it read.
+#[laravel::test(app = local_storage)]
+async fn a_deploy_stops_the_job_that_was_sent_after_it_looked(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let seen = world.request().await?;
+    assert_eq!(seen.job_id, None);
+    let (_, started) = world.start(&seen).await?;
+    assert!(started);
+    let runner = FakeRunner::new();
+    runner.on_key(
+        "job.stop",
+        job(&Backup::find_or_fail(seen.id).await?, "stopped", 5, "null"),
+    );
+    let reason = "A deploy stopped it.";
+    backups::stop(&remote(&runner), &Resolver::default(), &seen, StopCause::Deploy, reason).await?;
+    assert_eq!(runner.keys(), ["job.stop"]);
+    assert_eq!(Backup::find_or_fail(seen.id).await?.status, BackupStatus::Stopped);
+    Ok(())
+}
+
+/// The deploy was first, and its worker ended before it could save that the backup is over.
+#[laravel::test(app = local_storage)]
+async fn a_backup_that_a_deploy_wants_to_stop_is_never_sent(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let mut backup = world.request().await?;
+    update!(backup {
+        stopping: Some(StopCause::Deploy)
+    })
+    .await?;
+    let (runner, _) = world.start(&backup).await?;
+    assert_eq!(sent_job(&runner), None);
+    assert!(world.s3.is_empty());
+    let ended = Backup::find_or_fail(backup.id).await?;
+    assert_eq!((ended.status, ended.upload_open), (BackupStatus::Stopped, false));
+    // The deploy only put it off.
+    let again = world.latest().await?;
+    assert_eq!((again.status, again.stopping), (BackupStatus::Queued, None));
+    Ok(())
+}
+
+/// The stop can reach the server before the job does.
+#[laravel::test(app = local_storage)]
+async fn no_deploy_begins_while_a_backup_is_on_its_way_to_the_server(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    world.start(&backup).await?;
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", unknown());
+    let server = Server::find_or_fail(world.site.server_id).await?;
+    let still = backups::give_way(&remote(&runner), &Resolver::default(), &world.site).await?;
+    assert_eq!(still, Some(server.name));
+    assert_eq!(world.latest().await?.status, BackupStatus::Running);
+
+    // Long after that, it never came.
+    world.app.travel(4.minutes());
+    let still = backups::give_way(&remote(&runner), &Resolver::default(), &world.site).await?;
+    assert_eq!(still, None);
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, BackupStatus::Stopped);
+    Ok(())
+}
+
+/// A deploy gave up on the backup while its job was on its way. The worker that sent it ends it there.
+#[laravel::test(app = local_storage)]
+async fn the_worker_stops_a_job_that_nobody_wants_once_it_arrived(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    let runner = server("0.12.0");
+    let (sent, id) = (job(&backup, "running", 0, "null"), backup.id);
+    runner.on_key("job.start", sent);
+    runner.on_key("job.stop", job(&backup, "stopped", 0, "null"));
+    laravel::db::default_connection()?
+        .query(
+            "CREATE FUNCTION stop_it() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                NEW.stopping = 'deploy'; RETURN NEW;
+             END $$",
+        )
+        .statement()
+        .await?;
+    laravel::db::default_connection()?
+        .query(
+            "CREATE TRIGGER stop_it BEFORE UPDATE ON backups FOR EACH ROW
+             WHEN (OLD.status = 'queued' AND NEW.status = 'running') EXECUTE FUNCTION stop_it()",
+        )
+        .statement()
+        .await?;
+    assert!(world.start_on(&runner, &backup).await?);
+    assert!(runner.keys().contains(&"job.stop".to_owned()));
+    let (ended, _) = world.follow(&backup, job(&backup, "stopped", 0, "null")).await?;
+    assert_eq!((ended.id, ended.status), (id, BackupStatus::Stopped));
+    Ok(())
+}
+
 #[laravel::test(app = local_storage)]
 async fn deleting_removes_exactly_one_file(app: Application) -> laravel::Result<()> {
     let world = World::ready(app).await?;
@@ -720,6 +838,96 @@ async fn deleting_removes_exactly_one_file(app: Application) -> laravel::Result<
     // The bucket is gone for good: the panel forgets the backup and touches nothing.
     delete(&second, json!({ "keep_file": true })).await.assert_redirect();
     assert_eq!(world.s3.contents().objects.len(), 1);
+    world.app.assert_database_empty("backups").await;
+    Ok(())
+}
+
+async fn delete(world: &World, backup: &Backup) -> laravel::testing::TestResponse {
+    world
+        .app
+        .delete(format!("/backups/{}", backup.public_id))
+        .acting_as(&world.owner)
+        .with_session(confirmed())
+        .json(json!({}))
+        .await
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_whose_file_is_gone_is_never_a_good_one_again(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, _) = world.finished().await?;
+    world.s3.behave(Mode::DeletesInSilence);
+    delete(&world, &backup)
+        .await
+        .assert_redirect()
+        .assert_valid(&["backup"]);
+    assert!(world.s3.contents().objects.is_empty());
+    world.app.assert_database_empty("backups").await;
+    let told = AuditLog::query()
+        .filter(AuditLog::action.eq("backup.delete"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(
+        (told.actor_name, told.result),
+        (world.owner.name, "succeeded".to_owned())
+    );
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_that_storage_does_not_delete_is_a_good_one_again(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, _) = world.finished().await?;
+    world.s3.behave(Mode::RefusesAll);
+    delete(&world, &backup).await.assert_status(422);
+    let after = Backup::find_or_fail(backup.id).await?;
+    assert_eq!((after.status, after.clean_up_at), (BackupStatus::Succeeded, None));
+    Ok(())
+}
+
+/// Storage can still be deleting the file when it says that it has it.
+#[laravel::test(app = local_storage)]
+async fn a_file_that_is_there_after_a_lost_answer_can_still_go(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, _) = world.finished().await?;
+    world.s3.behave(Mode::Ignores(&["DELETE"]));
+    delete(&world, &backup)
+        .await
+        .assert_redirect()
+        .assert_valid(&["backup"]);
+    let after = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(after.status, BackupStatus::Expired);
+    assert!(after.clean_up_at.is_some());
+
+    world.s3.contents().objects.clear();
+    world.s3.behave(Mode::Works);
+    backup_retention::delete_from(&Resolver::default(), world.connection.id).await?;
+    world.app.assert_database_empty("backups").await;
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_stays_deleting_until_storage_answers(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, _) = world.finished().await?;
+    world.s3.behave(Mode::Ignores(&["DELETE", "HEAD"]));
+    delete(&world, &backup)
+        .await
+        .assert_redirect()
+        .assert_valid(&["backup"]);
+    let after = Backup::find_or_fail(backup.id).await?;
+    assert_eq!(after.status, BackupStatus::Expired);
+    assert!(after.error.unwrap().contains("did not say"));
+    let told = AuditLog::query()
+        .filter(AuditLog::action.eq("backup.delete"))
+        .first_or_fail()
+        .await?;
+    assert_eq!((told.actor_name, told.result), (world.owner.name, "started".to_owned()));
+    assert_eq!(world.s3.contents().objects.len(), 1);
+
+    world.s3.behave(Mode::Works);
+    backup_retention::delete_from(&Resolver::default(), world.connection.id).await?;
+    assert!(world.s3.contents().objects.is_empty());
     world.app.assert_database_empty("backups").await;
     Ok(())
 }
@@ -762,7 +970,7 @@ async fn no_restore_begins_from_a_backup_that_is_being_deleted(app: Application)
     };
 
     // Storage did not delete it, so it is a good one again.
-    world.s3.behave(Mode::Refuses("DELETE", 503, "SlowDown"));
+    world.s3.behave(Mode::Refuses("DELETE", 403, "AccessDenied"));
     delete(json!({})).await.assert_status(422).assert_invalid(&["backup"]);
     let after = Backup::find_or_fail(backup.id).await?;
     assert_eq!((after.status, after.clean_up_at), (BackupStatus::Succeeded, None));

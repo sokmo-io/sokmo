@@ -7,8 +7,9 @@ use app::actions;
 use app::actions::deployments::Actor;
 use app::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease, RunDeployment};
 use app::models::{
-    AuditLog, DaemonKind, DaemonStatus, Deployment, DeploymentStatus, DeploymentStep, Release, Server, Site,
-    SiteStatus, StepStatus, Trigger, User,
+    AuditLog, Backup, BackupKind, BackupRestore, BackupStatus, BackupTrigger, DaemonKind, DaemonStatus, Deployment,
+    DeploymentStatus, DeploymentStep, Release, RestoreStatus, Server, ServerRole, Site, SiteStatus, StepStatus,
+    Trigger, User,
 };
 use app::services::dns::Resolver;
 use app::services::github::GitHub;
@@ -282,6 +283,230 @@ async fn an_unreachable_server_fails_the_deploy_with_the_reason(app: Application
     let first = steps(&deployment).await?.remove(0);
     assert!(first.output.contains("Connection refused"));
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_never_migrates_while_the_databases_change_places(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, _, deployment, _) = queued_deploy(&app).await?;
+    databases_change_places(&site).await?;
+
+    run_for_minutes(&app, &deployment).await;
+
+    assert!(runner.keys().is_empty(), "{:?}", runner.keys());
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    let first = steps(&deployment).await?.remove(0);
+    assert!(first.output.contains("still being switched"), "{}", first.output);
+    assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Up);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rollback_goes_on_while_the_databases_change_places(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    switch_from(&runner, &releases[1].sha);
+    laravel::model::create!(Deployment {
+        team_id: site.team_id,
+        site: &site,
+        release: &releases[0],
+        actor: "Test",
+        trigger: Trigger::Manual,
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+    databases_change_places(&site).await?;
+    let deployment = actions::deployments::rollback(&site, &releases[0], Actor::User(&user)).await?;
+
+    run_for_minutes(&app, &deployment).await;
+
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+    assert!(
+        runner.keys().contains(&"deploy.switch".to_owned()),
+        "{:?}",
+        runner.keys()
+    );
+    assert!(!runner.keys().contains(&"deploy.migrate".to_owned()));
+    Ok(())
+}
+
+async fn databases_change_places(site: &Site) -> laravel::Result<BackupRestore> {
+    laravel::model::create!(BackupRestore {
+        team_id: site.team_id,
+        site_id: Some(site.id),
+        server_id: Some(site.server_id),
+        site_name: &site.name,
+        domain: &site.domain,
+        database_name: "shop",
+        restored_name: "shop_restored_20261223_040506",
+        actor: "Test",
+        status: RestoreStatus::Switching,
+        backup_at: laravel::now().timestamp(),
+        backup_bytes: 4096,
+    })
+    .await
+}
+
+/// Runs it to its end. The minutes that it waits for a switch pass here at once.
+async fn run_for_minutes(app: &Application, deployment: &Deployment) {
+    let run = app.job(RunDeployment {
+        deployment: deployment.clone(),
+    });
+    let clock = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        app.travel(3.minutes());
+    };
+    let (ran, ()) = tokio::join!(run.into_future(), clock);
+    ran.assert_succeeded();
+}
+
+/// The site keeps its database on `db-1`, where a backup of it runs.
+async fn backed_up_elsewhere(site: &mut Site) -> laravel::Result<(Server, Backup)> {
+    let mut host = Server::factory()
+        .create()
+        .team_id(site.team_id)
+        .role(ServerRole::Database)
+        .name("db-1")
+        .await?;
+    laravel::model::update!(host {
+        ssh_user: "sokmo",
+        agent_private_key: "the fake never reads it",
+    })
+    .await?;
+    laravel::model::update!(site {
+        database: "server",
+        database_server_id: Some(host.id),
+        database_network: Some("private"),
+    })
+    .await?;
+    let backup = laravel::model::create!(Backup {
+        team_id: site.team_id,
+        site_id: Some(site.id),
+        server_id: Some(host.id),
+        kind: BackupKind::Database,
+        site_name: &site.name,
+        domain: &site.domain,
+        database_name: "shop",
+        actor: "The schedule",
+        status: BackupStatus::Running,
+        public_key: "age1example",
+        trigger: BackupTrigger::Schedule,
+        job_id: Some(laravel::str::uuid7()),
+        started_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    Ok((host, backup))
+}
+
+#[laravel::test]
+async fn a_deploy_ends_when_it_cannot_stop_the_backup(app: Application) -> laravel::Result<()> {
+    let (mut site, releases, deployment, _) = queued_deploy(&app).await?;
+    let (host, backup) = backed_up_elsewhere(&mut site).await?;
+    let mut remote = support::FakeRemote::new();
+    remote.away = Some(host.id);
+    let runner = remote.install(&app);
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+
+    let ran: Vec<_> = runner
+        .keys()
+        .into_iter()
+        .filter(|key| key.starts_with("deploy."))
+        .collect();
+    assert!(ran.is_empty(), "{ran:?}");
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    let first = steps(&deployment).await?.remove(0);
+    assert!(
+        first.output.contains("could not stop the backup on db-1"),
+        "{}",
+        first.output
+    );
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, BackupStatus::Running);
+
+    // A rollback runs no migrations, so nothing holds it up.
+    let _queue = queue::fake();
+    switch_from(&runner, &releases[0].sha);
+    let back = laravel::model::create!(Deployment {
+        team_id: site.team_id,
+        site: &site,
+        release: &releases[1],
+        actor: "Test",
+        trigger: Trigger::Manual,
+        status: DeploymentStatus::Queued,
+    })
+    .await?;
+    laravel::model::create!(back.steps() {
+        position: 1i16,
+        key: "switch",
+        label: "Switch to the chosen release",
+        command: "",
+    })
+    .await?;
+    app.job(RunDeployment {
+        deployment: back.clone(),
+    })
+    .await
+    .assert_succeeded();
+    assert_eq!(
+        Deployment::find_or_fail(back.id).await?.status,
+        DeploymentStatus::Succeeded
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_that_only_waits_for_storage_ends_no_deploy(app: Application) -> laravel::Result<()> {
+    let (mut site, releases, deployment, _) = queued_deploy(&app).await?;
+    let (host, mut backup) = backed_up_elsewhere(&mut site).await?;
+    laravel::model::update!(backup {
+        job_ended_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    let mut remote = support::FakeRemote::new();
+    remote.away = Some(host.id);
+    let runner = remote.install(&app);
+    switch_from(&runner, &releases[0].sha);
+    let _queue = queue::fake();
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+    assert_eq!(
+        Deployment::find_or_fail(deployment.id).await?.status,
+        DeploymentStatus::Succeeded
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_goes_on_once_the_backup_is_stopped(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (mut site, releases, deployment, _) = queued_deploy(&app).await?;
+    let (_, backup) = backed_up_elsewhere(&mut site).await?;
+    runner.on_key("job.stop", support::backups::job(&backup, "stopped", 5, "null"));
+    switch_from(&runner, &releases[0].sha);
+    let _queue = queue::fake();
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, BackupStatus::Stopped);
+    assert_eq!(
+        Deployment::find_or_fail(deployment.id).await?.status,
+        DeploymentStatus::Succeeded
+    );
+    assert!(runner.keys().contains(&"deploy.migrate".to_owned()));
     Ok(())
 }
 

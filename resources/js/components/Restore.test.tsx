@@ -75,6 +75,7 @@ const ready: Restore = {
     error: null,
     waiting: false,
     deploys: ['2026-12-22T09:00:00Z', '2026-12-22T15:00:00Z'],
+    deploy_again: false,
     created_at: at,
     switched_at: null,
     finished_at: null,
@@ -204,6 +205,44 @@ it('shows what is lost before it goes back, and how much space a removal gives',
     act(() => inDialog('Remove database').click());
     expect(remove.mock.calls[1][0]).toBe('/restores/restore-1');
     expect(remove.mock.calls[1][1]!.data).toEqual({ database: 'shop_before_20261223_050607' });
+});
+
+it('marks the deploys since the switch before it goes back, and says that their migrations run again', () => {
+    const again = 'Deploy the site again after that, so its migrations run.';
+    const dialog = (deploys: string[]) => {
+        show({ ...live, switched_at: '2026-12-22T12:00:00Z', deploys });
+        act(() => buttons('Go back to the old data')[0].click());
+        const words = document.querySelector('dialog[open]')!.textContent;
+        act(() => inDialog('Cancel').click());
+        return words;
+    };
+    const both = dialog(['2026-12-22T09:00:00Z', '2026-12-22T15:00:00Z']);
+    expect(both).toContain('1 deploy since then');
+    expect(both).toContain(again);
+    const before = dialog(['2026-12-22T09:00:00Z']);
+    expect(before).not.toContain('since then');
+    expect(before).not.toContain(again);
+});
+
+it('asks for a deploy after going back, until the site had one', () => {
+    show({ ...ready, deploy_again: true });
+    expect(text()).toContain('Deploy the site again, so they run here too.');
+    expect(text()).not.toContain('Nothing has changed for the site.');
+    show(ready);
+    expect(text()).toContain('Nothing has changed for the site.');
+    expect(text()).not.toContain('Deploy the site again, so they run here too.');
+});
+
+it('asks for that deploy once, also when the copy is gone or a newer restore stands there', () => {
+    const times = () => text().split('ran its migrations only in the restored database').length - 1;
+    show(null, { deploy_again: true });
+    expect(times()).toBe(1);
+    show(ready, { deploy_again: true });
+    expect(times()).toBe(1);
+    show({ ...ready, deploy_again: true }, { deploy_again: true });
+    expect(times()).toBe(1);
+    show(live, { deploy_again: false });
+    expect(times()).toBe(0);
 });
 
 it('removes only the database that the dialog showed when it opened', () => {

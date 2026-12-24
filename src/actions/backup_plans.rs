@@ -361,14 +361,29 @@ async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
     .await
 }
 
-/// Scheduled backups that did not start yet go with their schedule. One that runs may finish.
+/// Why a backup or a weekly test of the schedule did not start.
+pub(super) const TURNED_OFF: &str = "The schedule was turned off.";
+
+/// Whether the schedule that put something in line at `queued_at` was turned off since. Turned on again,
+/// it is a new one. Call it with the site locked, as turning it off does.
+pub(super) async fn called_off(site_id: u64, queued_at: Timestamp) -> laravel::Result<bool> {
+    let on = BackupPlan::query()
+        .filter(BackupPlan::site_id.eq(site_id) & BackupPlan::every.ne(BackupEvery::Off))
+        .filter(BackupPlan::turned_on_at.is_null() | BackupPlan::turned_on_at.le(queued_at))
+        .exists()
+        .await?;
+    Ok(!on)
+}
+
+/// Scheduled backups that did not start yet go with their schedule, also one that a worker prepares: it
+/// looks again before it sends the job. One that runs may finish.
 async fn stop_waiting(site_ids: &[u64]) -> laravel::Result<()> {
     let ids = array(site_ids);
     let now = laravel::now().timestamp();
     db::query!(
-        "UPDATE backups SET status = 'stopped', error = 'The schedule was turned off.', finished_at = {now},
+        "UPDATE backups SET status = 'stopped', error = {TURNED_OFF}, finished_at = {now},
              clean_up_at = CASE WHEN upload_open THEN {now}::timestamptz END, updated_at = {now}
-         WHERE site_id = ANY({ids}::bigint[]) AND status = 'queued' AND trigger = 'schedule' AND claimed_at IS NULL"
+         WHERE site_id = ANY({ids}::bigint[]) AND status = 'queued' AND trigger = 'schedule'"
     )
     .update()
     .await?;

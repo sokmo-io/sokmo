@@ -78,6 +78,15 @@ pub struct SiteUsage {
     /// Processes that run now. `None` when PHP does not answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<u64>,
+    /// Up to when the server's log was read, where the failures stand. The first agents that count
+    /// leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_read_at: Option<u64>,
+    /// Since when the failures count: they begin again when the agent sees other values than the last
+    /// time, and after a time of which it could not read the log. It does not see values that changed
+    /// and changed back in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failures_since: Option<u64>,
     /// The last [`DAYS`].
     #[serde(flatten)]
     pub usage: PhpUsage,
@@ -122,6 +131,18 @@ impl Times {
 }
 
 impl PhpUsage {
+    /// Without the failures. They say nothing about new values.
+    #[must_use]
+    pub fn without_failures(self) -> Self {
+        Self {
+            full: None,
+            out_of_memory: None,
+            out_of_time: None,
+            too_many_fields: None,
+            ..self
+        }
+    }
+
     /// Both together.
     #[must_use]
     pub fn and(self, other: Self) -> Self {

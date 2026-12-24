@@ -220,6 +220,20 @@ $(ps -eo comm= 2>/dev/null || :)
         }
         END { for (i = 1; i <= count && i <= 20; i++) print line[order[i]], (ports[order[i]] == "" ? "-" : ports[order[i]]) }'
 }
+
+# The keys that signed in here in the last 7 days, the newest first. Only lines that root wrote: every
+# user can write to the log and call itself sshd.
+signed_in_keys() {
+    timeout 20 journalctl --no-pager --quiet -o cat -r -n 1000 --since='7 days ago' --case-sensitive=yes \
+        --grep='^Accepted publickey for ' _UID=0 SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session 2>/dev/null |
+        awk '{
+            for (i = 5; i <= NF; i++) {
+                if ($i !~ /^SHA256:[A-Za-z0-9+\/]+$/ || length($i) != 50) continue
+                if (!seen[$i]++ && ++count <= 50) print $i
+                next
+            }
+        }'
+}
 # END CONNECT CHECKS
 
 info "Checking the server"
@@ -322,4 +336,6 @@ if [[ -s /root/.ssh/authorized_keys ]] &&
     awk '$1 ~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)$/ {print $1, $2}' /root/.ssh/authorized_keys |
         ssh-keygen -lf - -E sha256 2>/dev/null |
         awk '$2 ~ /^SHA256:/ {print "sokmo:root-key " $2}' || true
+    # A key in that file shows only its public half. Who signed in has the other one.
+    signed_in_keys | sed 's/^/sokmo:signed-in /' || true
 fi

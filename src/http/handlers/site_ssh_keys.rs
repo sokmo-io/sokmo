@@ -67,8 +67,12 @@ pub async fn store(
     if let Err(error) = site_keys::sync(&*remote, &site).await {
         // Take the grant back. The server may have the key already (a command that timed out
         // after writing), so the list without it is sent too, now or by the next reconcile.
-        grant.delete().await?;
-        site_keys::changed(&mut site).await?;
+        db::transaction(async |_| {
+            site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+            SiteSshKey::query().filter(SiteSshKey::id.eq(grant.id)).delete().await?;
+            site_keys::changed(&mut site).await
+        })
+        .await?;
         let _ = site_keys::sync(&*remote, &site).await;
         AuditLog::for_team(
             &user,
@@ -101,46 +105,19 @@ pub async fn store(
 
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
-    remote: Inject<dyn Remote>,
     site: Site,
     ssh_key: SshKey,
 ) -> laravel::Result<Redirect> {
     user.authorize(SshKeyPolicy::grant, &site).await?;
 
-    let Some(grant) = SiteSshKey::query()
-        .filter(SiteSshKey::site_id.eq(site.id) & SiteSshKey::ssh_key_id.eq(ssh_key.id))
-        .first()
-        .await?
-    else {
-        return Ok(redirect!(sites::show, &site, "settings"));
-    };
-    grant.delete().await?;
-    let mut site = site;
-    site_keys::changed(&mut site).await?;
-    let result = site_keys::sync(&*remote, &site).await;
-
-    AuditLog::for_team(
-        &user,
-        site.team_id,
-        "ssh_access.revoke",
-        &site.domain,
-        if result.is_ok() { "succeeded" } else { "failed" },
-        Some(json!({ "key": ssh_key.name, "fingerprint": ssh_key.fingerprint })),
-    )
-    .await?;
-    match result {
-        Ok(_) => inertia::flash(
+    if Box::pin(site_keys::revoke(&user, &site, &ssh_key)).await? {
+        inertia::flash(
             "success",
-            format!("Removed the grant for {} on {}.", ssh_key.name, site.domain),
-        )?,
-        // The grant stays removed; Sokmo retries every five minutes until the server has it.
-        Err(error) => inertia::flash(
-            "error",
             format!(
-                "Removed {} here, but the server could not be updated yet: {error}. Sokmo retries every five minutes until it is.",
-                ssh_key.name
+                "Sokmo is taking the grant for {} off {} now.",
+                ssh_key.name, site.domain
             ),
-        )?,
+        )?;
     }
 
     Ok(redirect!(sites::show, &site, "settings"))

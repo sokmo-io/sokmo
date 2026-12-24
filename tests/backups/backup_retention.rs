@@ -7,7 +7,8 @@ use crate::support::s3::{FakeS3, Mode, local_storage};
 use app::actions::{backup_retention, backups};
 use app::jobs::DeleteOldBackups;
 use app::models::{
-    AuditLog, Backup, BackupEvery, BackupKind, BackupPlan, BackupStatus, BackupTrigger, Site, StorageConnection,
+    AuditLog, Backup, BackupEvery, BackupKind, BackupPlan, BackupRestore, BackupStatus, BackupTrigger, RestorePurpose,
+    RestoreStatus, Site, StorageConnection,
 };
 use app::services::public_http::Resolver;
 use laravel::model::{create, update};
@@ -127,6 +128,46 @@ async fn backups_past_their_time_go_and_nothing_else(app: Application) -> larave
 }
 
 #[laravel::test(app = local_storage)]
+async fn a_backup_that_a_restore_reads_stays_until_that_is_done(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    for days in [0, 1, 5] {
+        good(&world, &world.site, days).await?;
+    }
+    let now = laravel::now().timestamp();
+    for (days, purpose, status, finished_at) in [
+        (20, RestorePurpose::Keep, RestoreStatus::Queued, None),
+        (30, RestorePurpose::WeeklyTest, RestoreStatus::Restoring, None),
+        (40, RestorePurpose::Keep, RestoreStatus::Failed, Some(now)),
+    ] {
+        let backup = good(&world, &world.site, days).await?;
+        create!(BackupRestore {
+            team_id: world.team.id,
+            site_id: Some(world.site.id),
+            server_id: Some(world.site.server_id),
+            backup_id: Some(backup.id),
+            site_name: &world.site.name,
+            domain: &world.site.domain,
+            database_name: "shop",
+            restored_name: format!("shop_restored_{days}"),
+            actor: "Ada",
+            purpose,
+            status,
+            finished_at,
+            backup_at: backup.created_at,
+            backup_bytes: 4_i64,
+        })
+        .await?;
+    }
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [0, 1, 5, 20, 30]);
+
+    update!(BackupRestore::query() { status: RestoreStatus::Removed }).await?;
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [0, 1, 5]);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn the_last_three_good_backups_stay(app: Application) -> laravel::Result<()> {
     let world = world(app).await?;
     for days in [1, 30, 31, 32, 33] {
@@ -141,6 +182,24 @@ async fn the_last_three_good_backups_stay(app: Application) -> laravel::Result<(
     .await?;
     clean(&world).await?;
     assert_eq!(left(&world).await?, [1, 30, 31]);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_late_backup_is_deleted_by_the_age_of_its_data(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    for days in [0, 1, 2] {
+        good(&world, &world.site, days).await?;
+    }
+    // Storage had it only today. Its data is 20 days old, so three others are newer.
+    let late = good(&world, &world.site, 0).await?;
+    update!(Backup::query().filter(Backup::id.eq(late.id)) {
+        started_at: Some(laravel::now().minus(20.days()).timestamp())
+    })
+    .await?;
+    clean(&world).await?;
+    assert!(Backup::query().find(late.id).await?.is_none());
+    assert_eq!(left(&world).await?, [0, 1, 2]);
     Ok(())
 }
 

@@ -7,7 +7,7 @@ use laravel::str::Uuid;
 use serde_json::json;
 use sokmo_engine::{DeployOptions, agent};
 
-use crate::actions::{agent_updates, environments, health, sites};
+use crate::actions::{agent_updates, environments, health, site_alerts, sites};
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
@@ -100,7 +100,7 @@ impl PushEnvironment {
     }
 
     async fn finish(&self, outcome: Outcome, claimed: bool) -> laravel::Result<()> {
-        let site = db::transaction(async |_| {
+        db::transaction(async |_| {
             let Some(mut site) = Site::query()
                 .filter(Site::id.eq(self.site_id) & Site::environment_id.eq(self.environment_id))
                 .filter(Site::environment_pending_at.is_not_null() & Site::environment_claimed.eq(claimed))
@@ -108,15 +108,12 @@ impl PushEnvironment {
                 .first()
                 .await?
             else {
-                return Ok(None);
+                return Ok(());
             };
-            outcome.record(&mut site).await?;
-            Ok(Some(site))
+            outcome.record(&mut site).await
         })
         .await?;
-        if let (Some(site), Some(error)) = (site, outcome.error) {
-            notifications::environment_failed(&site, &error).await;
-        }
+        Box::pin(site_alerts::tell()).await;
         Ok(())
     }
 
@@ -133,9 +130,11 @@ impl Outcome {
         }
     }
 
+    /// The state and its line in the Diary, for a transaction. `site_alerts::tell` comes after it.
     async fn record(&self, site: &mut Site) -> laravel::Result<()> {
-        if self.error.is_some() {
+        if let Some(reason) = &self.error {
             environments::cancel_revoke(site).await?;
+            site_alerts::owe(notifications::environment_failure(site, reason)).await?;
         }
         let keys = &site.environment_changes.0;
         create!(AuditLog {
@@ -178,7 +177,8 @@ async fn apply(
     outcome: &mut Outcome,
 ) -> Result<(), String> {
     let switches = environments::switches_database(site);
-    outcome.old_url = switches && !site.database_switch_open;
+    outcome.old_url =
+        switches && !site.database_switch_open && environments::with_pending_url(site) != environments::contents(site);
     let mut server = Server::query()
         .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
         .first_or_fail()

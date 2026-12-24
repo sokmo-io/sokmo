@@ -25,7 +25,7 @@ const box = (label: string) =>
 const tick = (label: string) => act(async () => box(label)!.click());
 const saved = () => mock.post.mock.lastCall![1].entries.map(({ key }: { key: string }) => key);
 
-async function compare(keys: { key: string; state: string; hold?: string }[], remoteDatabase = false) {
+async function compare(keys: { key: string; state: string; hold?: string }[], remoteDatabase = false, php = false) {
     mock.request.mockResolvedValue({ keys });
     await act(async () =>
         root.render(
@@ -35,6 +35,7 @@ async function compare(keys: { key: string; state: string; hold?: string }[], re
                 initial={keys.map(({ key }) => `${key}=laptop`).join('\n')}
                 live
                 remoteDatabase={remoteDatabase}
+                php={php}
                 healthPath="/up"
                 onClose={vi.fn()}
             />,
@@ -85,4 +86,11 @@ it('warns before the address of a database on another server is replaced', async
     expect(text()).not.toContain('ends the access to the old database');
     await tick('DATABASE_URL');
     expect(text()).toContain('ends the access to the old database');
+    expect(text()).not.toContain('keeps that access');
+});
+
+it('says when a PHP app keeps the access to its old database', async () => {
+    await compare([{ key: 'DATABASE_URL', state: 'changed', hold: 'Sokmo sets this.' }], true, true);
+    await tick('DATABASE_URL');
+    expect(text()).toContain('The app keeps that access while DB_URL or another DB_ key still leads there.');
 });

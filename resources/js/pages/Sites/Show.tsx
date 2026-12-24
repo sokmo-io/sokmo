@@ -54,6 +54,7 @@ import { useRoomy, useTwoColumns, useWide } from '@/hooks/useWide';
 import {
     formatDuration,
     formatLatency,
+    shortAgo,
     formatNumber,
     formatPercent,
     formatTime,
@@ -610,7 +611,10 @@ export default function SitesShow({
     });
     const lastCheck = pulse[pulse.length - 1];
     const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);
-    const stateLabel = siteLook.label + (lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : '');
+    const stateLabel =
+        siteLook.label +
+        (lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : '') +
+        (lastCheck && site.status === 'unchecked' ? ` · last check ${shortAgo(lastCheck.checked_at)} ago` : '');
     const noRollback = !rollback_target || deploying || environmentPending || busy;
     const noDeploy = busy || environmentPending || setupBusy || !setUp;
 

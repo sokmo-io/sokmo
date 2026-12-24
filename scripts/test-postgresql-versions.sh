@@ -4,15 +4,16 @@
 # each step. It installs all versions and makes and removes clusters on port 5432, so run
 # it only on a throwaway Ubuntu server or in CI, as a user who may use sudo.
 #
-#   scripts/test-postgresql-versions.sh [version...]
+#   scripts/test-postgresql-versions.sh --throwaway [version...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-[ -n "${CI:-}" ] || [ "${1:-}" = --throwaway ] || {
-    echo "This changes the PostgreSQL of this machine. Say --throwaway first." >&2
+# Some tools set CI on a normal computer, so that alone is no yes.
+[ "${1:-}" = --throwaway ] || {
+    echo "This removes every PostgreSQL of this machine with its data. Say --throwaway first." >&2
     exit 1
 }
-[ "${1:-}" != --throwaway ] || shift
+shift
 versions=("$@")
 [ ${#versions[@]} -gt 0 ] || versions=(15 16 17 18 19)
 
@@ -47,10 +48,10 @@ for version in "${versions[@]}"; do
     DATABASE_URL="postgres://$me:password@127.0.0.1:5432/postgres" \
         cargo test --locked -p sokmo-engine --test database_logins || failed+=("$version logins")
     SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
-        cargo test --locked -p sokmo-agent restore -- --ignored --nocapture || failed+=("$version restore")
-    # On a cluster of its own, with another certificate in its settings, as Ubuntu has one.
+        cargo test --locked -p sokmo-agent jobs::restore:: -- --ignored --nocapture || failed+=("$version restore")
+    # On clusters of their own, with another certificate in their settings, as Ubuntu has one.
     SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
-        cargo test --locked -p sokmo-agent certificate_setup -- --ignored || failed+=("$version certificate")
+        cargo test --locked -p sokmo-agent remote_db:: -- --ignored || failed+=("$version certificate")
     sudo pg_dropcluster --stop "$version" main
 done
 
@@ -59,7 +60,7 @@ oldest=${versions[0]}
 echo "== PostgreSQL $oldest with the backups of ${versions[*]}"
 start "$oldest"
 SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$oldest/bin \
-    cargo test --locked -p sokmo-agent a_backup_of_an_older_version -- --ignored --nocapture || failed+=("$oldest with other backups")
+    cargo test --locked -p sokmo-agent jobs::restore::tests::a_backup_of_an_older_version -- --ignored --nocapture || failed+=("$oldest with other backups")
 sudo pg_dropcluster --stop "$oldest" main
 
 if [ ${#failed[@]} -gt 0 ]; then

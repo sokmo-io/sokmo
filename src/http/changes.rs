@@ -6,6 +6,7 @@ use laravel::inertia::{IntoProp, Prop};
 use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 
+use crate::actions::health::Unchecked;
 use crate::models::{Deployment, HealthCheck, Site, SiteFavicon};
 
 /// The `read_at` of the list the page has. Without it a page gets the whole list.
@@ -31,20 +32,32 @@ impl Changes {
         }
     }
 
+    pub fn since(&self) -> Option<Timestamp> {
+        self.since
+    }
+
+    /// For a page that has to get the whole list again.
+    #[must_use]
+    pub fn whole(self) -> Self {
+        Self { since: None, ..self }
+    }
+
     pub fn is_partial(&self) -> bool {
         self.since.is_some()
     }
 
-    pub fn of(&self, sites: Builder<Site>) -> Builder<Site> {
-        match self.since {
-            None => sites,
-            Some(since) => sites.filter(
-                Site::updated_at.ge(since)
-                    | Site::health_checks.exists_where(HealthCheck::checked_at.ge(since))
-                    | Site::deployments.exists_where(Deployment::updated_at.ge(since))
-                    | Site::favicon.exists_where(SiteFavicon::updated_at.ge(since)),
-            ),
-        }
+    pub async fn of(&self, team_id: u64, sites: Builder<Site>) -> laravel::Result<Builder<Site>> {
+        let Some(since) = self.since else {
+            return Ok(sites);
+        };
+        let unchecked = Unchecked::of_team(team_id).await?.after(since);
+        Ok(sites.filter(
+            Site::updated_at.ge(since)
+                | Site::health_checks.exists_where(HealthCheck::checked_at.ge(since))
+                | Site::id.is_in(unchecked)
+                | Site::deployments.exists_where(Deployment::updated_at.ge(since))
+                | Site::favicon.exists_where(SiteFavicon::updated_at.ge(since)),
+        ))
     }
 
     /// The rows as a prop: the whole list, or the changed ones, which replace those with the same `id`.

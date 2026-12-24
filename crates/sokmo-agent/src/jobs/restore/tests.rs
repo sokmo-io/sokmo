@@ -495,6 +495,7 @@ pub fn status(id: &str) -> JobStatus {
         old_php: None,
         restored: None,
         space: None,
+        in_the_way: None,
         output: JobOutput::default(),
     }
 }

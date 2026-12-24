@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use laravel::cache;
 use laravel::db;
 use laravel::time::ToSpan;
+use sokmo_engine::RemoteCommand;
 use sokmo_engine::agent::RemoteDatabase;
 use sokmo_engine::database::DatabaseKind;
 
@@ -13,6 +14,10 @@ use crate::models::{Server, ServerRole, SetupStatus, Site, SiteDatabase};
 use crate::services::commands;
 use crate::services::remote::Connection;
 use crate::services::site_data;
+
+/// So many databases come first, each time others. When none of them answers, that takes 50 of the 120
+/// seconds.
+const TURN: usize = 10;
 
 /// Asks a server for the sizes of the databases it keeps, at most once an hour, also when it fails.
 pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Result<()> {
@@ -29,18 +34,46 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
         let (postgres, others): (Vec<_>, Vec<_>) = sites
             .iter()
             .partition(|site| site.database_program() == DatabaseKind::Postgresql);
-        let targets: Vec<_> = postgres.iter().filter_map(|site| site.target().ok()).collect();
+        let mut targets: Vec<_> = postgres.iter().filter_map(|site| site.target().ok()).collect();
+        let ids: Vec<_> = postgres.iter().map(|site| site.id).collect();
+        let known = SiteDatabase::query()
+            .filter(SiteDatabase::site_id.is_in(ids))
+            .get()
+            .await?;
+        let measured: HashMap<_, _> = known.iter().map(|one| (&one.name, one.measured_at)).collect();
+        // A database that never answers would keep its place at the front, so all take turns there.
+        targets.sort_by_key(|site| site.id);
+        let turn = cache::increment_or_add(&format!("server:{}:database-sizes-turn", server.id), 1, 30.days()).await?;
+        let many = targets.len();
+        targets.rotate_left(usize::try_from(turn)? * TURN % many.max(1));
+        // Whoever was missed the last time comes before the others, then the oldest number.
+        let (first, rest) = targets.split_at_mut(TURN.min(many));
+        for part in [first, rest] {
+            part.sort_by_key(|site| measured.get(&site.database).copied().flatten());
+        }
         site_data::sizes(&targets, connection.agent(), !others.is_empty())
     };
-    let answer = commands::capture_data(&*connection.runner, &command).await?;
-    if !answer.succeeded {
-        return Err(laravel::Error::msg(format!(
+    let (sizes, unfinished) = ask(connection, &command).await?;
+    keep(server, &sizes).await?;
+    unfinished.map_or(Ok(()), Err)
+}
+
+/// The sizes that a server says, and why it said no more: one of its programs may be down.
+pub async fn ask(
+    connection: &Connection,
+    command: &RemoteCommand,
+) -> laravel::Result<(HashMap<String, u64>, Option<laravel::Error>)> {
+    let answer = commands::capture_data(&*connection.runner, command).await?;
+    let unfinished = (!answer.succeeded).then(|| {
+        laravel::Error::msg(format!(
             "The server did not finish ({}): {}",
             answer.exit,
             answer.last_line()
-        )));
-    }
-    keep(server, &parse(&answer.lines)).await
+        ))
+    });
+    // A broken connection can cut a number.
+    let lines: &[String] = if answer.disconnected { &[] } else { &answer.lines };
+    Ok((parse(lines), unfinished))
 }
 
 /// The sites whose database is on this server.

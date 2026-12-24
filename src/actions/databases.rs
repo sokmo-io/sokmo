@@ -12,6 +12,7 @@ use sokmo_engine::{
     mysql::MYSQL_SITES_AGENT,
 };
 
+use super::database_logins::OwnDatabase;
 use crate::models::{
     PairNetwork, Runtime, Server, ServerDatabase, ServerPair, ServerRole, ServerStatus, SetupStatus, Site,
     SiteDatabase, SiteDatabaseLogin,
@@ -23,7 +24,7 @@ use crate::services::{
 
 /// Only a managed placement can enable forwarding. User-supplied URLs never select a destination.
 pub fn tunnel_address(site: &Site) -> Option<IpAddr> {
-    if site.database_revoking_at.is_some() {
+    if site.database_revoking_at.is_some() || site.database_login_open {
         return None;
     }
     match site.database.as_str() {
@@ -196,12 +197,21 @@ async fn install_ca(
     Ok(())
 }
 
+/// The address with the check of the certificate. Its other options can choose the database, so they stay.
 fn verified_url(kind: DatabaseKind, url: &str, base_dir: &str) -> String {
-    let base = url.split_once('?').map_or(url, |(base, _)| base);
+    const CHECKS: &[&str] = &["sslmode", "ssl-mode", "sslrootcert", "ssl-ca"];
+    let (base, options) = url.split_once('?').unwrap_or((url, ""));
+    let kept: String = options
+        .split('&')
+        .filter(|option| !option.is_empty() && !CHECKS.contains(&option.split('=').next().unwrap_or_default()))
+        .flat_map(|option| [option, "&"])
+        .collect();
     let file = format!("{base_dir}/shared/{}", agent::database_ca_file(kind));
     match kind {
-        DatabaseKind::Postgresql => format!("{base}?sslmode=verify-full&sslrootcert={file}"),
-        DatabaseKind::Mysql | DatabaseKind::Mariadb => format!("{base}?ssl-mode=verify_identity&ssl-ca={file}"),
+        DatabaseKind::Postgresql => format!("{base}?{kept}sslmode=verify-full&sslrootcert={file}"),
+        DatabaseKind::Mysql | DatabaseKind::Mariadb => {
+            format!("{base}?{kept}ssl-mode=verify_identity&ssl-ca={file}")
+        }
     }
 }
 
@@ -217,11 +227,24 @@ pub async fn refresh_public(
         return Err(laravel::Error::msg("Database server is not ready."));
     }
     let kind = site.database_program();
-    let environment = site.environment.as_deref().map(String::as_str).unwrap_or_default();
-    let (_, url) = remote_url(environment, kind)
-        .filter(|(address, _)| *address == server.ip_address)
-        .ok_or_else(|| laravel::Error::msg(format!("Missing or unexpected managed {} address.", kind.name())))?;
-    let verified = verified_url(kind, &url, &site.base_dir());
+    let php = site.runtime == Runtime::Php;
+    let own = OwnDatabase {
+        kind,
+        name: site.database_name(),
+        addresses: vec![server.ip_address],
+    };
+    let environment = super::environments::contents(site);
+    // PHP can have the address in either key, and something else in the other one.
+    let keys: Vec<_> = ["DATABASE_URL", "DB_URL"]
+        .into_iter()
+        .filter(|key| (php || *key == "DATABASE_URL") && own.is_in(environment, key, php) == Some(true))
+        .collect();
+    if keys.is_empty() && own.is_used(environment, php) != Some(true) {
+        return Err(laravel::Error::msg(format!(
+            "Missing or unexpected managed {} address.",
+            kind.name()
+        )));
+    }
     let db = remote.connect(&server).await?;
     Box::pin(ready_for(&db, &mut server, kind)).await?;
     Box::pin(ready_for(connection, app, kind)).await?;
@@ -239,8 +262,15 @@ pub async fn refresh_public(
         )));
     }
     install_ca(connection, &mut server, site, output).await?;
-    if url != verified {
-        super::environments::set_database_url(site, &verified).await?;
+    for key in keys {
+        // The second one can be a reference to the first, which is right by then.
+        let Some(url) = super::environments::last_value(super::environments::contents(site), key).flatten() else {
+            continue;
+        };
+        let verified = verified_url(kind, &url, &site.base_dir());
+        if url != verified {
+            super::environments::set_address(site, key, &verified).await?;
+        }
     }
     Ok(())
 }
@@ -322,11 +352,23 @@ pub async fn create(
             public,
         }
         .command()?;
-        let result = commands::capture_data(&*db.runner, &grant).await;
+        let mut result = commands::capture_data(&*db.runner, &grant).await;
+        // Perhaps an earlier setup of this site opened its database on another address and was cut off. The
+        // server keeps its name then, so no other one would work.
+        if result
+            .as_ref()
+            .is_ok_and(|output| !output.succeeded && output.last_line().contains(super::kept_databases::STILL_GRANTED))
+        {
+            revoke(&db, site.database_identity(), false).await?;
+            result = commands::capture_data(&*db.runner, &grant).await;
+        }
         let output = match result {
             Ok(output) if output.succeeded => output,
             failure => {
                 let wanted = format!("Restart {}", kind.name());
+                let left = failure
+                    .as_ref()
+                    .is_ok_and(|out| out.lines.iter().any(|line| line.contains(agent::DATABASE_LEFT)));
                 let said = failure.map(|out| out.last_line().to_owned()).unwrap_or_default();
                 let pending = said.contains(&wanted);
                 let refused = super::kept_databases::refused(&said);
@@ -345,7 +387,11 @@ pub async fn create(
                     }
                     return Err(laravel::Error::msg(restart_message(&server, kind)));
                 }
-                revoke(&db, site.database_identity(), false).await?;
+                if left {
+                    give_up(&db, site).await?;
+                } else {
+                    revoke(&db, site.database_identity(), false).await?;
+                }
                 if refused {
                     return Err(laravel::Error::msg(format!(
                         "{} already has a user {} that is not of this site.",
@@ -361,12 +407,12 @@ pub async fn create(
         let probe = commands::capture(&*connection.runner, &probe(kind, address)).await;
         if probe.is_ok_and(|out| out.succeeded) {
             if public && let Err(error) = Box::pin(install_ca(connection, &mut server, site, output)).await {
-                revoke(&db, site.database_identity(), false).await?;
+                give_up(&db, site).await?;
                 return Err(error);
             }
             break (address, public);
         }
-        revoke(&db, site.database_identity(), false).await?;
+        give_up(&db, site).await?;
     };
     let name = site.database_name();
     let network = if public { "public" } else { "private" };
@@ -393,9 +439,19 @@ pub async fn create(
     })
     .await;
     if saved.is_err() {
-        revoke(&db, site.database_identity(), false).await?;
+        give_up(&db, site).await?;
     }
     saved
+}
+
+/// The server made the database, but the site cannot use it from there. It stays for the next try.
+async fn give_up(connection: &Connection, site: &Site) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        let server_id = super::kept_databases::lock_server(site).await?;
+        super::kept_databases::remember(server_id, site).await
+    })
+    .await?;
+    revoke(connection, site.database_identity(), false).await
 }
 
 pub(super) fn probe(kind: DatabaseKind, address: IpAddr) -> RemoteCommand {
@@ -460,7 +516,8 @@ pub(super) async fn finish_revoke(site: &Site, succeeded: bool) -> laravel::Resu
             .await?;
         update!(latest {
             database_network: None::<String>,
-            database_revoking_at: None::<Timestamp>
+            database_revoking_at: None::<Timestamp>,
+            database_login_open: false,
         })
         .await?;
     } else {
@@ -498,15 +555,11 @@ pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result
 pub async fn sizes(server: &Server) -> laravel::Result<std::collections::HashMap<String, u64>> {
     let remote = laravel::resolve::<dyn Remote>().await?;
     let connection = remote.connect_for_poll(server).await?;
-    let output = commands::require(&connection, &RemoteDatabase::Sizes {}.command()?).await?;
-    Ok(output
-        .lines
-        .iter()
-        .filter_map(|line| {
-            let (name, bytes) = line.split_once('|')?;
-            Some((name.to_owned(), bytes.parse().ok()?))
-        })
-        .collect())
+    let (sizes, unfinished) = super::database_sizes::ask(&connection, &RemoteDatabase::Sizes {}.command()?).await?;
+    if let Some(error) = unfinished {
+        tracing::warn!(server_id = server.id, %error, "not every size of a database came");
+    }
+    Ok(sizes)
 }
 
 #[cfg(test)]
@@ -533,6 +586,15 @@ mod tests {
             assert_eq!(verified_url(PG, &url, "/home/shop/api"), expected);
             assert_eq!(verified_url(PG, &expected, "/home/shop/api"), expected);
             assert_eq!(remote_url(&format!("DATABASE_URL={expected}"), PG).unwrap().0, address);
+
+            // The options that choose the database and the login stay.
+            let orders = verified_url(
+                PG,
+                &url.replace("?sslmode=require", "?dbname=orders&sslmode=require&user=x"),
+                "/home/shop/api",
+            );
+            assert_eq!(orders, expected.replace("?", "?dbname=orders&user=x&"));
+            assert_eq!(verified_url(PG, &orders, "/home/shop/api"), orders);
 
             let mysql = super::url(DatabaseKind::Mysql, "shop", "secret", address);
             assert_eq!(mysql, format!("mysql://shop:secret@{host}:3306/shop"));

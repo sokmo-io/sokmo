@@ -30,9 +30,10 @@ const RUNUSER: &str = "/usr/sbin/runuser";
 const ERRORS: usize = 2000;
 /// Longer than any line that the panel shows. It hides the secrets first and cuts after that.
 const LINE: usize = 8 * 1024;
-/// For journalctl, to leave out the thousands of lines of a trace. [`error_in`] decides.
-const MAYBE_ERROR: &str =
-    "ERROR|CRITICAL|ALERT|EMERGENCY|FATAL|[Ff]atal error|panic|\"(error|critical|alert|emergency|fatal)\"";
+/// For journalctl, to leave out the thousands of lines of a trace. [`error_in`] decides. Plain words only.
+const MAYBE_ERROR: &str = "ERROR|CRITICAL|ALERT|EMERGENCY|FATAL|PANIC|Fatal error|fatal error|Parse error|panic|\
+     \"error\"|\"critical\"|\"alert\"|\"emergency\"|\"fatal\"|\
+     \"Error\"|\"Critical\"|\"Alert\"|\"Emergency\"|\"Fatal\"|\"Panic\"";
 
 pub fn look(host: &impl Host, records: &[Record], id: u64, path: &str, since: i64) -> Result<SiteLook> {
     ensure!(since > 0, "Expected a time");
@@ -50,7 +51,8 @@ pub fn look(host: &impl Host, records: &[Record], id: u64, path: &str, since: i6
         database: beside(host, record.site.database_kind),
         login: login(host, &site).ok().flatten(),
         log_read: error.is_ok(),
-        error: error.ok().flatten(),
+        log_cut: matches!(error, Ok((None, true))),
+        error: error.ok().and_then(|(error, _)| error),
     })
 }
 
@@ -240,7 +242,8 @@ struct Entry {
     message: serde_json::Value,
 }
 
-fn newest_error(host: &impl Host, site: &SiteTarget, uid: u32, since: i64) -> Result<Option<ErrorLook>> {
+/// The error, and whether there was more to search than [`ERRORS`] lines.
+fn newest_error(host: &impl Host, site: &SiteTarget, uid: u32, since: i64) -> Result<(Option<ErrorLook>, bool)> {
     let source = journal_source(site, uid, "web")?;
     let (since, most) = (format!("--since=@{since}"), ERRORS.to_string());
     let grep = format!("--grep={MAYBE_ERROR}");
@@ -278,16 +281,18 @@ fn newest_error(host: &impl Host, site: &SiteTarget, uid: u32, since: i64) -> Re
     // With a pattern, journalctl gives the newest first.
     errors.sort_by_key(|(at, _)| *at);
     let Some((last, line)) = errors.last().cloned() else {
-        return Ok(None);
+        return Ok((None, read >= ERRORS));
     };
     let equal = || errors.iter().filter(|(_, other)| *other == line);
-    Ok(Some(ErrorLook {
+    let more = read >= ERRORS;
+    let error = ErrorLook {
         count: u32::try_from(equal().count())?,
-        more: read >= ERRORS,
+        more,
         first: equal().map(|(at, _)| *at).next().unwrap_or(last),
         last,
         line: line[..line.floor_char_boundary(LINE)].to_owned(),
-    }))
+    };
+    Ok((Some(error), more))
 }
 
 #[cfg(test)]

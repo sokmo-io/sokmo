@@ -17,9 +17,10 @@ import { useTableSort } from '@/hooks/useTableSort';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { sortRows, UNSORTED } from '@/lib/sort';
+import { TABLE_LOCKED } from '@/lib/databaseChoice';
 import { lookFor, processStatus } from '@/lib/status';
 import type { Daemon, SiteDetail } from '@/types/models';
-import type { QueueStatus } from '@/types/pages';
+import type { Locked, QueueStatus } from '@/types/pages';
 
 /** `shop-example-com-worker@.service` → `…-worker@1.service` up to `@count`. */
 function workerInstances(unit: string, count: number): string[] {
@@ -103,11 +104,14 @@ interface QueueProps {
     site: SiteDetail;
     worker?: Daemon;
     states?: string[] | null;
-    status?: QueueStatus | null;
+    status?: QueueStatus | Locked | null;
     canDeploy: boolean;
 }
 
-export function QueuePanel({ site, worker, states, status, canDeploy }: QueueProps) {
+export function QueuePanel({ site, worker, states, status: read, canDeploy }: QueueProps) {
+    const locked = read === 'locked';
+    const status = locked ? null : read;
+    const unread = locked ? TABLE_LOCKED : 'Queue status is unavailable. Check site setup and the server connection.';
     const [running, setRunning] = useState<string | null>(null);
     const busy = running !== null;
     const roomy = useRoomy();
@@ -177,11 +181,11 @@ export function QueuePanel({ site, worker, states, status, canDeploy }: QueuePro
             ) : status === null ? (
                 roomy ? (
                     <p role="status" className="text-fg-muted">
-                        Queue status is unavailable. Check site setup and the server connection.
+                        {unread}
                     </p>
                 ) : (
                     <Banner role="status" tone="warning">
-                        Queue status is unavailable. Check site setup and the server connection.
+                        {unread}
                     </Banner>
                 )
             ) : status.state === 'unsupported' ? (

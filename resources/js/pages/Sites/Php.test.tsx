@@ -246,6 +246,7 @@ it('takes the limit for background work away, and tries what comes with it', () 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const used: PhpUsed = {
     read_at: ago(1),
+    log_read_at: ago(1),
     since: ago(6 * 1440),
     requests: 1200,
     running: 4,
@@ -284,6 +285,44 @@ it('names the worst limit that visitors ran into, and sets values that help', ()
     show({ used: { ...used, hits }, changed_at: ago(2) });
     expect(text()).not.toContain('14 requests');
     expect(text()).toContain('No request ran out of memory or time since the values changed 2 min ago');
+});
+
+it('does not say that all is well when nobody could look', () => {
+    show({ used: { ...used, log_unread_since: ago(40) } });
+    expect(text()).not.toContain('None of the');
+    expect(text()).toMatch(/Sokmo could not read the log of this server since \d\d? \w+ \d\d:\d\d/);
+});
+
+it('says what it knows about the new values', () => {
+    // The server forgot the failures from before the change.
+    show({ used, changed_at: ago(120) });
+    expect(text()).not.toContain('None of the');
+    expect(text()).toContain('No request ran out of memory or time since the values changed 2 hr ago');
+
+    // An older agent has them all in one number.
+    const hits = { memory: { last: ago(3) } };
+    show({ used: { ...used, hits }, changed_at: ago(120) });
+    expect(text()).toContain('Requests ran out of memory since the values changed');
+    expect(text()).toContain('Some requests needed more');
+});
+
+it('says nothing about new values before the log was read after the change', () => {
+    show({ used: { ...used, log_read_at: ago(5) }, changed_at: ago(3) });
+    expect(text()).not.toContain('No request ran out');
+    expect(text()).not.toContain('None of the');
+    show({ used: { ...used, log_read_at: ago(1) }, changed_at: ago(3) });
+    expect(text()).toContain('No request ran out of memory or time since the values changed 3 min ago');
+});
+
+it('says since when it knows when the server could not count from the change on', () => {
+    show({ used: { ...used, log_read_at: ago(1), failures_since: ago(8) }, changed_at: ago(12) });
+    expect(text()).toContain('No request ran out of memory or time since 8 min ago');
+    expect(text()).not.toContain('since the values changed');
+    show({ used: { ...used, log_read_at: ago(1), failures_since: ago(13) }, changed_at: ago(12) });
+    expect(text()).toContain('since the values changed 12 min ago');
+    // A change from before these days: every request here had the values of now.
+    show({ used: { ...used, failures_since: used.since }, changed_at: ago(20 * 1440) });
+    expect(text()).toContain('None of the 1,200 requests since');
 });
 
 it('suggests a limit when the app gives its pages more memory by itself', () => {

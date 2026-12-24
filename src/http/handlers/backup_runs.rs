@@ -18,7 +18,7 @@ pub async fn destroy(
         let reason = format!("{} stopped it.", user.name);
         if let Err(error) = Box::pin(backups::call_off(&*remote, &resolver, &backup, &reason)).await {
             tracing::warn!(backup_id = backup.id, %error, "could not stop a backup");
-            invalid!(backup => "Could not reach the server to stop the backup. Try again.");
+            invalid!(backup => "The server has not confirmed the stop. Try again in a minute.");
         }
     }
     // It can end by itself in the same moment, or since the page was read.

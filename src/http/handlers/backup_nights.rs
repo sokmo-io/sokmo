@@ -9,7 +9,7 @@ use laravel::time::tz::{TimeZone, TimeZoneDatabase};
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
 
-use crate::actions::backup_coverage::SiteCoverage;
+use crate::actions::backup_coverage::{NightReason, SiteCoverage};
 use crate::models::{BackupDefault, BackupEvery, BackupPlan, BackupStatus, Server, Site};
 
 const NIGHTS: usize = 14;
@@ -105,6 +105,29 @@ fn dates(zone: &TimeZone) -> Vec<Date> {
     (0..NIGHTS as i64).rev().map(|back| today.minus(back.days())).collect()
 }
 
+/// Whether every night moved by one since then.
+pub fn day_began(zone_name: &str, since: Timestamp) -> bool {
+    let day = |at: Timestamp| at.to_zoned_datetime(zone(zone_name)).date();
+    day(since) != day(laravel::now().timestamp())
+}
+
+/// When a run was due that is late from this moment on.
+pub fn late_since(moment: Timestamp) -> Timestamp {
+    moment.minus(LATE_MINUTES.minutes())
+}
+
+/// The sites whose run became late after that moment. Only the time says so: no row changes.
+pub fn late_after(plans: &[(Uuid, BackupEvery, String)], moment: Timestamp) -> laravel::Result<Vec<Uuid>> {
+    let (from, to) = (late_since(moment), late_since(laravel::now().timestamp()));
+    let mut late = Vec::new();
+    for (site, every, zone) in plans {
+        if BackupPlan::next_run(*every, zone, *site, from)?.is_some_and(|due| due <= to) {
+            late.push(*site);
+        }
+    }
+    Ok(late)
+}
+
 /// Before this no night is shown, in any time zone.
 fn since() -> Timestamp {
     laravel::now().minus((NIGHTS as i64 + 1).days()).timestamp()
@@ -182,7 +205,7 @@ fn nights(
                 night.reason = Some(DELETED.to_owned());
             } else if let Some((schedule, at)) = due {
                 let kept_since = now.minus((i64::from(schedule.keep_days) * 24).hours());
-                if at > now.minus(LATE_MINUTES.minutes()) {
+                if at > late_since(now) {
                     night.state = NightState::Due;
                     night.at = Some(at);
                 } else if at < kept_since {
@@ -217,7 +240,7 @@ pub async fn of_site(site: &Site, plan: Option<&BackupPlan>) -> laravel::Result<
         turned_on_at: plan.turned_on_at,
         next_run_at: plan.next_run_at,
     });
-    let runs = runs(site.team_id, Whose::Site(site.id)).await?;
+    let runs = runs(site.team_id, Whose::Sites(vec![site.public_id])).await?;
     let deleted: Vec<_> = deleted(site.team_id)
         .await?
         .into_iter()
@@ -228,20 +251,22 @@ pub async fn of_site(site: &Site, plan: Option<&BackupPlan>) -> laravel::Result<
 }
 
 /// Whose runs to read.
-#[derive(Clone, Copy)]
 enum Whose {
     Team,
     /// Of its sites, and of the sites whose databases it keeps.
     Server(u64),
-    Site(u64),
+    Sites(Vec<Uuid>),
 }
 
 async fn runs(team_id: u64, whose: Whose) -> laravel::Result<Vec<Run>> {
     let team = i64::try_from(team_id)?;
-    let (server, site) = match whose {
+    let (server, only) = match whose {
         Whose::Team => (None, None),
         Whose::Server(id) => (Some(i64::try_from(id)?), None),
-        Whose::Site(id) => (None, Some(i64::try_from(id)?)),
+        Whose::Sites(ids) => {
+            let ids: Vec<_> = ids.iter().map(ToString::to_string).collect();
+            (None, Some(format!("{{{}}}", ids.join(","))))
+        }
     };
     let since = since();
     db::query!(
@@ -250,7 +275,7 @@ async fn runs(team_id: u64, whose: Whose) -> laravel::Result<Vec<Run>> {
             CASE WHEN backups.status IN ('failed', 'stopped') THEN backups.error END AS error,
             backups.created_at, backups.started_at, backups.finished_at
          FROM backups JOIN sites ON sites.id = backups.site_id
-         WHERE backups.team_id = {team} AND backups.created_at > {since} AND ({site}::bigint IS NULL OR backups.site_id = {site})
+         WHERE backups.team_id = {team} AND backups.created_at > {since} AND ({only}::uuid[] IS NULL OR sites.public_id = ANY({only}::uuid[]))
             AND ({server}::bigint IS NULL OR sites.server_id = {server} OR sites.database_server_id = {server})
          ORDER BY backups.created_at DESC, backups.id DESC"
     )
@@ -277,6 +302,8 @@ async fn deleted(team_id: u64) -> laravel::Result<Vec<(String, Timestamp)>> {
 /// What the marks of all sites have in common.
 #[derive(Default, Serialize)]
 pub struct TeamNights {
+    /// The time zone of the calendar. A page sends it back when it asks for what changed.
+    pub zone: String,
     pub dates: Vec<Date>,
     /// Why nights failed. A site points at these, because many share one.
     pub reasons: Vec<String>,
@@ -292,6 +319,15 @@ pub async fn of_server(server: &Server, sites: &mut [SiteCoverage]) -> laravel::
     fill(server.team_id, Whose::Server(server.id), sites).await
 }
 
+/// The nights of a few sites, in the calendar that the page has. Each reason comes in words.
+pub async fn of_changed(team_id: u64, zone_name: &str, sites: &mut [SiteCoverage]) -> laravel::Result<()> {
+    if sites.is_empty() {
+        return Ok(());
+    }
+    let whose = Whose::Sites(sites.iter().map(|site| site.id).collect());
+    mark(team_id, whose, &zone(zone_name), sites, NightReason::Text).await
+}
+
 async fn fill(team_id: u64, whose: Whose, sites: &mut [SiteCoverage]) -> laravel::Result<TeamNights> {
     let mut zones: HashMap<&str, usize> = HashMap::new();
     for site in sites.iter() {
@@ -300,8 +336,31 @@ async fn fill(team_id: u64, whose: Whose, sites: &mut [SiteCoverage]) -> laravel
         }
     }
     let most = zones.into_iter().max_by_key(|(name, sites)| (*sites, *name));
-    let zone = zone(most.map_or("UTC", |(name, _)| name));
+    let name = most.map_or("UTC", |(name, _)| name).to_owned();
+    let zone = zone(&name);
+    let mut reasons: Vec<String> = Vec::new();
+    let place = |reason: String| {
+        let known = reasons.iter().position(|known| *known == reason);
+        NightReason::Place(known.unwrap_or_else(|| {
+            reasons.push(reason);
+            reasons.len() - 1
+        }))
+    };
+    mark(team_id, whose, &zone, sites, place).await?;
+    Ok(TeamNights {
+        dates: dates(&zone),
+        zone: name,
+        reasons,
+    })
+}
 
+async fn mark(
+    team_id: u64,
+    whose: Whose,
+    zone: &TimeZone,
+    sites: &mut [SiteCoverage],
+    mut say: impl FnMut(String) -> NightReason,
+) -> laravel::Result<()> {
     let mut runs_of: HashMap<Uuid, Vec<Run>> = HashMap::new();
     for run in runs(team_id, whose).await? {
         runs_of.entry(run.site).or_default().push(run);
@@ -310,7 +369,6 @@ async fn fill(team_id: u64, whose: Whose, sites: &mut [SiteCoverage]) -> laravel
     for (domain, at) in deleted(team_id).await? {
         deleted_of.entry(domain).or_default().push(at);
     }
-    let mut reasons: Vec<String> = Vec::new();
     for site in sites {
         let schedule = site.time_zone.as_deref().map(|zone| Schedule {
             site: site.id,
@@ -322,25 +380,14 @@ async fn fill(team_id: u64, whose: Whose, sites: &mut [SiteCoverage]) -> laravel
         });
         let runs = runs_of.remove(&site.id).unwrap_or_default();
         let deleted = deleted_of.remove(&site.domain).unwrap_or_default();
-        let nights = nights(&zone, schedule, &runs, &deleted)?;
+        let nights = nights(zone, schedule, &runs, &deleted)?;
         site.nights = nights.iter().map(|night| night.state.code()).collect();
         site.night_reasons = nights
             .into_iter()
             .enumerate()
             .filter(|(_, night)| matches!(night.state, NightState::Failed | NightState::Missed))
-            .filter_map(|(index, night)| Some((index, night.reason?)))
-            .map(|(index, reason)| {
-                let known = reasons.iter().position(|known| *known == reason);
-                let place = known.unwrap_or_else(|| {
-                    reasons.push(reason);
-                    reasons.len() - 1
-                });
-                (index, place)
-            })
+            .filter_map(|(index, night)| Some((index, say(night.reason?))))
             .collect();
     }
-    Ok(TeamNights {
-        dates: dates(&zone),
-        reasons,
-    })
+    Ok(())
 }

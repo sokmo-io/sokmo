@@ -38,32 +38,36 @@ impl Report {
             script: as_site_user(site, agent, &body),
             display: "Read site statistics".into(),
             stdin: Some(query.as_bytes().to_vec()),
-            timeout: Duration::from_secs(12),
+            // PostgreSQL itself ends a question after 12 seconds.
+            timeout: Duration::from_secs(15),
         }
     }
 }
 
 /// The size of each of these sites' databases in PostgreSQL, as `name|bytes`, in one round trip. The agent
-/// knows those in MySQL itself. A database that does not answer is left out.
+/// knows those in MySQL itself, and asks for 15 seconds at most. A database that does not answer in 5
+/// seconds is left out. What came before the time is over counts, so the first of `sites` are the surest.
 pub fn sizes(sites: &[SiteTarget], agent: bool, mysql: bool) -> RemoteCommand {
     let ask = |site: &SiteTarget| {
         let body = format!(
-            "cd / && exec /usr/bin/psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 -U {0} -d {0} \
-             -c 'SELECT current_database(), pg_database_size(current_database())'",
+            "cd / && exec /usr/bin/timeout 5 /usr/bin/psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 \
+             -U {0} -d {0} -c 'SELECT current_database(), pg_database_size(current_database())'",
             quote(&site.database)
         );
         format!("({}) </dev/null || :\n", as_site_user(site, agent, &body))
     };
-    let mut script: String = sites.iter().map(ask).collect();
+    let mut lines = String::new();
     if mysql {
-        script.push_str(&format!("({HELPER} db sizes) </dev/null || :\n"));
+        lines.push_str(&format!("({HELPER} db sizes) </dev/null || :\n"));
     }
+    lines.extend(sites.iter().map(ask));
     RemoteCommand {
         key: "site.database.sizes".into(),
-        script,
+        // Linux takes at most 128 KiB in one argument, and a server can have hundreds of sites.
+        script: "exec sh".into(),
         display: "Read the sizes of the databases".into(),
-        stdin: None,
-        timeout: Duration::from_secs(30),
+        stdin: Some(lines.into_bytes()),
+        timeout: Duration::from_secs(120),
     }
 }
 

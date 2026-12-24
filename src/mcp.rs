@@ -26,6 +26,7 @@ use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::deployments::{Actor, NotSetUp, RollbackRefused, SiteBusy};
 use crate::actions::site_look::WhereItStops;
 use crate::actions::what_changed::WhatChanged;
+use crate::http::resources::show_unchecked;
 use crate::http::server_security::SecurityReport;
 use crate::models::{
     AccessToken, ActorType, AuditLog, BackupEvery, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
@@ -219,6 +220,7 @@ fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site
             SiteStatus::Down => sokmo_mcp::SiteState::Down,
             SiteStatus::Deploying => sokmo_mcp::SiteState::Deploying,
             SiteStatus::Waiting => sokmo_mcp::SiteState::Waiting,
+            SiteStatus::Unchecked => sokmo_mcp::SiteState::Unchecked,
         },
         current_release_sha: site.current_release.as_ref().map(|release| release.sha.clone()),
         last_check: site.latest_check.as_ref().map(check),
@@ -316,7 +318,7 @@ fn started(deployment: &Deployment) -> DeploymentStarted {
 fn queue_error(error: laravel::Error) -> PanelError {
     if error.is::<SiteBusy>() {
         PanelError::Conflict(
-            "Wait for the active deploy, setup or command to finish. Follow deploys with deploy_log.".to_owned(),
+            "Wait for the active deploy, setup, command or switch of its database to finish. Follow deploys with deploy_log.".to_owned(),
         )
     } else if error.is::<NotSetUp>() {
         PanelError::Conflict(error.to_string())
@@ -721,9 +723,15 @@ impl PanelApi for Panel {
             .clone()
             .scope(async move {
                 let site = authorized_site(&self.call, caller, site_id, false).await?;
-                actions::site_data::queue(&site)
-                    .await
-                    .map_err(|_| PanelError::Conflict("Queue status is unavailable.".into()))
+                actions::site_data::queue(&site).await.map_err(|error| {
+                    let locked = error.is::<actions::site_data::TableLocked>();
+                    let words = if locked {
+                        error.to_string()
+                    } else {
+                        "Queue status is unavailable.".into()
+                    };
+                    PanelError::Conflict(words)
+                })
             })
             .await
     }
@@ -1174,13 +1182,14 @@ impl PanelApi for Panel {
                     query = query.filter(Site::server_id.eq(id(server_id)));
                 }
 
-                let sites = query
+                let mut sites = query
                     .order_by(Site::domain)
                     .with((Site::server, Site::current_release, Site::latest_check))
                     .get()
                     .await
                     .map_err(internal)?;
 
+                show_unchecked(&mut sites).await.map_err(internal)?;
                 let projects = project_names(team).await?;
                 Ok(sites.iter().map(|site| site_summary(site, &projects)).collect())
             })
@@ -1192,7 +1201,10 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async move {
-                let site = find_site(&caller, site_id).await?;
+                let mut site = find_site(&caller, site_id).await?;
+                show_unchecked(std::slice::from_mut(&mut site))
+                    .await
+                    .map_err(internal)?;
                 let last = site
                     .deployments()
                     .with(Deployment::release)

@@ -9,6 +9,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
 import { Segmented } from '@/components/Segmented';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { useRoomy } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import type { BackupsIndexPageProps } from '@/types/pages';
@@ -42,10 +43,10 @@ export default function BackupsIndex({
     const paged = new URLSearchParams(url.split('?')[1]).has('cursor');
     const history = view === 'history';
     useLivePoll(backups.some(backupActive), 3000, ['backups', 'newer_page', 'older_page'], 'pause');
-    useLivePoll(
+    useSitesPoll(
         sites.some((site) => site.active),
         10000,
-        ['sites', 'nights', 'summary'],
+        ['nights', 'summary'],
         'pause',
     );
     const { ask, dialogs } = useBackupDialogs({

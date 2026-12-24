@@ -129,7 +129,14 @@ impl OwnDatabase {
             "sqlite" => return Some(false),
             scheme => program(scheme)?,
         };
-        let mut host = url.host_str()?.trim_matches(['[', ']']).to_owned();
+        let mut host = url
+            .host_str()
+            .filter(|host| !host.is_empty())
+            .map(|host| host.trim_matches(['[', ']']).to_owned());
+        // PHP cannot read an address without a host. The driver of the others can have it in the options.
+        if php && host.is_none() {
+            return None;
+        }
         let mut port = url.port().unwrap_or(kind.port());
         let mut name = urlencoding_decode(url.path().trim_start_matches('/')).ok()?;
         // Laravel takes each option after the `?` for a setting of the connection. The driver of the others
@@ -137,18 +144,17 @@ impl OwnDatabase {
         let options = php || kind == DatabaseKind::Postgresql;
         for (key, value) in url.query_pairs() {
             match &*key {
-                "host" if options && !value.is_empty() => host = value.into_owned(),
+                "host" if options && !value.is_empty() => host = Some(value.into_owned()),
                 "port" if options => port = value.parse().ok()?,
                 "database" if php => name = value.into_owned(),
                 "dbname" if options && !php => name = value.into_owned(),
-                "socket" | "unix_socket" if kind != DatabaseKind::Postgresql => return None,
+                "socket" if !php && kind != DatabaseKind::Postgresql => return None,
+                "unix_socket" if php && kind != DatabaseKind::Postgresql => return None,
                 _ => {}
             }
         }
-        // The path of a socket.
-        if host.contains(['%', '/']) {
-            return None;
-        }
+        // The path of a socket leads nowhere that Sokmo knows.
+        let host = host.filter(|host| !host.contains(['%', '/']))?;
         Some(self.is(kind, &host, port, &name))
     }
 
@@ -265,12 +271,18 @@ mod tests {
             ("host=127.0.0.1&port=5432", Some(true), Some(true)),
             ("port=6432", Some(false), Some(false)),
             ("host=/run/postgresql", None, None),
+            ("host=", Some(true), Some(true)),
             ("port=x", None, None),
         ] {
             assert_eq!((used(options, false), used(options, true)), (rust, php), "{options}");
         }
         let elsewhere = "DATABASE_URL=postgres://shop:secret@db.example.com/other?host=localhost&dbname=shop";
         assert_eq!(own.is_used(elsewhere, false), Some(true));
+        // The driver takes an address without a host, and then a host from the options.
+        let without = |options: &str| own.is_used(&format!("DATABASE_URL=postgres:///shop?{options}"), false);
+        assert_eq!(without("host=127.0.0.1&user=shop&password=secret"), Some(true));
+        assert_eq!(without("host=db.example.com"), Some(false));
+        assert_eq!(without("sslmode=disable"), None);
 
         let own = OwnDatabase {
             kind: DatabaseKind::Mysql,
@@ -292,6 +304,11 @@ mod tests {
             own.is_used(&format!("DB_URL={}", mysql("unix_socket=/run/a.sock")), true),
             None
         );
+        // Each knows only its own word for it.
+        let rust = "DATABASE_URL=mysql://shop:secret@db.example.com/orders?unix_socket=/run/a.sock";
+        assert_eq!(own.is_used(rust, false), Some(false));
+        let php = "DB_URL=mysql://shop:secret@db.example.com/orders?socket=/run/a.sock";
+        assert_eq!(own.is_used(php, true), Some(false));
     }
 
     #[test]

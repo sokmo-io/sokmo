@@ -272,6 +272,7 @@ apex.example.com {
 
 # www.apex.example.com redirects to apex.example.com, keeping the path and query.
 www.apex.example.com {
+	header Cache-Control no-cache
 	redir https://apex.example.com{uri} permanent
 }
 
@@ -318,6 +319,7 @@ www.main.example.com {
 
 # main.example.com redirects to www.main.example.com, keeping the path and query.
 main.example.com {
+	header Cache-Control no-cache
 	redir https://www.main.example.com{uri} permanent
 }
 
@@ -411,6 +413,7 @@ everything.example.com, everything.example.info {
 
 # www.everything.example.com redirects to everything.example.com, keeping the path and query.
 www.everything.example.com {
+	header Cache-Control no-cache
 	redir https://everything.example.com{uri} permanent
 }
 
@@ -586,6 +589,7 @@ apex.example.net {
 
 # www.apex.example.net redirects to apex.example.net, keeping the path and query.
 www.apex.example.net {
+	header Cache-Control no-cache
 	redir https://apex.example.net{uri} permanent
 }
 
@@ -632,6 +636,7 @@ www.main.example.net {
 
 # main.example.net redirects to www.main.example.net, keeping the path and query.
 main.example.net {
+	header Cache-Control no-cache
 	redir https://www.main.example.net{uri} permanent
 }
 
@@ -725,6 +730,7 @@ everything.example.net, everything.example.info {
 
 # www.everything.example.net redirects to everything.example.net, keeping the path and query.
 www.everything.example.net {
+	header Cache-Control no-cache
 	redir https://everything.example.net{uri} permanent
 }
 
@@ -1163,6 +1169,7 @@ apex.example.org {
 
 # www.apex.example.org redirects to apex.example.org, keeping the path and query.
 www.apex.example.org {
+	header Cache-Control no-cache
 	redir https://apex.example.org{uri} permanent
 }
 
@@ -1226,6 +1233,7 @@ www.main.example.org {
 
 # main.example.org redirects to www.main.example.org, keeping the path and query.
 main.example.org {
+	header Cache-Control no-cache
 	redir https://www.main.example.org{uri} permanent
 }
 
@@ -1353,6 +1361,7 @@ everything.example.org, everything.example.info {
 
 # www.everything.example.org redirects to everything.example.org, keeping the path and query.
 www.everything.example.org {
+	header Cache-Control no-cache
 	redir https://everything.example.org{uri} permanent
 }
 

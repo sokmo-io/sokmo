@@ -1,9 +1,12 @@
+use laravel::container::Inject;
 use laravel::inertia;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
+use crate::actions::connect::{self, WayIn};
 use crate::http::handlers::servers;
 use crate::models::{AuditLog, ConnectToken, Server, ServerPolicy, ServerStatus, User};
+use crate::services::remote::Remote;
 
 #[laravel::input]
 #[validate(authorize(ServerPolicy::provision, route))]
@@ -55,14 +58,14 @@ pub async fn store(
             {
                 invalid!(server => "Fix the failed checks and run the connect command again.");
             }
-            if current.status == ServerStatus::Waiting
-                && !input.console_access
-                && !crate::actions::connect::owner_keys(&current)
-                    .await?
-                    .iter()
-                    .any(|key| current.has_root_key(Some(&token), key))
-            {
-                invalid!(server => "Add an owner’s SSH key to root or confirm console access.");
+            if current.status == ServerStatus::Waiting && !input.console_access {
+                match connect::way_in(&current, Some(&token)).await? {
+                    WayIn::None => invalid!(server => "Add an owner’s SSH key to root or confirm console access."),
+                    WayIn::Untried => {
+                        invalid!(server => "Sign in once with your key first, or confirm console access.")
+                    }
+                    WayIn::Proven => {}
+                }
             }
         }
         let address = format!("{}:{}", current.ip_address, current.ssh_port);
@@ -77,7 +80,7 @@ pub async fn store(
         }
         let console_access = current.console_access || input.console_access;
         let name = current.name.clone();
-        crate::actions::connect::start(current, console_access).await?;
+        connect::start(current, console_access).await?;
         AuditLog::user(
             &user,
             "server.provision",
@@ -96,4 +99,23 @@ pub async fn store(
         return Ok(Redirect::back());
     }
     Ok(redirect!(servers::show, id))
+}
+
+pub mod sign_ins {
+    use super::*;
+
+    #[laravel::input]
+    #[validate(authorize(ServerPolicy::provision, route))]
+    pub struct Look {}
+
+    /// The page asks this again and again while a person signs in with their key.
+    pub async fn store(
+        Authenticated(user): Authenticated<User>,
+        server: Server,
+        remote: Inject<dyn Remote>,
+        Valid(_): Valid<Look>,
+    ) -> laravel::Result<Redirect> {
+        Box::pin(connect::look_for_sign_in(&user, &server, &*remote)).await?;
+        Ok(redirect!(servers::show, &server))
+    }
 }

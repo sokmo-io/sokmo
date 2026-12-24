@@ -7,7 +7,7 @@ use crate::models::{
 };
 use crate::notifications::is_public_ip;
 use crate::services::remote::Remote;
-use crate::services::{health_report, ssh_keys};
+use crate::services::{commands, health_report, ssh_keys};
 use laravel::db::exists;
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -328,6 +328,81 @@ pub async fn owner_keys(server: &Server) -> laravel::Result<Vec<String>> {
     Ok(keys)
 }
 
+/// How an owner gets in once SSH passwords are off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WayIn {
+    None,
+    /// A key is on root, which shows only its public half. Nobody signed in with it lately.
+    Untried,
+    Proven,
+}
+
+pub(crate) async fn way_in(server: &Server, token: Option<&ConnectToken>) -> laravel::Result<WayIn> {
+    let mut keys = owner_keys(server).await?;
+    keys.retain(|key| server.has_root_key(token, key));
+    Ok(if keys.is_empty() {
+        WayIn::None
+    } else if keys.iter().any(|key| token.is_some_and(|token| token.signed_in(key))) || made_here(server).await? {
+        WayIn::Proven
+    } else {
+        WayIn::Untried
+    })
+}
+
+/// Sokmo made this droplet a moment ago and gave it the keys. Nobody has signed in yet.
+pub(crate) async fn made_here(server: &Server) -> laravel::Result<bool> {
+    Droplet::query().filter(Droplet::server_id.eq(server.id)).exists().await
+}
+
+/// Whether the setup of a connected server waits only for an owner to sign in once.
+pub(crate) async fn waits_for_sign_in(server: &Server, token: Option<&ConnectToken>) -> laravel::Result<bool> {
+    Ok(server.status == ServerStatus::Waiting
+        && server.provision_step < 4
+        && !server.console_access
+        && !server.adding_root_key()
+        && !server.needs_an_answer()
+        && !server.ip_address.is_unspecified()
+        && server.host_key.is_some()
+        && token.is_some_and(ConnectToken::passed)
+        && way_in(server, token).await? == WayIn::Untried)
+}
+
+/// Asks the server whether an owner signed in with a key that is on root. If so, the setup starts.
+pub async fn look_for_sign_in(user: &User, server: &Server, remote: &dyn Remote) -> laravel::Result<()> {
+    let token = ConnectToken::for_server(server.id).await?;
+    if !waits_for_sign_in(server, token.as_ref()).await? {
+        return Ok(());
+    }
+    // It may be out of reach for a moment. The page asks again.
+    let Ok(connection) = remote.connect(server).await else {
+        return Ok(());
+    };
+    let Ok(seen) = commands::require(&connection, &commands::signed_in_keys()).await else {
+        return Ok(());
+    };
+    laravel::db::transaction(async |_| {
+        let current = Server::query().lock_for_update().find_or_fail(server.id).await?;
+        let token = ConnectToken::for_server(current.id).await?;
+        let same = current.host_key == server.host_key
+            && (current.ip_address, current.ssh_port) == (server.ip_address, server.ssh_port);
+        let mut keys = owner_keys(&current).await?;
+        keys.retain(|key| current.has_root_key(token.as_ref(), key) && seen.lines.contains(key));
+        let (Some(key), true) = (keys.first(), same && waits_for_sign_in(&current, token.as_ref()).await?) else {
+            return Ok(());
+        };
+        // The setup can come back with a question, and its answer needs this again.
+        if let Some(mut token) = token {
+            token.note_sign_in(key).await?;
+        }
+        let name = current.name.clone();
+        start(current, false).await?;
+        let meta = json!({ "console_access": false });
+        AuditLog::user(user, "server.provision", &name, "queued", Some(meta)).await?;
+        Ok(())
+    })
+    .await
+}
+
 pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<()> {
     // The last gate: whoever starts it, nothing is changed under a program that runs there.
     if server.needs_an_answer() {
@@ -374,6 +449,9 @@ pub(crate) struct Report {
     root_keys: Vec<String>,
     #[serde(default, deserialize_with = "public_key_lines")]
     root_public_keys: Vec<String>,
+    /// The keys that signed in lately. A script from before Sokmo asked leaves it out.
+    #[serde(default)]
+    signed_in_keys: Vec<String>,
     ram_mb: u32,
     cpus: u32,
     disk_mb: u64,
@@ -649,7 +727,8 @@ impl Report {
             || self.ipv4.is_some_and(|ip| !is_public_ip(ip.into()))
             || self.ipv6.is_some_and(|ip| !is_public_ip(ip.into()))
             || self.root_keys.len() > 256
-            || self.root_keys.iter().any(|k| {
+            || self.signed_in_keys.len() > 50
+            || self.root_keys.iter().chain(&self.signed_in_keys).any(|k| {
                 k.len() != 50
                     || !k.starts_with("SHA256:")
                     || !k[7..].bytes().all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
@@ -826,8 +905,6 @@ pub(crate) async fn record(
         update!(server { found }).await?;
     }
     let answer = failures.is_empty() && server.needs_an_answer();
-    let access = owner_keys(&server).await?.iter().any(|k| report.root_keys.contains(k));
-    let proceed = failures.is_empty() && access && !answer;
     let retryable = !failures.is_empty() && !host_changed;
     state["facts"] = json!(report);
     state["failures"] = json!(failures);
@@ -836,6 +913,7 @@ pub(crate) async fn record(
         used_at: (!retryable).then(|| laravel::now().timestamp())
     })
     .await?;
+    let proceed = failures.is_empty() && !answer && way_in(&server, Some(&token)).await? == WayIn::Proven;
     AuditLog::user(
         user,
         if confirmed {

@@ -25,6 +25,7 @@ const words: Array<[SiteCellState, string]> = [
     ['warn', 'slow'],
     ['failed', 'with a failed deploy'],
     ['info', 'deploying'],
+    ['unchecked', 'not checked'],
     ['off', 'not deployed yet'],
     ['ok', 'up'],
 ];

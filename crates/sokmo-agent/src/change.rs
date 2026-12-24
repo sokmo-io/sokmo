@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::job::{JobProblem, JobStep, OldPhp};
 use sokmo_engine::laravel_php::{self, ReleaseTask};
 use sokmo_engine::php::PhpVersion;
-use sokmo_engine::php::extensions::PhpExtensions;
+use sokmo_engine::php::extensions::{Extension, PhpExtensions};
 use sokmo_engine::php::jobs;
 use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::{SiteFiles, SiteTarget};
@@ -768,6 +768,9 @@ impl<'a, H: Host> Change<'a, H> {
         if old != wanted.version {
             self.check_release(&begun, wanted.version, tell)
                 .map_err(|error| or(error, JobProblem::CheckFailed))?;
+        } else {
+            self.check_removed(&begun, tell)
+                .map_err(|error| or(error, JobProblem::CheckFailed))?;
         }
         if !begun.only_jobs {
             tell(Told::Step(JobStep::Trying))?;
@@ -864,17 +867,46 @@ impl<'a, H: Host> Change<'a, H> {
         }))
     }
 
-    /// Composer's own check and the extensions of every package, in the live release.
-    fn check_release(&self, begun: &Begun, version: PhpVersion, tell: Tell) -> Result<()> {
+    /// Composer's own check and the extensions of every package, in the live release, with the PHP that
+    /// comes. `None`: it can run.
+    fn refuses(&self, begun: &Begun) -> Result<Option<String>> {
         let site = begun.next.site.target()?;
         let task = ReleaseTask::Check.as_str();
         let folder = begun.folder.as_ref().context("No release")?;
         let args = release::prepare(self.host, &site, &begun.files, folder, task)?.context("No release")?;
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let (passed, errors) = self.host.outcome(SYSTEMD_RUN, &args)?;
-        if passed {
+        Ok((!passed).then_some(errors))
+    }
+
+    /// The health page can answer without an extension that another page needs, so the live release is
+    /// asked. What it lacks already, or for another reason, keeps nobody from a change. A check that
+    /// ended without a reason does: every release passed it before it went live.
+    fn check_removed(&self, begun: &Begun, tell: Tell) -> Result<()> {
+        let loads = |record: &Record| record.site.php_extensions.without(record.site.php_extensions_held);
+        let gone = loads(&begun.record).lasting().without(loads(&begun.next));
+        if gone.is_empty() || begun.folder.is_none() {
             return Ok(());
         }
+        let Some(errors) = self.refuses(begun)? else {
+            return Ok(());
+        };
+        let mut missing = laravel_php::missing(&errors);
+        if missing.is_empty() && !laravel_php::needs_newer(&errors) {
+            return Err(anyhow::anyhow!("The check of the release did not end").context(JobProblem::CheckFailed));
+        }
+        missing.retain(|name| Extension::of_composer(name).is_some_and(|one| gone.contains(one.id)));
+        if missing.is_empty() {
+            return Ok(());
+        }
+        tell(Told::Missing(missing))?;
+        Err(anyhow::anyhow!("The release needs an extension that goes away").context(JobProblem::MissingExtensions))
+    }
+
+    fn check_release(&self, begun: &Begun, version: PhpVersion, tell: Tell) -> Result<()> {
+        let Some(errors) = self.refuses(begun)? else {
+            return Ok(());
+        };
         let missing = laravel_php::missing(&errors);
         let problem = if laravel_php::needs_newer(&errors) {
             JobProblem::NeedsNewerPhp

@@ -658,7 +658,7 @@ function AddDomain({
     );
 }
 
-function MakeMain({
+export function MakeMain({
     site,
     domains,
     to,
@@ -672,12 +672,16 @@ function MakeMain({
     close: () => void;
 }) {
     const from = site.domain;
+    // Before agent 0.15.0, browsers kept the redirect of `www` for good, also when it is none any more.
+    const remembered = to === `www.${from}` || from === `www.${to}`;
+    // Laravel for Rust and Go answer the domain in APP_URL and those below it.
+    const refusesOld = site.runtime !== 'php' && !from.endsWith(`.${to}`);
     const form = useForm<{ domain: string; old_role: DomainRole; app_url: boolean }>({
         domain: to,
-        old_role: 'redirect',
-        app_url: domains.app_url === 'main' || (refused && domains.app_url === 'other'),
+        old_role: remembered ? 'serve' : 'redirect',
+        app_url:
+            (domains.app_url === 'main' && !(remembered && refusesOld)) || (refused && domains.app_url === 'other'),
     });
-    const twins = wwwCounterpart(from) === to || wwwCounterpart(to) === from;
 
     return (
         <Dialog
@@ -708,36 +712,47 @@ function MakeMain({
                     legend={<span className="[overflow-wrap:anywhere]">What happens to {from}</span>}
                     name="old_role"
                     value={form.data.old_role}
+                    autoFocus
                     onChange={(role) => form.setData('old_role', role)}
                     options={[
                         {
                             value: 'redirect',
                             label: 'It redirects',
-                            description: 'Suggested: old links keep working.',
+                            description: remembered ? 'Old links keep working.' : 'Suggested: old links keep working.',
                         },
                         {
                             value: 'serve',
                             label: 'It shows the site too',
-                            description: 'Visitors stay on the old domain.',
+                            description: remembered
+                                ? 'Suggested: visitors stay on the old domain.'
+                                : 'Visitors stay on the old domain.',
                         },
                     ]}
                 />
+                {remembered && (
+                    <p
+                        className={cn(
+                            'prose-width [overflow-wrap:anywhere]',
+                            form.data.old_role === 'redirect' ? 'text-attention-fg' : 'text-fg-muted',
+                        )}
+                    >
+                        Browsers may remember that {to} led to {from}. If {from} redirects now, those visitors go round
+                        in circles.
+                    </p>
+                )}
                 {domains.app_url !== 'missing' && (
                     <CheckboxCard
                         checked={form.data.app_url}
                         onCheckedChange={(checked) => form.setData('app_url', checked)}
                         label="Change APP_URL too"
                         description={
-                            domains.app_url === 'other'
-                                ? 'APP_URL has a different domain now. The app uses it for links in emails and for sign-in.'
-                                : 'The app uses it for links in emails and for sign-in. Only the domain in it changes.'
+                            form.data.old_role === 'serve' && refusesOld
+                                ? `With ${to} in APP_URL, the app refuses visitors of ${from}, unless its code allows them.`
+                                : domains.app_url === 'other'
+                                  ? 'APP_URL has a different domain now. The app uses it for links in emails and for sign-in.'
+                                  : 'The app uses it for links in emails and for sign-in. Only the domain in it changes.'
                         }
                     />
-                )}
-                {twins && (
-                    <p className="prose-width text-fg-muted">
-                        Browsers that remember the old redirect between these two may need one reload.
-                    </p>
                 )}
                 <FormAlert messages={Object.values(form.errors)} />
                 <ActionBar cancel={close} busy={form.processing}>

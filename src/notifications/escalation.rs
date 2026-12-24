@@ -4,12 +4,8 @@ use laravel::db;
 use laravel::model::{create, model};
 use laravel::time::{Dates, Timestamp, ToSpan};
 
-use crate::notifications::outages::Outage;
+use crate::notifications::outages::{Outage, quiet_since};
 use crate::notifications::{Channel, EventType, Fact, Message, Severity, deliver, events, panel_url};
-
-/// An outage whose last failed check is older says nothing about now: the panel was off, or its checks
-/// are paused by a deploy. Unreachable servers are checked every five minutes.
-const FRESH_MINUTES: i64 = 10;
 
 /// That an outage was passed on to a channel. The unique pair is the claim to send, so a channel
 /// hears about an outage once, however many workers run.
@@ -43,7 +39,7 @@ async fn escalate_to(channel: &Channel) -> laravel::Result<()> {
     };
     let now = laravel::now();
     let told_before = now.clone().minus(i64::from(after).minutes());
-    let fresh = now.minus(FRESH_MINUTES.minutes());
+    let fresh = |of_site| quiet_since(now.timestamp(), of_site);
 
     db::transaction(async |_| {
         let told = OutageEscalation::query()
@@ -52,7 +48,8 @@ async fn escalate_to(channel: &Channel) -> laravel::Result<()> {
         // The lock makes a click on "I am on it" and this message come one after the other.
         let due = Outage::open_for_team(channel.team_id)
             .filter(Outage::reacted_at.is_null())
-            .filter(Outage::created_at.le(&told_before) & Outage::last_failed_at.ge(&fresh))
+            .filter(Outage::created_at.le(&told_before) & Outage::last_failed_at.ge(fresh(false)))
+            .filter(Outage::site_id.is_null() | Outage::last_failed_at.ge(fresh(true)))
             .filter(Outage::id.is_not_in(told))
             .order_by(Outage::started_at)
             .lock_for_update()
@@ -90,7 +87,13 @@ async fn claim(outage: &Outage, channel: &Channel) -> laravel::Result<bool> {
 
 fn still_down(outages: &[Outage]) -> Message {
     let now = laravel::now().timestamp();
-    let down_for = |outage: &Outage| events::minutes(now.duration_since(outage.started_at).unsigned_abs());
+    let down_for = |outage: &Outage| match outage.lasted(now) {
+        (lasted, true) => format!("Down for {}", events::minutes(lasted)),
+        (lasted, false) => format!(
+            "Down for {}. It was down before that too, with a time without checks in between.",
+            events::minutes(lasted)
+        ),
+    };
     let (title, url) = match outages {
         [outage] => (
             format!("{} is still down and nobody is on it", outage.name()),
@@ -109,7 +112,7 @@ fn still_down(outages: &[Outage]) -> Message {
         url: Some(panel_url(&url)),
         facts: outages
             .iter()
-            .map(|outage| Fact::new(&outage.name(), format!("Down for {}", down_for(outage))))
+            .map(|outage| Fact::new(&outage.name(), down_for(outage)))
             .collect(),
     }
 }

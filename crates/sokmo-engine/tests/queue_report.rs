@@ -1,10 +1,11 @@
 //! Runs the queue report through psql, against the queue tables of each kind of Laravel.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
-use sokmo_engine::database::QUEUE;
+use sokmo_engine::database::{DATABASE, QUEUE};
 
 const RUST: &str = "
 CREATE TABLE jobs (id bigserial PRIMARY KEY, queue text NOT NULL, payload text NOT NULL, attempts int NOT NULL,
@@ -43,14 +44,18 @@ INSERT INTO failed_jobs (id, connection, queue, payload, exception, failed_at)
         '2026-12-01 08:00:00');
 ";
 
-fn psql(url: &str, sql: &str) -> String {
-    let mut child = Command::new("psql")
+fn start(url: &str) -> Child {
+    Command::new("psql")
         .args(["-XAtqw", "-v", "ON_ERROR_STOP=1", "-d", url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("psql runs");
+        .expect("psql runs")
+}
+
+fn psql(url: &str, sql: &str) -> String {
+    let mut child = start(url);
     child.stdin.take().unwrap().write_all(sql.as_bytes()).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -98,6 +103,48 @@ fn it_reads_the_queue_tables_of_each_laravel() {
 #[test]
 fn an_app_without_the_tables_is_told_so() {
     assert_eq!(report("missing", "", QUEUE)["state"], "missing");
+}
+
+/// A migration can hold a table for minutes, and the command of the panel ends long before.
+#[test]
+fn neither_question_waits_long_for_a_locked_table() {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is set");
+    let (server, _) = url.rsplit_once('/').unwrap();
+    let database = format!("sokmo_queue_locked_{}", std::process::id());
+    psql(&url, &format!("CREATE DATABASE {database}"));
+    let own = format!("{server}/{database}");
+    let results = std::panic::catch_unwind(|| {
+        psql(&own, RUST);
+        let mut holder = start(&own);
+        let mut input = holder.stdin.take().unwrap();
+        input
+            .write_all(b"BEGIN; LOCK TABLE jobs IN ACCESS EXCLUSIVE MODE; SELECT 'held';\n")
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(holder.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "held");
+        let results = [QUEUE, DATABASE].map(|sql| {
+            let began = Instant::now();
+            let mut asked = start(&own);
+            asked.stdin.take().unwrap().write_all(sql.as_bytes()).unwrap();
+            while asked.try_wait().unwrap().is_none() && began.elapsed() < Duration::from_secs(15) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let late = asked.try_wait().unwrap().is_none();
+            asked.kill().unwrap();
+            let output = asked.wait_with_output().unwrap();
+            (late, String::from_utf8_lossy(&output.stderr).into_owned())
+        });
+        drop(input);
+        holder.wait().unwrap();
+        results
+    });
+    psql(&url, &format!("DROP DATABASE {database} WITH (FORCE)"));
+    for (late, error) in results.unwrap() {
+        assert!(!late && error.contains("due to lock timeout"), "{late} {error}");
+    }
 }
 
 /// It cannot check JSON, so it finds the names in the text. A newer one can run that way too.

@@ -5,6 +5,7 @@ const colour: Record<OverviewSiteState, string> = {
     down: 'text-cell-bad',
     slow: 'text-cell-warn',
     deploying: 'text-cell-info',
+    unchecked: 'text-fg-subtle',
     waiting: 'text-fg-subtle',
     up: 'text-cell-ok',
 };
@@ -28,7 +29,7 @@ export function StateShape({ state, className }: { state: OverviewSiteState; cla
                     <path d="M.75 5a4.25 4.25 0 0 1 8.5 0Z" fill="currentColor" />
                 </>
             )}
-            {state === 'waiting' && (
+            {(state === 'waiting' || state === 'unchecked') && (
                 <rect
                     x="1.1"
                     y="1.1"

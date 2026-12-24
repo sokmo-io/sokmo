@@ -9,7 +9,7 @@ import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { ProviderMark } from '@/components/icons/Chips';
 import { Cut, Line, Note, Side, StepOf } from '@/components/RemovalPicture';
-import { formatList, plural } from '@/lib/format';
+import { plural } from '@/lib/format';
 import type { ServerDetail, SiteUnit } from '@/types/models';
 import type { LoginElsewhere } from '@/types/pages';
 
@@ -269,18 +269,29 @@ function WhatGoes({
     );
 }
 
-/** The sites that lose their database, because it is on another server that Sokmo still reaches. */
+/** The sites that lose their database, because it is on another server. */
 function Logins({ logins }: { logins: LoginElsewhere[] }) {
-    const domains = logins.map((login) => login.domain);
-    const others = domains.length - NAMED_SITES;
-    const names =
-        others > 0 ? `${domains.slice(0, NAMED_SITES).join(', ')} and ${plural(others, 'other')}` : formatList(domains);
-    const servers = formatList([...new Set(logins.map((login) => login.server))]);
+    const [first] = logins;
+    if (logins.length === 1) {
+        return (
+            <Line icon="database">
+                {`The database login of ${first.domain} on ${first.server}. If the site still runs, it stops working.`}
+            </Line>
+        );
+    }
     return (
         <Line icon="database">
-            {logins.length === 1
-                ? `The database login of ${names} on ${servers}. If the site still runs, it stops working.`
-                : `The database logins of ${names} on ${servers}. If the sites still run, they stop working.`}
+            {`The database logins of ${plural(logins.length, 'site')}. If the sites still run, they stop working.`}
+            {/* All of them: the request says that the person saw each one. */}
+            <ul
+                aria-label="Database logins"
+                tabIndex={0}
+                className="mt-1 max-h-[calc(4.5*18px)] overflow-y-auto overscroll-contain text-meta leading-[18px] text-fg-muted"
+            >
+                {logins.map((login) => (
+                    <li key={login.site}>{`${login.domain} on ${login.server}`}</li>
+                ))}
+            </ul>
         </Line>
     );
 }

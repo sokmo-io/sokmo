@@ -125,6 +125,164 @@ async fn a_failed_update_is_reported_and_retried_hourly(app: Application) -> lar
     Ok(())
 }
 
+/// What the server says about its agent before and after the update.
+fn turns(runner: &FakeRunner, update: FakeResponse, before: FakeResponse, after: FakeResponse) {
+    let ran = Arc::new(AtomicBool::new(false));
+    let runs = ran.clone();
+    runner.on(
+        move |command| {
+            let update = command.key == "agent.update";
+            runs.fetch_or(update, Ordering::SeqCst);
+            update
+        },
+        update,
+    );
+    runner.on(
+        move |command| command.key == "agent.version" && !ran.load(Ordering::SeqCst),
+        before,
+    );
+    runner.on_key("agent.version", after);
+}
+
+/// The security settings do not wait an hour for Ubuntu.
+#[laravel::test]
+async fn an_unfinished_update_gets_its_settings_at_once(_app: Application) -> laravel::Result<()> {
+    let mut server = agent_server().await?;
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    let connection = remote.connect(&server).await?;
+    let after = "package_unfinished=true\nsokmo-agent 0.7.1 protocol 1 unconfigured";
+    turns(
+        &runner,
+        FakeResponse::exit(100).stderr("E: Sub-process /usr/bin/dpkg returned an error code (1)"),
+        FakeResponse::ok().stdout("sokmo-agent 0.7.0 protocol 1 configured"),
+        FakeResponse::ok().stdout(after),
+    );
+    keep_current(&connection, &mut server).await?;
+    assert_eq!(runner.keys().iter().filter(|key| *key == "agent.configure").count(), 1);
+    Ok(())
+}
+
+/// The first problem was another one, so it says nothing about the package.
+#[laravel::test]
+async fn a_server_that_cannot_tell_about_the_package_is_not_called_unfinished(app: Application) -> laravel::Result<()> {
+    let id = agent_server().await?.id;
+    let silent = || FakeResponse::exit(255);
+    let unknown =
+        || FakeResponse::ok().stdout("package_unfinished=unknown\nsokmo-agent 0.7.1 protocol 1 configured".to_owned());
+    for (answer, warned) in [
+        (silent(), true),
+        (unknown(), false),
+        (silent(), true),
+        (unknown(), false),
+    ] {
+        app.travel_to(laravel::now().plus(61.minutes()));
+        let remote = support::FakeRemote::new();
+        let runner = remote.runner();
+        runner.on_key("agent.version", answer);
+        let mut server = Server::find_or_fail(id).await?;
+        let connection = remote.connect(&server).await?;
+        keep_current(&connection, &mut server).await?;
+        assert!(!runner.keys().iter().any(|key| key == "agent.update"));
+        let error = Server::find_or_fail(id).await?.agent_update_error;
+        assert_eq!(error.is_some(), warned, "{error:?}");
+        assert!(!error.unwrap_or_default().contains("did not finish"));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_that_was_silent_for_a_while_keeps_its_unfinished_package(app: Application) -> laravel::Result<()> {
+    let id = agent_server().await?.id;
+    let says = |is: &str| {
+        FakeResponse::ok().stdout(format!(
+            "package_unfinished={is}\nsokmo-agent 0.7.1 protocol 1 configured"
+        ))
+    };
+    for (answer, tries, unfinished) in [
+        (says("true"), 1, true),
+        (FakeResponse::exit(255), 0, true),
+        (says("unknown"), 1, true),
+        (FakeResponse::exit(255), 0, true),
+        (says("false"), 0, false),
+    ] {
+        app.travel_to(laravel::now().plus(61.minutes()));
+        let remote = support::FakeRemote::new();
+        let runner = remote.runner();
+        runner.on_key("agent.version", answer);
+        runner.on_key("agent.update", FakeResponse::exit(100).stderr("E: It failed"));
+        let mut server = Server::find_or_fail(id).await?;
+        let connection = remote.connect(&server).await?;
+        keep_current(&connection, &mut server).await?;
+        let keys = runner.keys();
+        assert_eq!(keys.iter().filter(|key| *key == "agent.update").count(), tries);
+        let error = Server::find_or_fail(id).await?.agent_update_error.unwrap_or_default();
+        assert_eq!(error.contains("did not finish"), unfinished, "{error}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_update_that_ubuntu_did_not_finish_is_a_failure_until_it_is(app: Application) -> laravel::Result<()> {
+    let says = |version: &str, unfinished: Option<&str>| {
+        let line = unfinished
+            .map(|is| format!("package_unfinished={is}\n"))
+            .unwrap_or_default();
+        FakeResponse::ok().stdout(format!("{line}sokmo-agent {version} protocol 1 configured"))
+    };
+    let mut server = agent_server().await?;
+    let id = server.id;
+    // The new agent is there, but its setup failed. PostgreSQL was just restarting.
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    let connection = remote.connect(&server).await?;
+    let broken = FakeResponse::exit(100).stderr("E: Sub-process /usr/bin/dpkg returned an error code (1)");
+    turns(&runner, broken, says("0.7.0", None), says("0.7.1", Some("true")));
+    keep_current(&connection, &mut server).await?;
+    let error = Server::find_or_fail(id).await?.agent_update_error.unwrap_or_default();
+    assert!(
+        error.contains("did not finish") && error.contains("returned an error code"),
+        "{error}"
+    );
+    let failed = serde_json::json!({ "action": "agent.update", "result": "failed" });
+    app.assert_database_has("audit_logs", failed).await;
+
+    // `configure` alone would leave the note of Ubuntu, so the next try is an update again.
+    // A server that cannot tell takes nothing back.
+    for (minutes, now, tries) in [
+        (5, "true", 0),
+        (5, "unknown", 0),
+        (61, "unknown", 1),
+        (5, "true", 0),
+        (61, "true", 1),
+        (61, "unknown", 0),
+    ] {
+        app.travel_to(laravel::now().plus(minutes.minutes()));
+        let remote = support::FakeRemote::new();
+        let runner = remote.runner();
+        let connection = remote.connect(&server).await?;
+        // The first of the two tries fails again, and the server cannot tell after it either.
+        let (update, after) = match now {
+            "unknown" => (
+                FakeResponse::exit(100).stderr("E: The package lists cannot be read"),
+                "unknown",
+            ),
+            _ => (FakeResponse::ok().stdout("sokmo-agent 0.7.1"), "false"),
+        };
+        turns(&runner, update, says("0.7.1", Some(now)), says("0.7.1", Some(after)));
+        let mut server = Server::find_or_fail(id).await?;
+        let warned = server.agent_update_error.is_some();
+        keep_current(&connection, &mut server).await?;
+        let keys = runner.keys();
+        assert_eq!(keys.iter().filter(|key| *key == "agent.update").count(), tries);
+        assert!(!keys.iter().any(|key| key == "agent.configure"));
+        let error = Server::find_or_fail(id).await?.agent_update_error;
+        let finished = tries == 1 && after == "false";
+        assert_eq!(error.is_some(), warned && !finished, "{now}: {error:?}");
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn servers_on_root_are_not_touched(_app: Application) -> laravel::Result<()> {
     let remote = support::FakeRemote::new();

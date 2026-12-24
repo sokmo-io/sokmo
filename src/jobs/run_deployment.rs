@@ -90,8 +90,14 @@ impl RunDeployment {
             redactor: Redactor::for_site(&site),
         };
 
-        Box::pin(actions::restores::wait_for_switch(&site)).await?;
-        let connection = remote.connect(&server).await;
+        // Without migrations it does no harm to the two databases.
+        let connection = if Box::pin(actions::restores::wait_for_switch(&site)).await? || is_rollback {
+            remote.connect(&server).await
+        } else {
+            Err(laravel::Error::msg(
+                "The database of this site is still being switched. Try again.",
+            ))
+        };
         let ready = match &connection {
             Err(error) => Err(error.to_string()),
             Ok(connection) => {
@@ -120,22 +126,24 @@ impl RunDeployment {
                 Box::pin(actions::restore_tests::make_way_for(&*remote, &site)).await;
                 Box::pin(rollback(connection, &*remote, options, &site, &release, &mut sink)).await
             }
-            Ok(connection) => {
-                if let Err(error) = Box::pin(actions::backups::give_way(&*remote, &resolver, &site)).await {
-                    tracing::warn!(site_id = site.id, %error, "could not stop the backup before the deploy");
+            Ok(connection) => match Box::pin(actions::backups::give_way(&*remote, &resolver, &site)).await? {
+                Some(server) => Err(format!(
+                    "Sokmo could not stop the backup on {server}. The migrations would wait for it and hold up the site. Try again."
+                )),
+                None => {
+                    Box::pin(actions::restore_tests::make_way_for(&*remote, &site)).await;
+                    Box::pin(deploy(
+                        connection,
+                        &*remote,
+                        &github,
+                        options,
+                        &site,
+                        &mut release,
+                        &mut sink,
+                    ))
+                    .await
                 }
-                Box::pin(actions::restore_tests::make_way_for(&*remote, &site)).await;
-                Box::pin(deploy(
-                    connection,
-                    &*remote,
-                    &github,
-                    options,
-                    &site,
-                    &mut release,
-                    &mut sink,
-                ))
-                .await
-            }
+            },
         };
         // When the run got as far as restarting the units, read what they are now, so the site
         // page is not stale. A run that stopped earlier left them as they were.

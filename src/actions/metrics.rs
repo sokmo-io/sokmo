@@ -74,6 +74,11 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         return Ok(None);
     }
     record_connection(server, remote, None).await?;
+    // Before the sites: with hundreds of them this job can end at its time limit.
+    let upkeep = ServerUpkeep { server_id: server.id };
+    if let Err(error) = upkeep.dispatch().await {
+        tracing::warn!(server_id = server.id, %error, "could not queue server upkeep");
+    }
     if let Err(error) = Box::pin(ask_what_changed(&connection, server)).await {
         tracing::warn!(server_id = server.id, %error, "could not read what changed on the server");
     }
@@ -134,11 +139,6 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         && let Err(error) = Box::pin(actions::server_addresses::follow(server, report, remote)).await
     {
         tracing::warn!(server_id = server.id, %error, "could not check the second address");
-    }
-
-    let upkeep = ServerUpkeep { server_id: server.id };
-    if let Err(error) = upkeep.dispatch().await {
-        tracing::warn!(server_id = server.id, %error, "could not queue server upkeep");
     }
 
     Ok(metric)

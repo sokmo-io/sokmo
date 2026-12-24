@@ -6,7 +6,9 @@ use laravel::str::Uuid;
 use serde_json::json;
 use sokmo_engine::{RemoteCommand, agent};
 
-use crate::actions::{agent_updates, backups, databases, kept_databases, restores, server_visitors};
+use crate::actions::{
+    agent_updates, backups, databases, kept_databases, open_logins, restores, server_visitors, site_alerts,
+};
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
 use crate::services::{commands, public_http::Resolver, remote::Remote};
@@ -47,10 +49,10 @@ impl RemoveSite {
         if let Err(error) = Box::pin(backups::stop_for_removal(&*remote, &resolver, &site)).await {
             tracing::warn!(site_id = site.id, %error, "could not stop the backup before the removal");
         }
-        if let Err(error) = Box::pin(restores::stop_for_removal(&*remote, &site)).await {
-            tracing::warn!(site_id = site.id, %error, "could not stop the restore before the removal");
-        }
-        let result = Box::pin(remove(&*remote, &site)).await;
+        let result = match Box::pin(end_restores(&*remote, &site)).await {
+            Ok(()) => Box::pin(remove(&*remote, &site)).await,
+            Err(reason) => Err(reason),
+        };
         Box::pin(self.finish(result, true)).await
     }
 
@@ -78,9 +80,9 @@ impl RemoveSite {
     }
 
     async fn finish(&self, result: Result<bool, &'static str>, claimed: bool) -> laravel::Result<()> {
-        let failed = db::transaction(async |_| {
+        db::transaction(async |_| {
             let Some(site) = Site::find(self.site_id).await? else {
-                return Ok(None);
+                return Ok(());
             };
             let keeper = kept_databases::lock_server(&site).await?;
             let Some(mut site) = Site::query()
@@ -90,14 +92,11 @@ impl RemoveSite {
                 .first()
                 .await?
             else {
-                return Ok(None);
+                return Ok(());
             };
             let left = match result {
                 Ok(left) => left,
-                Err(reason) => {
-                    Self::record_failure(&mut site, reason).await?;
-                    return Ok(Some((site, reason)));
-                }
+                Err(reason) => return Self::record_failure(&mut site, reason).await,
             };
 
             let database = match site.database.as_str() {
@@ -113,6 +112,9 @@ impl RemoveSite {
                 && let Some(restore) = restores::with_copy(&site).await?
             {
                 meta["names"] = json!([restore.database_name, restore.copy()]);
+            }
+            if left {
+                open_logins::remember(keeper, &site).await?;
             }
             if site.uses_program() {
                 if database == "dropped" {
@@ -131,16 +133,14 @@ impl RemoveSite {
                 meta,
             })
             .await?;
-            site.delete().await?;
-            Ok(None)
+            site.delete().await
         })
         .await?;
-        if let Some((site, reason)) = failed {
-            notifications::site_removal_failed(&site, reason).await;
-        }
+        Box::pin(site_alerts::tell()).await;
         Ok(())
     }
 
+    /// The state and its line in the Diary, for a transaction. `site_alerts::tell` comes after it.
     pub(crate) async fn record_failure(site: &mut Site, reason: &str) -> laravel::Result<()> {
         update!(site {
             removing_at: None::<laravel::time::Timestamp>,
@@ -159,7 +159,32 @@ impl RemoveSite {
             meta: json!({"reason":reason, "drop_database":site.drop_database}),
         })
         .await?;
-        Ok(())
+        site_alerts::owe(notifications::site_removal_failure(site, reason)).await
+    }
+}
+
+/// Then it is known which databases the site has. One that is deleted takes only the copy along that a person
+/// saw, so a restore that runs now has to end first, and a person has to look again.
+async fn end_restores(remote: &dyn Remote, site: &Site) -> Result<(), &'static str> {
+    let waits_for = async || {
+        restores::before_removal(site, site.drop_database)
+            .await
+            .map_err(|_| "Could not check the restores of this site. Retry.")
+    };
+    if site.drop_database
+        && let Some(restore) = waits_for().await?
+    {
+        return Err(restores::removal_waits(&restore));
+    }
+    restores::stop_for_removal(remote, site)
+        .await
+        .map_err(|_| "Could not stop the restores of this site. Retry.")?;
+    match waits_for().await? {
+        None => Ok(()),
+        Some(restore) if restores::can_stop(&restore) => Err(
+            "The database server did not say how the restore of a backup ended. The site stays until that is known. Retry in a few minutes.",
+        ),
+        Some(restore) => Err(restores::removal_waits(&restore)),
     }
 }
 
@@ -204,6 +229,11 @@ async fn remove(remote: &dyn Remote, site: &Site) -> Result<bool, &'static str> 
             databases::revoke(&db, site.database_identity(), site.drop_database)
                 .await
                 .map_err(|_| "Could not revoke database access. Check the database server and retry.")?;
+            if site.drop_database {
+                kept_databases::dropped(site)
+                    .await
+                    .map_err(|_| "The database is deleted, but Sokmo could not save that. Retry.")?;
+            }
         }
     }
     let command = RemoveSite::command(site.id, site.drop_database && site.database == "local");

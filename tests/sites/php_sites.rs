@@ -1144,7 +1144,19 @@ async fn the_reason_why_a_version_stays_is_shown_and_another_try_is_allowed(app:
     runner.on_key("job.start", FakeResponse::ok().stdout(busy.to_string()));
     let (change, again) = step(&change, &runner).await?;
     assert!(!again && change.leftover == Some(PhpLeftover::Kept));
-    assert!(change.removal_error.unwrap().contains("busy with another job"));
+    assert!(change.removal_error.as_ref().unwrap().contains("busy with another job"));
+
+    // One that gives no answer at all.
+    remove(&app, &owner, &site).await.assert_redirect();
+    let runner = support::backups::server("0.14.0");
+    for key in ["job.start", "job.status"] {
+        runner.on_key(key, FakeResponse::exit(255).stderr("Connection timed out"));
+    }
+    let remote = support::backups::remote(&runner);
+    let next = Box::pin(php_versions::advance(&remote, change.id)).await?;
+    assert_eq!(next, Next::Silent);
+    let change = SitePhpChange::find_or_fail(change.id).await?;
+    assert_eq!(change.leftover, Some(PhpLeftover::Removing));
     Ok(())
 }
 
@@ -1535,9 +1547,52 @@ async fn the_first_page_names_the_worst_limit_until_the_values_change(app: Appli
             ..PhpSettings::default()
         })),
         finished_at: laravel::now().timestamp(),
+        created_at: laravel::now().minus(1.minute()).timestamp(),
     })
     .await?;
     assert_eq!(limit(&app, &owner, &site, "").await, Value::Null);
+
+    // One more after it. The first agents have it in one number with the old ones.
+    app.travel(10.minutes());
+    let mut report = used(site.id, json!({ "out_of_memory": hit(4) }));
+    upkeep(&app, site.server_id, "0.15.0", json!([report])).await;
+    let shown = limit(&app, &owner, &site, "").await;
+    assert_eq!((&shown["of"], shown.get("count")), (&json!("memory"), None));
+
+    // The others count it alone, and say when they could not read the log.
+    report["out_of_memory"]["count"] = json!(1);
+    report["log_read_at"] = json!(10_000_000 - 500);
+    report["failures_since"] = json!(10_000_000 - 630);
+    upkeep(&app, site.server_id, "0.15.0", json!([report])).await;
+    assert_eq!(limit(&app, &owner, &site, "").await["count"], json!(1));
+    let used = async |key: &str| {
+        let page = app
+            .get(format!("/sites/{}/php", site.public_id))
+            .acting_as(&owner)
+            .await;
+        page.assert_ok().assert_inertia().page().props["php_values"]["used"][key].clone()
+    };
+    for (key, seconds) in [("log_read_at", 500), ("failures_since", 630)] {
+        let at: Timestamp = used(key).await.as_str().unwrap().parse().unwrap();
+        assert_eq!(
+            at.as_second(),
+            laravel::now().timestamp().as_second() - seconds,
+            "{key}"
+        );
+    }
+    // The old values came back before the server counted again: it knows of no change.
+    report["failures_since"] = json!(9_990_000);
+    upkeep(&app, site.server_id, "0.15.0", json!([report])).await;
+    let shown = limit(&app, &owner, &site, "").await;
+    assert_eq!((&shown["of"], shown.get("count")), (&json!("memory"), None));
+
+    report["log_read_at"] = json!(10_000_000 - 900);
+    upkeep(&app, site.server_id, "0.15.0", json!([report])).await;
+    assert_eq!(used("log_unread_since").await, Value::Null);
+    report["log_read_at"] = json!(10_000_000 - 1200);
+    upkeep(&app, site.server_id, "0.15.0", json!([report])).await;
+    let since: Timestamp = used("log_unread_since").await.as_str().unwrap().parse().unwrap();
+    assert_eq!(since.as_second(), laravel::now().timestamp().as_second() - 1200);
     Ok(())
 }
 
@@ -2005,8 +2060,10 @@ async fn the_panel_follows_what_the_server_has(app: Application) -> laravel::Res
     finish(&change).await?;
     assert_eq!(has().await?, on(&["gmp", "imagick", "soap"]));
 
-    // A server that was set up again has none.
+    // A server that does not have the site says nothing. One that was set up again has it, with none.
     upkeep(None).await;
+    assert_eq!(has().await?, on(&["gmp", "imagick", "soap"]));
+    upkeep(Some(&[])).await;
     assert!(Site::find_or_fail(site.id).await?.php_extensions.is_none());
     Ok(())
 }
@@ -2030,8 +2087,25 @@ async fn look(app: &Application, site: &Site, versions: Value, settings: Value) 
         .collect();
     let status = json!({ "versions": versions, "terminal": null, "suggested": null, "settings": settings });
     runner.on_key("php.status", FakeResponse::ok().stdout(status.to_string()));
+    runner.on_key("job.status", support::backups::unknown());
     let server_id = site.server_id;
     app.job(ServerUpkeep { server_id }).await.assert_succeeded();
+}
+
+/// The same with a whole answer, and with what the server says about the job of a change.
+async fn look_with(app: &Application, site: &Site, status: String, job: FakeResponse) -> Vec<String> {
+    app.travel(5.minutes());
+    let runner = support::FakeRemote::new().install(app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+    );
+    runner.on_key("php.usage", FakeResponse::ok().stdout("[]"));
+    runner.on_key("php.status", FakeResponse::ok().stdout(status));
+    runner.on_key("job.status", job);
+    let server_id = site.server_id;
+    app.job(ServerUpkeep { server_id }).await.assert_succeeded();
+    runner.keys()
 }
 
 /// Sends the newest change to a server that takes it and then does not answer for hours.
@@ -2203,6 +2277,547 @@ async fn a_change_that_the_site_has_already_is_done(app: Application) -> laravel
         assert_eq!(change.state, state, "{:?}", change.error);
         assert_eq!(Site::find_or_fail(site.id).await?.php_version.as_deref(), Some(has));
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_change_is_only_done_when_the_server_has_the_site(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    let id = site.id;
+    let chosen = PhpSettings {
+        memory: Some(256),
+        ..PhpSettings::default()
+    };
+    update!(site {
+        php_settings: Json(chosen)
+    })
+    .await?;
+    has(&mut site, &["gmp"], None).await?;
+    let answer = |sites: Value, settings: Value, extensions: Value| {
+        let status = json!({
+            "versions": [{ "version": "8.4", "release": "8.4.14", "ready": true, "sites": sites, "in_use": false }],
+            "terminal": null, "suggested": null, "settings": settings, "site_extensions": extensions,
+        });
+        FakeResponse::ok().stdout(status.to_string())
+    };
+    let refused = async |status: FakeResponse| {
+        let runner = support::backups::server("0.15.0");
+        runner.on_key("php.status", status);
+        let refusal = "Error: This server has no such site";
+        runner.on_key("job.start", FakeResponse::exit(1).stderr(refusal));
+        runner.on_key("job.status", support::backups::unknown());
+        laravel::Result::<PhpChangeState>::Ok(step(&newest().await?, &runner).await?.0.state)
+    };
+    // The server does not have the site, or this Sokmo cannot read what it says about one.
+    let newer = json!([{ "site": id, "settings": { "memory": "all" } }]);
+    for status in [
+        answer(json!([]), json!([]), json!([])),
+        answer(json!([id]), newer, json!([])),
+    ] {
+        app.travel(1.minute());
+        choose(&app, &owner, &site, json!({})).await.assert_redirect();
+        assert_eq!(refused(status).await?, PhpChangeState::Failed);
+        assert_eq!(Site::find_or_fail(id).await?.chosen_php(), chosen);
+    }
+    let newer = json!([{ "site": id, "on": ["from-the-future"] }]);
+    for status in [
+        answer(json!([]), json!([]), json!([])),
+        answer(json!([id]), json!([]), newer),
+    ] {
+        app.travel(1.minute());
+        extend(&app, &owner, &site, json!({ "remove": ["gmp"] }))
+            .await
+            .assert_redirect();
+        assert_eq!(refused(status).await?, PhpChangeState::Failed);
+        assert_eq!(Site::find_or_fail(id).await?.chosen_extensions().on, on(&["gmp"]));
+    }
+    // It has the site, with the defaults.
+    app.travel(1.minute());
+    choose(&app, &owner, &site, json!({})).await.assert_redirect();
+    let status = answer(json!([id]), json!([]), json!([]));
+    assert_eq!(refused(status).await?, PhpChangeState::Done);
+    assert!(Site::find_or_fail(id).await?.php_settings.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_sokmo_cannot_read_about_one_site_says_nothing_about_another(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    has(&mut site, &["gmp"], None).await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    let mut other = Site::factory().recycle(&team).recycle(&server).create().await?;
+    update!(other {
+        runtime: Runtime::Php,
+        php_version: "8.4",
+        setup_status: SetupStatus::Ok,
+    })
+    .await?;
+    let mut status = json!({
+        "versions": [{ "version": "8.5", "release": "8.5.1", "ready": true, "sites": [site.id, other.id], "in_use": true }],
+        "terminal": null, "suggested": null,
+        "settings": [{ "site": other.id, "settings": { "memory": "all" } }],
+        "site_extensions": [{ "site": site.id, "on": ["gmp", "from-the-future"] }],
+    });
+    look_with(&app, &site, status.to_string(), support::backups::unknown()).await;
+    for id in [site.id, other.id] {
+        assert_eq!(Site::find_or_fail(id).await?.php(), Some(PhpVersion::V8_5));
+    }
+    // Its extensions are not gone, only not readable here.
+    assert_eq!(Site::find_or_fail(site.id).await?.chosen_extensions().on, on(&["gmp"]));
+
+    // A third site went back to the defaults. Nobody can tell while an entry does not even name its site.
+    let mut plain = Site::factory().recycle(&team).recycle(&server).create().await?;
+    update!(plain {
+        runtime: Runtime::Php,
+        php_version: "8.5",
+        php_settings: Json(PhpSettings {
+            memory: Some(256),
+            ..PhpSettings::default()
+        }),
+        setup_status: SetupStatus::Ok,
+    })
+    .await?;
+    has(&mut plain, &["gmp"], None).await?;
+    status["versions"][0]["sites"] = json!([site.id, other.id, plain.id]);
+    let mut nameless = status.clone();
+    nameless["settings"][0]["site"] = json!("shop");
+    nameless["site_extensions"][0]["site"] = json!("shop");
+    for (status, keeps) in [(nameless, true), (status, false)] {
+        app.travel(1.hour());
+        look_with(&app, &site, status.to_string(), support::backups::unknown()).await;
+        let plain = Site::find_or_fail(plain.id).await?;
+        assert_eq!(
+            (plain.php_settings.is_some(), plain.php_extensions.is_some()),
+            (keeps, keeps)
+        );
+        assert_eq!(Site::find_or_fail(site.id).await?.chosen_extensions().on, on(&["gmp"]));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn work_on_another_site_does_not_put_off_the_look_at_a_lost_change(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let id = site.id;
+    look(&app, &site, json!({ "8.4": [id] }), json!([])).await;
+    ask(&app, &owner, &site, "8.5").await.assert_redirect();
+    lost(&app).await?;
+
+    let server = Server::find_or_fail(site.server_id).await?;
+    let mut other = Site::factory().recycle(&team).recycle(&server).create().await?;
+    update!(other {
+        runtime: Runtime::Php,
+        php_version: "8.4",
+        setup_status: SetupStatus::Ok,
+    })
+    .await?;
+    app.travel(1.minute());
+    knows(&other, &extension_status(Some((other.id, &[])))).await?;
+    look(&app, &site, json!({ "8.4": [other.id], "8.5": [id] }), json!([])).await;
+    assert_eq!(Site::find_or_fail(id).await?.php(), Some(PhpVersion::V8_5));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_that_is_found_later_has_the_time_when_the_server_did_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let on = json!([{ "version": "8.4", "release": "8.4.14", "ready": true, "sites": [site.id], "in_use": true }]);
+    for (memory, job, seconds) in [
+        (256, job("change_php", "succeeded", "changing", json!({})), 8),
+        // The server keeps a job for some days. Without it, the time when it was sent is close enough.
+        (512, support::backups::unknown(), 0),
+    ] {
+        choose(&app, &owner, &site, json!({ "memory": memory }))
+            .await
+            .assert_redirect();
+        lost(&app).await?;
+        let status = json!({
+            "versions": on, "terminal": null, "suggested": null,
+            "settings": [{ "site": site.id, "settings": { "memory": memory } }],
+        });
+        look_with(&app, &site, status.to_string(), job).await;
+        let change = newest().await?;
+        assert_eq!(change.state, PhpChangeState::Done);
+        assert_eq!(
+            change.finished_at,
+            change.sent_at.map(|sent| sent.plus(seconds.seconds()))
+        );
+
+        // A request ran into the new limit while the panel heard nothing.
+        let hit = json!({ "out_of_memory": { "count": 3, "last": 10_000_000 - 4 * 3600 } });
+        upkeep(&app, site.server_id, "0.15.0", json!([used(site.id, hit)])).await;
+        assert_eq!(limit(&app, &owner, &site, "").await["of"], json!("memory"));
+    }
+    Ok(())
+}
+
+/// The site is right at once. The end of the change waits for the job, or until the server does not know it.
+#[laravel::test]
+async fn a_change_waits_for_its_job_and_the_site_does_not(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let status = |version: &str, memory: u16| {
+        let on =
+            json!([{ "version": version, "release": "8.4.14", "ready": true, "sites": [site.id], "in_use": true }]);
+        let settings = json!([{ "site": site.id, "settings": { "memory": memory } }]);
+        json!({ "versions": on, "terminal": null, "suggested": null, "settings": settings }).to_string()
+    };
+    let succeeded = || job("change_php", "succeeded", "changing", json!({}));
+    for (version, memory, job, seconds) in [
+        ("8.4", 256, succeeded(), 8),
+        ("8.4", 512, support::backups::unknown(), 0),
+        ("8.5", 512, succeeded(), 8),
+        ("8.6", 512, support::backups::unknown(), 0),
+    ] {
+        let before = Site::find_or_fail(site.id).await?;
+        let asked = if before.php_version.as_deref() == Some(version) {
+            choose(&app, &owner, &site, json!({ "memory": memory })).await
+        } else {
+            ask(&app, &owner, &site, version).await
+        };
+        asked.assert_redirect();
+        lost(&app).await?;
+        for silent in [
+            FakeResponse::exit(255),
+            self::job("change_php", "running", "changing", json!({})),
+            // A word of a newer agent.
+            self::job("change_php", "resting", "changing", json!({ "finished_at": null })),
+        ] {
+            look_with(&app, &site, status(version, memory), silent).await;
+            let now = Site::find_or_fail(site.id).await?;
+            assert_eq!(now.php_version.as_deref(), Some(version));
+            assert_eq!(now.chosen_php().memory, Some(memory));
+            assert_eq!(newest().await?.state, PhpChangeState::Failed, "{version} {memory}");
+        }
+        look_with(&app, &site, status(version, memory), job).await;
+        let change = newest().await?;
+        assert_eq!(change.state, PhpChangeState::Done, "{version} {memory}");
+        assert_eq!(
+            change.finished_at,
+            change.sent_at.map(|sent| sent.plus(seconds.seconds()))
+        );
+    }
+    Ok(())
+}
+
+/// The same for extensions that came, and for one that only lasts longer.
+#[laravel::test]
+async fn extensions_wait_for_their_job_and_the_site_does_not(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    let soon = laravel::now().plus(20.hours()).timestamp();
+    has(&mut site, &["imagick", "xdebug"], Some(soon)).await?;
+    knows(&site, &extension_status(Some((site.id, &["imagick", "xdebug"])))).await?;
+    extend(&app, &owner, &site, json!({ "minutes": 1440 }))
+        .await
+        .assert_redirect();
+    let until = lost(&app).await?.sent_at.unwrap().plus(24.hours());
+    let mut status: Value = serde_json::from_str(&extension_status(Some((site.id, &["imagick", "xdebug"])))).unwrap();
+    status["site_extensions"][0]["until"] = json!(until.as_second());
+    for (job, ends) in [
+        (FakeResponse::exit(255), PhpChangeState::Failed),
+        (support::backups::unknown(), PhpChangeState::Done),
+    ] {
+        look_with(&app, &site, status.to_string(), job).await;
+        let now = Site::find_or_fail(site.id).await?.chosen_extensions();
+        assert_eq!(now.until.map(|until| until.as_second()), Some(until.as_second()));
+        assert_eq!(newest().await?.state, ends);
+    }
+
+    // Nothing changed for a retry, so a server that forgot the job does not make it a success.
+    let mut site = Site::find_or_fail(site.id).await?;
+    has(&mut site, &["imagick"], None).await?;
+    knows(&site, &broken(&site, &["imagick"], &["imagick"])).await?;
+    app.travel(1.minute());
+    extend(&app, &owner, &site, json!({ "again": ["imagick"] }))
+        .await
+        .assert_redirect();
+    lost(&app).await?;
+    for job in [FakeResponse::exit(255), support::backups::unknown()] {
+        look_with(&app, &site, extension_status(Some((site.id, &["imagick"]))), job).await;
+        assert_eq!(newest().await?.state, PhpChangeState::Failed);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_damaged_job_does_not_hide_the_end_of_another(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let shop = live(&team, "0.15.0").await?;
+    let mut blog = live(&team, "0.15.0").await?;
+    update!(blog {
+        server_id: shop.server_id
+    })
+    .await?;
+    let on =
+        json!([{ "version": "8.4", "release": "8.4.14", "ready": true, "sites": [shop.id, blog.id], "in_use": true }]);
+    // The order of the two is the same, so each of them is the damaged one once.
+    for (memory, damaged) in [(256, 0), (512, 1)] {
+        let mut changes = Vec::new();
+        for site in [&shop, &blog] {
+            choose(&app, &owner, site, json!({ "memory": memory }))
+                .await
+                .assert_redirect();
+            changes.push(lost(&app).await?);
+        }
+        let settings: Vec<_> = [&shop, &blog]
+            .map(|site| json!({ "site": site.id, "settings": { "memory": memory } }))
+            .into();
+        let status = json!({ "versions": on, "terminal": null, "suggested": null, "settings": settings }).to_string();
+        // Without a connection there is no use in asking about the next one.
+        let asked = look_with(&app, &shop, status.clone(), FakeResponse::exit(255)).await;
+        assert_eq!(asked.iter().filter(|key| *key == "job.status").count(), 1);
+
+        app.travel(5.minutes());
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+        );
+        runner.on_key("php.usage", FakeResponse::ok().stdout("[]"));
+        runner.on_key("php.status", FakeResponse::ok().stdout(status));
+        let bad = changes[damaged].job_id.unwrap().to_string();
+        runner.on(
+            move |command| command.key == "job.status" && command.script.contains(&bad),
+            FakeResponse::exit(1).stderr("Error: Damaged job status"),
+        );
+        runner.on_key("job.status", job("change_php", "succeeded", "changing", json!({})));
+        let server_id = shop.server_id;
+        app.job(ServerUpkeep { server_id }).await.assert_succeeded();
+        for (at, change) in changes.iter().enumerate() {
+            let state = SitePhpChange::find_or_fail(change.id).await?.state;
+            let ends = if at == damaged {
+                PhpChangeState::Failed
+            } else {
+                PhpChangeState::Done
+            };
+            assert_eq!(state, ends, "{memory} {at}");
+        }
+    }
+    Ok(())
+}
+
+/// The next change began before the job of the first one had an answer.
+#[laravel::test]
+async fn a_job_that_worked_settles_its_own_change_only(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let on = json!([{ "version": "8.4", "release": "8.4.14", "ready": true, "sites": [site.id], "in_use": true }]);
+    let settings = json!([{ "site": site.id, "settings": { "memory": 256 } }]);
+    let status = json!({ "versions": on, "terminal": null, "suggested": null, "settings": settings }).to_string();
+    choose(&app, &owner, &site, json!({ "memory": 256 }))
+        .await
+        .assert_redirect();
+    let first = lost(&app).await?;
+    look_with(&app, &site, status.clone(), FakeResponse::exit(255)).await;
+    choose(&app, &owner, &site, json!({ "memory": 512 }))
+        .await
+        .assert_redirect();
+    let second = newest().await?;
+
+    look_with(
+        &app,
+        &site,
+        status,
+        job("change_php", "succeeded", "changing", json!({})),
+    )
+    .await;
+    let first = SitePhpChange::find_or_fail(first.id).await?;
+    assert_eq!(first.state, PhpChangeState::Done);
+    assert_eq!(first.finished_at, first.sent_at.map(|sent| sent.plus(8.seconds())));
+    let now = newest().await?;
+    assert_eq!((now.id, now.state), (second.id, PhpChangeState::Queued));
+    assert_eq!(Site::find_or_fail(site.id).await?.chosen_php().memory, Some(256));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_extension_that_ended_by_itself_is_no_failure(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let without = extension_status(Some((site.id, &[])));
+    for seen in [true, false] {
+        knows(&site, &without).await?;
+        app.travel(1.minute());
+        extend(&app, &owner, &site, json!({ "add": ["xdebug"], "minutes": 1440 }))
+            .await
+            .assert_redirect();
+        let until = lost(&app).await?.sent_at.unwrap().plus(24.hours());
+        if seen {
+            let mut status: Value = serde_json::from_str(&extension_status(Some((site.id, &["xdebug"])))).unwrap();
+            status["site_extensions"][0]["until"] = json!(until.as_second());
+            look_with(&app, &site, status.to_string(), FakeResponse::exit(255)).await;
+            assert_eq!(
+                Site::find_or_fail(site.id).await?.chosen_extensions().on,
+                on(&["xdebug"])
+            );
+        }
+        app.travel(20.hours());
+        let answer = job("change_php", "succeeded", "changing", json!({}));
+        look_with(&app, &site, without.clone(), answer).await;
+        let change = newest().await?;
+        assert_eq!(change.state, PhpChangeState::Done, "{seen}");
+        assert_eq!(change.finished_at, change.sent_at.map(|sent| sent.plus(8.seconds())));
+        assert!(Site::find_or_fail(site.id).await?.chosen_extensions().on.is_empty());
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_retry_waits_until_the_server_names_its_site_again(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    has(&mut site, &["imagick"], None).await?;
+    knows(&site, &broken(&site, &["imagick"], &["imagick"])).await?;
+    app.travel(1.minute());
+    extend(&app, &owner, &site, json!({ "again": ["imagick"] }))
+        .await
+        .assert_redirect();
+    lost(&app).await?;
+    let succeeded = || job("change_php", "succeeded", "changing", json!({}));
+    look_with(&app, &site, extension_status(None), succeeded()).await;
+    assert_eq!(newest().await?.state, PhpChangeState::Failed);
+    look_with(
+        &app,
+        &site,
+        extension_status(Some((site.id, &["imagick"]))),
+        succeeded(),
+    )
+    .await;
+    assert_eq!(newest().await?.state, PhpChangeState::Done);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_job_that_gave_no_end_is_asked_again(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    has(&mut site, &["imagick"], None).await?;
+    knows(&site, &broken(&site, &["imagick"], &["imagick"])).await?;
+    app.travel(1.minute());
+    extend(&app, &owner, &site, json!({ "again": ["imagick"] }))
+        .await
+        .assert_redirect();
+    lost(&app).await?;
+    let answer = |state: &str| job("change_php", state, "changing", json!({}));
+    for (job, ends) in [
+        (FakeResponse::exit(255), PhpChangeState::Failed),
+        (answer("running"), PhpChangeState::Failed),
+        (answer("succeeded"), PhpChangeState::Done),
+    ] {
+        look_with(&app, &site, extension_status(Some((site.id, &["imagick"]))), job).await;
+        assert_eq!(newest().await?.state, ends);
+    }
+    Ok(())
+}
+
+/// Its registration is missing, so the answer says nothing about what a person chose.
+#[laravel::test]
+async fn a_site_that_the_server_does_not_have_keeps_its_extensions(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    has(&mut site, &["gmp"], None).await?;
+    look_with(&app, &site, extension_status(None), support::backups::unknown()).await;
+    assert_eq!(Site::find_or_fail(site.id).await?.chosen_extensions().on, on(&["gmp"]));
+    // It has the site, and leaves out one without extensions.
+    let mut status: Value = serde_json::from_str(&extension_status(Some((site.id, &[])))).unwrap();
+    status["site_extensions"] = json!([]);
+    app.travel(1.hour());
+    look_with(&app, &site, status.to_string(), support::backups::unknown()).await;
+    assert!(Site::find_or_fail(site.id).await?.php_extensions.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_retry_that_the_server_finished_during_an_outage_is_no_failure(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    has(&mut site, &["imagick"], None).await?;
+    let works = extension_status(Some((site.id, &["imagick"])));
+    let answer = |state: &str| job("change_php", state, "changing", json!({}));
+    // One that really failed stays failed, also when an update of the server repairs the extension later.
+    for (state, ends) in [("failed", PhpChangeState::Failed), ("succeeded", PhpChangeState::Done)] {
+        knows(&site, &broken(&site, &["imagick"], &["imagick"])).await?;
+        app.travel(1.minute());
+        extend(&app, &owner, &site, json!({ "again": ["imagick"] }))
+            .await
+            .assert_redirect();
+        lost(&app).await?;
+        look_with(&app, &site, works.clone(), answer(state)).await;
+        assert_eq!(newest().await?.state, ends);
+    }
+    app.get("/audit")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.meta.again", "imagick")
+        .equals("entries.0.result", "succeeded");
+
+    // The same for a longer time.
+    let soon = laravel::now().plus(20.hours()).timestamp();
+    has(&mut site, &["imagick", "xdebug"], Some(soon)).await?;
+    extend(&app, &owner, &site, json!({ "minutes": 1440 }))
+        .await
+        .assert_redirect();
+    let until = lost(&app).await?.sent_at.unwrap().plus(24.hours());
+    let mut status: Value = serde_json::from_str(&extension_status(Some((site.id, &["imagick", "xdebug"])))).unwrap();
+    status["site_extensions"][0]["until"] = json!(until.as_second());
+    look_with(&app, &site, status.to_string(), answer("succeeded")).await;
+    assert_eq!(newest().await?.state, PhpChangeState::Done);
+    let now = Site::find_or_fail(site.id).await?.chosen_extensions();
+    assert_eq!(now.until.map(|until| until.as_second()), Some(until.as_second()));
+
+    // Also for two minutes, which could be the clock of the server without the job.
+    let before = laravel::now().plus(24.hours()).minus(2.minutes()).timestamp();
+    has(&mut site, &["imagick", "xdebug"], Some(before)).await?;
+    extend(&app, &owner, &site, json!({ "minutes": 1440 }))
+        .await
+        .assert_redirect();
+    let until = lost(&app).await?.sent_at.unwrap().plus(24.hours());
+    status["site_extensions"][0]["until"] = json!(until.as_second());
+    look_with(&app, &site, status.to_string(), answer("succeeded")).await;
+    assert_eq!(newest().await?.state, PhpChangeState::Done);
+    let now = Site::find_or_fail(site.id).await?.chosen_extensions();
+    assert_eq!(now.until.map(|until| until.as_second()), Some(until.as_second()));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_start_without_any_answer_counts_as_silence(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    ask(&app, &owner, &site, "8.5").await.assert_redirect();
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+    );
+    for key in ["job.start", "job.status"] {
+        runner.on_key(key, FakeResponse::exit(255).stderr("Connection timed out"));
+    }
+    let change_id = newest().await?.id;
+    app.job(ChangeSitePhp { change_id }).await.assert_succeeded();
+    let asked = |key: &str| runner.keys().iter().filter(|one| *one == key).count();
+    // One look to be sure, and then the worker is free.
+    assert_eq!((asked("job.start"), asked("job.status")), (1, 2));
+    assert_eq!(newest().await?.state, PhpChangeState::Running);
     Ok(())
 }
 
@@ -2813,7 +3428,7 @@ async fn the_diary_says_once_that_xdebug_ended_by_itself(app: Application) -> la
     let until = laravel::now().plus(5.hours()).timestamp();
     has(&mut site, &["xdebug"], Some(until)).await?;
     app.travel(61.minutes());
-    upkeep(extensions(None)).await;
+    upkeep(extensions(Some((site.id, &[])))).await;
     assert_eq!(ended().await?.len(), 2);
     assert!(Site::find_or_fail(site.id).await?.php_extensions.is_none());
     Ok(())

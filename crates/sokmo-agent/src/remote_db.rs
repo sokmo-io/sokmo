@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::{
-    agent::{DatabaseIdentity, NewDatabaseLogin, RemoteDatabase, private_pair},
+    agent::{DATABASE_LEFT, DatabaseIdentity, NewDatabaseLogin, RemoteDatabase, private_pair},
     database::{
         DATABASE, DatabaseKind, QUEUE, database_sql, is_identifier, is_login, ownership_sql, unused_role_sql,
         valid_owner,
@@ -165,10 +165,15 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
             }
             let report = if queue { QUEUE } else { DATABASE };
             let sql = format!("SET SESSION AUTHORIZATION \"{}\";\n{report}", site.name);
-            print!("{}", query(host, &site.name, &sql)?);
+            print!("{}", query_for(host, REPORT, &site.name, &sql)?);
             Ok(())
         }
     }
+}
+
+/// Whether a request only looks into a database. Then no deploy or removal has to wait for it.
+pub fn only_reads(data: &[u8]) -> bool {
+    matches!(serde_json::from_slice(data), Ok(RemoteDatabase::Status { .. }))
 }
 
 fn registry(host: &impl Host) -> Result<Vec<Grant>> {
@@ -245,7 +250,7 @@ fn sizes(host: &impl Host, grants: &[Grant]) -> Result<()> {
             "SELECT datname,pg_database_size(oid) FROM pg_database WHERE datname IN ({});",
             names.join(",")
         );
-        print!("{}", query(host, "postgres", &sql)?);
+        print!("{}", query_for(host, crate::database::SIZES, "postgres", &sql)?);
     }
     result
 }
@@ -275,12 +280,13 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
     let postgresql = site.kind == DatabaseKind::Postgresql;
     let sql = database_sql(name, password, owner).map_err(anyhow::Error::msg)?;
     check_firewall(host)?;
+    // A new password for a site that is in use. When that fails, its way in stays as it was.
+    let live = current.is_some_and(|i| grants[i].access == Access::Active);
     let index = if let Some(i) = current {
-        ensure!(
-            grants[i].access != Access::Revoking,
-            "Finish revoking database access first"
-        );
-        if grants[i].access != Access::Active {
+        if grants[i].access == Access::Revoking {
+            close(host, &grants, &site, grants[i].source)?;
+        }
+        if !live {
             // A grant that failed halfway closed the way in, and the logins of people are still there.
             let logins = std::mem::take(&mut grants[i].logins);
             grants[i] = Grant { logins, ..grant };
@@ -300,27 +306,40 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
     };
     host.save(STATE, &serde_json::to_vec(&grants)?)?;
     let ca = if postgresql {
-        let ca = public.then(|| public_listener(host, address)).transpose()?;
-        postgres(host, &sql)?;
-        ca
+        public.then(|| public_listener(host, address)).transpose()?
     } else {
-        let ca = listen::open(host, address, public)?;
-        sites::create(host, &site, password, source, public)?;
-        ca
+        listen::open(host, address, public)?
     };
-    // Persist before opening access so a retry can always finish cleanup.
-    grants[index].access = Access::Active;
-    host.save(STATE, &serde_json::to_vec(&grants)?)?;
-    let opened = if postgresql { hba(host, &grants) } else { Ok(()) };
-    let result = opened.and_then(|()| firewall(host, site.kind, source, true));
-    if result.is_err() {
-        grants[index].access = Access::Revoking;
-        host.save(STATE, &serde_json::to_vec(&grants)?)?;
-        close(host, &grants, &site, source)?;
-        grants[index].access = Access::Pending;
-        host.save(STATE, &serde_json::to_vec(&grants)?)?;
+    let database = || {
+        if postgresql {
+            postgres(host, &sql)
+        } else {
+            sites::create(host, &site, password, source, public)
+        }
+    };
+    if !live {
+        database()?;
+        // Persist before opening access so a retry can always finish cleanup.
+        grants[index].access = Access::Active;
+        host.save(STATE, &serde_json::to_vec(&grants)?).context(DATABASE_LEFT)?;
     }
-    result?;
+    let opened = if postgresql { hba(host, &grants) } else { Ok(()) };
+    let mut result = opened.and_then(|()| firewall(host, site.kind, source, true));
+    if live {
+        // Last, because the app still has the old password when something before it fails.
+        result = result.and_then(|()| database());
+    }
+    if result.is_err() && !live {
+        let closed = (|| {
+            grants[index].access = Access::Revoking;
+            host.save(STATE, &serde_json::to_vec(&grants)?)?;
+            close(host, &grants, &site, source)?;
+            grants[index].access = Access::Pending;
+            host.save(STATE, &serde_json::to_vec(&grants)?)
+        })();
+        closed.context(DATABASE_LEFT)?;
+    }
+    result.context(DATABASE_LEFT)?;
     if let Some(pem) = ca {
         print!("{pem}");
     }
@@ -399,26 +418,33 @@ fn remove_login(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentit
     hba(host, &grants)
 }
 
+const PSQL: [&str; 11] = [
+    "/usr/sbin/runuser",
+    "-u",
+    "postgres",
+    "--",
+    "/usr/bin/psql",
+    "-XAtqw",
+    "-p",
+    "5432",
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-d",
+];
+
 pub(crate) fn query(host: &impl Host, db: &str, sql: &str) -> Result<String> {
-    host.run(
-        "/usr/sbin/runuser",
-        &[
-            "-u",
-            "postgres",
-            "--",
-            "/usr/bin/psql",
-            "-XAtqw",
-            "-p",
-            "5432",
-            "-v",
-            "ON_ERROR_STOP=1",
-            "-d",
-            db,
-        ],
-        sql.as_bytes(),
-        &[0],
-    )
+    let args = [&PSQL[1..], &[db]].concat();
+    host.run(PSQL[0], &args, sql.as_bytes(), &[0])
 }
+
+/// [`query`] that ends after so many seconds, also when PostgreSQL takes the connection and says nothing.
+fn query_for(host: &impl Host, seconds: &str, db: &str, sql: &str) -> Result<String> {
+    let args = [&["--kill-after=2", seconds], &PSQL[..], &[db]].concat();
+    host.run("/usr/bin/timeout", &args, sql.as_bytes(), &[0])
+}
+
+/// A little more than the report gives itself.
+const REPORT: &str = "14";
 
 /// Whether PostgreSQL has this address in its settings.
 pub(crate) fn listens(host: &impl Host, address: IpAddr) -> Result<bool> {
@@ -429,45 +455,78 @@ pub(crate) fn listens(host: &impl Host, address: IpAddr) -> Result<bool> {
         .any(|one| one.trim() == "*" || one.trim().parse() == Ok(address)))
 }
 
+/// Adds the addresses that active sites use, because the files can lack some while PostgreSQL still has them.
+fn keep_used(host: &impl Host, next: &mut Vec<String>) -> Result<()> {
+    for one in addresses(host, DatabaseKind::Postgresql)? {
+        let one = one.to_string();
+        if !next.contains(&one) {
+            next.push(one);
+        }
+    }
+    Ok(())
+}
+
 const ISSUE: &str = include_str!("postgres-tls.sh");
 const TLS: &str = "conf.d/90-sokmo-tls.conf";
 
-pub(crate) fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
-    let listen = query(host, "postgres", "SHOW listen_addresses;")?;
-    let mut addresses = Vec::new();
-    let mut names = vec![address.to_string()];
-    for part in listen.trim().split(',').map(str::trim) {
-        if part != "localhost" {
-            let ip = part.parse::<IpAddr>().context("Unexpected PostgreSQL listener")?;
-            ensure!(ip.is_loopback() || valid_endpoint(ip), "Invalid PostgreSQL listener");
-            if !ip.is_loopback() && ip != address {
-                names.push(ip.to_string());
+/// The addresses that PostgreSQL has after its next start. A mistake in its files hides some of them, and then
+/// the ones that it has now count. A row without a file is no mistake: that setting was taken out.
+const NEXT_ADDRESSES: &str = "SELECT CASE WHEN EXISTS (SELECT FROM pg_file_settings
+        WHERE name IS NULL AND sourcefile IS NOT NULL)
+    THEN current_setting('listen_addresses')
+    ELSE coalesce((SELECT setting FROM pg_file_settings WHERE lower(name) = 'listen_addresses'
+        ORDER BY seqno DESC LIMIT 1), (SELECT boot_val FROM pg_settings WHERE name = 'listen_addresses')) END;";
+
+fn listeners(host: &impl Host, sql: &str) -> Result<Vec<String>> {
+    let listen = query(host, "postgres", sql)?;
+    let parts = listen.trim().split(',').map(str::trim);
+    parts
+        .map(|part| {
+            if part != "localhost" {
+                let ip = part.parse::<IpAddr>().context("Unexpected PostgreSQL listener")?;
+                ensure!(ip.is_loopback() || valid_endpoint(ip), "Invalid PostgreSQL listener");
             }
+            Ok(part.to_owned())
+        })
+        .collect()
+}
+
+pub(crate) fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
+    let now = listeners(host, "SHOW listen_addresses;")?;
+    let mut next = listeners(host, NEXT_ADDRESSES)?;
+    let mut names = vec![address.to_string()];
+    for ip in now.iter().filter_map(|part| part.parse::<IpAddr>().ok()) {
+        if !ip.is_loopback() && ip != address {
+            names.push(ip.to_string());
         }
-        addresses.push(part.to_owned());
     }
-    let bound = addresses.contains(&address.to_string());
+    let bound = now.contains(&address.to_string());
     let v = version(host)?;
     let (ca, changed) = install_tls(host, &v, &names)?;
-    // A new grant may arrive before a pending unbind takes effect.
-    let retiring = host.config(LISTENER)?.as_deref() == Some(&format!("retiring {address}"));
-    if !bound || retiring {
+    let had = next.len();
+    let absent = !next.contains(&address.to_string());
+    keep_used(host, &mut next)?;
+    if absent {
         host.save(LISTENER, address.to_string().as_bytes())?;
-        if !bound {
-            addresses.push(address.to_string());
+        if !next.contains(&address.to_string()) {
+            next.push(address.to_string());
         }
+    }
+    let missing = next.len() > had;
+    if missing {
         postgres(
             host,
-            &format!("ALTER SYSTEM SET listen_addresses = '{}';", addresses.join(",")),
+            &format!("ALTER SYSTEM SET listen_addresses = '{}';", next.join(",")),
         )?;
     }
-    if !bound || changed || retiring {
+    // It only restarts for a setting that it has read.
+    if missing || changed || !bound {
         host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "reload"])?;
-        ensure!(
-            bound,
-            "Restart PostgreSQL on the database server to bind its public address, then try again."
-        );
     }
+    ensure!(
+        bound,
+        "Restart PostgreSQL on the database server to bind its public address, then try again."
+    );
     // A reload can succeed while PostgreSQL keeps serving its previous certificate.
     let check = r#"for attempt in 1 2 3; do
         if chain=$(timeout 4 openssl s_client -starttls postgres -connect localhost:5432 -noservername \
@@ -575,17 +634,10 @@ fn remove_listener(host: &impl Host, address: IpAddr) -> Result<()> {
     if host.config(LISTENER)?.as_deref() != Some(&address.to_string()) {
         return Ok(());
     }
-    let listen = query(host, "postgres", "SHOW listen_addresses;")?;
-    let keep: Vec<_> = listen
-        .trim()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| *s != address.to_string())
-        .collect();
-    ensure!(
-        keep.contains(&"localhost") && keep.iter().all(|s| *s == "localhost" || s.parse::<IpAddr>().is_ok()),
-        "Unexpected listener"
-    );
+    let mut keep = listeners(host, NEXT_ADDRESSES)?;
+    keep.retain(|one| *one != address.to_string());
+    ensure!(keep.iter().any(|one| one == "localhost"), "Unexpected listener");
+    keep_used(host, &mut keep)?;
     postgres(
         host,
         &format!("ALTER SYSTEM SET listen_addresses = '{}';", keep.join(",")),
@@ -681,6 +733,22 @@ fn hba(host: &impl Host, grants: &[Grant]) -> Result<()> {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    #[test]
+    fn only_a_question_about_one_database_waits_for_nobody() {
+        let site = r#""site":{"name":"shop","owner":"owner-1"}"#;
+        assert!(only_reads(
+            format!(r#"{{"operation":"status",{site},"queue":true}}"#).as_bytes()
+        ));
+        for other in [
+            format!(r#"{{"operation":"revoke",{site},"drop_database":false}}"#),
+            r#"{"operation":"status"}"#.into(),
+            "{}".into(),
+        ] {
+            assert!(serde_json::from_str::<serde_json::Value>(&other).is_ok());
+            assert!(!only_reads(other.as_bytes()), "{other}");
+        }
+    }
 
     /// The certificate script targets OpenSSL 3 on Ubuntu (servers and CI), and works with 4 too. Other
     /// builds, such as LibreSSL on macOS, cannot run it, so these tests are skipped there with a note.
@@ -918,6 +986,28 @@ ssl = on\nssl_cert_file = '{etc}/own.pem'\nssl_key_file = '{etc}/own.key'\ninclu
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs the programs of a PostgreSQL"]
+    fn the_addresses_after_the_next_start_come_from_the_files() -> Result<()> {
+        let cluster = Cluster::new()?;
+        ensure!(cluster.restart()?);
+        let conf = cluster.at("etc/postgresql.conf");
+        let whole = fs::read_to_string(&conf)?;
+        let line = "listen_addresses = '127.0.0.1'\n";
+        ensure!(whole.contains(line));
+        let next = || cluster.sql(NEXT_ADDRESSES);
+        assert_eq!(next()?, "127.0.0.1\n");
+        // Somebody took the setting away, and PostgreSQL still runs with it.
+        fs::write(&conf, whole.replace(line, ""))?;
+        assert_eq!(next()?, "localhost\n");
+        cluster.sql("ALTER SYSTEM SET listen_addresses = 'localhost,203.0.113.9'")?;
+        assert_eq!(next()?, "localhost,203.0.113.9\n");
+        // A mistake hides what the files have.
+        fs::write(&conf, whole.replace(line, "listen_addresses 'x' = y\n"))?;
+        assert_eq!(next()?, "127.0.0.1\n");
         Ok(())
     }
 

@@ -350,6 +350,7 @@ async fn packages_that_the_server_installed_are_a_change(app: Application) -> la
             stopped: Json(Vec::new()),
             more_stopped: 0,
             services: Json(Vec::new()),
+            told_services: Some(Json(Vec::new())),
             told_sites: Json(Vec::new()),
         })
         .await?;

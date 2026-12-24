@@ -2,7 +2,10 @@
 
 use crate::support::{self, FakeRemote};
 
-use app::models::{HealthCheck, Server, ServerMetric, Site, SiteStatus, Team, User};
+use app::models::{
+    DeploymentStatus, DeploymentStep, HealthCheck, Release, Runtime, Server, ServerMetric, Site, SiteStatus,
+    StepStatus, Team, User,
+};
 use app::notifications::SiteMonitor;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -80,9 +83,9 @@ impl Shop {
     }
 }
 
-fn refused(at: Timestamp) -> FakeResponse {
+fn refused_look(at: Timestamp) -> Value {
     let unit = json!({ "state": "running", "since": 1_700_000_000 });
-    let look = json!({
+    json!({
         "web_server": unit,
         "app": unit,
         "answer": 500,
@@ -96,8 +99,11 @@ fn refused(at: Timestamp) -> FakeResponse {
             "first": at.as_second(),
             "last": at.as_second() + 300,
         },
-    });
-    FakeResponse::ok().stdout(look.to_string())
+    })
+}
+
+fn refused(at: Timestamp) -> FakeResponse {
+    FakeResponse::ok().stdout(refused_look(at).to_string())
 }
 
 #[laravel::test]
@@ -278,5 +284,71 @@ async fn a_database_on_another_server_has_its_name(app: Application) -> laravel:
         json!({ "id": host.public_id, "name": host.name })
     );
     assert_eq!(stops["parts"][3]["fact"], "PostgreSQL answers");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_that_is_down_for_days_has_a_log_that_was_read_in_part(app: Application) -> laravel::Result<()> {
+    let shop = Shop::down().await?;
+    let runner = FakeRemote::new().install(&app);
+    runner.on_key("site.look", refused(shop.since));
+    assert_eq!(shop.stops(&app).await["log_whole"], true);
+    app.travel(2.days());
+    assert_eq!(shop.stops(&app).await["log_whole"], false);
+    app.travel(1.hour());
+    let mut look = refused_look(shop.since);
+    look["error"] = Value::Null;
+    look["log_cut"] = json!(true);
+    let runner = FakeRemote::new().install(&app);
+    runner.on_key("site.look", FakeResponse::ok().stdout(look.to_string()));
+    let stops = shop.stops(&app).await;
+    assert_eq!((&stops["said"], &stops["log_cut"]), (&Value::Null, &json!(true)));
+    Ok(())
+}
+
+/// The mark in the log stands where visitors got the release, not where somebody asked for it.
+#[laravel::test]
+async fn a_deploy_says_when_it_went_live(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    let release = Release::factory().for_(Release::site, &shop.site).create().await?;
+    let asked = laravel::now().timestamp();
+    let mut deploy = support::deployed(&shop.site, &release, DeploymentStatus::Succeeded).await?;
+    update!(deploy {
+        started_at: asked.plus(12.minutes()),
+        finished_at: asked.plus(14.minutes())
+    })
+    .await?;
+    let live_at = async || {
+        app.get(format!("/sites/{}", shop.site.public_id))
+            .acting_as(&shop.owner)
+            .await
+            .assert_inertia()
+            .prop("deployments.0.live_at")
+            .cloned()
+    };
+    assert_eq!(live_at().await, Some(json!(asked.plus(14.minutes()))));
+    for (position, key, seconds) in [(6_i16, "switch", 780), (7, "restart", 800)] {
+        create!(DeploymentStep {
+            deployment_id: deploy.id,
+            position,
+            key,
+            label: key,
+            command: "",
+            status: StepStatus::Ok,
+            finished_at: asked.plus(seconds.seconds()),
+        })
+        .await?;
+    }
+    // The program of the old release answers until its restart. PHP reads the new files at once.
+    for (runtime, seconds) in [(Runtime::Rust, 800), (Runtime::Go, 800), (Runtime::Php, 780)] {
+        update!(Site::query().filter(Site::id.eq(shop.site.id)) { runtime }).await?;
+        assert_eq!(live_at().await, Some(json!(asked.plus(seconds.seconds()))));
+    }
+    update!(deploy {
+        status: DeploymentStatus::RolledBack
+    })
+    .await?;
+    assert_eq!(live_at().await, None);
     Ok(())
 }

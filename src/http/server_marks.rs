@@ -10,6 +10,7 @@ use serde::Serialize;
 use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::database_answers;
+use crate::actions::health::Unchecked;
 use crate::http::disk::DiskOutlook;
 use crate::http::fleet_map::SLOW_MS;
 use crate::models::Server;
@@ -24,6 +25,9 @@ pub struct ServerMarks {
     /// Database programs that take no connections while sites need them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stopped: Vec<DatabaseKind>,
+    /// Those that do not listen where sites on other servers need them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unreachable: Vec<DatabaseKind>,
     /// The last reading, however old.
     #[serde(skip_serializing_if = "Option::is_none")]
     measured_at: Option<Timestamp>,
@@ -32,6 +36,7 @@ pub struct ServerMarks {
 impl ServerMarks {
     /// By the server's public ID. The servers come with `Server::latest_metric`.
     pub async fn load(team_id: u64, servers: &[Server]) -> laravel::Result<HashMap<Uuid, Self>> {
+        let unchecked = Unchecked::of_team(team_id).await?.ids();
         let team_id = i64::try_from(team_id)?;
         let sites: Vec<(i64, i64, i64, i64)> = db::query!(
             "SELECT s.server_id, count(*) FILTER (WHERE s.status = 'down'),
@@ -45,7 +50,8 @@ impl ServerMarks {
                 SELECT status FROM deployments WHERE site_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1
              ) d ON true
              CROSS JOIN LATERAL (
-                SELECT COALESCE(c.response_ms >= {SLOW_MS}, false) AS slow,
+                SELECT COALESCE(c.response_ms >= {SLOW_MS}, false)
+                        AND NOT s.id = ANY({unchecked}::bigint[]) AS slow,
                     COALESCE(d.status IN ('queued', 'running'), false) AS deploys,
                     COALESCE(d.status IN ('failed', 'rolled_back'), false) AS failed
              ) k
@@ -68,7 +74,10 @@ impl ServerMarks {
             .zip(ids)
             .map(|(server, id)| {
                 let (down, slow, failed) = sites.remove(&id).unwrap_or_default();
+                let mut unreachable: Vec<_> = server.database_unreachable.iter().map(|(kind, _)| *kind).collect();
+                unreachable.dedup();
                 let marks = Self {
+                    unreachable,
                     down,
                     slow,
                     failed,

@@ -1,5 +1,13 @@
 import { partName } from '@/components/icons/Chips';
-import type { DiskOutlook, ServerDetail, ServerMarks, ServerReading, ServerStatus, SiteUnit } from '@/types/models';
+import type {
+    DiskOutlook,
+    ServerDetail,
+    ServerMarks,
+    ServerProgram,
+    ServerReading,
+    ServerStatus,
+    SiteUnit,
+} from '@/types/models';
 
 import type { StoppedDatabase } from '@/types/pages';
 
@@ -7,7 +15,17 @@ import { formatDate, formatList, formatNumber, formatPercent, plural, pluralWord
 import { siteCellState, type SiteCellState } from './siteState';
 import type { StatusLook, Tone } from './status';
 
-export type ServerTrouble = 'silent' | 'database' | 'disk' | 'down' | 'alerts' | 'slow' | 'failed' | 'mixed' | 'stale';
+export type ServerTrouble =
+    | 'silent'
+    | 'database'
+    | 'address'
+    | 'disk'
+    | 'down'
+    | 'alerts'
+    | 'slow'
+    | 'failed'
+    | 'mixed'
+    | 'stale';
 
 /** What decides it. A page counts its own sites; a list gets the numbers. */
 interface Facts {
@@ -28,6 +46,7 @@ export const isStale = (at: string) => Date.now() - Date.parse(at) > STALE_MS;
 export function serverTrouble({ silent, open_alerts, marks }: Facts): ServerTrouble | null {
     if (silent) return 'silent';
     if (marks?.stopped?.length) return 'database';
+    if (marks?.unreachable?.length) return 'address';
     if (marks?.disk_almost_full) return 'disk';
     if (marks?.down) return 'down';
     if (open_alerts?.length) return 'alerts';
@@ -37,13 +56,14 @@ export function serverTrouble({ silent, open_alerts, marks }: Facts): ServerTrou
 }
 
 export const troubleTone = (trouble: ServerTrouble) =>
-    trouble === 'silent' || trouble === 'database' || trouble === 'disk' || trouble === 'down' ? 'bad' : 'warn';
+    ['silent', 'database', 'address', 'disk', 'down'].includes(trouble) ? 'bad' : 'warn';
 
 /** A server in a list is in one state: what its own page says, in fewer words. */
 export type ListedState =
     | 'unreachable'
     | 'failed'
     | 'database'
+    | 'address'
     | 'disk'
     | 'down'
     | 'alerts'
@@ -56,6 +76,7 @@ export type ListedState =
 const listed: Record<ServerTrouble, ListedState> = {
     silent: 'unreachable',
     database: 'database',
+    address: 'address',
     disk: 'disk',
     down: 'down',
     alerts: 'alerts',
@@ -70,6 +91,7 @@ export const listedLooks: Array<{ value: ListedState; label: string; tone: Tone 
     { value: 'unreachable', label: 'Does not answer', tone: 'bad' },
     { value: 'failed', label: 'Setup failed', tone: 'bad' },
     { value: 'database', label: 'Database stopped', tone: 'bad' },
+    { value: 'address', label: 'Database not reachable', tone: 'bad' },
     { value: 'disk', label: 'Disk almost full', tone: 'bad' },
     { value: 'down', label: 'Sites down', tone: 'bad' },
     { value: 'alerts', label: 'Open alerts', tone: 'warn' },
@@ -117,9 +139,13 @@ const DAY = 86_400;
 
 const lower = (name: string) => name.replace(/^(Memory|Disk)/, (word) => word.toLowerCase());
 
+/** Such as "MySQL does not listen on 10.0.0.5". */
+export const notListening = ({ kind, unreachable_on: on = [] }: Pick<ServerProgram, 'kind' | 'unreachable_on'>) =>
+    `${partName(kind)} does not listen on ${formatList(on)}`;
+
 /** How a server is, in words. */
 export function serverAnswer(
-    server: Pick<ServerDetail, 'name' | 'unreachable_since' | 'open_alerts'>,
+    server: Pick<ServerDetail, 'name' | 'unreachable_since' | 'open_alerts' | 'programs'>,
     sites: SiteUnit[],
     disk?: DiskOutlook | null,
     reading?: ServerReading | null,
@@ -128,6 +154,7 @@ export function serverAnswer(
     const of = (state: SiteCellState) => sites.filter((site) => siteCellState(site) === state);
     const [down, slow, failed] = [of('bad'), of('warn'), of('failed')];
     const alerts = server.open_alerts ?? [];
+    const away = (server.programs ?? []).filter((program) => program.unreachable_on?.length);
     const trouble = serverTrouble({
         silent: Boolean(server.unreachable_since),
         open_alerts: alerts,
@@ -135,6 +162,7 @@ export function serverAnswer(
             ...countSites(sites),
             disk_almost_full: disk?.almost_full ?? false,
             stopped: stopped.map(({ kind }) => kind),
+            unreachable: away.map(({ kind }) => kind),
             measured_at: reading?.at,
         },
     });
@@ -157,6 +185,8 @@ export function serverAnswer(
                 down,
             );
         }
+        case 'address':
+            return say('Database not reachable', formatList(away.map(notListening)), down);
         case 'disk':
             return say(
                 'Disk almost full',

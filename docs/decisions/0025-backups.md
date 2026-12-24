@@ -39,7 +39,7 @@
 - **Only an answer about the backup is a failure:** a damaged file, another key, a file that is gone, a missing extension, a newer PostgreSQL or tables that did not come back. Too little disk is "skipped". All else, such as a server that is away, a limit of time or a job that was cut off, is "could not run". These two never alert.
 - "PostgreSQL refused a part" is also what the agent says when PostgreSQL restarts in the middle. So such a test runs a second time before it counts, and it does not count at all while nothing of the backup was given to PostgreSQL yet.
 - A test makes way: a deploy, a rollback, the setup of a site and a person's restore stop it, and it goes back in line. A backup waits for it instead, because a test ends soon and a backup would start at zero again.
-- A test starts within 4 hours of its time or not at all, so none runs in the day after a night when the panel was off. It works for at most 3 hours.
+- A test starts within 4 hours of its time or not at all, so none runs in the day after a night when the panel was off. Sokmo looks at the time and the schedule again right before it sends the job. It works for at most 3 hours.
 - After a failure or a test that could not run, the next one is a night later. Two failures in a row go on weekly.
 - A person's restore of the newest backup, up to 3 days before the test, is the test of that week.
 - Tests are rows of `backup_restores` with a `purpose`. They go after 90 days, except the last one of a site that passed.

@@ -171,12 +171,7 @@ pub fn configure(host: &impl Host) -> Result<()> {
 
 /// Whether a database program still runs files that an update replaced, so a restart has a purpose.
 pub fn database_is_old(host: &impl Host, kind: DatabaseKind) -> Result<bool> {
-    let wanted = match kind {
-        DatabaseKind::Postgresql => OldFilesKind::Postgresql,
-        DatabaseKind::Mysql | DatabaseKind::Mariadb => OldFilesKind::Mysql,
-    };
-    let units = Updates::new(host).old_units()?;
-    Ok(units.keys().any(|unit| service_kind(unit) == wanted))
+    Updates::new(host).is_old(kind)
 }
 
 fn records() -> Result<Vec<Record>> {
@@ -563,6 +558,10 @@ impl<'a, H: Host> Updates<'a, H> {
         Ok(units)
     }
 
+    fn is_old(&self, kind: DatabaseKind) -> Result<bool> {
+        Ok(self.old_units()?.keys().any(|unit| unit.starts_with(kind.key())))
+    }
+
     fn old_files(&self, records: &[Record]) -> Result<Vec<OldFiles>> {
         let mut sites = BTreeMap::new();
         for record in records {
@@ -700,11 +699,17 @@ pub fn template(unit: &str) -> String {
     }
 }
 
+/// How the units of databases begin. Their restart cuts the connections of every app, so only a person
+/// chooses it. The rule for needrestart in `system.rs` has the same names.
+pub const DATABASES: [(&str, OldFilesKind); 3] = [
+    ("postgresql", OldFilesKind::Postgresql),
+    ("mysql", OldFilesKind::Mysql),
+    ("mariadb", OldFilesKind::Mysql),
+];
+
 fn service_kind(unit: &str) -> OldFilesKind {
-    if unit.starts_with("postgresql") {
-        OldFilesKind::Postgresql
-    } else if unit.starts_with("mysql") {
-        OldFilesKind::Mysql
+    if let Some((_, kind)) = DATABASES.iter().find(|(start, _)| unit.starts_with(start)) {
+        *kind
     } else if ONLY_WITH_THE_SERVER.iter().any(|start| unit.starts_with(start)) {
         OldFilesKind::Server
     } else {

@@ -26,6 +26,12 @@ export function UsedLegend({ used }: { used: PhpUsed }) {
 
 const amount = (value: number) => (value > 0 && value < 0.1 ? 'under 0.1' : formatNumber(value, value < 10 ? 1 : 0));
 
+/** "3 requests", or "Requests" and "Some requests" when nobody knows how many. */
+const times = (count: number | undefined, thing: string, some = '') => {
+    if (count !== undefined) return plural(count, thing);
+    return some ? `${some} ${thing}s` : `${thing[0].toUpperCase()}${thing.slice(1)}s`;
+};
+
 /** What happened, in the words of one value: "62 of 128 MB, largest page yesterday". Null when nothing is known. */
 export function UsedWords({ of, value, values }: { of: PhpNumber; value: number; values: PhpValues }) {
     const { used } = values;
@@ -52,10 +58,10 @@ export function UsedWords({ of, value, values }: { of: PhpNumber; value: number;
             <span className={stopped ? 'text-danger-fg' : 'text-attention-fg'}>
                 {
                     {
-                        memory: `${plural(hit.count, 'request')} needed more`,
-                        seconds: `${plural(hit.count, 'request')} took too long`,
+                        memory: `${times(hit.count, 'request', 'Some')} needed more`,
+                        seconds: `${times(hit.count, 'request', 'Some')} took too long`,
                         upload: '',
-                        fields: `${plural(hit.count, 'form')} lost fields`,
+                        fields: `${times(hit.count, 'form', 'Some')} lost fields`,
                         processes: 'All were busy at once',
                     }[of]
                 }
@@ -117,15 +123,16 @@ export function LimitNews({
     const now = values.chosen[of] ?? values.usual[of] ?? 0;
     const help = phpHelp(values, draft, of);
     const waits = (draft[of] ?? 0) > now;
-    const many = hit.count > 1;
+    const many = hit.count !== 1;
+    const since = hit.count === undefined ? ' since the values changed' : '';
     return (
         <Banner
             tone={of === 'memory' || of === 'seconds' ? 'danger' : 'warning'}
             title={
                 {
-                    memory: `${plural(hit.count, 'request')} ran out of memory`,
-                    seconds: `${plural(hit.count, 'request')} took too long, and PHP stopped ${many ? 'them' : 'it'}`,
-                    fields: `${plural(hit.count, 'form')} had more fields than PHP reads`,
+                    memory: `${times(hit.count, 'request')} ran out of memory${since}`,
+                    seconds: `${times(hit.count, 'request')} took too long${since}, and PHP stopped ${many ? 'them' : 'it'}`,
+                    fields: `${times(hit.count, 'form')} had more fields than PHP reads${since}`,
                     processes: `All ${now} processes were busy at once`,
                 }[of]
             }
@@ -214,11 +221,30 @@ function Raised({
 export function UsedWell({ values, className }: { values: PhpValues; className?: string }) {
     const { used, changed_at } = values;
     if (!used?.requests || LIMITS.some((key) => phpHit(values, key))) return null;
-    // What happened before the values changed says nothing about them, but it is in the count.
-    if (changed_at && (used.hits.memory || used.hits.seconds)) {
+    if (used.log_unread_since) {
         return (
             <span className={cn('block', className)}>
-                No request ran out of memory or time since the values changed <Time at={changed_at} />.
+                Sokmo could not read the log of this server since <Time at={used.log_unread_since} mode="datetime" />.
+            </span>
+        );
+    }
+    const later = (one: string | undefined, other: string) => !!one && Date.parse(one) > Date.parse(other);
+    // Nothing is known about new values before the log was read again.
+    if (changed_at && !later(used.log_read_at, changed_at)) return null;
+    const changed = changed_at && later(changed_at, used.since) ? changed_at : null;
+    // The server could not count from the change on.
+    if (used.failures_since && later(used.failures_since, changed ?? used.since)) {
+        return (
+            <span className={cn('block', className)}>
+                No request ran out of memory or time since <Time at={used.failures_since} />.
+            </span>
+        );
+    }
+    // What happened before the values changed says nothing about them.
+    if (changed) {
+        return (
+            <span className={cn('block', className)}>
+                No request ran out of memory or time since the values changed <Time at={changed} />.
             </span>
         );
     }

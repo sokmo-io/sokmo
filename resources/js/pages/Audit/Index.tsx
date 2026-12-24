@@ -264,7 +264,7 @@ const verbs: Record<string, Verb> = {
     'ssh_key.create': verb('added the SSH key', 'add the SSH key'),
     'ssh_key.delete': verb('removed the SSH key', 'remove the SSH key'),
     'ssh_access.grant': verb('granted SSH access to', 'grant SSH access to'),
-    'ssh_access.revoke': verb('revoked SSH access to', 'revoke SSH access to'),
+    'ssh_access.revoke': verb('asked to revoke SSH access to', 'revoke SSH access to'),
     'github.register': verb('registered the GitHub App', 'register the GitHub App'),
     'github.install': verb('installed the GitHub App', 'install the GitHub App'),
     // The target is the account's email; the sentence already says whose account it is.
@@ -423,6 +423,9 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'site.delete' && entry.result === 'started') {
         return `started removing the site ${target}.`;
     }
+    if (entry.action === 'backup.delete' && entry.result === 'started') {
+        return `asked to delete a backup of ${target}.`;
+    }
     if (entry.action === 'server.delete' && entry.meta?.panel_only) {
         const sites = entry.meta.sites === 1 ? 'its site' : plural(entry.meta.sites ?? 0, 'site');
         return `removed the server ${target} and ${sites} from the panel only.`;
@@ -443,8 +446,10 @@ function sentence(entry: AuditEntry): string {
             return `removed the site ${target} and kept its database with access revoked.`;
     }
     if (entry.action === 'ssh_key.delete' && entry.meta?.key) {
-        const verb = kind === 'failed' ? 'couldn’t remove' : 'removed';
-        return `${verb} the SSH key ${entry.meta.key} from ${target}.`;
+        // The servers hear of it after this entry.
+        return kind === 'failed'
+            ? `couldn’t remove the SSH key ${entry.meta.key} from ${target}.`
+            : `asked to take the SSH key ${entry.meta.key} off ${target}.`;
     }
     if (entry.action === 'ssh_key.claim') {
         return `saved the SSH key ${entry.meta?.key ?? ''} found on ${target}.`;

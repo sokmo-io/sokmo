@@ -1,6 +1,8 @@
 //! The sites, servers and database programs a team was told are down, from the first alert to the message that they are
 //! back, and who said "I am on it".
 
+use std::time::Duration;
+
 use laravel::auth::{Access, policy};
 use laravel::db;
 use laravel::model::{BelongsTo, model, update};
@@ -8,10 +10,22 @@ use laravel::str::Uuid;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use sokmo_engine::database::DatabaseKind;
 
+use crate::actions::incidents::silent_since;
 use crate::models::{Server, Site, TeamRole, User, team_access};
+use crate::notifications::events;
 
 /// How long an outage stays in the table after it ended. The daily summary looks back seven days.
 const KEPT_DAYS: i64 = 30;
+
+/// An outage whose last failed check is older says nothing about this moment: the panel was off, or its
+/// checks are paused by a deploy. Sites are checked every minute, unreachable servers every five.
+pub(super) fn quiet_since(moment: Timestamp, of_site: bool) -> Timestamp {
+    if of_site {
+        silent_since(moment)
+    } else {
+        moment.minus(10.minutes())
+    }
+}
 
 /// One site, server or database program that is or was down. Exactly one of `site_id` and `server_id` is
 /// set, and with a server `database_kind` says which of its programs it is about.
@@ -26,6 +40,8 @@ pub struct Outage {
     pub database_kind: Option<String>,
     /// When the checks began to fail. `created_at` is when the team was told.
     pub started_at: Timestamp,
+    /// The first failed check after the last time without checks.
+    pub seen_again_at: Option<Timestamp>,
     pub last_failed_at: Timestamp,
     pub ended_at: Option<Timestamp>,
     pub reacted_at: Option<Timestamp>,
@@ -42,6 +58,27 @@ pub struct Outage {
 }
 
 impl Outage {
+    /// How long the checks saw it down, up to `end`, and whether that is all: nobody knows about a time
+    /// without checks.
+    pub(super) fn lasted(&self, end: Timestamp) -> (Duration, bool) {
+        let goes_on = self.last_failed_at >= quiet_since(end, self.site_id.is_some());
+        let end = if goes_on { end } else { self.last_failed_at };
+        let since = self.seen_again_at.unwrap_or(self.started_at);
+        let lasted = end.duration_since(since).unsigned_abs();
+        (lasted, goes_on && self.seen_again_at.is_none())
+    }
+
+    /// The same in words, such as "4 minutes or more, with a time without checks".
+    pub(super) fn length(&self, end: Timestamp) -> String {
+        let (lasted, whole) = self.lasted(end);
+        let gap = if whole {
+            ""
+        } else {
+            " or more, with a time without checks"
+        };
+        format!("{}{gap}", events::minutes(lasted))
+    }
+
     pub fn open_for_team(team_id: u64) -> db::Builder<Self> {
         Self::query().filter(Self::team_id.eq(team_id) & Self::ended_at.is_null())
     }
@@ -121,8 +158,10 @@ pub(crate) async fn failed(subject: Subject<'_>, since: Timestamp) -> laravel::R
     let (site_id, server_id, database_kind) = subject.ids();
     let team_id = subject.team_id();
     let now = laravel::now().timestamp();
+    let quiet = quiet_since(now, site_id.is_some());
     let seen = db::query!(
-        "UPDATE outages SET last_failed_at = {now}, updated_at = {now}
+        "UPDATE outages SET last_failed_at = {now}, updated_at = {now},
+            seen_again_at = CASE WHEN last_failed_at < {quiet} OR last_failed_at < {since} THEN {now} ELSE seen_again_at END
          WHERE ended_at IS NULL AND (site_id = {site_id} OR server_id = {server_id})
             AND database_kind IS NOT DISTINCT FROM {database_kind}"
     )
@@ -139,6 +178,20 @@ pub(crate) async fn failed(subject: Subject<'_>, since: Timestamp) -> laravel::R
         .await?;
     }
     Ok(())
+}
+
+/// How long its open outage lasted, for the message that it is over.
+pub(crate) async fn lasted(subject: Subject<'_>) -> laravel::Result<Option<String>> {
+    let open = Outage::query().filter(Outage::ended_at.is_null());
+    let open = match subject {
+        Subject::Site(site) => open.filter(Outage::site_id.eq(site.id)),
+        Subject::Server(server) => open.filter(Outage::server_id.eq(server.id) & Outage::database_kind.is_null()),
+        Subject::Database(server, kind) => {
+            open.filter(Outage::server_id.eq(server.id) & Outage::database_kind.eq(kind.key()))
+        }
+    };
+    let now = laravel::now().timestamp();
+    Ok(open.first().await?.map(|outage| outage.length(now)))
 }
 
 /// Closes the outage and returns the channels that were told nobody reacted: they must hear the end too.

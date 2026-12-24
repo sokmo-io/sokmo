@@ -318,6 +318,12 @@ const REBOOT_PATH: &str = "/etc/apt/apt.conf.d/53sokmo-reboot";
 const REBOOT: &str = "Unattended-Upgrade::Automatic-Reboot \"true\";
 Unattended-Upgrade::Automatic-Reboot-Time \"03:30\";
 ";
+const POSTGRES_UNIT: &str = "/etc/systemd/system/postgresql@.service.d/50-sokmo.conf";
+const POSTGRES_NETWORK: &str = "# Managed by the sokmo-agent package.
+[Unit]
+Wants=network-online.target
+After=network-online.target
+";
 const SLICE: &str = "/etc/systemd/system/sokmo-sites.slice";
 
 pub fn reboot_enabled(host: &impl Host) -> Result<bool> {
@@ -599,7 +605,7 @@ fn ssh(host: &impl Host) -> Result<()> {
 }
 
 const TUNING_STATUS: &str = "/var/lib/sokmo/tuning.json";
-
+const UNFINISHED: &str = "The settings of this version are not finished.";
 #[derive(serde::Serialize, serde::Deserialize)]
 struct TuningReport {
     version: String,
@@ -624,22 +630,54 @@ impl TuningReport {
     }
 }
 
+/// Whether Ubuntu did not finish the installation of the agent, such as after a setup that failed. An error means
+/// that Ubuntu could not tell. It ends with 1 when the agent did not come from a package.
+pub fn package_unfinished(host: &impl Host) -> Result<bool> {
+    let status = host.run(
+        "/usr/bin/dpkg-query",
+        &["-W", "-f", "${db:Status-Status}", "sokmo-agent"],
+        &[],
+        &[0, 1],
+    )?;
+    Ok(["unpacked", "half-configured", "half-installed"].contains(&status.trim()))
+}
+
 pub fn tuning_errors(host: &impl Host) -> Vec<String> {
     let read_report = || -> Result<TuningReport> {
         let text = host.config(TUNING_STATUS)?.context("Missing tuning report")?;
         Ok(serde_json::from_str(&text)?)
     };
     match read_report() {
+        Ok(report) if report.version != env!("CARGO_PKG_VERSION") => vec![UNFINISHED.into()],
         Ok(report) => report.failures,
         Err(error) => vec![format!("tuning status: {error}")],
     }
 }
 
+fn postgres_network(host: &impl Host) -> Result<()> {
+    host.folder("/etc/systemd/system/postgresql@.service.d")?;
+    change_unit(host, POSTGRES_UNIT, POSTGRES_NETWORK)
+}
+
+fn journald(host: &impl Host) -> Result<()> {
+    host.folder("/etc/systemd/journald.conf.d")?;
+    let path = "/etc/systemd/journald.conf.d/60-sokmo.conf";
+    change(host, [(path, Some(JOURNAL))], || {
+        host.exec(SYSTEMCTL, &["restart", "systemd-journald.service"])?;
+        Ok(())
+    })
+}
+
 fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<registry::Record>, Option<u16>)>) {
     let mut report = TuningReport {
         version: env!("CARGO_PKG_VERSION").into(),
-        failures: Vec::new(),
+        failures: vec![UNFINISHED.into()],
     };
+    // Until the end. Without room for it, no report is better than the one of the last run.
+    if report.save(host).is_err() {
+        let _ = host.install(TUNING_STATUS, None);
+    }
+    report.failures.clear();
     report.step("sysctl", Tuning::sysctl(host));
     report.step(
         "swap",
@@ -654,6 +692,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
         report.step("PostgreSQL after a crash", start_again::postgresql(host));
     }
     if role == ProvisionRole::Database {
+        report.step("PostgreSQL network", postgres_network(host));
         report.step("PostgreSQL TLS", crate::remote_db::configure(host));
     }
     match crate::database::other(host) {
@@ -669,17 +708,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
             Ok(())
         }),
     );
-    report.step(
-        "journald",
-        change(
-            host,
-            [("/etc/systemd/journald.conf.d/60-sokmo.conf", Some(JOURNAL))],
-            || {
-                host.exec(SYSTEMCTL, &["restart", "systemd-journald.service"])?;
-                Ok(())
-            },
-        ),
-    );
+    report.step("journald", journald(host));
     report.step("PHP source", crate::php::configure(host));
     report.step("updates", crate::updates::configure(host));
     report.step("changes", crate::changes::configure(host));

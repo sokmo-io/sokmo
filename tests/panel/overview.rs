@@ -194,7 +194,7 @@ async fn six_servers_have_a_line_with_every_site_that_is_not_up(app: Application
     let page = overview(&app, &user).await;
     assert_eq!(
         page["summary"]["sites"],
-        json!({ "down": 0, "slow": 2, "deploying": 0, "waiting": 0, "up": 14 })
+        json!({ "down": 0, "slow": 2, "deploying": 0, "unchecked": 0, "waiting": 0, "up": 14 })
     );
     // Nothing is down, so the slow sites are the only line, and few fine servers stand beside it.
     assert_eq!(kinds(&page), ["slow"]);

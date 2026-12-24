@@ -31,15 +31,16 @@ use crate::http::handlers::sites::site_rows;
 use crate::http::outages::OutageRow;
 use crate::http::resources::{
     MetricsSnapshot, MetricsWeek, ProjectRef, ServerCard, ServerMetrics, ServerReading, SiteCard, SiteState,
+    response_ms, show_unchecked,
 };
 use crate::http::server_contents::{ServerContents, ServerLists};
 use crate::http::server_logs::ServerLogs;
 use crate::http::server_programs::ServerPrograms;
 use crate::http::server_security::{self, SecurityReport};
 use crate::models::{
-    AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, KeptDatabase, POSTGRES_DEFAULT, PROVISION_STEPS,
-    PostgresChoice, PostgresVersion, Project, Provider, Server, ServerDatabase, ServerPolicy, ServerProgram,
-    ServerRole, ServerStatus, Site, SshKey, StepStatus, Team, User, WebServer,
+    AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, KeptDatabase, OpenDatabaseLogin, POSTGRES_DEFAULT,
+    PROVISION_STEPS, PostgresChoice, PostgresVersion, Project, Provider, Server, ServerDatabase, ServerPolicy,
+    ServerProgram, ServerRole, ServerStatus, SetupStatus, Site, SshKey, StepStatus, Team, User, WebServer,
 };
 use crate::services::digitalocean::SCOPES;
 use crate::services::ssh_keys;
@@ -94,6 +95,7 @@ struct RootKeyRow {
     name: String,
     fingerprint: String,
     on_root: bool,
+    signed_in: bool,
 }
 
 /// The droplet Sokmo creates or created for this server.
@@ -195,6 +197,8 @@ struct ServerDetail {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     setup_waits: bool,
     console_access: bool,
+    /// Setup starts by itself once an owner signed in with a key.
+    waits_for_sign_in: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     provision_error: Option<String>,
     ssh_user: String,
@@ -286,7 +290,8 @@ pub async fn index(
     // Every site on these servers, whichever project it is in.
     let on_servers = Site::in_project(team.id, None)
         .filter(Site::server_id.is_in(Server::in_project(team.id, project_id).select_column(Server::id)));
-    let sites = Box::pin(SiteCard::list(changes.of(on_servers.clone()))).await?;
+    let changed = changes.of(team.id, on_servers.clone()).await?;
+    let sites = Box::pin(SiteCard::list(changed)).await?;
     let sites_total = if changes.is_partial() {
         on_servers.count().await?
     } else {
@@ -617,6 +622,7 @@ pub async fn show(
             keys.into_iter()
                 .map(|key| RootKeyRow {
                     on_root: server.has_root_key(token.as_ref(), &key.fingerprint),
+                    signed_in: token.as_ref().is_some_and(|token| token.signed_in(&key.fingerprint)),
                     id: key.public_id,
                     name: key.name,
                     fingerprint: key.fingerprint,
@@ -635,6 +641,7 @@ pub async fn show(
     } else {
         None
     };
+    let waits_for_sign_in = connect::waits_for_sign_in(&server, token.as_ref()).await?;
     let connection = token.map(|token| ConnectionState {
         found_keys: if root_key_choices
             .as_ref()
@@ -661,19 +668,20 @@ pub async fn show(
         } else {
             Site::query().filter(Site::server_id.eq(id) & Site::database_server_id.is_null() & Site::databases.exists())
         };
-        let hosted = here
+        let mut hosted = here
             .filter(Site::team_id.eq(server.team_id))
             .with((Site::server, Site::latest_check))
             .order_by(Site::name)
             .get()
             .await?;
+        show_unchecked(&mut hosted).await?;
         for site in hosted {
             let name = site.database_name();
             databases.push(serde_json::json!({
                 "name": name, "site_id": site.public_id, "site_name": site.name,
                 "kind": site.database_program(),
                 "status": site.status,
-                "response_ms": site.latest_check.as_ref().and_then(|check| check.response_ms),
+                "response_ms": response_ms(&site),
                 "app_server": site.server.name, "app_server_id": site.server.public_id,
                 "network": site.database_network
             }));
@@ -681,17 +689,38 @@ pub async fn show(
         }
     }
     let kept_databases = if on(&[ServerTab::Databases]) {
+        // A setup that failed can leave one, and its site is still there to use it.
+        let unfinished: std::collections::HashSet<_> = Site::query()
+            .filter(Site::database_server_id.eq(id) & Site::setup_status.ne(SetupStatus::Ok))
+            .get()
+            .await?
+            .iter()
+            .map(Site::database_name)
+            .collect();
         let kept = KeptDatabase::query()
             .filter(KeptDatabase::server_id.eq(id))
             .order_by(KeptDatabase::id.desc())
             .get()
             .await?;
         kept.iter()
+            .filter(|kept| !unfinished.contains(&kept.name))
             .map(|kept| {
                 serde_json::json!({
                     "name": kept.name, "kind": kept.kind, "domain": kept.domain, "kept_at": kept.created_at,
                 })
             })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let open_logins: Vec<_> = if on(&[ServerTab::Databases]) {
+        let open = OpenDatabaseLogin::query()
+            .filter(OpenDatabaseLogin::server_id.eq(id))
+            .order_by(OpenDatabaseLogin::id.desc())
+            .get()
+            .await?;
+        open.iter()
+            .map(|login| serde_json::json!({ "name": login.database.name, "domain": login.domain }))
             .collect()
     } else {
         Vec::new()
@@ -727,7 +756,8 @@ pub async fn show(
     let changes = Changes::asked_by(&request);
     let rows = if tab == Some(ServerTab::Sites) {
         let here = HashMap::from([(id, server.clone())]);
-        let changed = changes.of(sites.clone()).order_by(Site::domain).get().await?;
+        let changed = changes.of(server.team_id, sites.clone()).await?;
+        let changed = changed.order_by(Site::domain).get().await?;
         let total = if changes.is_partial() {
             sites.clone().count().await?
         } else {
@@ -777,7 +807,7 @@ pub async fn show(
         "Servers/Show",
         props! {
             metric_limits => server.metric_alerts.limits(config.disk_alert_percent),
-            server => ServerDetail::new(server, required, provision_started, connection, root_key_choices, droplet, programs),
+            server => ServerDetail::new(server, required, provision_started, (connection, waits_for_sign_in), root_key_choices, droplet, programs),
             tab,
             if on(&[ServerTab::Settings]) {
                 steps,
@@ -804,6 +834,9 @@ pub async fn show(
             databases,
             if !kept_databases.is_empty() {
                 kept_databases,
+            }
+            if !open_logins.is_empty() {
+                open_logins,
             }
             if let Some(database_programs) = database_programs {
                 database_programs,
@@ -896,7 +929,7 @@ impl ServerDetail {
         server: Server,
         required: Option<(u64, u64, u64)>,
         provision_started: bool,
-        connection: Option<ConnectionState>,
+        (connection, waits_for_sign_in): (Option<ConnectionState>, bool),
         root_key_choices: Option<Vec<RootKeyRow>>,
         droplet: Option<DropletDetail>,
         programs: Vec<ServerProgram>,
@@ -923,6 +956,7 @@ impl ServerDetail {
             provision_started,
             setup_waits,
             console_access: server.console_access,
+            waits_for_sign_in,
             provision_error: server.provision_error,
             ssh_user: server.ssh_user,
             switching_agent: server.switching_agent,

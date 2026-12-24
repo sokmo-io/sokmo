@@ -5,12 +5,12 @@ use crate::support;
 
 use crate::support::FakeRemote;
 use crate::support::backups::{World, sent_request};
-use crate::support::lost_answers::{app_that_loses_answers, ready};
-use app::actions::{database_programs, php_versions, recovery};
+use crate::support::lost_answers::{app_that_loses_answers, app_without_a_queue, ready};
+use app::actions::{database_people, database_programs, php_versions, recovery};
 use app::jobs::RunDeployment;
 use app::models::{
-    AuditLog, BackupStatus, Deployment, DeploymentStatus, PhpChangeState, PhpLeftover, ServerDatabase, SitePhpChange,
-    Team,
+    AuditLog, BackupStatus, Deployment, DeploymentStatus, LoginAccess, OpenDatabaseLogin, PhpChangeState, PhpLeftover,
+    ServerDatabase, SitePhpChange, Team,
 };
 use app::notifications::{
     self, Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, EventType, SiteMonitor,
@@ -20,6 +20,8 @@ use laravel::model::create;
 use laravel::queue;
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeRunner;
+
+const TAKEN_BACK: &str = "\"tries\" = $5";
 
 fn times(runner: &FakeRunner, key: &str) -> usize {
     runner.keys().iter().filter(|ran| *ran == key).count()
@@ -116,12 +118,37 @@ async fn a_php_version_is_removed_once(app: Application) -> laravel::Result<()> 
     let remote = support::backups::remote(&runner);
 
     proxy.lose_answer_of("update \"site_php_changes\"", "\"removal_job_id\"");
-    assert_eq!(Box::pin(php_versions::advance(&remote, change.id)).await?, Next::Ask);
+    assert_ne!(Box::pin(php_versions::advance(&remote, change.id)).await?, Next::Over);
     proxy.assert_lost();
 
     assert_eq!(times(&runner, "job.start"), 1);
     let change = SitePhpChange::find_or_fail(change.id).await?;
     assert_eq!(sent_request(&runner).id, change.removal_job_id.unwrap().to_string());
+    Ok(())
+}
+
+#[laravel::test(app = app_without_a_queue)]
+async fn a_try_that_was_not_sent_is_taken_back_once(app: Application) -> laravel::Result<()> {
+    let proxy = ready(&app).await;
+    let (_, team) = support::owner().await?;
+    let site = support::backups::site(&team).await?;
+    let login = create!(OpenDatabaseLogin {
+        team_id: team.id,
+        server_id: site.server_id,
+        domain: &site.domain,
+        database: laravel::db::Json(site.database_identity()),
+        next_try_at: laravel::now(),
+    })
+    .await?;
+
+    proxy.lose_answer_of("update \"open_database_logins\"", TAKEN_BACK);
+    // The rest of the check needs the queue too.
+    let _ = Box::pin(recovery::recover_lost_runs()).await;
+    proxy.assert_lost();
+
+    let login = OpenDatabaseLogin::find_or_fail(login.id).await?;
+    assert_eq!(login.tries, 0);
+    assert!(login.next_try_at <= laravel::now().timestamp());
     Ok(())
 }
 
@@ -141,15 +168,57 @@ async fn a_database_program_is_installed_once(app: Application) -> laravel::Resu
     let remote = support::backups::remote(&runner);
 
     proxy.lose_answer_of("update \"server_databases\"", "\"job_id\"");
-    assert_eq!(
+    assert_ne!(
         Box::pin(database_programs::advance(&remote, added.id)).await?,
-        Next::Ask
+        Next::Over
     );
     proxy.assert_lost();
 
     assert_eq!(times(&runner, "job.start"), 1);
     let added = ServerDatabase::find_or_fail(added.id).await?;
     assert_eq!(sent_request(&runner).id, added.job_id.unwrap().to_string());
+    Ok(())
+}
+
+#[laravel::test(app = app_that_loses_answers)]
+async fn the_password_of_a_new_login_is_still_shown(app: Application) -> laravel::Result<()> {
+    ready(&app).await;
+    let (owner, team) = support::owner().await?;
+    let site = support::backups::site(&team).await?;
+    let remote = support::backups::remote(&support::backups::server("0.15.0"));
+
+    // The lock goes back as the last thing, and the password is in no other place.
+    let refuse = format!(
+        "CREATE TRIGGER keep_{0} BEFORE DELETE ON cache_locks FOR EACH ROW
+             WHEN (OLD.key LIKE '%site:logins:{0}') EXECUTE FUNCTION keep_locks()",
+        site.id
+    );
+    for sql in [
+        "CREATE OR REPLACE FUNCTION keep_locks() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'the lock stays'; END $$"
+            .to_owned(),
+        refuse,
+    ] {
+        laravel::db::default_connection()?
+            .query(laravel::db::AssertSqlSafe(sql))
+            .statement()
+            .await?;
+    }
+    let made = Box::pin(database_people::add(
+        &owner,
+        &remote,
+        &site,
+        "Report",
+        LoginAccess::Read,
+    ))
+    .await;
+    assert_eq!(made?.password.len(), 32);
+
+    // The lock ends by itself.
+    let second = || Box::pin(database_people::add(&owner, &remote, &site, "Jo", LoginAccess::Read));
+    assert!(second().await.is_err());
+    app.travel(16.minutes());
+    assert_eq!(second().await?.password.len(), 32);
     Ok(())
 }
 

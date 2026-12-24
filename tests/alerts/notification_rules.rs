@@ -3,10 +3,10 @@
 use crate::support;
 
 use app::actions::recovery;
-use app::models::{Deployment, DeploymentStatus, Team, TeamRole};
+use app::models::{Deployment, DeploymentStatus, Server, Team, TeamRole};
 use app::notifications::{
     Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, DeliveryStatus, EventType, Message,
-    MinSeverity, Notice, Severity, notify, observe, release_held, send_digests,
+    MinSeverity, Notice, Outage, Severity, notify, observe, release_held, send_digests,
 };
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
@@ -465,6 +465,100 @@ async fn the_daily_summary_comes_once_at_the_chosen_time(app: Application) -> la
     Ok(())
 }
 
+fn facts(sent: &Delivery) -> Vec<String> {
+    let facts = sent.message.facts.iter();
+    facts.map(|fact| format!("{}: {}", fact.label, fact.value)).collect()
+}
+
+/// Three sites fail for four minutes, and then nobody checks for six hours.
+#[laravel::test]
+async fn the_summary_counts_no_hours_without_checks(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let _http = slack();
+    app.travel_to(at("2026-12-22T01:00:00Z"));
+    let mut pager = channel(&team, vec![]).await?;
+    update!(pager {
+        digest_at: Some(clock("08:00")),
+        next_digest_at: Some(at("2026-12-22T07:20:00Z")),
+    })
+    .await?;
+    let mut sites = Vec::new();
+    for name in ["blog", "news", "shop"] {
+        let (mut site, _) = support::site_with_releases(&team, 1).await?;
+        update!(site { name }).await?;
+        sites.push(site);
+    }
+    for minute in 0..5 {
+        app.travel_to(at("2026-12-22T01:00:00Z").plus(minute.minutes()));
+        for site in &sites {
+            observe(site, 500).await;
+        }
+    }
+    // One is back by then, one comes back later, and one is still down.
+    app.travel_to(at("2026-12-22T07:00:00Z"));
+    observe(&sites[0], 200).await;
+    for minute in 0..=20 {
+        app.travel_to(at("2026-12-22T07:00:00Z").plus(minute.minutes()));
+        observe(&sites[1], if minute < 10 { 500 } else { 200 }).await;
+        observe(&sites[2], 500).await;
+    }
+    send_digests().await?;
+    assert_eq!(
+        facts(&all(&pager).await?[0]),
+        [
+            "Down now: shop (20 minutes or more, with a time without checks)",
+            "Was down: blog (4 minutes or more, with a time without checks), \
+             news (10 minutes or more, with a time without checks)",
+        ]
+    );
+    Ok(())
+}
+
+/// Sites are checked every minute and servers every five, so eight minutes are a hole only for a site.
+#[laravel::test]
+async fn eight_minutes_without_checks_do_not_count_for_a_site(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let _http = slack();
+    app.travel_to(at("2026-12-22T01:00:00Z"));
+    let mut pager = channel(&team, vec![]).await?;
+    update!(pager {
+        digest_at: Some(clock("08:00")),
+        next_digest_at: Some(at("2026-12-22T01:14:00Z")),
+    })
+    .await?;
+    let (mut blog, _) = support::site_with_releases(&team, 1).await?;
+    update!(blog { name: "blog" }).await?;
+    let (mut shop, _) = support::site_with_releases(&team, 1).await?;
+    update!(shop { name: "shop" }).await?;
+    let mut server = Server::find_or_fail(shop.server_id).await?;
+    update!(server { name: "web-1" }).await?;
+    for minute in 0..5 {
+        app.travel_to(at("2026-12-22T01:00:00Z").plus(minute.minutes()));
+        observe(&blog, 500).await;
+        observe(&shop, 500).await;
+    }
+    app.travel_to(at("2026-12-22T01:04:30Z"));
+    create!(Outage {
+        team_id: team.id,
+        server_id: Some(server.id),
+        started_at: at("2026-12-22T01:00:30Z"),
+        last_failed_at: laravel::now(),
+    })
+    .await?;
+    app.travel_to(at("2026-12-22T01:12:00Z"));
+    observe(&blog, 200).await;
+    app.travel_to(at("2026-12-22T01:14:00Z"));
+    send_digests().await?;
+    assert_eq!(
+        facts(&all(&pager).await?[0]),
+        [
+            "Down now: shop (4 minutes or more, with a time without checks), web-1 (13 minutes)",
+            "Was down: blog (4 minutes or more, with a time without checks)",
+        ]
+    );
+    Ok(())
+}
+
 #[laravel::test]
 async fn the_summary_says_what_happened_to_this_team(app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
@@ -488,7 +582,11 @@ async fn the_summary_says_what_happened_to_this_team(app: Application) -> larave
         }
         app.travel(1.minute());
     }
-    app.travel(27.minutes());
+    for _ in 0..9 {
+        observe(&down, 500).await;
+        observe(&back, 500).await;
+        app.travel(3.minutes());
+    }
     observe(&back, 200).await;
     Deployment::factory()
         .recycle(&team)
@@ -499,19 +597,16 @@ async fn the_summary_says_what_happened_to_this_team(app: Application) -> larave
         .finished_at(laravel::now().timestamp())
         .await?;
 
-    app.travel_to(at("2026-12-22T08:00:00Z"));
+    while laravel::now().timestamp() < at("2026-12-22T08:00:00Z") {
+        observe(&down, 500).await;
+        app.travel(3.minutes());
+    }
     send_digests().await?;
     let sent = all(&pager).await?;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].title, "Daily summary: 1 down now, 1 outage, 1 failed deploy");
-    let facts: Vec<String> = sent[0]
-        .message
-        .facts
-        .iter()
-        .map(|fact| format!("{}: {}", fact.label, fact.value))
-        .collect();
     assert_eq!(
-        facts,
+        facts(&sent[0]),
         [
             "Down now: shop (7 hours 0 minutes)",
             "Was down: blog (30 minutes)",

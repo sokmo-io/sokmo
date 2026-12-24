@@ -55,8 +55,12 @@ impl Actor<'_> {
 
 /// The site already has a deploy queued or running; only one runs at a time...
 #[derive(Debug, thiserror::Error)]
-#[error("A deploy, setup or command is in progress for this site. Wait for it to finish.")]
-pub struct SiteBusy;
+pub enum SiteBusy {
+    #[error("A deploy, setup or command is in progress for this site. Wait for it to finish.")]
+    Work,
+    #[error("The database of this site is being switched. Try again when that is done.")]
+    Switch,
+}
 
 /// The site has no release yet and its first setup is not done, so a deploy has nothing to run on.
 #[derive(Debug, thiserror::Error)]
@@ -159,7 +163,10 @@ pub async fn last_tried(site: &Site) -> laravel::Result<Option<Release>> {
 /// The releases a rollback can go to, newest first: those on the server, other than the live one, whose
 /// last deploy here succeeded.
 pub async fn rollback_choices(site: &Site) -> laravel::Result<Vec<Release>> {
-    let mut candidates = super::releases::kept(site).await?;
+    choices_of(site, super::releases::kept(site).await?).await
+}
+
+async fn choices_of(site: &Site, mut candidates: Vec<Release>) -> laravel::Result<Vec<Release>> {
     candidates.retain(|release| Some(release.id) != site.current_release_id);
     if candidates.is_empty() {
         return Ok(candidates);
@@ -184,7 +191,19 @@ pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {
     if site.current_release_id.is_none() {
         return Ok(None);
     }
-    let choices = rollback_choices(site).await?;
+    target_of(site, rollback_choices(site).await?).await
+}
+
+/// [`rollback_target`] for the page of a site. The rollback itself looks again.
+pub async fn rollback_on_page(site: &Site) -> laravel::Result<Option<Release>> {
+    if site.current_release_id.is_none() {
+        return Ok(None);
+    }
+    let kept = super::releases::kept_on_page(site.id).await?;
+    target_of(site, choices_of(site, kept.to_vec()).await?).await
+}
+
+async fn target_of(site: &Site, choices: Vec<Release>) -> laravel::Result<Option<Release>> {
     if choices.is_empty() {
         return Ok(None);
     }
@@ -406,7 +425,7 @@ async fn start(
         release_lock(site)?.get(async || Box::pin(enqueue(site, release, previous, trigger, actor, operation)).await),
     )
     .await?
-    .ok_or_else(|| SiteBusy.into())
+    .ok_or_else(|| SiteBusy::Work.into())
 }
 
 async fn enqueue(
@@ -445,13 +464,17 @@ async fn enqueue(
             || super::php_versions::site_busy(&locked).await?;
 
         if busy {
-            return Err(SiteBusy.into());
+            return Err(SiteBusy::Work.into());
         }
 
         if let Operation::Deploy(Some(build)) = operation
             && newer_build_deployed(&locked, build).await?
         {
             return Err(NewerBuildLive.into());
+        }
+        // Its migrations would run in the database that the site is about to leave. A rollback has none.
+        if matches!(operation, Operation::Deploy(_)) && super::restores::switching(&locked).await? {
+            return Err(SiteBusy::Switch.into());
         }
 
         check_set_up(&locked)?;

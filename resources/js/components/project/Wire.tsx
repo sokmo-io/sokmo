@@ -43,7 +43,8 @@ export function linkWords(link: ProjectLink, app: string, server: ProjectServer,
         return link.sites === 0 ? `No site on ${app} uses ${keeper.name} yet.` : 'Not connected yet.';
     }
     if (server.unreachable_since) return `Without an answer from ${app}, nobody can tell.`;
-    if (link.state === 'unknown') return `${keeper.name} answers, but no site on ${app} that uses it is up.`;
+    if (link.state === 'unknown')
+        return `${keeper.name} answers, but no site on ${app} that uses it is known to be up.`;
     return `${keeper.name} answers. ${link.up} of ${plural(link.sites, 'site')} on ${app} that ${
         link.sites === 1 ? 'uses' : 'use'
     } it ${link.up === 1 ? 'is' : 'are'} up.`;

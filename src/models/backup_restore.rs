@@ -55,12 +55,18 @@ pub struct BackupRestore {
     pub live_bytes: Option<i64>,
     /// Why the last thing did not work, in words safe to show.
     pub error: Option<String>,
+    /// When the schedule wanted this weekly test. Empty: a person asked, or it is from before.
+    pub planned_at: Option<Timestamp>,
     /// A worker is sending the job since then.
     pub claimed_at: Option<Timestamp>,
     /// When the current job was sent.
     pub sent_at: Option<Timestamp>,
     pub ready_at: Option<Timestamp>,
     pub switched_at: Option<Timestamp>,
+    /// After going back: between which moments the site used the restored database. Its own one has none
+    /// of the migrations that ran then.
+    pub away_from: Option<Timestamp>,
+    pub away_until: Option<Timestamp>,
     /// Set when it is over, and only then.
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,

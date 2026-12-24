@@ -75,6 +75,7 @@ everything.example.com, everything.example.info {
 
 # www.everything.example.com redirects to everything.example.com, keeping the path and query.
 www.everything.example.com {
+	header Cache-Control no-cache
 	redir https://everything.example.com{uri} permanent
 }
 
@@ -146,6 +147,7 @@ everything.example.com, everything.example.info {
 
 # www.everything.example.com redirects to everything.example.com, keeping the path and query.
 www.everything.example.com {
+	header Cache-Control no-cache
 	redir https://everything.example.com{uri} permanent
 }
 

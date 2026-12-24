@@ -32,15 +32,15 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(", ");
+    // Browsers may keep a 301 forever. After the main domain changes, one that did would go round in
+    // circles between the two names.
     let mut redirects = site.redirect_from().map_or_else(String::new, |from| {
         format!(
-            "\n# {from} redirects to {domain}, keeping the path and query.\n{from} {{\n\tredir https://{domain}{{uri}} permanent\n}}\n",
+            "\n# {from} redirects to {domain}, keeping the path and query.\n{from} {{\n\theader Cache-Control no-cache\n\tredir https://{domain}{{uri}} permanent\n}}\n",
             domain = site.domain
         )
     });
     if !site.redirects.is_empty() {
-        // Browsers may keep a 301 forever. After the main domain changes back, one that did would
-        // go round in circles between the two names.
         redirects.push_str(&format!(
             "\n# These redirect to {domain}, keeping the path and query.\n{from} {{\n\theader Cache-Control no-cache\n\tredir https://{domain}{{uri}} permanent\n}}\n",
             from = site.redirects.join(", "),

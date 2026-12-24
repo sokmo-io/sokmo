@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vite-plus/test';
 
 import type { DnsFacts, DomainCheck, SiteDetail, SiteDomains } from '@/types/models';
 
-import { domainLook, SiteDomainsCard } from './SiteDomains';
+import { domainLook, MakeMain, SiteDomainsCard } from './SiteDomains';
 import { BuildOfBranch, SiteRunsCard } from './SiteRuns';
 
 vi.mock('@inertiajs/react', () => ({
@@ -76,6 +76,32 @@ it('tells how the change of the main domain goes, and offers to take it back', (
     const moved = { ...site, domain: 'shop.example.org' };
     expect(card({ ...plain, change: done }, true, moved)).toContain('Undo');
     expect(card({ ...plain, change: done }, false, moved)).not.toContain('Undo');
+});
+
+it('lets the old domain show the site when browsers remember that it was the target', () => {
+    const www = 'www.shop.example.com';
+    const twin = { ...site, www_redirect: true, www_redirect_from: www };
+    const dialog = (at: SiteDetail, to: string) => {
+        const html = render(<MakeMain site={at} domains={plain} to={to} refused={false} close={() => {}} />);
+        const inputs = html.match(/<input[^>]*>/g) ?? [];
+        return {
+            role: inputs
+                .find((input) => input.includes('radio') && input.includes('checked=""'))
+                ?.match(/value="(\w+)"/)?.[1],
+            appUrl: inputs.some((input) => input.includes('checkbox') && input.includes('checked=""')),
+            says: html.includes('go round in'),
+        };
+    };
+    // The app would refuse shop.example.com with the www address in APP_URL. PHP takes every name.
+    expect(dialog(twin, www)).toEqual({ role: 'serve', appUrl: false, says: true });
+    expect(dialog({ ...twin, runtime: 'php' }, www)).toEqual({ role: 'serve', appUrl: true, says: true });
+    const bare = { ...site, domain: www, www_redirect: true, www_redirect_from: site.domain };
+    expect(dialog(bare, site.domain)).toEqual({ role: 'serve', appUrl: true, says: true });
+    // It may have been a redirect before somebody let it show the site.
+    expect(dialog(site, www)).toEqual({ role: 'serve', appUrl: false, says: true });
+    expect(dialog({ ...site, domain: www }, site.domain)).toEqual({ role: 'serve', appUrl: true, says: true });
+    // No browser kept this one.
+    expect(dialog(twin, 'shop.example.org')).toEqual({ role: 'redirect', appUrl: true, says: false });
 });
 
 it('has words for every state, and calls only a working domain live', () => {

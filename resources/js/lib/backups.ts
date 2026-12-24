@@ -173,7 +173,8 @@ export function causesOf(sites: BackupSite[], nights: TeamNights): Cause[] {
 
 export function reasonOf(site: BackupSite, night: number, nights: TeamNights): string | null {
     const found = site.night_reasons?.find(([index]) => index === night);
-    return found ? (nights.reasons[found[1]] ?? null) : null;
+    if (!found) return null;
+    return typeof found[1] === 'string' ? found[1] : (nights.reasons[found[1]] ?? null);
 }
 
 /** The worst of many states, for one mark that stands for several sites. */

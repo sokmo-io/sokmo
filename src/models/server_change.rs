@@ -29,10 +29,13 @@ pub struct ServerChange {
     pub stopped: Json<Vec<StoppedSite>>,
     pub more_stopped: i32,
     pub services: Json<Vec<LostService>>,
+    /// The units of `services` that a message has named. More can join the record after a message. `None` in a
+    /// row that only a panel from before this column wrote: then `told_at` counts for all of them.
+    pub told_services: Option<Json<Vec<String>>>,
     /// The sites that the panel's own checks found down next to it. The agent asks a site behind the
     /// web server, so it can miss them.
     pub told_sites: Json<Vec<StoppedSite>>,
-    /// When the team got a message about it.
+    /// When the team last got a message about it.
     pub told_at: Option<Timestamp>,
     /// When it got its line in the Diary.
     pub logged_at: Option<Timestamp>,

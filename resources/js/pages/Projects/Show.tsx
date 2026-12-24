@@ -1,3 +1,4 @@
+import { siteTotal } from '@/hooks/useFleetCounts';
 import { Link, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
@@ -52,7 +53,7 @@ export default function ProjectShow(props: ProjectShowPageProps) {
     useLivePoll(busy, 4000, liveProps);
     useLivePoll(!busy && servers.length > 0, 15_000, liveProps);
 
-    const total = counts.sites_up + counts.sites_down + counts.sites_deploying + counts.sites_waiting;
+    const total = siteTotal(counts);
     const settled = settledOf(servers, making);
     /** Nothing in the project but the servers that Sokmo makes, so only those show. */
     const onlyMaking = making.length > 0 && total === 0 && settled.length === 0;
@@ -63,7 +64,7 @@ export default function ProjectShow(props: ProjectShowPageProps) {
     const bad = banners.length + listed.filter(({ tone }) => tone === 'bad').length;
     const several = projects.length > 1;
     const team = fleet.counts;
-    const elsewhere = team ? team.sites_up + team.sites_down + team.sites_deploying + team.sites_waiting - total : 0;
+    const elsewhere = team ? siteTotal(team) - total : 0;
     const canAdd = manage && elsewhere > 0;
     const query = `?project=${project.id}`;
     const inPicture = new Set(settled.map(({ id }) => id));
@@ -108,7 +109,9 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                             >
                                 {all > 0
                                     ? plural(all, 'problem')
-                                    : `${formatNumber(counts.sites_up)} of ${formatNumber(total)} up`}
+                                    : counts.sites_unchecked
+                                      ? `${formatNumber(counts.sites_unchecked)} not checked`
+                                      : `${formatNumber(counts.sites_up)} of ${formatNumber(total)} up`}
                             </StatusPill>
                         )
                     )

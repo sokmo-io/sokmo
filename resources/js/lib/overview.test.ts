@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import type { MapServer, OverviewSummary, OverviewTrouble, SiteStates } from '@/types/pages';
 import { overviewLayout, overviewLine, overviewSentence, restWord, serverWord } from './overview';
 
-const none: SiteStates = { down: 0, slow: 0, deploying: 0, waiting: 0, up: 0 };
+const none: SiteStates = { down: 0, slow: 0, deploying: 0, unchecked: 0, waiting: 0, up: 0 };
 const summary = (sites: Partial<SiteStates>, servers = {}, seconds: number | undefined = 20): OverviewSummary => ({
     sites: { ...none, ...sites },
     servers: { total: 20, waiting: 0, unreachable: 0, failed: 0, stopped: 0, ...servers },

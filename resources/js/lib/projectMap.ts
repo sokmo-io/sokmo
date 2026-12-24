@@ -1,3 +1,4 @@
+import { siteTotal } from '@/hooks/useFleetCounts';
 import type { ProjectLink, ProjectServer, ProjectShowPageProps, ProjectSite, Use } from '@/types/pages';
 import type { MakingPair } from '@/types/making';
 import type { PublicId } from '@/types/models';
@@ -157,8 +158,11 @@ export function saysOf(
     problems: { bad: number; all: number },
 ): Says {
     const { counts, servers, links } = props;
-    const total = counts.sites_up + counts.sites_down + counts.sites_deploying + counts.sites_waiting;
-    const upWords = `${formatNumber(counts.sites_up)} of ${plural(total, 'site')} ${isAre(counts.sites_up)} up.`;
+    const total = siteTotal(counts);
+    const unchecked = counts.sites_unchecked ?? 0;
+    const upWords =
+        `${formatNumber(counts.sites_up)} of ${plural(total, 'site')} ${isAre(counts.sites_up)} up` +
+        (unchecked > 0 ? `, ${formatNumber(unchecked)} ${isAre(unchecked)} not checked.` : '.');
     if (problems.all > 0) {
         const allUp = total > 0 && counts.sites_up === total;
         return {

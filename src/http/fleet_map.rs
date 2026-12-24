@@ -12,6 +12,7 @@ use serde::Serialize;
 use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::database_answers;
+use crate::actions::health::Unchecked;
 use crate::http::resources::METRICS_FRESH_SECONDS;
 use crate::models::{Server, ServerMetric, ServerRole, ServerStatus, SiteStatus};
 
@@ -59,13 +60,14 @@ pub struct States {
     pub down: usize,
     pub slow: usize,
     pub deploying: usize,
+    pub unchecked: usize,
     pub waiting: usize,
     pub up: usize,
 }
 
 impl States {
     pub fn total(&self) -> usize {
-        self.down + self.slow + self.deploying + self.waiting + self.up
+        self.down + self.slow + self.deploying + self.waiting + self.unchecked + self.up
     }
 
     fn of<'a>(sites: impl IntoIterator<Item = &'a FoundSite>) -> Self {
@@ -76,6 +78,7 @@ impl States {
                 State::Slow => &mut states.slow,
                 State::Deploying => &mut states.deploying,
                 State::Waiting => &mut states.waiting,
+                State::Unchecked => &mut states.unchecked,
                 State::Up => &mut states.up,
             } += 1;
         }
@@ -273,6 +276,7 @@ enum State {
     Down,
     Slow,
     Deploying,
+    Unchecked,
     Waiting,
     Up,
 }
@@ -300,6 +304,7 @@ impl FoundSite {
             SiteStatus::Down => State::Down,
             SiteStatus::Deploying => State::Deploying,
             SiteStatus::Waiting => State::Waiting,
+            SiteStatus::Unchecked => State::Unchecked,
             SiteStatus::Up if self.response_ms.is_some_and(|ms| ms >= SLOW_MS) => State::Slow,
             SiteStatus::Up => State::Up,
         }
@@ -497,8 +502,9 @@ impl FleetMap {
 }
 
 async fn sites(team_id: u64, project_id: Option<u64>) -> laravel::Result<Vec<FoundSite>> {
+    let unchecked = Unchecked::of_team(team_id).await?;
     let (team_id, project) = (i64::try_from(team_id)?, project_id.map(i64::try_from).transpose()?);
-    db::query!(
+    let mut sites: Vec<FoundSite> = db::query!(
         "SELECT s.id, s.public_id, s.server_id, s.name, s.status, m.down_since,
             EXISTS (
                 SELECT 1 FROM deployments d WHERE d.site_id = s.id AND d.status IN ('queued', 'running')
@@ -520,7 +526,11 @@ async fn sites(team_id: u64, project_id: Option<u64>) -> laravel::Result<Vec<Fou
          ORDER BY s.name, s.id"
     )
     .select_as()
-    .await
+    .await?;
+    for site in &mut sites {
+        site.status = unchecked.status(site.id.cast_unsigned(), site.status);
+    }
+    Ok(sites)
 }
 
 fn listed(hosts: &[Host], sites: usize) -> Vec<u64> {

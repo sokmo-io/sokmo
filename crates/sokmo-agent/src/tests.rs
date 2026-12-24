@@ -790,7 +790,7 @@ fn sites_without_php_keep_their_exact_files() {
             "d40c41c3de7afd4d5a9aea83314e7260",
             "7832ce8bb64d3358aeb889e8308b5831",
             "8c358c4d24b5d7e7952f3323acfb341c",
-            "c9da9a03cb124d23427b5b2a838b5a2e",
+            "4ffc724261ae5acbfe33ce9f8ac311d2",
         ]
     );
     assert_eq!(

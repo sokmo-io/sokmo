@@ -847,7 +847,7 @@ mod tests {
             files
                 .site
                 .contents
-                .ends_with("www.app.example.com {\n\tredir https://app.example.com{uri} permanent\n}\n")
+                .ends_with("www.app.example.com {\n\theader Cache-Control no-cache\n\tredir https://app.example.com{uri} permanent\n}\n")
         );
         assert!(
             files
@@ -877,7 +877,7 @@ mod tests {
         // The block that serves the site never names them.
         assert!(caddy.starts_with("app.example.com {\n"));
         assert!(caddy.starts_with(plain.trim_end()));
-        assert!(caddy.contains("\nwww.app.example.com {\n\tredir "));
+        assert!(caddy.contains("\nwww.app.example.com {\n\theader Cache-Control no-cache\n\tredir "));
         assert!(caddy.ends_with(
             "\nold.example.net, shop.example.org {\n\theader Cache-Control no-cache\n\tredir https://app.example.com{uri} permanent\n}\n"
         ));

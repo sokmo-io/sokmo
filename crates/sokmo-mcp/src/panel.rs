@@ -679,6 +679,8 @@ pub enum SiteState {
     Deploying,
     /// The site has never been deployed.
     Waiting,
+    /// The last health check passed, but it is more than five minutes old: the checks stopped.
+    Unchecked,
 }
 
 /// What started a deployment.

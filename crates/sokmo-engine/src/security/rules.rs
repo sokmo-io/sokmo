@@ -1324,7 +1324,7 @@ fn restore_tests(needs: &Needs) -> Said {
                 .seen(reason.chain([last]));
             match kind {
                 Kind::TestFailed => {
-                    finding.note("It would not bring the data back. Sokmo keeps the old ones until a test works.")
+                    finding.note("It would not bring the data back. Sokmo keeps the older backups until a test works.")
                 }
                 _ => finding,
             }

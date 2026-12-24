@@ -244,6 +244,31 @@ async fn after_the_panel_was_off_a_fresh_check_comes_first(app: Application) -> 
     app.travel(6.hours());
     minutes(&app, &site, 1, 500).await?;
     assert_eq!(events(&second).await?, [EventType::StillDown]);
+    // Nobody knows how it was in those six hours.
+    assert_eq!(
+        sent(&second).await?[0].message.facts[0].value,
+        "Down for about a minute. It was down before that too, with a time without checks in between."
+    );
+    Ok(())
+}
+
+/// Sites are checked every minute, so seven minutes without a check are long.
+#[laravel::test]
+async fn a_site_escalates_only_with_a_check_of_the_last_minutes(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let second = channel(&team, "second", vec![], Some(5)).await?;
+    let site = down_site(&app, &team).await?;
+    minutes(&app, &site, 5, 500).await?;
+    app.travel(6.minutes());
+    escalate_outages().await?;
+    assert!(sent(&second).await?.is_empty());
+
+    minutes(&app, &site, 1, 500).await?;
+    assert_eq!(
+        sent(&second).await?[0].message.facts[0].value,
+        "Down for about a minute. It was down before that too, with a time without checks in between."
+    );
     Ok(())
 }
 

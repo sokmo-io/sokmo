@@ -11,8 +11,9 @@ use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 use sokmo_engine::database::DatabaseKind;
 
+use crate::actions::health::Unchecked;
 use crate::actions::{database_answers, server_pairs};
-use crate::http::resources::METRICS_FRESH_SECONDS;
+use crate::http::resources::{METRICS_FRESH_SECONDS, show_unchecked};
 use crate::models::{
     PairNetwork, PairState, ProgramState, Project, Provider, Runtime, Server, ServerDatabaseReport, ServerPair,
     ServerProgram, ServerRole, ServerStatus, Site, SiteStatus,
@@ -196,12 +197,13 @@ impl ProjectMap {
 
 async fn groups(project: &Project) -> laravel::Result<Vec<Group>> {
     let project_id = i64::try_from(project.id)?;
+    let unchecked = Unchecked::of_team(project.team_id).await?.ids();
     db::query!(
         "SELECT s.server_id,
             CASE s.database WHEN 'server' THEN s.database_server_id WHEN 'local' THEN s.server_id END AS keeper_id,
             s.database = 'server' AS remote, s.database_kind AS kind, s.database_network AS network,
             count(*) AS sites,
-            count(*) FILTER (WHERE s.status = 'up') AS up,
+            count(*) FILTER (WHERE s.status = 'up' AND NOT s.id = ANY({unchecked}::bigint[])) AS up,
             count(*) FILTER (WHERE s.status = 'down') AS down,
             count(d.id) AS databases, count(d.bytes) AS sized, coalesce(sum(d.bytes), 0)::bigint AS bytes
          FROM sites s LEFT JOIN site_databases d ON d.site_id = s.id
@@ -404,7 +406,7 @@ async fn sites(project: &Project, servers: &[Server], most: i64) -> laravel::Res
     .select_as()
     .await?;
     let ids: Vec<u64> = ids.into_iter().map(i64::cast_unsigned).collect();
-    let sites = Site::query()
+    let mut sites = Site::query()
         .filter(Site::id.is_in(ids))
         .order_by(db::raw!(
             "array_position(ARRAY['down', 'deploying', 'waiting', 'up'], status::text)"
@@ -414,6 +416,7 @@ async fn sites(project: &Project, servers: &[Server], most: i64) -> laravel::Res
         .with((Site::favicon_version, Site::databases))
         .get()
         .await?;
+    show_unchecked(&mut sites).await?;
     Ok(sites
         .into_iter()
         .filter_map(|site| {

@@ -132,7 +132,7 @@ function LoadedPanel({
     active: boolean;
     keyProps: { backupKey: BackupKey | null; canDownload: boolean; reload: string[] };
 }) {
-    const { rows, total, restore, last_good, storage, disk, plan, can_start, can_manage } = backups;
+    const { rows, total, restore, deploy_again, last_good, storage, disk, plan, can_start, can_manage } = backups;
     const known = useMemo(
         () => (last_good && !rows.some(({ id }) => id === last_good.id) ? [...rows, last_good] : rows),
         [rows, last_good],
@@ -199,6 +199,15 @@ function LoadedPanel({
                     >
                         The app may still encrypt with the old key, and Sokmo has only the new one. If the server is
                         lost now, nobody can read what the old key encrypted. This ends when the server has the new key.
+                    </Banner>
+                )}
+                {deploy_again && !(restore?.status === 'ready' && restore.deploy_again) && (
+                    <Banner
+                        tone="warn"
+                        icon="rollback"
+                        title="The live release ran its migrations only in the restored database."
+                    >
+                        The site uses its own database again, which does not have them yet. Deploy the site again.
                     </Banner>
                 )}
                 {restore && (

@@ -16,11 +16,13 @@ use tokio::sync::OnceCell;
 use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::database_programs::NewProgram;
 use crate::actions::environments::PlainSettings;
+use crate::actions::health::Unchecked;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
 use crate::actions::php_usage::PhpLimit;
 use crate::actions::server_removal::{self, LoginElsewhere};
 use crate::actions::server_visitors::{self, Wish};
+use crate::actions::site_data::Seen;
 use crate::actions::site_domains::refuse_busy;
 use crate::actions::site_look::WhereItStops;
 pub use crate::actions::sites::NewSite;
@@ -47,9 +49,10 @@ use crate::http::resources::{DatabaseCopy, METRICS_FRESH_SECONDS, ProjectRef, Pu
 use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, KeptDatabase, PULSE_LENGTH,
-    Project, Release, Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDatabaseLogin,
-    SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
+    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, DeploymentStep, GitHubApp, HealthCheck, KeptDatabase,
+    PULSE_LENGTH, Project, Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site,
+    SiteDatabaseLogin, SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer,
+    short_sha, shown_teams,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -130,6 +133,9 @@ pub(crate) struct SiteRow {
     last_deploy_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     response_ms: Option<i32>,
+    /// The last check of a site that is not checked any more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked_at: Option<Timestamp>,
     /// Left out before the first health check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pulse: Option<PulseStrip>,
@@ -242,6 +248,9 @@ struct DeploymentRow {
     restored_healthy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<i64>,
+    /// When visitors got the release. Only on a deploy that succeeded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_at: Option<Timestamp>,
     created_at: Timestamp,
 }
 
@@ -326,6 +335,10 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
     let ids: Vec<i64> = sites.iter().map(|site| site.id.cast_signed()).collect();
     let mut details = row_details(&ids).await?;
     let mut strips = checks::strips(&ids).await?;
+    let unchecked = match sites.first() {
+        Some(site) => Unchecked::of_team(site.team_id).await?,
+        None => Unchecked::default(),
+    };
     // A site that was deleted since the first query has no details, and no row.
     Ok(sites
         .into_iter()
@@ -333,6 +346,7 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
             let details = details.remove(&site.id.cast_signed())?;
             let server = servers.get(&site.server_id)?;
             let pulse = strips.remove(&site.id.cast_signed());
+            let status = unchecked.status(site.id, site.status);
             Some(SiteRow {
                 favicon_url: details.favicon_version.map(|version| site.favicon_path(&version)),
                 id: site.public_id,
@@ -345,7 +359,11 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
                 default_site: details.default_site,
                 after_deploy: went_down_after_deploy(details.last_deploy_at, details.down_since),
                 down_since: details.down_since,
-                response_ms: pulse.as_ref().and_then(PulseStrip::last_response_ms),
+                response_ms: pulse
+                    .as_ref()
+                    .and_then(PulseStrip::last_response_ms)
+                    .filter(|_| status != SiteStatus::Unchecked),
+                checked_at: unchecked.last_check(site.id, status),
                 pulse,
                 release_sha: details.release_sha.map(|sha| short_sha(&sha).to_owned()),
                 release_message: details.release_message,
@@ -356,7 +374,7 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
                 name: site.name,
                 domain: site.domain,
                 runtime: site.runtime,
-                status: site.status.with_deploy(details.deploying),
+                status: status.with_deploy(details.deploying),
                 php_changed: Vec::new(),
             })
         })
@@ -398,7 +416,8 @@ pub async fn index(
     };
     let changes = Changes::asked_by(&request);
 
-    let sites = changes.of(listed()).order_by(Site::domain).get().await?;
+    let sites = changes.of(team.id, listed()).await?;
+    let sites = sites.order_by(Site::domain).get().await?;
     let whole = php.is_none() && !changes.is_partial();
     let php_choices = whole.then(|| PhpChoices::of(&sites));
     let mut php_changed = php.map(|php| php.changed(&sites)).unwrap_or_default();
@@ -769,6 +788,7 @@ pub async fn show(
 
     let site_id = site.id;
     let team_id = site.team_id;
+    let runtime = site.runtime;
     let refresh = request.header("x-sokmo-refresh") == Some("database");
     let page = Arc::new(SitePage {
         site,
@@ -788,7 +808,16 @@ pub async fn show(
             })),
             deployments => inertia::lazy(async move || {
                 let recent = recent_deployments(site_id).await?;
-                Ok::<_, laravel::Error>(recent.iter().map(DeploymentRow::from).collect::<Vec<_>>())
+                let switched = live_times(&recent, runtime).await?;
+                let rows = recent.iter().map(|deployment| {
+                    let mut row = DeploymentRow::from(deployment);
+                    if deployment.status == DeploymentStatus::Succeeded {
+                        // A deploy from before the steps were kept has only its end.
+                        row.live_at = switched.get(&deployment.id).copied().or(deployment.finished_at);
+                    }
+                    row
+                });
+                Ok::<_, laravel::Error>(rows.collect::<Vec<_>>())
             }),
             latest_steps => inertia::lazy(async move || {
                 match recent_deployments(site_id).await?.first() {
@@ -836,10 +865,10 @@ pub async fn show(
                 Ok::<_, laravel::Error>(failed_builds::open(team_id, None, Some(site_id)).await?.into_iter().next())
             }),
             releases_kept => inertia::lazy(page.callback(async |page| {
-                page.site.releases().filter(Release::kept_position.is_not_null()).count().await
+                Ok::<_, laravel::Error>(crate::actions::releases::kept_on_page(page.site.id).await?.len())
             })),
             rollback_target => inertia::lazy(page.callback(async |page| {
-                let target = crate::actions::deployments::rollback_target(&page.site).await?;
+                let target = crate::actions::deployments::rollback_on_page(&page.site).await?;
                 Ok::<_, laravel::Error>(target.map(|r| json!({
                     "release_id": r.id, "sha": r.sha, "message": r.message, "built_with": r.built_with,
                     "live_id": page.site.current_release_id
@@ -928,7 +957,7 @@ pub async fn show(
             })),
             env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
             database => inertia::optional(page.callback(async move |page| {
-                Ok::<_, laravel::Error>(site_data::database(page.with_server().await?, refresh).await.ok())
+                Ok::<_, laravel::Error>(Seen::of(site_data::database(page.with_server().await?, refresh).await))
             })),
             database_disk => inertia::optional(page.callback(async |page| {
                 database_disk(page.site.database_server_id.unwrap_or(page.site.server_id)).await
@@ -937,7 +966,7 @@ pub async fn show(
                 Ok::<_, laravel::Error>(site_data::workers(page.with_server().await?).await.ok())
             })),
             queue_status => inertia::optional(page.callback(async |page| {
-                Ok::<_, laravel::Error>(site_data::queue(page.with_server().await?).await.ok())
+                Ok::<_, laravel::Error>(Seen::of(site_data::queue(page.with_server().await?).await))
             })),
         },
     )
@@ -1005,6 +1034,27 @@ async fn recent_deployments(site_id: u64) -> laravel::Result<Arc<Vec<Deployment>
         .get()
         .await?;
     Ok(Arc::new(recent))
+}
+
+/// When visitors got each release, by the ID of the deploy. PHP reads the new files after the switch. A
+/// compiled program of the old release answers until its restart.
+async fn live_times(deployments: &[Deployment], runtime: Runtime) -> laravel::Result<HashMap<u64, Timestamp>> {
+    let step = if runtime == Runtime::Php {
+        sokmo_engine::deploy::keys::SWITCH
+    } else {
+        sokmo_engine::deploy::keys::RESTART
+    };
+    let ids: Vec<u64> = deployments.iter().map(|deployment| deployment.id).collect();
+    let steps = DeploymentStep::query()
+        .filter(DeploymentStep::deployment_id.is_in(ids))
+        .filter(DeploymentStep::key.eq(step))
+        .filter(DeploymentStep::finished_at.is_not_null())
+        .get()
+        .await?;
+    Ok(steps
+        .into_iter()
+        .filter_map(|step| Some((step.deployment_id, step.finished_at?)))
+        .collect())
 }
 
 async fn daemons(site_id: u64) -> laravel::Result<Vec<DaemonRow>> {
@@ -1199,6 +1249,7 @@ impl From<&Deployment> for DeploymentRow {
             cause: deployment.cause.clone(),
             findings: deployment.findings.clone(),
             restored_healthy: deployment.restored_healthy,
+            live_at: None,
             created_at: deployment.created_at,
         }
     }

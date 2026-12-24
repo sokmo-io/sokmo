@@ -5,8 +5,8 @@ use crate::actions::site_keys;
 use crate::models::Site;
 use crate::services::remote::Remote;
 
-/// Sends a site's SSH keys to its server after someone left the team. When every try fails, the
-/// upkeep of the server still brings it in step.
+/// Sends a site's SSH keys to its server after someone left the team or a key was taken off. When every
+/// try fails, the upkeep of the server still brings it in step.
 #[derive(Clone, Queueable)]
 pub struct SyncSiteKeys {
     pub site_id: u64,

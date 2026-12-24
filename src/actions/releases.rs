@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::db;
@@ -103,8 +104,18 @@ pub(crate) async fn refresh_running(remote: &dyn Remote, site: &Site) -> laravel
 }
 
 pub async fn kept(site: &Site) -> laravel::Result<Vec<Release>> {
-    site.releases()
-        .filter(Release::kept_position.is_not_null())
+    kept_by(site.id).await
+}
+
+/// [`kept`] for a page, which reads them once for all that it shows.
+#[laravel::once]
+pub async fn kept_on_page(site_id: u64) -> laravel::Result<Arc<Vec<Release>>> {
+    Ok(Arc::new(kept_by(site_id).await?))
+}
+
+async fn kept_by(site_id: u64) -> laravel::Result<Vec<Release>> {
+    Release::query()
+        .filter(Release::site_id.eq(site_id) & Release::kept_position.is_not_null())
         .order_by(Release::kept_position)
         .order_by(Release::id.desc())
         .get()
@@ -183,8 +194,9 @@ pub async fn poll(connection: &Connection, site: &Site) -> laravel::Result<()> {
     .await
 }
 
+/// The releases on the server whose commit is there more than once, for a page.
 pub async fn repeated(site: &Site) -> laravel::Result<Vec<u64>> {
-    let kept = kept(site).await?;
+    let kept = kept_on_page(site.id).await?;
     Ok(kept
         .iter()
         .filter(|r| kept.iter().any(|other| other.id != r.id && other.sha == r.sha))

@@ -320,4 +320,6 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
 }
 
 #[cfg(test)]
+mod real;
+#[cfg(test)]
 mod tests;

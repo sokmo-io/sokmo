@@ -4,11 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app::actions::health;
-use app::models::{HealthCheck, Server, Site, SiteStatus};
+use app::models::{DeploymentStatus, DomainChangeState, HealthCheck, Server, Site, SiteDomainChange, SiteStatus, User};
 use app::services::remote::{Connection, Remote};
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
-use serde_json::json;
+use laravel::time::{Dates, ToSpan};
+use serde_json::{Value, json};
 use sokmo_engine::error::HealthError;
 use sokmo_engine::{FakeHealth, FakeHealthChecker, HealthChecker, HealthResponse};
 
@@ -226,4 +227,149 @@ async fn silent_sites_do_not_hold_back_the_answers_of_the_others(_app: Applicati
     }
     assert_eq!(saved(&sites[10]).await?, Vec::<i32>::new());
     Ok(())
+}
+
+#[laravel::test]
+async fn a_site_without_checks_is_not_healthy(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    let at = laravel::now().timestamp();
+    create!(HealthCheck {
+        site: &site,
+        status_code: 200,
+        response_ms: 42,
+        checked_at: at
+    })
+    .await?;
+    let get = async |path: String| -> Value {
+        let page = app.get(path).acting_as(&user).await;
+        page.assert_ok();
+        json!(page.assert_inertia().page().props)
+    };
+    let status = async || get(format!("/servers/{}", server.public_id)).await["sites"][0]["status"].clone();
+
+    app.travel(4.minutes());
+    assert_eq!(status().await, "up");
+    app.travel(2.minutes());
+    assert_eq!(status().await, "unchecked");
+
+    let tab = get("/sites".to_owned()).await;
+    assert_eq!(tab["sites"][0]["status"], "unchecked");
+    assert_eq!(tab["sites"][0]["response_ms"], Value::Null);
+    assert_eq!(tab["sites"][0]["checked_at"], json!(at));
+    assert_eq!(tab["fleet"]["counts"]["sites_up"], 0);
+    assert_eq!(tab["fleet"]["counts"]["sites_unchecked"], 1);
+    assert_eq!(tab["fleet"]["overall"], "unchecked");
+    assert_eq!(tab["fleet"]["checks_stopped"], json!({ "since": at }));
+    assert_eq!(get("/servers".to_owned()).await["sites"][0]["status"], "unchecked");
+    assert_eq!(
+        get(format!("/sites/{}", site.public_id)).await["site"]["status"],
+        "unchecked"
+    );
+    let overview = get("/".to_owned()).await;
+    assert_eq!(overview["summary"]["sites"]["up"], 0);
+    assert_eq!(overview["summary"]["sites"]["unchecked"], 1);
+
+    // Nobody checks a site in these times, and the first check after them takes a minute.
+    let mut deploy = support::deployed(&site, &releases[0], DeploymentStatus::Running).await?;
+    assert_eq!(status().await, "deploying");
+    update!(deploy {
+        status: DeploymentStatus::Succeeded,
+        finished_at: laravel::now()
+    })
+    .await?;
+    assert_eq!(status().await, "up");
+    app.travel(6.minutes());
+    assert_eq!(status().await, "unchecked");
+    let mut change = create!(SiteDomainChange {
+        site: &site,
+        from_domain: "shop.example.com",
+        to_domain: "shop.example.org",
+        old_role: app::models::DomainRole::Redirect,
+        new_role: app::models::DomainRole::Serve,
+    })
+    .await?;
+    update!(change {
+        state: DomainChangeState::Running
+    })
+    .await?;
+    assert_eq!(status().await, "up");
+    Ok(())
+}
+
+/// What an open list of sites asks for after 15 seconds.
+async fn changed_sites(app: &Application, user: &User) -> laravel::Result<Value> {
+    let first = app.get("/sites").acting_as(user).await;
+    let version = first.assert_inertia().page().version.clone();
+    let since = laravel::now().minus(15.seconds()).timestamp().to_string();
+    let answer = app
+        .get("/sites")
+        .acting_as(user)
+        .header("x-inertia", "true")
+        .header("x-inertia-version", version.as_str())
+        .header("x-inertia-partial-component", "Sites/Index")
+        .header("x-inertia-partial-data", "sites")
+        .header("x-sokmo-since", since.as_str())
+        .await;
+    answer.assert_ok();
+    Ok(answer.json()["props"]["sites"].clone())
+}
+
+/// The page is open while the checks stop: no row of the site changes.
+#[laravel::test]
+async fn an_open_list_hears_that_the_checks_stopped(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    app.travel(1.hours());
+    create!(HealthCheck {
+        site: &site,
+        status_code: 200,
+        response_ms: 42,
+        checked_at: laravel::now().timestamp()
+    })
+    .await?;
+    let poll = async || changed_sites(&app, &user).await;
+    app.travel(4.minutes());
+    assert_eq!(poll().await?, json!([]));
+    app.travel(65.seconds());
+    assert_eq!(poll().await?[0]["status"], "unchecked");
+    app.travel(5.minutes());
+    assert_eq!(poll().await?, json!([]));
+    Ok(())
+}
+
+/// A deploy or a new domain stops the checks for a while. The five minutes begin after that.
+#[laravel::test]
+async fn an_open_list_hears_that_no_check_came_after_a_deploy_or_a_new_domain(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let quiet_then_unchecked = async || -> laravel::Result<()> {
+        app.travel(290.seconds());
+        assert_eq!(changed_sites(&app, &user).await?, json!([]));
+        app.travel(15.seconds());
+        assert_eq!(changed_sites(&app, &user).await?[0]["status"], "unchecked");
+        app.travel(5.minutes());
+        assert_eq!(changed_sites(&app, &user).await?, json!([]));
+        Ok(())
+    };
+
+    let mut deploy = support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+    update!(deploy {
+        finished_at: laravel::now()
+    })
+    .await?;
+    quiet_then_unchecked().await?;
+
+    create!(SiteDomainChange {
+        site: &site,
+        from_domain: "shop.example.com",
+        to_domain: "shop.example.org",
+        old_role: app::models::DomainRole::Redirect,
+        new_role: app::models::DomainRole::Serve,
+        state: DomainChangeState::Done,
+    })
+    .await?;
+    quiet_then_unchecked().await
 }

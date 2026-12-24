@@ -1,4 +1,5 @@
 === the agent on a server with an older main file
+write /var/lib/sokmo/tuning.json
 write /etc/sysctl.d/60-sokmo-swap.conf
 write /etc/needrestart/conf.d/50-sokmo.conf
 write /etc/systemd/journald.conf.d/60-sokmo.conf
@@ -41,7 +42,9 @@ write /etc/systemd/system/sokmo-sites.slice
 /usr/bin/systemctl daemon-reload
 write /var/lib/sokmo/tuning.json
 === again
+write /var/lib/sokmo/tuning.json
 /usr/bin/systemctl --no-block start sokmo-updates.service
+write /var/lib/sokmo/tuning.json
 === a site on a port: set up
 write /var/lib/sokmo/sites/1.creating
 write /var/lib/sokmo/sites/shop.pending

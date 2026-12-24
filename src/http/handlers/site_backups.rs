@@ -77,6 +77,8 @@ pub struct SiteBackups {
     disk: Option<Disk>,
     /// The restored database beside the site's, or why there is none.
     restore: Option<RestoreState>,
+    /// The site went back to its own database, which has not had the migrations of the live release.
+    deploy_again: bool,
     /// Says so when the app uses another database than the one in the backups.
     other_database: Option<String>,
     /// `None` when it never had a schedule.
@@ -158,10 +160,15 @@ impl SiteBackups {
                 turned_on_by: plan.turned_on_by.clone(),
             }
         });
-        let restore = match restores::shown(site).await? {
+        let asked_for = restores::asked_for(site).await?;
+        let restore = match restores::shown(&asked_for) {
             Some(mut restore) => {
                 restore.load(BackupRestore::backup).await?;
-                Some(RestoreState::of(&restore, restores::deploys_since(&restore).await?))
+                Some(RestoreState::of(
+                    &restore,
+                    restores::deploys_since(&restore).await?,
+                    restores::deploy_again(&restore).await?,
+                ))
             }
             None => None,
         };
@@ -185,6 +192,7 @@ impl SiteBackups {
             nights,
             tests,
             restore,
+            deploy_again: restores::site_misses_deploy(&asked_for).await?,
             total: Backup::query().filter(Backup::site_id.eq(site.id)).count().await?,
             rows,
             last_good,

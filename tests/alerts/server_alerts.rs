@@ -326,3 +326,25 @@ async fn site_alerts_do_not_wait_when_nobody_checks_the_server(app: Application)
     assert_eq!(events(&pager).await?, [SiteDown]);
     Ok(())
 }
+
+/// Nobody knows how the server was while the panel was off.
+#[laravel::test]
+async fn a_server_that_is_back_was_not_down_for_the_hours_without_checks(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let pager = channel(&team, vec![ServerDown, ServerRecovered]).await?;
+    for wait in [1, 2, 5] {
+        poll(&app, &server, Network::Refused).await?;
+        app.travel(wait.minutes());
+    }
+    app.travel(6.hours());
+    poll(&app, &server, Network::Up).await?;
+    let messages = sent(&pager).await?;
+    assert_eq!(messages[1].event, ServerRecovered);
+    assert_eq!(
+        messages[1].message.text,
+        "SSH works again after 3 minutes or more, with a time without checks."
+    );
+    Ok(())
+}

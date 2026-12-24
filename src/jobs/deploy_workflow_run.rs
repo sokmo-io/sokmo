@@ -101,10 +101,13 @@ impl DeployWorkflowRun {
             return Ok(());
         }
         // Laravel 0.4 reports exhausted attempts after a release as a message.
-        let reason = if error.to_string().contains("`tries`") {
-            "The site stayed busy through all deploy attempts."
-        } else {
+        let reason = if !error.to_string().contains("`tries`") {
             "Sokmo couldn’t start the deploy after repeated errors. Check the GitHub build and try again."
+        } else if actions::restores::switching(&self.site).await? {
+            "The databases of the site changed places for too long, so this push was not deployed. When the Backups \
+             tab says that it is done, press Deploy now."
+        } else {
+            "The site stayed busy for too long, so this push was not deployed. Press Deploy now when it is free."
         };
         if self.record_once(build, "failed", reason).await? {
             notifications::deploy_start_failed(&self.site, short_sha(&self.sha), reason).await;

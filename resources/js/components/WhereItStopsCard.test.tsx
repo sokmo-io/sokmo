@@ -32,6 +32,7 @@ const stops = (more: Partial<WhereItStops> = {}): WhereItStops => ({
     database_server: null,
     database_elsewhere: false,
     log_read: true,
+    log_whole: true,
     said: null,
     ...more,
 });
@@ -123,7 +124,13 @@ describe('what the app says', () => {
     });
 
     it('tells an empty log from one that it could not read', () => {
-        expect(card({})).toContain('no error since');
+        expect(card({})).toContain('No error found in its log since the site went down.');
+        expect(card({ log_whole: false })).toContain('No error found in its log of the last 24 hours.');
         expect(card({ log_read: false })).toContain('could not read');
+        // It stopped before it was through, so an older error can be there.
+        for (const log_whole of [true, false]) {
+            const cut = card({ log_whole, log_cut: true });
+            expect(cut).toContain('No error found in the newest part of its log. Older errors can be there.');
+        }
     });
 });

@@ -821,6 +821,10 @@ pub const REMOVE_SITE_AGENT: (u64, u64, u64) = (0, 9, 0);
 /// Give a site that has no database yet another name for it. Older agents hold a site to its first one.
 pub const DATABASE_NAME_AGENT: (u64, u64, u64) = (0, 15, 0);
 
+/// What a database server says when it made a site's database and could not open the way to it. An agent
+/// before 0.15.0 leaves it out.
+pub const DATABASE_LEFT: &str = "The database is there, but the server could not open it";
+
 /// Minimum on both servers for a public PostgreSQL placement.
 pub const DATABASE_TLS_AGENT: (u64, u64, u64) = (0, 8, 2);
 
@@ -828,7 +832,7 @@ pub const DATABASE_TLS_AGENT: (u64, u64, u64) = (0, 8, 2);
 pub const REMOTE_DATABASE_AGENT: (u64, u64, u64) = (0, 8, 0);
 
 /// The panel's immutable ownership mark and derived role name.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DatabaseIdentity {
     /// Role and database name.
@@ -1019,12 +1023,14 @@ impl RemoteDatabase {
             Self::AddLogin { .. } => ADD_LOGIN,
             Self::RemoveLogin { .. } => REMOVE_LOGIN,
         };
+        // A page waits for this one, also when the program over there says nothing.
+        let seconds = if matches!(self, Self::Status { .. }) { 20 } else { 60 };
         Ok(RemoteCommand {
             key: key.into(),
             display: key.into(),
             script: format!("{HELPER} db remote"),
             stdin: Some(serde_json::to_vec(self)?),
-            timeout: std::time::Duration::from_secs(60),
+            timeout: std::time::Duration::from_secs(seconds),
         })
     }
 }

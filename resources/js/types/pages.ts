@@ -145,7 +145,7 @@ export interface LoginPageProps {
     errors?: Partial<Record<'email' | 'password', string>>;
 }
 
-export type OverviewSiteState = 'down' | 'slow' | 'deploying' | 'waiting' | 'up';
+export type OverviewSiteState = 'down' | 'slow' | 'deploying' | 'unchecked' | 'waiting' | 'up';
 
 export type SiteStates = Record<OverviewSiteState, number>;
 
@@ -553,6 +553,8 @@ export interface ServerShowPageProps {
     stopped?: StoppedDatabase[];
     /** On the databases tab: those that stayed here without a site. */
     kept_databases?: Array<{ name: string; kind: DatabaseKind; domain: string; kept_at: Timestamp }>;
+    /** On the databases tab: logins of removed sites that this server did not say are closed. */
+    open_logins?: Array<{ name: string; domain: string }>;
     /** On the databases tab. */
     database_programs?: ServerPrograms;
     server: ServerDetail;
@@ -820,7 +822,8 @@ export interface PasswordChange {
 /** Requests that PHP ended in the last days, for the worst limit. */
 export interface PhpLimit {
     of: 'memory' | 'seconds';
-    count: number;
+    /** Missing when failures from before the values changed are in the number. */
+    count?: number;
     last: string;
 }
 
@@ -883,7 +886,7 @@ export interface SiteShowPageProps {
     php_extensions?: PhpExtensions | null;
     /** Developer SSH access to the site’s Unix user. */
     ssh_access?: SshAccess;
-    database?: SiteDatabase | null;
+    database?: SiteDatabase | Locked | null;
     /** Used and total bytes of the disk the database is on; null when the server has not told lately. */
     database_disk?: [number, number] | null;
     database_choice?: 'local' | 'server' | 'file' | 'none';
@@ -902,7 +905,7 @@ export interface SiteShowPageProps {
         restart_required: boolean;
         unreachable?: boolean;
     } | null;
-    queue_status?: QueueStatus | null;
+    queue_status?: QueueStatus | Locked | null;
     worker_states?: string[] | null;
     /** The domains, for the Settings tab. */
     domains?: SiteDomains;
@@ -933,6 +936,8 @@ export interface SiteBackups {
     disk: BackupDisk | null;
     /** The second database of the site, or why there is none. */
     restore: Restore | null;
+    /** The site went back to its own database, which has not had the migrations of the live release. */
+    deploy_again?: boolean;
     /** The newest complete backup, also when it is too old for `rows`. */
     last_good: Backup | null;
     backup_key: BackupKey | null;
@@ -1013,6 +1018,9 @@ export interface DatabaseLogins {
     /** Null until the Database tab asked for them. */
     logins: DatabaseLogin[] | null;
 }
+
+/** Something else holds a table, for example a migration. */
+export type Locked = 'locked';
 
 export interface QueueStatus {
     state: 'ready' | 'missing' | 'unsupported';

@@ -386,23 +386,152 @@ fn prepared(host: &impl Host, version: &str) -> Result<bool> {
     Ok(answer.split_whitespace().collect::<Vec<_>>() == [version, "1", "1", component])
 }
 
+/// Everything that MySQL 8.4 and 9.7 and their packages make in a new folder with Sokmo's settings, also
+/// what is there only for a moment. Read from installations that were cut off, on Ubuntu 24.04 and 26.04.
+const FIRST_DATA: [&str; 32] = [
+    "#ib_16384_0.dblwr",
+    "#ib_16384_1.dblwr",
+    "#innodb_redo",
+    "#innodb_temp",
+    "auto.cnf",
+    "ca-key.pem",
+    "ca.pem",
+    "check_sector_size",
+    "client-cert.pem",
+    "client-key.pem",
+    "ib_buffer_pool",
+    "ib_buffer_pool.incomplete",
+    "ibdata1",
+    "ibtmp1",
+    "is_writable",
+    "mysql",
+    "mysql.ibd",
+    "mysql_upgrade_history",
+    "mysqld_tmp_file_case_insensitive_test.lower-test",
+    "o_direct_test",
+    "performance_schema",
+    "private_key.pem",
+    "private_key.pem.temp",
+    "public_key.pem",
+    "public_key.pem.temp",
+    "server-cert.pem",
+    "server-key.pem",
+    "sys",
+    "undo_001",
+    "undo_002",
+    "undo_1_trunc.log",
+    "undo_2_trunc.log",
+];
+
+/// The folders of [`FIRST_DATA`]. They have only files.
+const FIRST_FOLDERS: [&str; 5] = ["#innodb_redo", "#innodb_temp", "mysql", "performance_schema", "sys"];
+
+/// The tables of `performance_schema` in MySQL 8.4 and 9.7, as MySQL names their files: after 16 characters
+/// a name is cut.
+const MEASURES: &str = "\
+    accounts binary_log_trans cond_instances data_lock_waits data_locks error_log events_errors_su \
+    events_stages_cu events_stages_hi events_stages_su events_statement events_transacti events_waits_cur \
+    events_waits_his events_waits_sum file_instances file_summary_by_ global_status global_variable_ \
+    global_variables host_cache hosts keyring_componen keyring_keys log_status memory_summary_b memory_summary_g \
+    metadata_locks mutex_instances objects_summary_ performance_time persisted_variab prepared_stateme \
+    processlist replication_appl replication_asyn replication_conn replication_grou rwlock_instances \
+    session_account_ session_connect_ session_status session_variable setup_actors setup_consumers \
+    setup_instrument setup_loggers setup_meters setup_metrics setup_objects setup_threads socket_instances \
+    socket_summary_b status_by_accoun status_by_host status_by_thread status_by_user table_handles \
+    table_io_waits_s table_lock_waits temporary_accoun threads tls_channel_stat user_defined_fun \
+    user_variables_b users variables_by_thr variables_info variables_metada";
+
+/// Whether MySQL makes this file in one of [`FIRST_FOLDERS`]. Many of the names have a number. A name that is
+/// only like one of them is a person's.
+fn is_first_file(folder: &str, name: &str) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    // `general_log_213.sdi` describes the table `general_log`.
+    let described = name
+        .strip_suffix(".sdi")
+        .and_then(|name| name.rsplit_once('_'))
+        .filter(|(_, id)| number(id))
+        .map(|(table, _)| table);
+    match folder {
+        "#innodb_redo" => name
+            .strip_prefix("#ib_redo")
+            .is_some_and(|rest| number(rest.strip_suffix("_tmp").unwrap_or(rest))),
+        "#innodb_temp" => name
+            .strip_prefix("temp_")
+            .and_then(|rest| rest.strip_suffix(".ibt"))
+            .is_some_and(number),
+        "mysql" => {
+            ["general_log.CSM", "general_log.CSV", "slow_log.CSM", "slow_log.CSV"].contains(&name)
+                || described.is_some_and(|table| ["general_log", "slow_log"].contains(&table))
+        }
+        "performance_schema" => described.is_some_and(|table| MEASURES.split(' ').any(|name| name == table)),
+        "sys" => name == "sys_config.ibd",
+        _ => false,
+    }
+}
+
+/// All that is in the data. Or else the first path that is not from MySQL, which makes no links.
+fn first_data(host: &impl Host) -> Result<Result<Vec<String>, String>> {
+    if !host.is_plain(DATA, true)? {
+        return Ok(Err(DATA.to_owned()));
+    }
+    let mut paths = Vec::new();
+    for name in host.names(DATA)? {
+        let path = format!("{DATA}/{name}");
+        let folder = FIRST_FOLDERS.contains(&name.as_str());
+        if !FIRST_DATA.contains(&name.as_str()) || !host.is_plain(&path, folder)? {
+            return Ok(Err(path));
+        }
+        for file in if folder { host.names(&path)? } else { Vec::new() } {
+            let file_path = format!("{path}/{file}");
+            if !is_first_file(&name, &file) || !host.is_plain(&file_path, false)? {
+                return Ok(Err(file_path));
+            }
+            paths.push(file_path);
+        }
+        paths.push(path);
+    }
+    Ok(Ok(paths))
+}
+
 /// Removes the data of an installation that was cut off. Its service never ran, so nobody has used it.
 fn empty(host: &impl Host) -> Result<()> {
-    // A database has a folder with its name, where `.` and `#` are written in another way.
-    let own = |name: &String| {
-        name.contains(['.', '#'])
-            || matches!(
-                name.as_str(),
-                "mysql" | "performance_schema" | "sys" | "mysql_upgrade_history" | "undo_001" | "undo_002"
-            )
-            || matches!(name.as_str(), "ib_buffer_pool" | "ibdata1" | "ibtmp1")
+    let Ok(paths) = first_data(host)? else {
+        bail!(JobProblem::ForeignDatabase);
     };
-    let names = host.names(DATA)?;
-    ensure!(names.iter().all(own), JobProblem::ForeignDatabase);
-    if !names.is_empty() {
-        host.exec("/usr/bin/find", &[DATA, "-mindepth", "1", "-delete"])?;
+    if !paths.is_empty() {
+        host.exec("/usr/bin/find", &removal(DATA, &paths))?;
     }
     Ok(())
+}
+
+/// How `find` removes exactly these paths. It walks the folders itself and follows no link, also one that
+/// appears meanwhile. A folder that got something else stays.
+fn removal<'a>(data: &'a str, paths: &'a [String]) -> Vec<&'a str> {
+    let mut args = vec![data, "-xdev", "-mindepth", "1", "-maxdepth", "2", "("];
+    for path in paths {
+        // None of the names has a character that is a pattern here.
+        args.extend(["-path", path, "-o"]);
+    }
+    args.pop();
+    args.extend([")", "-delete"]);
+    args
+}
+
+/// The first file that keeps [`empty`] from its work.
+pub fn in_the_way(host: &impl Host) -> Result<Option<String>> {
+    if !host.exists(UNFINISHED)? {
+        return Ok(None);
+    }
+    Ok(first_data(host)?.err().map(|path| shown(&path)))
+}
+
+/// A path as a person has to type it. Only characters that could hide or turn text around are written out.
+fn shown(path: &str) -> String {
+    let shown = path.chars().map(|char| match char {
+        '\'' | '"' | '\\' => char.to_string(),
+        char => char.escape_debug().to_string(),
+    });
+    shown.collect()
 }
 
 fn drop_in(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<()> {
@@ -485,6 +614,16 @@ pub fn pending(host: &impl Host) -> Result<Option<bool>> {
     }
 }
 
+/// Where the sites on other servers do not reach a program that runs.
+pub fn unreachable(host: &impl Host) -> Vec<(DatabaseKind, IpAddr)> {
+    let kinds = [DatabaseKind::Postgresql, DatabaseKind::Mysql];
+    let missing = |kind| listen::missing(host, kind).unwrap_or_default().into_iter();
+    kinds
+        .into_iter()
+        .flat_map(|kind| missing(kind).map(move |address| (kind, address)))
+        .collect()
+}
+
 fn restart(host: &impl Host, kind: DatabaseKind) -> Result<()> {
     if kind == DatabaseKind::Postgresql {
         return system::restart(host);
@@ -520,6 +659,9 @@ pub fn repair(host: &impl Host) -> Result<()> {
     Ok(())
 }
 
+/// How long the sizes of one program take at most. Together they fit in what the panel waits.
+pub const SIZES: &str = "15";
+
 /// Asks as root over the socket. The statement goes through the input, never through the arguments.
 pub fn ask(host: &impl Host, sql: &str) -> Result<String> {
     ask_for(host, sql, "60")
@@ -530,7 +672,7 @@ pub fn look(host: &impl Host, sql: &str) -> Result<String> {
     ask_for(host, sql, PATIENCE)
 }
 
-fn ask_for(host: &impl Host, sql: &str, seconds: &str) -> Result<String> {
+pub fn ask_for(host: &impl Host, sql: &str, seconds: &str) -> Result<String> {
     ask_as(host, "root", sql, seconds, &[])
 }
 

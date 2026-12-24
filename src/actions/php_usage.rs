@@ -8,12 +8,14 @@ use sokmo_engine::agent;
 use sokmo_engine::php::usage::{self, Peak, SiteUsage, Times, USAGE_AGENT};
 
 use super::php_settings;
-use crate::models::{Runtime, Server, Site, SitePhpUsage};
+use crate::models::{Runtime, Server, Site, SitePhpChange, SitePhpUsage};
 use crate::services::commands::capture_data;
 use crate::services::remote::Connection;
 
 /// A year: more than any number here can be old.
 const MOST_SECONDS: i64 = 366 * 24 * 60 * 60;
+/// Seconds. The server reads its log every 5 minutes.
+const LOG_LATE: u64 = 15 * 60;
 
 /// Whether the server's agent answers `php usage`.
 fn supported(server: &Server) -> bool {
@@ -86,14 +88,17 @@ impl PhpLimit {
         if site.runtime != Runtime::Php {
             return Ok(None);
         }
-        let Some(used) = PhpUsed::load(site.id).await? else {
+        let Some(mut used) = PhpUsed::load(site.id).await? else {
             return Ok(None);
         };
-        let hits = [("memory", used.hits.memory), ("seconds", used.hits.seconds)];
-        if hits.iter().all(|(_, hit)| hit.is_none()) {
+        if used.hits.memory.is_none() && used.hits.seconds.is_none() {
             return Ok(None);
         }
-        let changed_at = php_settings::pages_changed_at(&php_settings::last_changes(site.id).await?);
+        let changes = php_settings::last_changes(site.id).await?;
+        let change = php_settings::pages_change(&changes);
+        used.changed(change);
+        let changed_at = change.and_then(|change| change.finished_at);
+        let hits = [("memory", used.hits.memory), ("seconds", used.hits.seconds)];
         Ok(hits.into_iter().find_map(|(of, hit)| {
             hit.filter(|hit| changed_at.is_none_or(|changed| hit.last > changed))
                 .map(|hit| Self { of, hit })
@@ -105,6 +110,14 @@ impl PhpLimit {
 #[derive(Serialize)]
 pub struct PhpUsed {
     read_at: Timestamp,
+    /// Up to when the server's log was read, when that is long ago. Nobody knows of later failures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    log_unread_since: Option<Timestamp>,
+    /// Up to when the server's log was read.
+    log_read_at: Timestamp,
+    /// Since when the failures count, after the server saw new values or could not read its log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failures_since: Option<Timestamp>,
     since: Timestamp,
     requests: u64,
     /// Processes that run now.
@@ -148,7 +161,9 @@ struct Hits {
 
 #[derive(Serialize)]
 struct Hit {
-    count: u64,
+    /// `None` when older failures, from before the values changed, are in the number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<u64>,
     last: Timestamp,
 }
 
@@ -160,6 +175,24 @@ impl PhpUsed {
             .first()
             .await?;
         Ok(newest.map(|row| Self::new(&row.report.0, row.answered_at)))
+    }
+
+    /// Takes away the numbers that say nothing about the values of now: those with failures from before
+    /// this change. The server can have the new values from its start on.
+    pub fn changed(&mut self, change: Option<&SitePhpChange>) {
+        let counted_since = self.failures_since.unwrap_or(self.since);
+        if change.is_none_or(|change| change.created_at <= counted_since) {
+            return;
+        }
+        let Hits {
+            memory,
+            processes,
+            seconds,
+            fields,
+        } = &mut self.hits;
+        for hit in [memory, processes, seconds, fields].into_iter().flatten() {
+            hit.count = None;
+        }
     }
 
     fn new(report: &SiteUsage, answered_at: Timestamp) -> Self {
@@ -177,12 +210,18 @@ impl PhpUsed {
         };
         let hit = |times: Option<Times>| {
             times.map(|times| Hit {
-                count: times.count,
+                count: Some(times.count),
                 last: when(times.last),
             })
         };
         Self {
             read_at: answered_at,
+            log_unread_since: report
+                .log_read_at
+                .filter(|at| read_at.saturating_sub(*at) > LOG_LATE)
+                .map(when),
+            log_read_at: report.log_read_at.map_or(answered_at, when),
+            failures_since: report.failures_since.map(when),
             since: when(usage.since),
             requests: usage.requests,
             running: report.running,

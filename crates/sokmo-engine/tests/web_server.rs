@@ -296,3 +296,29 @@ fn only_the_agent_sets_up_a_site_on_nginx() {
     let error = SitePlan::new(&server("root", WebServer::Nginx), site, &files, None).unwrap_err();
     assert_eq!(error.to_string(), "Sites on Nginx need the Sokmo agent on their server");
 }
+
+/// Browsers may keep a permanent answer for good, and then two names that changed places lead to
+/// each other for ever.
+#[test]
+fn a_redirect_to_another_name_is_never_kept() {
+    for (web_server, sends) in [
+        (WebServer::Caddy, " permanent"),
+        (WebServer::Nginx, "return 301 https://"),
+    ] {
+        let mut seen = 0;
+        for site in sites() {
+            let pool = site.php.map(|_| PhpPool {
+                processes: 8,
+                ready: true,
+            });
+            let files = templates(web_server).render(&site, WORKER_STOP_SECS, pool).unwrap();
+            for block in files.site.contents.split("\n}\n") {
+                if block.contains(sends) && !block.contains("https://$host") {
+                    seen += 1;
+                    assert!(block.contains("Cache-Control no-cache"), "{web_server:?}: {block}");
+                }
+            }
+        }
+        assert_eq!(seen, 15, "{web_server:?}");
+    }
+}

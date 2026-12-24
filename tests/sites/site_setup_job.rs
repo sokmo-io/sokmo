@@ -441,9 +441,10 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
         assert!(cards.iter().find(|s| s.id == web.public_id).unwrap().hosted.is_none());
         app.delete(&path)
             .signed_in_as(&owner)
-            .json(json!({"confirmation":"wrong"}))
+            .json(json!({"confirmation":"wrong","forget":false,"logins":[]}))
             .await
-            .assert_invalid(&["confirmation"]);
+            .assert_invalid(&["confirmation"])
+            .assert_see("Enter the site name to confirm.");
         app.delete(&path)
             .signed_in_as(&owner)
             .json(json!({
@@ -1200,23 +1201,186 @@ async fn the_address_of_the_own_database_never_closes_it(app: Application) -> la
         private_ip_address: Some(std::net::IpAddr::from([10, 0, 0, 8]))
     })
     .await?;
-    let url = format!(
-        "postgres://shop:remote-password@10.0.0.8/{}?sslmode=disable",
-        site.database_name()
-    );
-    let runner = support::FakeRemote::new().install(&app);
-    app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&owner)
-        .json(json!({"key": "DATABASE_URL", "value": url}))
-        .await
-        .assert_redirect();
-    Box::pin(app.job(support::environment_job(&site).await?).into_future())
-        .await
-        .assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env"]);
-    let saved = Site::find_or_fail(site.id).await?;
-    assert_eq!(saved.database_server_id, site.database_server_id);
-    assert!(saved.environment.as_deref().unwrap().contains("sslmode=disable"));
+    let name = site.database_name();
+    for url in [
+        format!("postgres://shop:remote-password@10.0.0.8/{name}?sslmode=disable"),
+        format!("postgres:///{name}?host=10.0.0.8&user=shop&password=remote-password&sslmode=disable"),
+    ] {
+        let runner = support::FakeRemote::new().install(&app);
+        app.post(format!("/sites/{}/environment", site.public_id))
+            .acting_as(&owner)
+            .json(json!({"key": "DATABASE_URL", "value": url}))
+            .await
+            .assert_redirect();
+        Box::pin(app.job(support::environment_job(&site).await?).into_future())
+            .await
+            .assert_succeeded();
+        assert_eq!(runner.keys(), ["site.env"], "{url}");
+        let saved = Site::find_or_fail(site.id).await?;
+        assert_eq!(saved.database_server_id, site.database_server_id);
+        assert!(saved.environment.as_deref().unwrap().contains("sslmode=disable"));
+    }
+    Ok(())
+}
+
+/// The login of the first database stays open when its server is away. Everything that happens to the site
+/// after that must not make Sokmo forget it.
+#[laravel::test(app = support::single_health_attempt)]
+async fn an_open_login_is_remembered_until_it_is_closed(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let third = NEW_URL.replace("db.example.com", "third.example.com");
+    let second = NEW_URL.replace("db.example.com", "198.51.100.9");
+    let url = |value: &str| json!({"key": "DATABASE_URL", "value": value});
+    let region = json!({"key": "REGION", "value": "west"});
+    for (then, code) in [(&third, 500), (&second, 0)] {
+        let site = live_with_remote_database(&team).await?;
+        let path = format!("/sites/{}/environment", site.public_id);
+        let save = async |change: serde_json::Value| app.post(&path).acting_as(&owner).json(change).await;
+        let work = async || {
+            Box::pin(app.job(support::environment_job(&site).await?).into_future())
+                .await
+                .assert_succeeded();
+            Site::find_or_fail(site.id).await
+        };
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key("database.revoke", FakeResponse::exit(1));
+        save(url(&second)).await.assert_redirect();
+        work().await?;
+
+        // The third database does not work, or the app server is away.
+        match code {
+            0 => support::FakeRemote::new().refusing("no route").install(&app),
+            code => support::FakeRemote::new()
+                .with_health(sokmo_engine::FakeHealthChecker::always(code))
+                .install(&app),
+        };
+        save(url(then)).await.assert_redirect();
+        let failed = work().await?;
+        assert_eq!(failed.environment_status(), Some("failed"));
+        // The address in it is not one of Sokmo, so nobody gets a tunnel to it.
+        assert_eq!(app::actions::databases::tunnel_address(&failed), None);
+        assert!(failed.environment.as_deref().unwrap().contains(&second));
+
+        let runner = support::FakeRemote::new().install(&app);
+        if code == 0 {
+            // The change itself is not over, so it comes first.
+            save(region.clone()).await.assert_invalid(&["key"]);
+            app.post(format!("{path}/apply"))
+                .acting_as(&owner)
+                .await
+                .assert_redirect();
+        } else {
+            save(region.clone()).await.assert_redirect();
+        }
+        let done = work().await?;
+        assert!(
+            runner.keys().contains(&"database.revoke".to_owned()),
+            "{:?}",
+            runner.keys()
+        );
+        assert_eq!(
+            (done.environment_status(), done.database_server_id),
+            (Some("applied"), None)
+        );
+        let environment = done.environment.as_deref().unwrap();
+        assert!(environment.contains(&second) && environment.contains("REGION=west") == (code != 0));
+        assert!(!done.database_login_open);
+
+        // The app never left this one. A server that got another address does not change that.
+        let site = live_with_remote_database(&team).await?;
+        let path = format!("/sites/{}/environment", site.public_id);
+        support::FakeRemote::new()
+            .with_health(sokmo_engine::FakeHealthChecker::always(500))
+            .install(&app);
+        app.post(&path)
+            .acting_as(&owner)
+            .json(url(NEW_URL))
+            .await
+            .assert_redirect();
+        Box::pin(app.job(support::environment_job(&site).await?).into_future())
+            .await
+            .assert_succeeded();
+        let mut host = Server::find_or_fail(site.database_server_id.unwrap()).await?;
+        update!(host {
+            ip_address: std::net::IpAddr::from([198, 51, 100, 77]),
+            private_ip_address: None::<std::net::IpAddr>
+        })
+        .await?;
+        let runner = support::FakeRemote::new().install(&app);
+        app.post(&path)
+            .acting_as(&owner)
+            .json(region.clone())
+            .await
+            .assert_redirect();
+        Box::pin(app.job(support::environment_job(&site).await?).into_future())
+            .await
+            .assert_succeeded();
+        assert_eq!(runner.keys(), ["site.env"]);
+    }
+    Ok(())
+}
+
+/// PHP can reach the database without `DATABASE_URL`, or with another address in it.
+#[laravel::test]
+async fn a_setup_knows_the_address_that_php_uses(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    const OWN: &str = "postgres://NAME:keepme@203.0.113.7:5432/NAME";
+    let literal = format!("DB_URL={OWN}?sslmode=require\n");
+    let other = format!("DATABASE_URL={NEW_URL}\n{literal}");
+    let far = format!("DATABASE_URL=postgres://other:secret@198.51.100.9:5432/other\n{literal}");
+    let parts = "DB_CONNECTION=pgsql\nDB_HOST=203.0.113.7\nDB_DATABASE=NAME\nDB_USERNAME=NAME\nDB_PASSWORD=keepme\n";
+    for (environment, fine) in [
+        (literal.as_str(), true),
+        (&other, true),
+        (&far, true),
+        (parts, true),
+        (&format!("DB_URL={NEW_URL}\n"), false),
+    ] {
+        let mut site = php_with_remote_database(&team, environment).await?;
+        let mut host = Server::find_or_fail(site.database_server_id.unwrap()).await?;
+        update!(host {
+            ip_address: std::net::IpAddr::from([203, 0, 113, 7])
+        })
+        .await?;
+        update!(site {
+            database_network: Some("public")
+        })
+        .await?;
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key("database.certificate", FakeResponse::ok().stdout(CA));
+        let php = json!({ "version": "8.4", "release": "8.4.14", "ready": true, "sites": [], "in_use": false });
+        let versions = json!({ "versions": [php], "terminal": null, "suggested": null });
+        runner.on_key("php.status", FakeResponse::ok().stdout(versions.to_string()));
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+        );
+        let before = site.environment.as_deref().unwrap().clone();
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let done = Site::find_or_fail(site.id).await?;
+        let after = done.environment.as_deref().unwrap();
+        if !fine {
+            assert_eq!(done.setup_status, SetupStatus::Failed);
+            assert_eq!(*after, before);
+            continue;
+        }
+        assert_eq!(
+            done.setup_status,
+            SetupStatus::Ok,
+            "{environment} {:?}",
+            done.setup_error
+        );
+        let verified = format!("?sslmode=verify-full&sslrootcert={}/shared/pg-ca.pem", site.base_dir());
+        // The setup adds its usual keys below.
+        assert!(
+            after.starts_with(&before.replace("?sslmode=require", &verified)),
+            "{after}"
+        );
+        assert!(runner.keys().contains(&"site.pg-ca".to_owned()));
+    }
     Ok(())
 }
 
@@ -1579,16 +1743,20 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
         let path = format!("/sites/{}", site.public_id);
         let before = runner.keys().len();
         let connects = connections.load(std::sync::atomic::Ordering::Relaxed);
-        for body in [
-            json!({}),
-            json!({"confirmation":format!("{}!", site.name), "drop_database":true}),
+        for (body, says) in [
+            (json!({}), "The confirmation field is required."),
+            (
+                json!({"confirmation":format!("{}!", site.name), "forget":false, "drop_database":true}),
+                "Enter the site name to confirm.",
+            ),
         ] {
             app.delete(&path)
                 .signed_in_as(&owner)
                 .json(body)
                 .await
                 .assert_status(422)
-                .assert_invalid(&["confirmation"]);
+                .assert_invalid(&["confirmation"])
+                .assert_see(says);
         }
         assert_eq!(runner.keys().len(), before);
         app.assert_model_exists(&site).await;
@@ -2350,6 +2518,251 @@ async fn a_new_site_never_gets_the_name_of_a_kept_database(app: Application) -> 
     Ok(())
 }
 
+async fn kept_on(server: &Server) -> laravel::Result<Vec<String>> {
+    KeptDatabase::query()
+        .filter(KeptDatabase::server_id.eq(server.id))
+        .order_by(KeptDatabase::id)
+        .pluck(KeptDatabase::name)
+        .await
+}
+
+/// Takes the site off the panel after its server stopped answering, and leaves its database.
+async fn forget(app: &Application, owner: &User, web: &Server, site: &Site) -> laravel::Result<()> {
+    update!(Server::query().filter(Server::id.eq(web.id)) {
+        metrics_failures: 3,
+        metrics_failed_at: laravel::now(),
+    })
+    .await?;
+    app.delete(format!("/sites/{}", site.public_id))
+        .signed_in_as(owner)
+        .json(json!({
+            "confirmation": site.name, "forget": true,
+            "logins": logins(site).await?,
+        }))
+        .await
+        .assert_redirect();
+    app.assert_model_missing(site).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_that_went_before_its_site_is_not_remembered(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    removal_agent(&runner);
+    let (owner, team) = support::owner().await?;
+    let web = ready_server(&team, ServerRole::App).await?;
+    let host = ready_server(&team, ServerRole::Database).await?;
+    let site = shop(&app, &owner, &web, Some(&host)).await?;
+    create!(SiteDatabase {
+        site: &site,
+        name: "shop",
+        username: "shop"
+    })
+    .await?;
+    // The database server drops it. Then the app server goes away.
+    runner.on_key("site.remove", FakeResponse::exit(1));
+    app.delete(format!("/sites/{}", site.public_id))
+        .signed_in_as(&owner)
+        .json(json!({
+            "confirmation": site.name, "forget": false, "drop_database": true,
+            "logins": logins(&site).await?,
+        }))
+        .await
+        .assert_redirect();
+    Box::pin(app.job(removal(&site).await?).into_future())
+        .await
+        .assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert!(site.removal_error.is_some());
+
+    forget(&app, &owner, &web, &site).await?;
+    assert!(kept_on(&host).await?.is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn both_databases_of_a_site_with_a_restore_are_remembered(app: Application) -> laravel::Result<()> {
+    use app::models::{BackupRestore, RestoreStatus};
+    let _queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    removal_agent(&runner);
+    let (owner, team) = support::owner().await?;
+    // On the page of a site whose server is gone, and with the ordinary removal.
+    for gone in [true, false] {
+        let web = ready_server(&team, ServerRole::App).await?;
+        let host = ready_server(&team, ServerRole::Database).await?;
+        let site = shop(&app, &owner, &web, Some(&host)).await?;
+        create!(SiteDatabase {
+            site: &site,
+            name: "shop",
+            username: "shop"
+        })
+        .await?;
+        let now = laravel::now().timestamp();
+        create!(BackupRestore {
+            team_id: site.team_id,
+            site_id: Some(site.id),
+            server_id: Some(host.id),
+            site_name: &site.name,
+            domain: &site.domain,
+            database_name: "shop",
+            restored_name: "shop_restored_20261223",
+            kept_name: Some("shop_before_20261223".to_owned()),
+            actor: "Ada",
+            status: RestoreStatus::Live,
+            backup_at: now,
+            backup_bytes: 1_i64,
+            ready_at: Some(now),
+            switched_at: Some(now),
+        })
+        .await?;
+        if gone {
+            forget(&app, &owner, &web, &site).await?;
+        } else {
+            remove(&app, &owner, &site, false).await?;
+        }
+        assert_eq!(kept_on(&host).await?, ["shop", "shop_before_20261223"], "{gone}");
+    }
+    Ok(())
+}
+
+/// A restore still runs on the database server, as far as the panel knows.
+#[laravel::test]
+async fn only_a_server_that_is_gone_takes_a_site_with_a_running_restore(app: Application) -> laravel::Result<()> {
+    use app::models::{BackupRestore, RestoreStatus};
+    let _queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    removal_agent(&runner);
+    runner.on_key("job.stop", FakeResponse::exit(255));
+    let (owner, team) = support::owner().await?;
+    let web = ready_server(&team, ServerRole::App).await?;
+    let host = ready_server(&team, ServerRole::Database).await?;
+    let away = |id: u64, failures: i32| async move {
+        update!(Server::query().filter(Server::id.eq(id)) {
+            metrics_failures: failures,
+            metrics_failed_at: laravel::now(),
+        })
+        .await
+    };
+    for status in [RestoreStatus::Restoring, RestoreStatus::Switching] {
+        let site = shop(&app, &owner, &web, Some(&host)).await?;
+        create!(SiteDatabase {
+            site: &site,
+            name: "shop",
+            username: "shop"
+        })
+        .await?;
+        let now = laravel::now().timestamp();
+        create!(BackupRestore {
+            team_id: site.team_id,
+            site_id: Some(site.id),
+            server_id: Some(host.id),
+            site_name: &site.name,
+            domain: &site.domain,
+            database_name: "shop",
+            restored_name: "shop_restored_20261223",
+            actor: "Ada",
+            status,
+            backup_at: now,
+            backup_bytes: 1_i64,
+            job_id: Some(laravel::str::uuid7()),
+            sent_at: Some(now),
+        })
+        .await?;
+        // The site's own server is gone. That of the database answers, so how this ends can be known.
+        away(web.id, 3).await?;
+        app.delete(format!("/sites/{}", site.public_id))
+            .signed_in_as(&owner)
+            .json(json!({"confirmation": site.name, "forget": true, "logins": logins(&site).await?}))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["confirmation"]);
+        app.assert_model_exists(&site).await;
+        away(web.id, 0).await?;
+
+        // The other way round nobody can ask, so the site goes and leaves what is there.
+        away(host.id, 3).await?;
+        remove(&app, &owner, &site, false).await?;
+        away(host.id, 0).await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_of_a_setup_that_failed_is_remembered(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    removal_agent(&runner);
+    let (owner, team) = support::owner().await?;
+    let web = ready_server(&team, ServerRole::App).await?;
+    let host = ready_server(&team, ServerRole::Database).await?;
+    let site = shop(&app, &owner, &web, Some(&host)).await?;
+    // The server made the database, and the app server cannot reach it.
+    runner.on_key("database.grant", FakeResponse::ok().stdout(CA));
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let probe = open.clone();
+    runner.on(
+        move |command| command.key == "database.probe" && !probe.load(std::sync::atomic::Ordering::Relaxed),
+        FakeResponse::exit(1),
+    );
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let failed = Site::find_or_fail(site.id).await?;
+    assert_eq!(failed.setup_status, SetupStatus::Failed);
+    assert_eq!(kept_on(&host).await?, ["shop"]);
+    // It is not one without a site yet.
+    let page = app
+        .get(format!("/servers/{}/databases", host.public_id))
+        .acting_as(&owner)
+        .await;
+    page.assert_inertia().missing("kept_databases");
+
+    // The next try uses the same one.
+    open.store(true, std::sync::atomic::Ordering::Relaxed);
+    Box::pin(app.job(SetUpSite { site: failed }).into_future())
+        .await
+        .assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+    assert_eq!(site.database_name(), "shop");
+    assert!(kept_on(&host).await?.is_empty());
+    Ok(())
+}
+
+/// Its firewall failed after the server made the database.
+#[laravel::test]
+async fn a_database_that_the_server_could_not_open_is_remembered(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let web = ready_server(&team, ServerRole::App).await?;
+    for left in [true, false] {
+        let runner = support::FakeRemote::new().install(&app);
+        removal_agent(&runner);
+        let host = ready_server(&team, ServerRole::Database).await?;
+        let site = shop(&app, &owner, &web, Some(&host)).await?;
+        let words = if left {
+            sokmo_engine::agent::DATABASE_LEFT
+        } else {
+            "No firewall"
+        };
+        let said = format!("Error: {words}\n\nCaused by:\n    ufw failed");
+        runner.on_key("database.grant", FakeResponse::exit(1).stdout(said));
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let failed = Site::find_or_fail(site.id).await?;
+        assert_eq!(failed.setup_status, SetupStatus::Failed);
+        let error = failed.setup_error.clone().unwrap_or_default();
+        assert!(error.contains("Could not create the remote database"), "{error}");
+        let kept = kept_on(&host).await?;
+        assert_eq!(kept.len(), usize::from(left), "{kept:?}");
+        failed.delete().await?;
+    }
+    Ok(())
+}
+
 const TAKEN: &str = "Error: A PostgreSQL role already exists for another site.";
 /// A database server still knows the grant of a site that left its database there.
 const KEPT: &str = "Error: Revoke the previous database grant first";
@@ -2506,6 +2919,46 @@ async fn only_the_name_that_is_taken_makes_way(app: Application) -> laravel::Res
         );
         site.delete().await?;
     }
+    Ok(())
+}
+
+/// The panel stopped after the server had opened the database over the public network. The next try begins
+/// with the private one, and the server then speaks of this site and not of another.
+#[laravel::test]
+async fn a_setup_that_was_cut_off_keeps_the_name_of_its_own_database(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let web = ready_server(&team, ServerRole::App).await?;
+    let host = ready_server(&team, ServerRole::Database).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+    );
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    runner.on(
+        move |command| command.key == "database.grant" && !asked.swap(true, std::sync::atomic::Ordering::Relaxed),
+        FakeResponse::exit(1).stderr(KEPT),
+    );
+    // It keeps the owner with the first name, so no other name can work.
+    runner.on(
+        |command| command.key == "database.grant" && !stdin(command).contains("\"name\":\"shop\""),
+        FakeResponse::exit(1).stderr(KEPT),
+    );
+    runner.on_key("database.grant", FakeResponse::ok().stdout(CA));
+    let site = shop(&app, &owner, &web, Some(&host)).await?;
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+    assert_eq!(site.database_name(), "shop");
+    let keys = runner.keys();
+    let database: Vec<_> = keys
+        .iter()
+        .filter(|key| key.starts_with("database.") && *key != "database.probe")
+        .collect();
+    assert_eq!(database[..3], ["database.grant", "database.revoke", "database.grant"]);
     Ok(())
 }
 

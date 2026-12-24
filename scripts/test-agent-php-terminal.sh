@@ -51,7 +51,7 @@ change() { # <site> <version>: sets $answer
     while answer=$("$agent" job status "$id" </dev/null) && [[ $(field state <<<"$answer") == running ]]; do sleep 0.3; done
     echo "       $answer"
 }
-status() { "$agent" php status </dev/null; }
+status() { "$agent" php status </dev/null | tr -d '\n'; }
 no_php() { [[ ! -e /usr/bin/php && ! -L /usr/bin/php && ! -e $program && ! -e $choice ]]; }
 
 ask_on_the_web() {

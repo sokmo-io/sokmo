@@ -239,6 +239,27 @@ pub fn job(backup: &Backup, state: &str, bytes: usize, problem: &str) -> FakeRes
     ))
 }
 
+/// The number of the job that this server was sent, if it was sent one.
+pub fn sent_job(runner: &FakeRunner) -> Option<String> {
+    let history = runner.history();
+    let start = history.iter().rfind(|command| command.key == "job.start")?;
+    let request: JobRequest = serde_json::from_slice(start.stdin.as_deref()?).ok()?;
+    Some(request.id)
+}
+
+/// Says this about the job with this number, as `JOB` in the answer. A server does not know any other one.
+pub fn knows_only(runner: &FakeRunner, job: &str, mut answer: FakeResponse) {
+    for line in &mut answer.output {
+        line.text = line.text.replace("JOB", job);
+    }
+    let job = job.to_owned();
+    runner.on(
+        move |command| command.key == "job.status" && !job.is_empty() && command.script.contains(&job),
+        answer,
+    );
+    runner.on_key("job.status", unknown());
+}
+
 pub fn unknown() -> FakeResponse {
     FakeResponse::ok().stdout(r#"{"answer":"unknown"}"#)
 }

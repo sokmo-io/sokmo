@@ -41,14 +41,14 @@ pub(crate) use events::{
     services_stopped, sites_stopped,
 };
 pub use events::{
-    database_password_stuck, deploy_finished, deploy_start_failed, environment_failed, environment_failure,
-    provision_finished, site_down, site_recovered, site_removal_failed, test_message,
+    SeenOutage, database_password_stuck, deploy_finished, deploy_start_failed, environment_failure, provision_finished,
+    site_down, site_recovered, site_removal_failure, test_message,
 };
 pub use heartbeat::{PanelHeartbeat, heartbeat_url, send_heartbeat};
 pub use held::release_held;
 pub use monitor::{SiteMonitor, observe};
 pub use outages::{Outage, OutagePolicy, prune_outages};
-pub(crate) use outages::{Subject, ended as outage_ended, failed as outage_failed};
+pub(crate) use outages::{Subject, ended as outage_ended, failed as outage_failed, lasted as outage_lasted};
 pub use rules::{ChannelRules, MinSeverity};
 pub(crate) use transport::is_local_name;
 pub use transport::{AlertEmail, NO_MAIL_SERVER, is_public_ip, signature};
@@ -245,7 +245,7 @@ impl Fact {
 }
 
 /// Something that happened to one team, ready to send.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Notice {
     pub team_id: u64,
     pub event: EventType,

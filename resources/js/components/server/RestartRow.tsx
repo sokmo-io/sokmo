@@ -6,8 +6,9 @@ import { partName } from '@/components/icons/Chips';
 import { StatusMark } from '@/components/StatusLed';
 import { Unknown } from '@/components/Unknown';
 import { formatDuration, formatNumber, plural, pluralWord } from '@/lib/format';
+import { notListening } from '@/lib/serverState';
 import { partsAreOld, partsNeedRestart, restartsNeeded } from '@/lib/serverRestarts';
-import type { DatabaseKind, MetricsSnapshot } from '@/types/models';
+import type { DatabaseKind, MetricsSnapshot, OldFiles } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
 import { FixButton, type FixKind } from './FixDialog';
@@ -45,7 +46,8 @@ export function RestartRow({
         `Running for ${formatDuration(snapshot.uptime_seconds * 1000)}.`;
     const system = (updates?.old_files ?? []).filter((row) => row.kind === 'server').length;
     const olderPhp = restarts.phpSites.filter((row) => row.php).length;
-    const services = restarts.services.map((row) => ({ ...row, name: row.name.replace(/\.service$/, '') }));
+    const short = (rows: OldFiles[]) => rows.map((row) => ({ ...row, name: row.name.replace(/\.service$/, '') }));
+    const services = short(restarts.services);
     const both = restarts.phpSites.length > 0 && services.length > 0;
     const reload = onFix && (
         <RestartOldFiles
@@ -115,22 +117,35 @@ export function RestartRow({
                             </Line>
                         )
                     )}
-                    {restarts.databases.map(({ kind, why }) => (
+                    {restarts.databases.map((one) => (
                         <Line
-                            key={kind}
+                            key={one.kind}
                             action={
                                 database && (
                                     <RestartDatabaseButton
-                                        kind={kind}
+                                        kind={one.kind}
                                         serverName={server.name}
                                         busy={database.busy}
-                                        onConfirm={() => database.restart(kind)}
+                                        onConfirm={() => database.restart(one.kind)}
                                     />
                                 )
                             }
                         >
-                            <span className="text-fg">{partName(kind)}</span>,{' '}
-                            {why === 'settings' ? 'to use its new settings' : 'to use its last update'}
+                            {one.why === 'address' ? (
+                                <>
+                                    <span className="inline-flex items-start gap-1.5 text-danger-fg">
+                                        <StatusMark tone="bad" pulse={false} className="mt-[3px]" />
+                                        {notListening({ kind: one.kind, unreachable_on: one.addresses })}.
+                                    </span>{' '}
+                                    Sites that use {one.addresses.length > 1 ? 'these addresses' : 'this address'}{' '}
+                                    cannot connect.
+                                </>
+                            ) : (
+                                <>
+                                    <span className="text-fg">{partName(one.kind)}</span>,{' '}
+                                    {one.why === 'settings' ? 'to use its new settings' : 'to use its last update'}
+                                </>
+                            )}
                             <span className={quiet}>Its sites lose their connections for a few seconds.</span>
                         </Line>
                     ))}
@@ -143,6 +158,15 @@ export function RestartRow({
                     {services.length > 0 && (
                         <Line action={!both && reload}>
                             Services: <OldNames rows={services} />, to use the last updates
+                        </Line>
+                    )}
+                    {restarts.foreign.length > 0 && (
+                        <Line>
+                            <OldNames rows={short(restarts.foreign)} />, to use the last updates
+                            <span className={quiet}>
+                                Sokmo does not manage {restarts.foreign.length === 1 ? 'it' : 'them'}. Restart{' '}
+                                {restarts.foreign.length === 1 ? 'it' : 'them'} yourself when it suits you.
+                            </span>
                         </Line>
                     )}
                     {restarts.serviceCount > 0 && (

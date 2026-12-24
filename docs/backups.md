@@ -131,7 +131,7 @@ You get one message when it starts and one when it works again, not one per nigh
 
 Open a site, choose **Backups** and then **Back up now**. The site stays online.
 
-- **A deploy goes first.** It stops a running backup of the same site, and the backup runs again after it. If deploys stop it twice, it waits until the site had no deploy for 30 minutes.
+- **A deploy goes first.** It stops a running backup of the same site, and the backup runs again after it. If Sokmo cannot stop it, for example because the database server does not answer, the deploy ends before its first step: its migrations would wait for the backup and hold up the site. A rollback goes on, because it runs no migrations. If deploys stop it twice, it waits until the site had no deploy for 30 minutes.
 - **One at a time.** A server makes one backup at a time. The next one waits.
 - **The panel may restart** while a backup runs. The server goes on, and the panel looks for the result when it is back. It must be back within 24 hours.
 - **The bucket has trouble?** Once the server has sent every part, it is free for the next backup. Sokmo tries to finish this one for up to 24 hours, and **Stop** ends it. If the bucket refuses the key, it fails after about 5 minutes and names the missing right.
@@ -190,7 +190,7 @@ Restoring from the panel works for PostgreSQL. A backup of [MySQL](#mysql) you r
 What a switch means:
 
 - **Newer data is missing.** The site no longer sees what the app saved after the backup. It is still in the old database until you remove that one. When you go back, what the app saved since the switch stays in the restored one.
-- **Migrations.** If you deployed after the backup, deploy again after the switch, so the newer migrations run. The panel says how many deploys there were.
+- **Migrations.** If you deployed after the backup, deploy again after the switch, so the newer migrations run. The same goes for the way back: if you deployed after the switch, only the restored database had those migrations, so deploy again after going back. Both dialogs say how many deploys there were. After going back, the page keeps saying it until you deployed, or rolled back to a release that does not need them.
 - **Jobs and sign-ins** in the database are those of the backup. Jobs that waited then run again, such as emails.
 - **Uploaded files** are not in a backup, so they stay as they are now.
 
@@ -201,9 +201,10 @@ Good to know:
 - The backup may come from the same or an older PostgreSQL, not from a newer one.
 - PostgreSQL extensions must be on the server. The panel names a missing one. One that only a superuser may add must be in the site's database already.
 - Rights that you gave other PostgreSQL users by hand are not in the restored database. Add them again.
-- A server runs one backup or restore at a time. A restore test makes way for yours. A deploy waits for a switch, and no switch begins during a deploy. A switch that could not start within a few minutes is called off, and nothing is changed.
+- A server runs one backup or restore at a time. A restore test makes way for yours. No deploy begins during a switch, and no switch during a deploy. A push waits until the switch is done, for about 4 hours. After that Sokmo tells you that it was not deployed, and you deploy it with **Deploy now**. A switch that could not start within a few minutes is called off, and nothing is changed.
+- If Sokmo cannot reach the server during a restore, the server goes on, and Sokmo asks until it answers.
 - If the server restarts during a restore, the restore ends and leaves nothing. During a switch, either both names changed or none.
-- If you delete a site and its database, the copy goes too. The first step shows it with its name, date and size. If you keep the database, it stays on the server as well.
+- If you delete a site and its database, the copy goes too. The first step shows it with its name, date and size. While a restore still runs, stop it or wait for it first. If you keep the database, it stays on the server as well.
 
 **When it does not work,** the panel says why, and the site keeps the database it had:
 
@@ -250,4 +251,5 @@ On a Sokmo server, run `mysql` as `root`. The views, triggers, routines and even
 
 - Backups outlive their site. They stay under **Backups** until you delete them.
 - While a storage connection holds backups or a schedule uses it, you cannot remove it. While it holds backups, you cannot change its endpoint or bucket either, only its keys.
+- Until storage says that a file is gone, the backup stays on **Deleting**. Sokmo asks again within the hour, and then every 6 hours.
 - If a bucket is gone for good, delete its backups with **Only remove it from this list**.

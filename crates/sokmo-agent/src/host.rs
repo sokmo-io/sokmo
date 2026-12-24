@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
 use std::net::IpAddr;
@@ -8,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use sokmo_engine::database::LOCKED;
 
 use crate::fastcgi::{self, Page};
 use crate::follow;
@@ -42,6 +44,14 @@ pub trait Host {
         Ok(())
     }
 
+    /// Makes a folder of root for files that no package has a folder for. [`Host::install`] makes none.
+    fn folder(&self, path: &str) -> Result<()> {
+        if !self.exists(path)? {
+            self.exec("/usr/bin/install", &["-d", "-m", "0755", path])?;
+        }
+        self.check_directory(path)
+    }
+
     fn exists(&self, path: &str) -> Result<bool> {
         Ok(metadata(path)?.is_some())
     }
@@ -72,9 +82,16 @@ pub trait Host {
         }
     }
 
+    /// Whether this is a folder or a file itself, and not a link to one or something else.
+    fn is_plain(&self, path: &str, folder: bool) -> Result<bool> {
+        Ok(metadata(path)?.is_none_or(|m| if folder { m.is_dir() } else { m.is_file() }))
+    }
+
     /// What a folder has, by name. Nothing when it is not there.
     fn names(&self, folder: &str) -> Result<Vec<String>> {
-        names(folder)
+        let names = names(folder)?;
+        // Every file counts, also one whose name is no UTF-8. Its other bytes are written out.
+        Ok(names.iter().map(|name| in_text(name)).collect())
     }
 
     /// Makes a folder of links, each with its name and where it leads, and nothing else in it. Without
@@ -281,6 +298,7 @@ impl Host for System {
                 !error.contains("another owner"),
                 "The PostgreSQL database has another owner."
             );
+            ensure!(!error.contains(LOCKED), "PostgreSQL gave up {LOCKED}.");
         }
         ensure!(
             out.status.code().is_some_and(|s| allowed.contains(&s)),
@@ -378,7 +396,14 @@ pub fn replace(path: impl AsRef<Path>, bytes: &[u8], mode: u32) -> Result<()> {
     Ok(())
 }
 
-fn names(folder: &str) -> Result<Vec<String>> {
+fn in_text(name: &OsStr) -> String {
+    match name.to_str() {
+        Some(name) => name.to_owned(),
+        None => name.as_encoded_bytes().escape_ascii().to_string(),
+    }
+}
+
+fn names(folder: &str) -> Result<Vec<OsString>> {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -386,8 +411,7 @@ fn names(folder: &str) -> Result<Vec<String>> {
     };
     let mut names = Vec::new();
     for entry in entries {
-        // Whoever made any other name was not Sokmo.
-        names.extend(entry?.file_name().into_string().ok());
+        names.push(entry?.file_name());
     }
     names.sort();
     Ok(names)
@@ -423,7 +447,8 @@ fn link(host: &(impl Host + ?Sized), folder: &str, links: &BTreeMap<String, Stri
     for name in names(folder)? {
         let path = path.join(&name);
         let leads = fs::read_link(&path).ok();
-        if leads.as_deref() != links.get(&name).map(Path::new) {
+        let wanted = name.to_str().and_then(|name| links.get(name));
+        if leads.as_deref() != wanted.map(Path::new) {
             fs::remove_file(path)?;
         }
     }
@@ -623,6 +648,33 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
+
+    #[test]
+    fn a_name_that_is_no_utf_8_counts_too() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let name = std::ffi::OsStr::from_bytes(b"caf\xe9.sql");
+        assert_eq!(in_text(name), "caf\\xe9.sql");
+        assert_eq!(in_text("caf\u{e9}.sql".as_ref()), "caf\u{e9}.sql");
+        if fs::write(dir.path().join(name), "").is_err() {
+            eprintln!("skipped: macOS refuses such a name");
+            return;
+        }
+        assert_eq!(System.names(dir.path().to_str().unwrap()).unwrap(), ["caf\\xe9.sql"]);
+    }
+
+    #[test]
+    fn a_locked_table_is_told_without_what_psql_quotes() {
+        let failed = |words: &str| {
+            let script = format!("cat >/dev/null; echo 'ERROR: {words}, secret' >&2; exit 3");
+            let error = System.run("/bin/sh", &["-c", &script], b"SELECT 1", &[0]);
+            error.unwrap_err().to_string()
+        };
+        let told = failed("canceling statement due to lock timeout");
+        assert!(told.contains(LOCKED) && !told.contains("secret"), "{told}");
+        assert!(!failed("no such table").contains(LOCKED));
+    }
 
     #[test]
     fn a_role_of_somebody_else_is_named_and_nothing_else_is_told() {

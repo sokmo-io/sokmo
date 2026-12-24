@@ -10,10 +10,10 @@ use serde_json::json;
 use sokmo_engine::php::extensions::{EXTENSIONS, Extension, ExtensionChoice, ExtensionKind, MINUTES, PhpExtensions};
 use sokmo_engine::php::{PhpStatus, PhpVersion};
 
-use super::php_versions;
+use super::php_versions::{self, AskedJobs};
 use crate::models::{
-    ActorType, AskedExtension, AskedExtensions, AuditLog, ChosenExtensions, Deployment, ExtensionReport,
-    PhpChangeState, Release, Runtime, Server, ServerPhpReport, Site, SiteAppReading, SitePhpChange, short_sha,
+    ActorType, AskedExtension, AskedExtensions, AuditLog, ChosenExtensions, Deployment, ExtensionReport, Release,
+    Runtime, Server, ServerPhpReport, Site, SiteAppReading, short_sha,
 };
 use crate::services::recognise::BUILT_IN;
 use crate::services::remote::Connection;
@@ -24,6 +24,8 @@ const FRESH_MINUTES: i64 = 60;
 const EXTENDED_MINUTES: i64 = 10;
 /// A server whose clock is ahead ends Xdebug a little before its time here.
 const CLOCK_MINUTES: i64 = 5;
+/// For so long a server keeps the end of a job.
+const JOB_DAYS: i64 = 7;
 
 /// Asks a server with PHP sites once an hour, and more often when a site has extensions of its own, because
 /// an update can break one. It also asks when the time of Xdebug or PCOV is over, and keeps
@@ -46,19 +48,28 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
         .value(ServerPhpReport::answered_at)
         .await?;
     let old = laravel::now().minus(fresh.minutes()).timestamp();
+    let asked_at = laravel::now().timestamp();
+    let sites = Site::query().filter(php).pluck(Site::id).await?;
+    let none = sites.is_empty();
     // The server can have finished a change that ended here without its answer.
-    let failed = SitePhpChange::state.eq(PhpChangeState::Failed) & SitePhpChange::finished_at.gt(last);
-    let own = SitePhpChange::site_id.is_in(Site::query().filter(php.clone()).pluck(Site::id).await?);
-    let doubtful = last.is_some() && SitePhpChange::query().filter(own & failed).exists().await?;
+    let known = laravel::now().minus(JOB_DAYS.days()).timestamp();
+    let given_up = php_versions::given_up(sites, last.map_or(known, |last| last.max(known))).await?;
     let recent = last.is_some_and(|last| last > old);
-    if !over && !doubtful && (recent || !Site::query().filter(php).exists().await?) {
+    if !over && given_up.is_empty() && (recent || none) {
         return Ok(());
     }
-    let asked_at = laravel::now().timestamp();
     let status = php_versions::status(connection).await?;
+    let jobs = php_versions::asked(connection, &given_up).await;
     remember(server.id, &status).await?;
-    php_versions::correct(server.id, &status, asked_at).await?;
-    follow(server.id, &status, asked_at).await
+    php_versions::correct(server.id, &status, asked_at, &jobs).await?;
+    follow(server.id, &status, asked_at, &jobs).await?;
+    if !php_versions::settle_ended(&given_up, &status, &jobs).await? {
+        return Ok(());
+    }
+    // Last, so that the next look tries again what failed here.
+    let report = ServerPhpReport::query().filter(ServerPhpReport::server_id.eq(server.id));
+    update!(report { answered_at: asked_at }).await?;
+    Ok(())
 }
 
 /// The temporary extensions of a site whose time is over in so many minutes, or since long ago. The site
@@ -93,24 +104,36 @@ pub(super) fn ended(site: &Site, next: PhpExtensions) -> Option<PhpExtensions> {
         .filter(|ended| !ended.is_empty())
 }
 
+/// What the server says that a site has.
+pub(super) fn reported(has: &sokmo_engine::php::SiteExtensions) -> ChosenExtensions {
+    let until = has.until.and_then(|until| i64::try_from(until).ok());
+    ChosenExtensions {
+        on: has.on,
+        until: until.and_then(|until| Timestamp::from_second(until).ok()),
+    }
+}
+
 /// The server decides when the two differ, such as after a change whose end the panel never heard of.
-async fn follow(server_id: u64, status: &PhpStatus, asked_at: Timestamp) -> laravel::Result<()> {
-    let sites = &status.site_extensions;
+async fn follow(server_id: u64, status: &PhpStatus, asked_at: Timestamp, jobs: &AskedJobs) -> laravel::Result<()> {
     let has = |id: u64| {
-        let known = sites.iter().find(|one| one.site == id);
-        let until = known.and_then(|one| Timestamp::from_second(i64::try_from(one.until?).ok()?).ok());
-        let on = known.map(|one| one.on).unwrap_or_default();
-        ChosenExtensions { on, until }
+        let known = php_versions::extensions_of(status, id).flatten();
+        known.map(reported).unwrap_or_default()
     };
-    // A deploy can keep one on for some minutes after its time. The next look asks again.
+    let known: Vec<u64> = status.site_extensions.iter().map(|one| one.site).collect();
+    let longer = |site: &Site| {
+        let clock = site.chosen_extensions().until;
+        let clock = clock.map(|until| until.plus(CLOCK_MINUTES.minutes()));
+        clock.is_some_and(|until| has(site.id).until > Some(until))
+    };
     let differs = |site: &Site| match ending(site, 0) {
+        _ if php_versions::extensions_of(status, site.id).is_none() => false,
+        // A deploy can keep one on for some minutes after its time. The next look asks again.
         Some(_) => has(site.id) == has(site.id).now(),
-        None => site.chosen_extensions().on != has(site.id).now().on,
+        None => site.chosen_extensions().on != has(site.id).now().on || longer(site),
     };
-    let known: Vec<u64> = sites.iter().map(|one| one.site).collect();
     let own = Site::server_id.eq(server_id) & Site::runtime.eq(Runtime::Php);
     let some = Site::query()
-        .filter(own & (Site::php_extensions.is_not_null() | Site::id.is_in(known)))
+        .filter(own & (Site::php_extensions.is_not_null() | Site::id.is_in(known.clone())))
         .get()
         .await?;
     for id in some.iter().filter(|site| differs(site)).map(|site| site.id) {
@@ -133,14 +156,15 @@ async fn follow(server_id: u64, status: &PhpStatus, asked_at: Timestamp) -> lara
                 php_extensions: Some(has).filter(|has| !has.on.is_empty()).map(Json)
             })
             .await?;
-            php_versions::worked_after_all(&site, status).await
+            php_versions::worked_after_all(&site, status, jobs).await
         })
         .await?;
     }
     Ok(())
 }
 
-/// Keeps what the server said last.
+/// Keeps what the server said last. Only [`refresh`] compares all of it with the sites, so only that counts as
+/// the answer of the hour.
 pub async fn remember(server_id: u64, status: &PhpStatus) -> laravel::Result<()> {
     ServerPhpReport::upsert(
         [row!(ServerPhpReport {
@@ -149,10 +173,10 @@ pub async fn remember(server_id: u64, status: &PhpStatus) -> laravel::Result<()>
                 versions: status.extensions.clone(),
                 sites: status.site_extensions.clone(),
             }),
-            answered_at: laravel::now().timestamp(),
+            answered_at: Timestamp::UNIX_EPOCH,
         })],
         [ServerPhpReport::server_id],
-        (ServerPhpReport::extensions, ServerPhpReport::answered_at),
+        (ServerPhpReport::extensions,),
     )
     .await?;
     Ok(())

@@ -4,6 +4,7 @@ use laravel::db;
 use laravel::prelude::*;
 use serde::Serialize;
 
+use crate::actions::health::Unchecked;
 use crate::models::{Deployment, DeploymentStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -17,6 +18,8 @@ pub enum Overall {
     Failing,
     /// A failed deploy was rolled back in the last 30 minutes...
     Recovered,
+    /// Nobody knows how a site is: its checks stopped...
+    Unchecked,
 }
 
 /// The team's sites by state and its servers that need a look. Each site is counted once:
@@ -28,6 +31,8 @@ pub struct FleetCounts {
     pub sites_down: u64,
     pub sites_deploying: u64,
     pub sites_waiting: u64,
+    /// Up at the last check, which is too long ago.
+    pub sites_unchecked: u64,
     pub servers_total: u64,
     pub servers_waiting: u64,
     pub servers_failed: u64,
@@ -67,6 +72,7 @@ impl FleetCounts {
 
     async fn counts(team_id: u64, project_id: Option<u64>) -> laravel::Result<FleetCounts> {
         let project = project_id.map(i64::try_from).transpose()?;
+        let unchecked = Unchecked::of_team(team_id).await?.ids();
         let team_id = i64::try_from(team_id)?;
         let sites: Vec<StateCount> = db::query!(
             "SELECT CASE
@@ -75,6 +81,7 @@ impl FleetCounts {
                         SELECT 1 FROM deployments
                         WHERE deployments.site_id = sites.id AND deployments.status IN ('queued', 'running')
                     ) THEN 'deploying'
+                    WHEN status = 'up' AND id = ANY({unchecked}::bigint[]) THEN 'unchecked'
                     ELSE status
                 END AS state,
                 COUNT(*) AS total
@@ -107,6 +114,7 @@ impl FleetCounts {
                 "down" => counts.sites_down = total,
                 "deploying" => counts.sites_deploying = total,
                 "waiting" => counts.sites_waiting = total,
+                "unchecked" => counts.sites_unchecked = total,
                 _ => {}
             }
         }
@@ -134,6 +142,9 @@ impl FleetCounts {
         }
         if self.sites_deploying > 0 {
             return Ok(Overall::Deploying);
+        }
+        if self.sites_unchecked > 0 {
+            return Ok(Overall::Unchecked);
         }
 
         // The last one, and not whether there is one: that would read every deploy of a team that has none.

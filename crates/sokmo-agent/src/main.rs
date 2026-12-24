@@ -100,9 +100,14 @@ fn main() -> Result<()> {
             if let Ok(Some(pending)) = database::pending(&System) {
                 println!("database_restart_pending={pending}");
             }
+            for (kind, address) in database::unreachable(&System) {
+                println!("database_unreachable={} {address}", kind.key());
+            }
             if let Ok(enabled) = system::reboot_enabled(&System) {
                 println!("reboot_window={enabled}");
             }
+            let unfinished = system::package_unfinished(&System).map(|is| is.to_string());
+            println!("package_unfinished={}", unfinished.as_deref().unwrap_or("unknown"));
             println!("tuning_errors={}", system::tuning_errors(&System).len());
             println!("sokmo-agent {} protocol {PROTOCOL} {state}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -156,6 +161,14 @@ fn main() -> Result<()> {
             ensure!(site.kind != DatabaseKind::Postgresql, "Unknown database");
             print!("{}", database::sites::report(&System, &site, *report == "queue")?);
             return Ok(());
+        }
+        ["db", "remote"] if remote_db::only_reads(&data) => {
+            System.check_directory("/var/lib/sokmo")?;
+            ensure!(
+                system::role(&System)? == sokmo_engine::provision::ProvisionRole::Database,
+                "Not a database server"
+            );
+            return remote_db::execute(&System, &data);
         }
         ["db", "sizes"] => {
             ensure!(data.is_empty(), "Unexpected input");
@@ -1111,6 +1124,18 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
     };
     let _hold = change::hold(host, record)?;
     let site = validate(&record.site, records, registry::panel_port()?)?;
+    let database = record.site.database_identity();
+    let in_postgresql = database.kind == DatabaseKind::Postgresql;
+    let local = !in_postgresql || system::role(host)?.needs("postgresql");
+    let close_database = |drop_database| {
+        if !in_postgresql {
+            database::sites::revoke(host, &database, drop_database)
+        } else if local {
+            revoke_database(host, &site.database, &record.site.owner, drop_database)
+        } else {
+            Ok(())
+        }
+    };
     let mut shared = false;
     for other in records.iter().filter(|r| r.site.id != id && r.user == record.user) {
         ensure!(
@@ -1135,20 +1160,13 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
         let next = change::pending(host, record)?;
         let next = next.as_ref().unwrap_or(&files);
         let legacy = check_files(host, &site, &files, registry::Access::Update(record, next))?;
-        let database = record.site.database_identity();
-        let in_postgresql = database.kind == DatabaseKind::Postgresql;
-        let local = !in_postgresql || system::role(host)?.needs("postgresql");
         // A site can be for the other program and have stopped before it got a database.
         let nothing_yet = !local && database::other(host)?.is_some();
         ensure!(!drop_database || local || nothing_yet, "No local PostgreSQL");
         if pending.is_none() {
             host.save(&marker, if legacy.is_some() { b"cron" } else { b"timer" })?;
         }
-        if !in_postgresql {
-            database::sites::revoke(host, &database, drop_database)?;
-        } else if local {
-            revoke_database(host, &site.database, &record.site.owner, drop_database)?;
-        }
+        close_database(false)?;
         remove_services(host, records, record, &site, &files, legacy)?;
         if shared {
             host.exec(
@@ -1201,6 +1219,10 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
     }
     change::forget(host, &site)?;
     host.install(&registry::keys_version_path(id), None)?;
+    // Last, because it cannot come back: when something before it fails, the next try can keep it.
+    if drop_database {
+        close_database(true)?;
+    }
     host.install(&registry::creating(id), None)?;
     host.install(&registry::path(id), None)?;
     host.install(&marker, None)?;

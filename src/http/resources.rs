@@ -14,6 +14,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_mcp::ToolName;
 
 use crate::actions::backups::BackupPart;
+use crate::actions::health::Unchecked;
 use crate::actions::updates::{self, UpdatesNote};
 use crate::http::handlers::{
     agents, deployments, github_settings, notification_settings, servers, sites, status_pages, storage_connections,
@@ -167,6 +168,8 @@ pub struct RestoreState {
     pub waiting: bool,
     /// When the site was deployed after the backup.
     pub deploys: Vec<Timestamp>,
+    /// The site went back to its own database, which has not had the migrations of the live release.
+    pub deploy_again: bool,
     pub created_at: Timestamp,
     pub switched_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
@@ -174,7 +177,7 @@ pub struct RestoreState {
 
 impl RestoreState {
     /// Needs the backup.
-    pub fn of(restore: &BackupRestore, deploys: Vec<Timestamp>) -> Self {
+    pub fn of(restore: &BackupRestore, deploys: Vec<Timestamp>, deploy_again: bool) -> Self {
         Self {
             id: restore.public_id,
             status: restore.status,
@@ -195,6 +198,7 @@ impl RestoreState {
             error: restore.error.clone(),
             waiting: restore.job_id.is_none(),
             deploys,
+            deploy_again,
             created_at: restore.created_at,
             switched_at: restore.switched_at,
             finished_at: restore.finished_at,
@@ -757,6 +761,10 @@ impl SiteToLookAt {
 impl SiteDetail {
     pub async fn load(site: &Site) -> laravel::Result<Self> {
         let mut detail = Self::from(site);
+        detail.status = Unchecked::of_team(site.team_id).await?.status(site.id, site.status);
+        if detail.status == SiteStatus::Unchecked {
+            detail.response_ms = None;
+        }
         detail.to_look_at = SiteToLookAt::load(site).await?;
         detail.default_for = VisitorAnswer::by_site(site.id).await?;
         detail.repeated_releases = crate::actions::releases::repeated(site).await?;
@@ -974,6 +982,7 @@ impl SiteCard {
             .get()
             .await?;
         Site::load_latest_deployment(&mut sites).await?;
+        show_unchecked(&mut sites).await?;
         Ok(sites.iter().map(Self::from).collect())
     }
 }
@@ -982,6 +991,7 @@ impl SiteState {
     pub async fn list(sites: db::Builder<Site>) -> laravel::Result<Vec<Self>> {
         let mut sites = sites.order_by(Site::domain).with(Site::latest_check).get().await?;
         Site::load_latest_deployment(&mut sites).await?;
+        show_unchecked(&mut sites).await?;
         Ok(sites
             .iter()
             .map(|site| Self {
@@ -990,11 +1000,29 @@ impl SiteState {
                 domain: site.domain.clone(),
                 runtime: site.runtime,
                 status: status_now(site),
-                response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
+                response_ms: response_ms(site),
                 deploy_failed: deploy_failed(site),
             })
             .collect())
     }
+}
+
+/// Gives sites of one team the status that people see. They are not saved after this.
+pub(crate) async fn show_unchecked(sites: &mut [Site]) -> laravel::Result<()> {
+    let Some(team_id) = sites.first().map(|site| site.team_id) else {
+        return Ok(());
+    };
+    let unchecked = Unchecked::of_team(team_id).await?;
+    for site in sites {
+        site.status = unchecked.status(site.id, site.status);
+    }
+    Ok(())
+}
+
+/// How fast it answers, as long as it is checked.
+pub(crate) fn response_ms(site: &Site) -> Option<i32> {
+    let check = site.latest_check.as_ref()?;
+    check.response_ms.filter(|_| site.status != SiteStatus::Unchecked)
 }
 
 /// Its status, or that a deploy waits or runs.
@@ -1026,7 +1054,7 @@ impl From<&Site> for SiteCard {
             runtime: site.runtime,
             status: status_now(site),
             release_sha: release_sha(site),
-            response_ms: site.latest_check.as_ref().and_then(|check| check.response_ms),
+            response_ms: response_ms(site),
             note: note(site),
             deployed_at: site
                 .latest_deployment
@@ -1750,7 +1778,7 @@ fn describe(entry: &AuditLog) -> String {
         ("server.connect.confirm", _) => format!("confirmed the address of {target}."),
         ("ssh_key.delete", "failed") => format!("couldn’t remove an SSH key from {target}."),
         ("ssh_key.delete", _) if entry.meta.as_ref().is_some_and(|v| v.get("key").is_some()) => {
-            format!("removed an SSH key from {target}.")
+            format!("asked to take an SSH key off {target}.")
         }
         ("server.connect.use", "failed") => format!("reported failed setup checks for {target}."),
         ("server.connect.use", _) => format!("connected {target}."),
@@ -1863,6 +1891,7 @@ fn describe(entry: &AuditLog) -> String {
         (_, "failed") if let Some(names) = extended("longer") => format!("couldn’t keep {names} on {target}."),
         (_, _) if let Some(names) = extended("longer") => format!("keeps {names} on {target}."),
         ("site.delete", "started") => format!("started removing the site {target}."),
+        ("backup.delete", "started") => format!("asked to delete a backup of {target}."),
         ("site.delete", "failed") => format!("couldn't remove the site {target}."),
         ("site.delete", "succeeded") if panel_only => format!("removed the site {target} from the panel only."),
         ("site.delete", "succeeded") => format!("removed the site {target}."),
@@ -2184,7 +2213,7 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "storage.test" => ("tested the storage connection", "use the storage connection"),
         "storage.update" => ("changed the storage connection", "change the storage connection"),
         "ssh_access.grant" => ("granted SSH access to", "grant SSH access to"),
-        "ssh_access.revoke" => ("revoked SSH access to", "revoke SSH access to"),
+        "ssh_access.revoke" => ("asked to revoke SSH access to", "revoke SSH access to"),
         "ssh_key.claim" => ("saved an SSH key found on", "save an SSH key found on"),
         "ssh_key.create" => ("added the SSH key", "add the SSH key"),
         "ssh_key.delete" => ("removed the SSH key", "remove the SSH key"),

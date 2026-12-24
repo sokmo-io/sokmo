@@ -6,9 +6,7 @@ use laravel::time::{Dates, ToSpan, ZonedDateTime};
 
 use crate::models::Server;
 use crate::notifications::outages::Outage;
-use crate::notifications::{
-    Channel, ChannelRules, EventType, Fact, Message, Severity, deliver, events, panel_url, truncate,
-};
+use crate::notifications::{Channel, ChannelRules, EventType, Fact, Message, Severity, deliver, panel_url, truncate};
 
 /// How far back a summary looks when the last one is longer ago, because the panel was off.
 const LONGEST_DAYS: i64 = 7;
@@ -74,8 +72,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     let (down, over): (Vec<&Outage>, Vec<&Outage>) = outages.iter().partition(|outage| outage.ended_at.is_none());
     let lasted = |outage: &&Outage| {
         let end = outage.ended_at.unwrap_or(now);
-        let lasted = events::minutes(end.duration_since(outage.started_at).unsigned_abs());
-        format!("{} ({lasted})", outage.name())
+        format!("{} ({})", outage.name(), outage.length(end))
     };
 
     let team_id = i64::try_from(channel.team_id)?;

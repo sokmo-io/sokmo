@@ -9,11 +9,13 @@ import type {
     ServerProvider,
     ServerRole,
     ServerStatus,
+    Timestamp,
 } from './models';
 
 /** The fleet's overall state: ok = every site up, deploying = a deploy is running,
- * failing = a site is down or a server failed, recovered = rolled back in the last 30 min. */
-export type FleetOverall = 'ok' | 'deploying' | 'failing' | 'recovered';
+ * failing = a site is down or a server failed, recovered = rolled back in the last 30 min,
+ * unchecked = nobody knows, because the checks of a site stopped. */
+export type FleetOverall = 'ok' | 'deploying' | 'failing' | 'recovered' | 'unchecked';
 
 export interface AuthUser {
     id: Id;
@@ -150,6 +152,11 @@ export interface SharedProps {
     /** Every team the user belongs to, by name. */
     teams?: TeamOption[];
     /** `overall` is derived from `counts` on the backend. */
-    fleet: { overall: FleetOverall; counts?: FleetCountsProp | null };
+    fleet: {
+        overall: FleetOverall;
+        counts?: FleetCountsProp | null;
+        /** Set when no site of the team is checked any more. */
+        checks_stopped?: { since: Timestamp | null };
+    };
     request_id?: string | null;
 }

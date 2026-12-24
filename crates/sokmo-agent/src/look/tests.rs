@@ -179,6 +179,7 @@ fn a_site_that_works_says_so_for_every_part() {
                 database: None,
                 login: Some(LoginLook::Ok),
                 log_read: true,
+                log_cut: false,
                 error: None,
             }
         );
@@ -304,6 +305,7 @@ fn a_part_that_cannot_be_read_is_not_known_and_leaves_the_others_alone() {
         unknown("journalctl"),
         SiteLook {
             log_read: false,
+            log_cut: false,
             ..whole
         }
     );
@@ -373,6 +375,20 @@ fn the_newest_error_is_counted_with_its_equals() {
     assert!(Server::new().with("journalctl", many).look(php()).error.unwrap().more);
 }
 
+/// Lines that only look like errors can hide an older one.
+#[test]
+fn a_search_that_reached_its_limit_without_an_error_says_so() {
+    let info = entry(1_700_000_010, r#"{"level":"info","message":"Error"}"#);
+    for (lines, cut) in [(ERRORS, true), (ERRORS - 1, false)] {
+        let look = Server::new()
+            .with("journalctl", vec![info.clone(); lines].join("\n"))
+            .look(php());
+        assert_eq!((look.log_read, &look.error), (true, &None));
+        let said = serde_json::to_value(&look).unwrap();
+        assert_eq!(said.get("log_cut").is_some(), cut);
+    }
+}
+
 #[test]
 fn only_a_registered_site_and_a_plain_path_are_accepted() {
     let server = Server::new();
@@ -429,4 +445,33 @@ fn a_deploy_gets_the_answer_of_the_app_itself() {
     }
     let empty = Server::new().without("readlink");
     assert!(health(&empty, &[record(php())], 1, "/up").is_err(), "no release to ask");
+}
+
+/// journalctl leaves out the others, so an error that is missing here is never read.
+#[test]
+fn the_search_finds_every_error_that_is_known() {
+    let mut lines = vec![
+        "PHP Fatal error:  Uncaught Exception".to_owned(),
+        "PHP Parse error:  syntax error, unexpected token \"}\"".to_owned(),
+        "panic: runtime error".to_owned(),
+        "fatal error: all goroutines are asleep".to_owned(),
+        "thread 'main' panicked at src/main.rs:1:1:".to_owned(),
+        "time=2026-12-24T14:02:11Z level=ERROR msg=refused".to_owned(),
+    ];
+    for level in ["ERROR", "CRITICAL", "ALERT", "EMERGENCY", "FATAL"] {
+        lines.push(format!("[2026-12-24 14:02:11] production.{level}: refused"));
+    }
+    for level in ["error", "critical", "alert", "emergency", "fatal", "panic"] {
+        let title = format!("{}{}", level[..1].to_uppercase(), &level[1..]);
+        for level in [level.to_owned(), title, level.to_uppercase()] {
+            lines.push(serde_json::json!({ "level": level, "message": "refused" }).to_string());
+        }
+    }
+    for line in lines {
+        assert!(error_in(&line).is_some(), "not known: {line}");
+        assert!(
+            MAYBE_ERROR.split('|').any(|word| line.contains(word)),
+            "not searched for: {line}"
+        );
+    }
 }

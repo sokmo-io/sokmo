@@ -293,6 +293,23 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
     assert_eq!(failed.state, ProgramState::Failed);
     assert!(failed.job_id.is_none());
 
+    // It went away while the job was sent, so nobody knows yet.
+    app.travel(1.hour());
+    add(&app, &owner, &server, "9.7").await.assert_redirect();
+    let runner = support::backups::server("0.15.0");
+    for key in ["job.start", "job.status"] {
+        runner.on_key(key, FakeResponse::exit(255).stderr("Connection timed out"));
+    }
+    let remote = support::backups::remote(&runner);
+    let next = Box::pin(database_programs::advance(&remote, the_one().await?.id)).await?;
+    assert_eq!(next, Next::Silent);
+    assert_eq!(the_one().await?.state, ProgramState::Installing);
+    let runner = FakeRunner::new();
+    runner.on_key(
+        "job.status",
+        job("failed", "installing", json!({ "problem": "package_source" })),
+    );
+    step(&the_one().await?, &runner).await?;
     // The first job ended, and nothing runs jobs here that would let go of its lock.
     app.travel(1.hour());
     add(&app, &owner, &server, "8.4").await.assert_redirect();
@@ -319,6 +336,23 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
         ("failed", Some(reason.as_str()))
     );
 
+    // A file that somebody put in the folder of MySQL between two tries.
+    app.travel(1.hour());
+    add(&app, &owner, &server, "8.4").await.assert_redirect();
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("running", "starting", json!({})));
+    let (again, _) = step(&the_one().await?, &runner).await?;
+    let runner = FakeRunner::new();
+    let problem = json!({ "problem": "foreign_database", "in_the_way": "/var/lib/mysql/shop.sql" });
+    runner.on_key("job.status", job("failed", "installing", problem));
+    let (failed, _) = step(&again, &runner).await?;
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(
+            "/var/lib/mysql/shop.sql is not from MySQL. Move it to another folder, then try again. Sokmo deleted nothing."
+        )
+    );
+
     // Every try has its own job.
     app.travel(1.hour());
     add(&app, &owner, &server, "9.7").await.assert_redirect();
@@ -327,7 +361,7 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
         (third.state, third.job_id, third.error),
         (ProgramState::Installing, None, None)
     );
-    queue.assert_pushed_times::<InstallDatabase>(3);
+    queue.assert_pushed_times::<InstallDatabase>(5);
     Ok(())
 }
 
@@ -512,6 +546,149 @@ async fn php_sites_get_less_room_beside_a_second_program(_app: Application) -> l
     assert_eq!(server.second_program().await?, None);
     assert_eq!(kept().await?, 768 + 384);
     Ok(())
+}
+
+/// Its private network came up after MySQL, so no site on another server reaches it.
+#[laravel::test]
+async fn the_page_names_an_address_where_a_program_does_not_listen(app: Application) -> laravel::Result<()> {
+    support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, ServerRole::Database, 4 * GIB).await?;
+    create!(ServerDatabase {
+        server_id: server.id,
+        kind: "mysql",
+        version: "9.7",
+        state: ProgramState::Ready,
+        actor: "Alex",
+    })
+    .await?;
+    let hear = async |lines: &str| {
+        let agent = support::FakeRemote::new();
+        agent.runner().on_key(
+            "agent.version",
+            FakeResponse::ok().stdout(format!("{lines}\nsokmo-agent 0.15.0 protocol 1 configured")),
+        );
+        let mut seen = Server::find_or_fail(server.id).await?;
+        agent_updates::keep_current(&agent.connect(&server).await?, &mut seen).await
+    };
+    let page = async || {
+        app.get(format!("/servers/{}", server.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+    };
+    hear("database_restart_pending=true\ndatabase_unreachable=mysql 10.0.0.5\ndatabase_unreachable=valkey 10.0.0.5")
+        .await?;
+    page()
+        .await
+        .equals("server.programs.1.unreachable_on", json!(["10.0.0.5"]))
+        .missing("server.programs.0.unreachable_on");
+    app.get("/servers")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("servers.0.marks.unreachable", json!(["mysql"]));
+
+    // Its restart puts the address back, and the page says so at once.
+    app.post(format!("/servers/{}/maintenance", server.public_id))
+        .acting_as(&owner)
+        .form([("operation", "restart_database")])
+        .await
+        .assert_redirect();
+    page().await.missing("server.programs.1.unreachable_on");
+
+    hear("postgres_restart_pending=true\ndatabase_unreachable=postgresql 10.0.0.5").await?;
+    page()
+        .await
+        .equals("server.programs.0.unreachable_on", json!(["10.0.0.5"]));
+    hear("postgres_restart_pending=false").await?;
+    page().await.missing("server.programs.0.unreachable_on");
+    Ok(())
+}
+
+/// The agent looks twice, and the address can come back between the two.
+#[laravel::test]
+async fn a_restart_that_the_page_offers_for_an_address_is_not_refused(app: Application) -> laravel::Result<()> {
+    let (owner, mut server) = with_two_programs().await?;
+    for (kind, operation) in [
+        (DatabaseKind::Postgresql, "restart_postgres"),
+        (DatabaseKind::Mysql, "restart_database"),
+    ] {
+        let runner = support::FakeRemote::new().install(&app);
+        let url = format!("/servers/{}/maintenance", server.public_id);
+        let post = async || {
+            app.post(url.clone())
+                .acting_as(&owner)
+                .form([("operation", operation)])
+                .await
+        };
+        post().await.assert_invalid(&["operation"]);
+        let address = std::net::IpAddr::from([10, 0, 0, 5]);
+        update!(server {
+            database_unreachable: vec![(kind, address)]
+        })
+        .await?;
+        post().await.assert_redirect().assert_valid(&["operation"]);
+        assert!(runner.history()[0].script.contains(" restart"));
+        server = Server::find_or_fail(server.id).await?;
+        assert!(server.database_unreachable.is_empty());
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_restarts_at_once_each_take_only_their_own_warning(app: Application) -> laravel::Result<()> {
+    for (slow, operation, key) in [
+        (DatabaseKind::Mysql, "restart_database", "agent.database_restart"),
+        (DatabaseKind::Postgresql, "restart_postgres", "agent.postgres_restart"),
+    ] {
+        let (owner, mut server) = with_two_programs().await?;
+        let address = std::net::IpAddr::from([10, 0, 0, 5]);
+        update!(server {
+            database_unreachable: vec![(DatabaseKind::Postgresql, address), (DatabaseKind::Mysql, address)]
+        })
+        .await?;
+        let mut remote = support::FakeRemote::new();
+        let pause = remote.pause(key);
+        remote.install(&app);
+        let mut attempt = Box::pin(async {
+            app.post(format!("/servers/{}/maintenance", server.public_id))
+                .acting_as(&owner)
+                .form([("operation", operation)])
+                .await
+        });
+        tokio::select! {
+            _ = &mut attempt => panic!("the restart did not pause"),
+            () = pause.started.notified() => {}
+        }
+        // The other restart ends first.
+        let mut other = Server::find_or_fail(server.id).await?;
+        update!(other {
+            database_unreachable: vec![(slow, address)]
+        })
+        .await?;
+        pause.resume.notify_one();
+        attempt.await.assert_redirect().assert_valid(&["operation"]);
+        assert!(
+            Server::find_or_fail(server.id).await?.database_unreachable.is_empty(),
+            "{operation}"
+        );
+    }
+    Ok(())
+}
+
+async fn with_two_programs() -> laravel::Result<(app::models::User, Server)> {
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, ServerRole::AppDatabase, 4 * GIB).await?;
+    create!(ServerDatabase {
+        server_id: server.id,
+        kind: "mysql",
+        version: "9.7",
+        state: ProgramState::Ready,
+        actor: "Alex",
+    })
+    .await?;
+    Ok((owner, server))
 }
 
 /// `configure` on the server changed settings that MySQL reads only when it starts.

@@ -186,17 +186,27 @@ it('defaults to Save and restart for a live release and allows saving only', () 
 
 it('always restarts a live site for a new address of its database on another server', () => {
     const url = { key: 'DATABASE_URL', type: 'secret' } as const;
-    function open(release_sha?: string) {
-        act(() => root.render(<Environment site={{ ...site, release_sha }} keys={[url]} can_manage remoteDatabase />));
+    function open(release_sha?: string, runtime: 'rust' | 'php' = 'rust') {
+        act(() =>
+            root.render(
+                <Environment site={{ ...site, release_sha, runtime }} keys={[url]} can_manage remoteDatabase />,
+            ),
+        );
         act(() => document.querySelector<HTMLButtonElement>('[aria-label="Change DATABASE_URL"]')!.click());
     }
     open('abc123');
     expect(document.querySelector('dialog input[type="checkbox"]')).toBeNull();
     expect(document.querySelector('dialog button[type="submit"]')?.textContent).toContain('Save and restart');
     expect(document.body.textContent).toContain('ends the access to the old database when /up answers');
+    expect(document.body.textContent).not.toContain('DB_URL');
     open();
     expect(document.querySelector('dialog button[type="submit"]')?.textContent).not.toContain('restart');
     expect(document.body.textContent).toContain('The access to the old database ends when you save this.');
+    // PHP can go on using it without this key.
+    open('abc123', 'php');
+    expect(document.body.textContent).toContain(
+        'The app keeps that access while DB_URL or another DB_ key still leads there.',
+    );
 });
 
 it('says which database the backups are of before another one is saved', () => {

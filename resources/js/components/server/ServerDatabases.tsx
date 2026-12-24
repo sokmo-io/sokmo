@@ -36,6 +36,8 @@ function useDatabases({ server, databases = [], database_sizes }: ServerShowPage
     const sizes = keeps && available ? database_sizes : undefined;
     const known = Object.values(sizes ?? {});
     const measured = known.length > 0 ? sizes : undefined;
+    // One program of the server may be down.
+    const counted = known.length < databases.length ? `${known.length} of ${databases.length}` : 'all';
     const rows = useMemo(
         () =>
             databases.toSorted(
@@ -69,7 +71,7 @@ function useDatabases({ server, databases = [], database_sizes }: ServerShowPage
         : databases.length === 0
           ? ''
           : measured
-            ? `${formatBytes(known.reduce((sum, size) => sum + size, 0))} in all`
+            ? `${formatBytes(known.reduce((sum, size) => sum + size, 0))} in ${counted}`
             : sizes || !available
               ? 'Sizes unavailable'
               : 'Loading sizes…';
@@ -231,9 +233,45 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
                     <span className="nums">{[plural(rows.length, 'database'), words].filter(Boolean).join(' · ')}</span>
                 </p>
             </Card>
+            {page.open_logins && <OpenLogins open={page.open_logins} />}
             {page.kept_databases && <KeptDatabases kept={page.kept_databases} marked={list.marked} />}
             <AddProgram page={page} open={adding !== ''} onOpen={(open) => setAdding(open ? offered : '')} />
         </div>
+    );
+}
+
+/** Logins of removed sites that the server has not closed yet. */
+function OpenLogins({ open }: { open: NonNullable<ServerShowPageProps['open_logins']> }) {
+    return (
+        <Card as="section" aria-labelledby="open-title">
+            <CardHeader
+                id="open-title"
+                title="Access of removed sites"
+                description="Sokmo tries to close it until this server says that it is closed. The data stays."
+            />
+            <ShortList
+                rows={open}
+                noun="login"
+                label="Access of removed sites"
+                placeholder="Search by login or domain"
+                textOf={({ name, domain }) => [name, domain]}
+                className="divide-y divide-line-muted border-t border-line"
+            >
+                {({ name, domain }) => (
+                    <li
+                        key={`${name} ${domain}`}
+                        className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 px-4 py-2.5 text-[12px]"
+                    >
+                        <span className="min-w-0 flex-[1_1_9rem] font-mono [overflow-wrap:anywhere] text-fg">
+                            {name}
+                        </span>
+                        <span className="min-w-0 flex-[2_1_14rem] [overflow-wrap:anywhere] text-fg-muted">
+                            May still be open for {domain}, which was removed
+                        </span>
+                    </li>
+                )}
+            </ShortList>
+        </Card>
     );
 }
 

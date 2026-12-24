@@ -8,12 +8,15 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::target::suggest_name;
 
 use super::agent_updates::keep_current_now;
-use super::{database_people, databases, sites};
+use super::{database_people, databases, restores, sites};
 use crate::models::{KeptDatabase, Server, Site};
 use crate::services::remote::Remote;
 
 /// How many names a setup tries.
 pub const TRIES: usize = 5;
+
+/// A database server still has the grant of a site that is gone, or of this one with another address.
+pub(super) const STILL_GRANTED: &str = "Revoke the previous database grant first";
 
 /// What the server says about a name that is in use, in PostgreSQL and in MySQL.
 const REFUSALS: [&str; 11] = [
@@ -22,8 +25,7 @@ const REFUSALS: [&str; 11] = [
     "The PostgreSQL database has another owner",
     "already has a database or a user",
     "already has a user",
-    // A database server still has the grant of a site that is gone.
-    "Revoke the previous database grant first",
+    STILL_GRANTED,
     "matches another Unix account",
     "matches an existing Unix group",
     "Unix group ",
@@ -85,29 +87,51 @@ pub async fn lock_server(site: &Site) -> laravel::Result<u64> {
 
 /// Its site is leaving. Call it in the transaction that says so, with the server locked.
 pub async fn remember(server_id: u64, site: &Site) -> laravel::Result<()> {
-    if of_site(server_id, site).exists().await? {
-        return Ok(());
+    for name in names_of(site).await? {
+        if !named(server_id, site, std::slice::from_ref(&name)).exists().await? {
+            create!(KeptDatabase {
+                server_id,
+                name,
+                kind: site.database_program().key(),
+                domain: &site.domain,
+            })
+            .await?;
+        }
     }
-    create!(KeptDatabase {
-        server_id,
-        name: site.database_name(),
-        kind: site.database_program().key(),
-        domain: &site.domain,
-    })
-    .await?;
     Ok(())
 }
 
 /// It is gone, or its site uses it again.
 pub async fn forget(server_id: u64, site: &Site) -> laravel::Result<()> {
-    of_site(server_id, site).delete().await?;
+    named(server_id, site, &names_of(site).await?).delete().await?;
     Ok(())
 }
 
-fn of_site(server_id: u64, site: &Site) -> laravel::db::Builder<KeptDatabase> {
+/// Its own database, and the second one that a restore keeps beside it.
+async fn names_of(site: &Site) -> laravel::Result<Vec<String>> {
+    let mut names = vec![site.database_name()];
+    names.extend(
+        restores::with_copy(site)
+            .await?
+            .map(|restore| restore.copy().to_owned()),
+    );
+    Ok(names)
+}
+
+/// The server dropped it. The site can still be there: its own server can fail after that.
+pub async fn dropped(site: &Site) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        let server_id = lock_server(site).await?;
+        site.databases().delete().await?;
+        forget(server_id, site).await
+    })
+    .await
+}
+
+fn named(server_id: u64, site: &Site, names: &[String]) -> laravel::db::Builder<KeptDatabase> {
     KeptDatabase::query().filter(
         KeptDatabase::server_id.eq(server_id)
-            & KeptDatabase::name.eq(site.database_name())
+            & KeptDatabase::name.is_in(names)
             & KeptDatabase::kind.eq(site.database_program().key()),
     )
 }

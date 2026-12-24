@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use serde::Serialize;
 
+use crate::actions::health::Unchecked;
 use crate::http::resources::release_sha;
 use crate::http::server_contents::ServerLists;
 use crate::http::server_marks::ServerMarks;
@@ -72,6 +73,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .into_iter()
         .map(|project| (project.id, project.public_id))
         .collect();
+    let unchecked = Unchecked::of_team(team.id).await?;
     let sites = Site::query()
         .filter(Site::team_id.eq(team.id))
         .with((Site::server, Site::favicon_version, Site::current_release))
@@ -84,7 +86,9 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             favicon_url: site.favicon_url(),
             release_sha: release_sha(&site),
             server_id: site.server.public_id,
-            status: site.status.with_deploy(deploying.contains(&site.id)),
+            status: unchecked
+                .status(site.id, site.status)
+                .with_deploy(deploying.contains(&site.id)),
             id: site.public_id,
             name: site.name,
             domain: site.domain,

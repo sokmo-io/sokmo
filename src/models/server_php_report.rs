@@ -14,7 +14,7 @@ pub struct ServerPhpReport {
     pub id: u64,
     pub server_id: u64,
     pub extensions: Json<ExtensionReport>,
-    /// By the panel's clock.
+    /// When every site was last compared with the server, by the panel's clock.
     pub answered_at: Timestamp,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
