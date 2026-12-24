@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::actions::deployments::{Actor, SiteBusy};
 use app::actions::{deployments, environments, php_extensions, php_versions};
-use app::jobs::{ChangeSitePhp, ServerUpkeep, SetUpSite};
+use app::jobs::{ChangeSitePhp, RunDeployment, ServerUpkeep, SetUpSite};
 use app::models::{
     AccessToken, AppFacts, AuditLog, ChosenExtensions, Deployment, DeploymentStatus, DeploymentStep, LineTone,
     Membership, PHP_PROGRAM, PhpChangeState, PhpLeftover, Project, Release, Runtime, Server, ServerMetric, SetupStatus,
-    Site, SiteAppReading, SitePhpChange, SitePhpUsage, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
+    Site, SiteAppReading, SitePhpChange, SitePhpUsage, SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger,
+    User,
 };
 use app::services::github::GitHub;
 use app::services::jobs::Next;
@@ -2973,6 +2974,106 @@ async fn an_extension_says_how_many_others_on_the_server_have_it(app: Applicatio
     };
     for (id, expected) in [("imagick", 2), ("soap", 2), ("gmp", 0), ("xdebug", 0)] {
         assert_eq!(others(id), expected, "{id}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_live_release_with_changed_settings_needs_a_new_agent(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    for (agent, saved, deploys) in [("0.14.0", false, true), ("0.14.0", true, false), ("0.15.0", true, true)] {
+        let mut site = live(&team, agent).await?;
+        if saved {
+            update!(site {
+                environment_id: laravel::str::uuid()
+            })
+            .await?;
+        }
+        let release = Release::find_or_fail(site.current_release_id.or_abort(500)?).await?;
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout(format!("sokmo-agent {agent} protocol 1 configured")),
+        );
+        runner.on_key("deploy.cached", FakeResponse::ok().stdout("cached"));
+        runner.on_key("site.answer", FakeResponse::ok().stdout("200"));
+        support::switch_from(&runner, &release.sha);
+        let deployment = deployments::deploy(&site, &release, Trigger::Manual, Actor::GitHub).await?;
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+
+        let ended = Deployment::find_or_fail(deployment.id).await?;
+        assert_eq!(ended.status == DeploymentStatus::Succeeded, deploys, "{agent} {saved}");
+        assert_eq!(
+            runner.keys().contains(&"deploy.migrate".to_owned()),
+            deploys,
+            "{agent} {saved}"
+        );
+        if !deploys {
+            assert!(
+                runner.keys().contains(&"agent.update".to_owned()),
+                "it tries to update first"
+            );
+            let steps = deployment.steps().get().await?;
+            assert!(
+                steps
+                    .iter()
+                    .any(|step| step.output.contains("Its migrations would still use the old ones"))
+            );
+            assert_eq!(Site::find_or_fail(site.id).await?.status, SiteStatus::Up);
+        }
+    }
+    Ok(())
+}
+
+/// Another deploy was cut off, so the panel does not know that this build is the live one.
+#[laravel::test]
+async fn an_unknown_live_release_is_looked_up_before_its_migrations(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    for (current, deploys) in [("same", false), ("other", true), ("no answer", false)] {
+        let mut site = live(&team, "0.14.0").await?;
+        let release = Release::find_or_fail(site.current_release_id.or_abort(500)?).await?;
+        let (_, others) = support::site_with_releases(&team, 1).await?;
+        update!(Release::query().filter(Release::id.eq(others[0].id)) { site_id: site.id }).await?;
+        update!(site {
+            environment_id: laravel::str::uuid(),
+            current_release_id: None::<u64>,
+            status: SiteStatus::Down,
+        })
+        .await?;
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.14.0 protocol 1 configured"),
+        );
+        runner.on_key("deploy.cached", FakeResponse::ok().stdout("cached"));
+        runner.on_key(
+            "site.current",
+            match current {
+                "same" => FakeResponse::ok().stdout(format!("releases/{}", release.sha)),
+                "other" => FakeResponse::ok().stdout(format!("releases/{}", others[0].sha)),
+                _ => FakeResponse::exit(1),
+            },
+        );
+        support::switch_from(&runner, &others[0].sha);
+        let deployment = deployments::deploy(&site, &release, Trigger::Manual, Actor::GitHub).await?;
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+        assert_eq!(
+            runner.keys().contains(&"deploy.migrate".to_owned()),
+            deploys,
+            "{current}"
+        );
+        let ended = Deployment::find_or_fail(deployment.id).await?;
+        assert_eq!(ended.status == DeploymentStatus::Succeeded, deploys, "{current}");
     }
     Ok(())
 }

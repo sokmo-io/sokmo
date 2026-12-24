@@ -16,7 +16,7 @@ use laravel::stream::TryStreamExt;
 use laravel::time::ToSpan;
 use serde_json::json;
 
-use crate::jobs::{ProvisionServer, PushEnvironment, RemoveSite, RunDeployment, SwitchServerAgent};
+use crate::jobs::{ProvisionServer, PushEnvironment, RemoveSite, RunDeployment, SetUpSite, SwitchServerAgent};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, ProvisionStep, Server, ServerStatus, SetupStatus, Site,
     SiteStatus, StepStatus,
@@ -61,6 +61,7 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     Box::pin(super::database_passwords::move_along()).await?;
     Box::pin(crate::jobs::CheckLiveRelease::retry_unknown()).await?;
     Box::pin(super::deploy_news::tell_late()).await?;
+    Box::pin(send_waiting_changes()).await?;
     let (provisions, agent_switches) = Box::pin(lost_server_operations()).await?;
     Ok(Recovered {
         deployments: Box::pin(lost_deployments()).await?,
@@ -103,6 +104,7 @@ async fn missing_messages(mut missing: HashSet<Message>) -> laravel::Result<Hash
             Some(SwitchServerAgent::NAME) => (SwitchServerAgent::NAME, "server", Some("maintenance_id")),
             Some(PushEnvironment::NAME) => (PushEnvironment::NAME, "site_id", Some("environment_id")),
             Some(RemoveSite::NAME) => (RemoveSite::NAME, "site_id", Some("removal_id")),
+            Some(SetUpSite::NAME) => (SetUpSite::NAME, "site", None),
             _ => continue,
         };
         let key = &data[model];
@@ -232,6 +234,22 @@ async fn end_lost(deployment: &Deployment) -> laravel::Result<bool> {
     .await
 }
 
+/// A change that was saved while the setup before it still held its lock has no setup of its own.
+async fn send_waiting_changes() -> laravel::Result<()> {
+    let sites = Site::query()
+        .filter(Site::setup_waiting_at.lt(laravel::now().minus(1.minutes())))
+        .filter(Site::setup_status.ne(SetupStatus::Running))
+        .get()
+        .await?;
+    let missing = missing_messages(sites.iter().map(|site| (SetUpSite::NAME, site.id, None)).collect()).await?;
+    for site in sites {
+        if missing.contains(&(SetUpSite::NAME, site.id, None)) {
+            SetUpSite { site }.dispatch().await?;
+        }
+    }
+    Ok(())
+}
+
 async fn lost_setups() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(SETUP_LOST_AFTER_MINUTES.minutes());
     let waiting_cutoff = laravel::now().minus(SETUP_WAIT_LOST_AFTER_MINUTES.minutes());
@@ -260,6 +278,7 @@ async fn lost_setups() -> laravel::Result<usize> {
             update!(site {
                 setup_status: SetupStatus::Failed,
                 setup_started_at: None::<laravel::time::Timestamp>,
+                setup_waiting_at: None::<laravel::time::Timestamp>,
                 setup_error: Some(LOST),
             })
             .await?;

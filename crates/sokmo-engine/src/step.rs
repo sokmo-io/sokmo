@@ -122,6 +122,8 @@ const TAIL_LINES: usize = 20;
 pub(crate) struct StepRun {
     /// `Ok` when the command exited with 0; otherwise the reason it failed.
     pub result: Result<(), String>,
+    /// The connection ended before the command did, so it may have run or not.
+    pub lost: bool,
     /// Control lines (`sokmo:...`), without the prefix.
     pub control: Vec<String>,
 }
@@ -153,8 +155,12 @@ pub(crate) async fn run_command(
     let mut tail = VecDeque::with_capacity(TAIL_LINES);
     let mut control = Vec::new();
 
+    let mut lost = false;
     let result = match runner.run(command).await {
-        Err(error) => Err(error.to_string()),
+        Err(error) => {
+            lost = true;
+            Err(error.to_string())
+        }
         Ok(mut running) => {
             while let Some(line) = running.next_line().await {
                 if line.stream == OutputStream::Stdout
@@ -177,13 +183,19 @@ pub(crate) async fn run_command(
             }
             match running.wait().await {
                 Ok(exit) if exit.success() => Ok(()),
-                Ok(exit) => Err(failure_reason(&command.display, &exit.describe(), &tail)),
-                Err(error) => Err(failure_reason(&command.display, &error.to_string(), &tail)),
+                Ok(exit) => {
+                    lost = exit.code == Some(255);
+                    Err(failure_reason(&command.display, &exit.describe(), &tail))
+                }
+                Err(error) => {
+                    lost = true;
+                    Err(failure_reason(&command.display, &error.to_string(), &tail))
+                }
             }
         }
     };
 
-    StepRun { result, control }
+    StepRun { result, lost, control }
 }
 
 fn failure_reason(display: &str, how: &str, tail: &VecDeque<String>) -> String {

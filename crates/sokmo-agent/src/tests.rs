@@ -862,6 +862,14 @@ fn release_tasks_run_as_the_site_in_the_sandbox_of_its_services() {
     ] {
         assert!(migrate.contains(&expected), "{expected} in {migrate:?}");
     }
+    // The live release has the settings of before in its cache.
+    let own_cache = |args: &[String]| args.iter().any(|arg| arg.starts_with("--setenv=APP_CONFIG_CACHE="));
+    assert!(migrate.contains(&format!(
+        "--setenv=APP_CONFIG_CACHE={release}/bootstrap/cache/config.migrate.php"
+    )));
+    for task in ["check", "optimize", "link", "interrupt"] {
+        assert!(!own_cache(&run("current", task).unwrap().unwrap()), "{task}");
+    }
     let end = migrate.iter().position(|arg| arg == "--").unwrap();
     assert_eq!(
         migrate[end + 1..],

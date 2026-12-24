@@ -176,7 +176,7 @@ pub async fn set(user: &User, site: &Site, name: &str, role: DomainRole) -> lara
             "site.domain.add"
         };
         record(user, &site, action, json!({ "domain": name, "role": role })).await?;
-        apply_soon(&site).await?;
+        apply_soon(&mut site).await?;
         Ok(site)
     })
     .await
@@ -196,7 +196,7 @@ pub async fn remove(user: &User, site: &Site, name: &str) -> laravel::Result<Sit
         domains.remove(name);
         domains.save(&mut site).await?;
         record(user, &site, "site.domain.remove", json!({ "domain": name })).await?;
-        apply_soon(&site).await?;
+        apply_soon(&mut site).await?;
         Ok(site)
     })
     .await
@@ -207,7 +207,8 @@ async fn record(user: &User, site: &Site, action: &str, meta: serde_json::Value)
     Ok(())
 }
 
-async fn apply_soon(site: &Site) -> laravel::Result<()> {
+async fn apply_soon(site: &mut Site) -> laravel::Result<()> {
+    sites::changes_wait(site).await?;
     if site.setup_status != SetupStatus::Pending {
         SetUpSite { site: site.clone() }.dispatch().await?;
     }

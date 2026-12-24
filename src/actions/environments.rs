@@ -7,6 +7,7 @@ use laravel::db;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
+use laravel::time::ToSpan;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
@@ -378,6 +379,15 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
             )
             .await?;
             if !queue {
+                // Its next setup or deploy brings them to the server.
+                if !ready && latest.current_release_id.is_some() && !kinds.is_empty() {
+                    update!(latest {
+                        environment_id,
+                        environment_restart: false,
+                        environment_changes: keys,
+                    })
+                    .await?;
+                }
                 return Ok(latest);
             }
         } else {
@@ -795,24 +805,48 @@ pub(crate) fn app_key_saved(site: &Site) -> bool {
     has_value(contents(site), "APP_KEY")
 }
 
+/// Whether the panel holds another key than the server, or may: its last change did not finish yet.
+pub(crate) fn app_key_changing(site: &Site) -> bool {
+    app_key_saved(site)
+        && (site.environment_pending_at.is_some()
+            || site.environment_error.is_some()
+            || site.setup_status != SetupStatus::Ok)
+        && site.environment_changes.0.iter().any(|key| key == "APP_KEY")
+}
+
 /// Takes the key of each live site that the panel has none of. A deploy does this too, but some sites are
-/// deployed once and then left alone.
+/// deployed once and then left alone. The rest waits for the next upkeep when the connection broke or the
+/// server is slow, because other upkeep comes after this.
 pub async fn take_app_keys(connection: &Connection, server: &Server) -> laravel::Result<()> {
     let sites = Site::query()
         .filter(Site::server_id.eq(server.id) & Site::current_release_id.is_not_null())
         .order_by(Site::id)
         .get()
         .await?;
+    let end = laravel::now().plus(TAKE_KEYS_MINUTES.minutes());
     for mut site in sites {
         if site.removing() || app_key_saved(&site) {
             continue;
         }
+        if laravel::now() > end {
+            break;
+        }
         if let Err(error) = Box::pin(take_app_key(connection, &mut site)).await {
             tracing::warn!(site_id = site.id, %error, "could not save the app key");
+            if error.is::<NoAnswer>() {
+                break;
+            }
         }
     }
     Ok(())
 }
+
+const TAKE_KEYS_MINUTES: i64 = 5;
+
+/// The connection broke, or ssh gave up on the server.
+#[derive(Debug, thiserror::Error)]
+#[error("The server did not answer. The environment was left unchanged.")]
+struct NoAnswer;
 
 pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
     if !app_key_saved(site) {
@@ -820,7 +854,17 @@ pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> la
             &*connection.runner,
             &commands::read_app_key(&site.target()?, connection.agent()),
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            if error.is::<sokmo_engine::RunnerError>() {
+                NoAnswer.into()
+            } else {
+                error
+            }
+        })?;
+        if read.disconnected {
+            return Err(NoAnswer.into());
+        }
         if !read.succeeded {
             return Err(laravel::Error::msg(
                 "Could not read APP_KEY. The environment was left unchanged.",

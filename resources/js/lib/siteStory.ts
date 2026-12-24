@@ -26,6 +26,7 @@ import type { SiteDatabaseStopped } from '@/types/pages';
 export type StoryStep =
     | { kind: 'rollback'; sha: string }
     | { kind: 'restart-web' }
+    | { kind: 'restart-all' }
     | { kind: 'deploy-log'; deployment: string; running?: boolean }
     | { kind: 'app-log' }
     | { kind: 'server'; server: string }
@@ -54,19 +55,26 @@ export interface SiteStory {
 
 const siteDown = (site: SiteDetail) => site.status === 'down' && !site.release_unknown;
 
+/** The switch happened, but not the restart after it. */
+const behind = ({ release_sha: live, running_sha: runs }: SiteDetail) =>
+    live && runs ? `${shortSha(live)} is in place, but the app still runs ${shortSha(runs)}.` : null;
+
 /** The first thing to know, also when the news is about a deploy or a build. */
 export function siteState(site: SiteDetail, down = siteDown(site)): string {
     if (down) return 'This site is down.';
     if (site.release_unknown) return 'The live release is unknown.';
     if (!site.release_sha) return 'Nothing is live yet.';
     const sha = shortSha(site.release_sha);
+    const late = behind(site);
+    if (late) return late;
     return site.status === 'up' ? `The site is up on ${sha}.` : `${sha} is live.`;
 }
 
 const SERVER_TROUBLE = 'The site is up, but its server needs a look.';
 
 /** Whether the release before still serves, so that what failed is news and no alarm. */
-const isFine = (site: SiteDetail) => Boolean(site.release_sha) && !site.release_unknown && !siteDown(site);
+const isFine = (site: SiteDetail) =>
+    Boolean(site.release_sha) && !site.release_unknown && !siteDown(site) && !behind(site);
 
 const deployNews = ({ sha, status }: Pick<DeploymentRow, 'sha' | 'status'>): SiteStory['news'] =>
     status === 'rolled_back'
@@ -102,6 +110,7 @@ function outcome(
 const findings = (deployment: Pick<DeploymentRow, 'findings'>) =>
     (deployment.findings ?? []).map(({ message, action }) => `${message}. ${action}`);
 
+const RESTARTED = 'The deploy stopped before the restart. Sokmo restarted the app once, and that did not help.';
 const NO_WAY_BACK = 'There is no earlier healthy release to go back to.';
 const MAYBE_SERVER = 'The server may be the problem.';
 
@@ -167,6 +176,8 @@ export function siteStory({
     const server: StoryStep | null = site.server_id ? { kind: 'server', server: site.server_id } : null;
     const build: StoryStep | null = failedBuild ? { kind: 'build', url: failedBuild.url, sha: failedBuild.sha } : null;
     const title = siteState(site, down);
+    const late = behind(site);
+    const restart: StoryStep | null = canRestart ? { kind: 'restart-all' } : null;
 
     const story = (tone: SiteStory['tone'], facts: string[], ...steps: Array<StoryStep | null>): SiteStory => {
         const [step = null, ...more] = steps.filter((entry) => entry !== null);
@@ -196,6 +207,7 @@ export function siteStory({
         if (running && latest) {
             return story('bad', [`A deploy of ${shortSha(latest.sha)} is on its way.`], log);
         }
+        if (late) return story('bad', [late, RESTARTED], restart, log);
         if (broken && (broken.restored_healthy === false || broken.cause === 'server')) {
             const known = findings(broken);
             if (broken.restored_healthy === false && known.length === 0) known.push(MAYBE_SERVER);
@@ -260,6 +272,7 @@ export function siteStory({
         };
     }
     if (running) return null;
+    if (late) return story('warn', [RESTARTED], restart, log);
     const fine = isFine(site);
     const buildIsNewer = failedBuild && (!broken || Date.parse(failedBuild.failed_at) >= Date.parse(broken.created_at));
     if (failedBuild && buildIsNewer) {

@@ -7,6 +7,43 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A deploy whose health check fails goes back when the site has its database on another server, in a file, or has none.
+Before, Sokmo found no PostgreSQL on the app server, called that the cause and left the broken release live. An error of
+another service, such as a search server, no longer counts as PostgreSQL either. This works with every agent.
+
+A change of domains, workers or the port is no longer lost when a setup of the site has just ended. It is sent again within
+two minutes, and the Settings page says that it is on its way.
+
+The Backups page no longer says that the app key is saved while the server may still have the old one, also when the last
+setup of the site failed.
+
+A release that fails its health check no longer costs you a good one. Sokmo removes old releases after the check, and one
+that never worked does not count as a good one, also when it was live for a while.
+
+Two saves of a `.env` at the same time can no longer mix. The second one waits on the server until the first has ended.
+
+An older build that somebody started again on GitHub does not replace a newer one that went live while it waited. A build
+that Sokmo skipped is no longer the one that **Deploy** offers.
+
+A server that stops answering no longer uses up the hourly upkeep: Sokmo asks for its app keys again the next time.
+
+The Backups page of a site notices when somebody else took its database away.
+
+Sites that do not answer no longer delay the health checks of the others. Each answer is saved at once, 100 sites are
+asked at a time, and a round of 400 silent sites takes 40 seconds. Before, it never ended, and the panel kept showing the
+old state.
+
+After a deploy that was cut off, Sokmo also asks which release the app really runs. When it is not the live one, Sokmo
+restarts the app once. If that does not help, the site page names both releases and has a button to restart. It asks too
+when the connection broke during the restart, and no deploy can start while it restarts the app.
+
+A deploy only succeeds when the new app itself answers on its own server. Before, an old server that the domain still led to
+could make a broken deploy green. The log says who answered, and when the domain leads to another address. A rollback checks
+the same. This needs sokmo-agent 0.15.0. Older ones keep the check of before.
+
+A Laravel PHP site that deploys its live build again migrates with its new settings. Before, the migrations still used the
+settings from before the change, for example the old database. Such a deploy needs sokmo-agent 0.15.0, and says so.
+
 **You choose the names of a site's Linux user and of its database user before the site is created.** Both fields are
 filled in already, with the name of the site. A name that is taken on the server gets a number. The database has the
 same name as its user.
@@ -1231,6 +1268,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   kept for 7 days from then.
 - Every answer is printed over several lines, so the panel can read the ones about hundreds of PHP sites. A panel from
   before reads them too.
+- `site diagnose` asks PostgreSQL only about a site that has its data there, on the same server. It counts the clients of
+  PostgreSQL without its own processes and without this question, and says how many connections are reserved.
+- `site answer` asks the app of a site for its health page on the server itself, and prints the status. It waits 10 seconds,
+  like the panel does, and also asks a PHP site that sleeps.
+- The migrations of a PHP site no longer read the cached settings of the live release, only its `.env`.
 - One address can have at most 10 open sign-ins over SSH, and the server takes 30 before it turns new ones away. So one
   machine that guesses passwords can no longer keep Sokmo out.
 - `security look` answers with facts about the security of the server, for the panel to judge. It only reads, and sends no

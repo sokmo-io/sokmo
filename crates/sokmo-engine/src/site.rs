@@ -617,7 +617,7 @@ base={base}
 env="$base/shared/.env"
 new="$base/shared/.env.sokmo-new"
 mkdir -p "$base/shared"
-(umask 077; cat > "$new")
+{LOCK_ENV}(umask 077; cat > "$new")
 {whole}chmod 600 "$new"
 if [ -L "$env" ] || {{ [ -e "$env" ] && [ ! -f "$env" ]; }}; then exit 3; fi
 if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' "$new" && [ -f "$env" ]; then
@@ -664,6 +664,12 @@ pub fn agent_directories(site: &SiteTarget, env: String) -> Result<RemoteCommand
     })
 }
 
+/// Shell lines that wait until no other command writes the `.env` of the site in `$base`. A command whose
+/// connection broke goes on, so the next one can start beside it. The lock ends with the script.
+pub(crate) const LOCK_ENV: &str = r#"exec 9< "$base/shared"
+flock -w 50 9 || { echo 'Another change of shared/.env is still going. Try again in a minute.' >&2; exit 5; }
+"#;
+
 /// What the server says when only a part of a new `.env` arrived.
 pub const ENV_NOT_REPLACED: &str = "The connection broke while saving. The old .env is still in place.";
 
@@ -690,7 +696,7 @@ fn directory_script(site: &SiteTarget, env: Option<usize>) -> String {
             "The connection broke while saving. Nothing was written to shared/.env.",
         );
         directories.push_str(&format!(
-            "if [ -f \"$base/shared/.env\" ]; then\n  echo \"Kept the existing shared/.env\"\nelse\n  \
+            "{LOCK_ENV}if [ -f \"$base/shared/.env\" ]; then\n  echo \"Kept the existing shared/.env\"\nelse\n  \
                  (umask 077; cat > \"$base/shared/.env.sokmo-new\")\n  {whole}  \
                  mv -f \"$base/shared/.env.sokmo-new\" \"$base/shared/.env\"\n  \
                  echo \"Wrote shared/.env (mode 600)\"\nfi\n",
@@ -719,6 +725,11 @@ fn write_file(file: &SiteFile) -> String {
     )
 }
 
+/// `flock -w 50 9` for tests, also on a Mac, which has no such program (131 is the system call).
+#[cfg(test)]
+pub(crate) const FLOCK: &str =
+    "[ -x /usr/bin/flock ] && exec /usr/bin/flock \"$@\"\nexec perl -e 'exit(syscall(131, 9, 2) != 0)'";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,19 +746,22 @@ mod tests {
         }
     }
 
+    fn write_stub(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// A PATH whose `sudo` drops `-n -u <user> --` and runs the command as this user, since the
     /// site user does not exist here.
     fn switch_user_stub(dir: &Path) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("stub-bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let sudo = bin.join("sudo");
-        std::fs::write(
-            &sudo,
-            "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] && shift 3\numask 002\nexec sh \"$@\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_stub(
+            &bin.join("sudo"),
+            "[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] && shift 3\numask 002\nexec sh \"$@\"",
+        );
+        write_stub(&bin.join("flock"), FLOCK);
         format!("{}:/usr/bin:/bin", bin.display())
     }
 
@@ -1372,6 +1386,67 @@ mod tests {
         assert!(run(save(), new.len()).await.0);
         assert!(std::fs::read_to_string(&env).unwrap().starts_with(new));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A command whose connection broke can go on while the next one already writes.
+    #[tokio::test]
+    async fn two_saves_at_the_same_time_leave_a_whole_env_and_the_newer_one_wins() {
+        let old = "APP_KEY=base64:c2VydmVyLWtleQ==\nAPP_NAME=First\n";
+        let new = "APP_KEY=base64:c2VydmVyLWtleQ==\nAPP_NAME=Second\nAPP_URL=https://app.example.com\n";
+        for (arrived, ends) in [(new.len() / 2, old), (new.len(), new)] {
+            let dir = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("sokmo-engine-env-twice-{}-{arrived}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let site = SiteTarget {
+                user: "site_1".into(),
+                base_dir: dir.join("app-example-com").display().to_string(),
+                ..site()
+            };
+            let env = dir.join("app-example-com/shared/.env");
+            let path = switch_user_stub(&dir);
+            // The first save stops before its rename, and the second one right after it wrote its file.
+            let wait = |name: &str, for_file: &str, nth: &str| {
+                let at = dir.display();
+                let body = format!(
+                    "if {nth} mkdir {at}/{name}-1 2>/dev/null; then\n  while [ ! -e {at}/{for_file} ]; do sleep 0.02; done\nfi\nexec /usr/bin/env PATH=/usr/bin:/bin {name} \"$@\""
+                );
+                write_stub(&dir.join("stub-bin").join(name), &body);
+            };
+            wait("chmod", "first-goes-on", "");
+            wait("wc", "second-goes-on", "!");
+            let run = |contents: &'static str, arrived: usize| {
+                let mut command = env_write_command(&server("ubuntu"), &site, contents).unwrap();
+                command.stdin.as_mut().unwrap().truncate(arrived);
+                let runner = LocalRunner::new().with_path(&path);
+                tokio::spawn(async move {
+                    let mut running = runner.run(&command).await.unwrap();
+                    while running.next_line().await.is_some() {}
+                    running.wait().await.unwrap().success()
+                })
+            };
+            let first = run(old, old.len());
+            while !dir.join("chmod-1").exists() {
+                assert!(!first.is_finished(), "the first save never got to its file");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let second = run(new, arrived);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            std::fs::write(dir.join("first-goes-on"), "").unwrap();
+            assert!(first.await.unwrap());
+            if arrived < new.len() {
+                assert_eq!(
+                    std::fs::read_to_string(&env).unwrap(),
+                    old,
+                    "never a part of the second"
+                );
+            }
+            std::fs::write(dir.join("second-goes-on"), "").unwrap();
+            assert_eq!(second.await.unwrap(), arrived == new.len());
+            assert_eq!(std::fs::read_to_string(&env).unwrap(), ends);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[tokio::test]

@@ -114,9 +114,13 @@ pub struct Site {
     #[default]
     pub setup_status: SetupStatus,
     pub setup_started_at: Option<Timestamp>,
-    /// Since when saved changes wait for a deploy or other work on the site to end.
+    /// Since when saved changes are not on the server yet. It is saved with them, and the setup that takes
+    /// them clears it: a setup that already runs has not read them.
     pub setup_waiting_at: Option<Timestamp>,
     pub setup_error: Option<String>,
+    /// The folder that the app still runs after `current` moved on and a restart did not help. See
+    /// [`CheckLiveRelease`](crate::jobs::CheckLiveRelease).
+    pub running_release: Option<String>,
     /// Other domains that serve the app. The health check stays on `domain`...
     #[default]
     pub aliases: Json<Vec<String>>,

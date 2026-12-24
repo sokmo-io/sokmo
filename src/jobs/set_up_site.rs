@@ -14,7 +14,6 @@ use crate::models::{
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
-use crate::support::writes::once;
 
 /// Puts a new site on its server: the PHP version of a Laravel PHP site, a database and its user, the systemd units, the web server's file, the scheduler's timer, and the first `shared/.env`.
 ///
@@ -82,40 +81,34 @@ impl SetUpSite {
         if initial_remote && site.ssh_keys_version > site.ssh_keys_synced_version {
             let _ = Box::pin(crate::actions::site_keys::sync(&*remote, &site)).await;
         }
-        let (result, meta) = match result {
-            Ok(()) => {
-                update!(site {
-                    setup_status: SetupStatus::Ok,
-                    setup_started_at: None::<laravel::time::Timestamp>,
-                    setup_error: None::<String>,
-                })
-                .await?;
-                ("succeeded", json!({}))
-            }
-            Err(error) => {
-                let reason = Redactor::for_site(&site).redact(&error.to_string());
-                update!(site {
-                    setup_status: SetupStatus::Failed,
-                    setup_started_at: None::<laravel::time::Timestamp>,
-                    setup_error: Some(reason.as_str()),
-                })
-                .await?;
-                ("failed", json!({ "reason": reason }))
-            }
-        };
-
-        once(create!(AuditLog {
-            team_id: site.team_id,
-            actor_type: ActorType::Sokmo,
-            actor_name: "Sokmo",
-            action: "site.setup",
-            target: &site.domain,
-            result,
-            meta,
-        }))
-        .await?;
-
-        Ok(())
+        let reason = result
+            .err()
+            .map(|error| Redactor::for_site(&site).redact(&error.to_string()));
+        db::transaction(async |_| {
+            let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+            update!(site {
+                setup_status: if reason.is_some() {
+                    SetupStatus::Failed
+                } else {
+                    SetupStatus::Ok
+                },
+                setup_started_at: None::<laravel::time::Timestamp>,
+                setup_error: reason.clone(),
+            })
+            .await?;
+            create!(AuditLog {
+                team_id: site.team_id,
+                actor_type: ActorType::Sokmo,
+                actor_name: "Sokmo",
+                action: "site.setup",
+                target: &site.domain,
+                result: if reason.is_some() { "failed" } else { "succeeded" },
+                meta: reason.as_ref().map_or(json!({}), |reason| json!({ "reason": reason })),
+            })
+            .await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Only a setup that still waits ends here. One that started reports its own end.
@@ -183,10 +176,10 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
             .await?;
         // The end of an agent switch sends a first or failed setup again, but not a change of a site.
         let switching = server.switching_agent;
-        if site.removing()
-            || site.setup_status == SetupStatus::Running
-            || (switching && site.setup_status != SetupStatus::Ok)
-        {
+        if site.setup_status == SetupStatus::Running && !site.removing() {
+            return Ok(Claim::Over);
+        }
+        if site.removing() || (switching && site.setup_status != SetupStatus::Ok) {
             update!(site {
                 setup_waiting_at: None::<laravel::time::Timestamp>
             })

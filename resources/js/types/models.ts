@@ -685,6 +685,8 @@ export interface SiteDetail {
     release_id?: number | null;
     repeated_releases?: number[];
     release_unknown?: boolean;
+    /** The app still runs this release, although `release_sha` is in place. */
+    running_sha?: string | null;
     environment_status?: 'pending' | 'saved' | 'applied' | 'failed';
     environment_restart?: boolean;
     environment_claimed?: boolean;

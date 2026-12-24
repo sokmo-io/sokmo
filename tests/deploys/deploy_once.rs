@@ -5,7 +5,7 @@ use crate::support;
 use std::sync::Arc;
 
 use app::actions::builds;
-use app::actions::deployments::{Actor, Build, SiteBusy, deploy, deploy_build};
+use app::actions::deployments::{Actor, Build, SiteBusy, deploy, deploy_build, deploy_target};
 use app::jobs::{DeployWorkflowRun, RunDeployment};
 use app::models::{
     AuditLog, Deployment, DeploymentStatus, GitHubApp, GitHubDelivery, PendingBuild, Release, Site, Trigger,
@@ -95,7 +95,8 @@ fn deploy_run(site: &Site, run_attempt: Option<u64>) -> DeployWorkflowRun {
 
 async fn finish_deployments() -> laravel::Result<()> {
     update!(Deployment::query() {
-        status: DeploymentStatus::Succeeded
+        status: DeploymentStatus::Succeeded,
+        finished_at: laravel::now(),
     })
     .await?;
     Ok(())
@@ -390,6 +391,45 @@ async fn an_older_build_that_a_person_starts_again_is_deployed(app: Application)
     app.travel_to(laravel::now().plus(5.minutes()));
     app.job(again(3)).await.assert_succeeded();
     app.assert_database_count("deployments", 2).await;
+    Ok(())
+}
+
+/// The newer build is on its way already when the older one is ready again.
+#[laravel::test]
+async fn a_build_started_again_does_not_replace_a_newer_one_that_went_live_while_it_waited(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    build_on_github(&app);
+    let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+    support::built_by_run(&mut releases[0], 556).await?;
+    deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+    app.travel_to(laravel::now().plus(1.minutes()));
+    let received_at = Some(laravel::now().timestamp());
+    let again = || DeployWorkflowRun {
+        received_at,
+        ..deploy_run(&site, Some(2))
+    };
+    app.job(again()).await.assert_released_after(30.seconds());
+    app.travel_to(laravel::now().plus(4.minutes()));
+    finish_deployments().await?;
+
+    app.job(again()).attempt(2).await.assert_succeeded();
+    app.assert_database_count("deployments", 1).await;
+    // Its release is in the list, but nobody is asked to deploy it.
+    let offered = deploy_target(&site).await?.or_abort(404)?;
+    assert_eq!(offered.github_run_id, Some(556));
+
+    // Also not after another try of the newer one failed.
+    support::deployed(&site, &releases[0], DeploymentStatus::Failed).await?;
+    let offered = app
+        .get(format!("/sites/{}/deploy", site.public_id))
+        .acting_as(&owner)
+        .await
+        .json();
+    assert_eq!(offered["sha"], releases[0].sha, "{offered}");
     Ok(())
 }
 

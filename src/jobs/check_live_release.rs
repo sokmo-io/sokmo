@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use laravel::container::Inject;
 use laravel::db;
 use laravel::model::update;
@@ -7,8 +5,12 @@ use laravel::prelude::*;
 use laravel::queue::{Queueable, job};
 use laravel::time::ToSpan;
 
-use crate::models::{Deployment, DeploymentStatus, Server, Site, SiteStatus};
-use crate::services::{commands, remote::Remote};
+use crate::actions::{deployments, releases, sites};
+use crate::models::{Deployment, DeploymentStatus, Site, SiteStatus};
+use crate::services::remote::Remote;
+
+/// Asks a server which release is live after a deploy that did not say. The deploy may have stopped
+/// between the switch and the restart, so a part of the app that still runs another release restarts first.
 
 #[derive(Queueable)]
 pub struct CheckLiveRelease {
@@ -19,8 +21,18 @@ impl CheckLiveRelease {
     const RETRY_AFTER_MINUTES: i64 = 5;
     const GIVE_UP_AFTER_HOURS: i64 = 24;
 
-    /// Asks again about releases that are still unknown: the server may have been restarting.
+    /// Asks again about releases that are still unknown: the server may have been restarting. And about
+    /// apps that ran an old release the last time: a restart from elsewhere can have helped.
     pub(crate) async fn retry_unknown() -> laravel::Result<()> {
+        let behind = Site::query()
+            .filter(Site::running_release.is_not_null() & Site::removing_at.is_null())
+            .get()
+            .await?;
+        for site in behind {
+            if let Some(id) = Self::latest(&site).await? {
+                Self::queue_for(id).await;
+            }
+        }
         let sites = Site::query()
             .filter(Site::status.eq(SiteStatus::Down) & Site::current_release_id.is_null())
             .filter(Site::removing_at.is_null())
@@ -51,19 +63,52 @@ impl CheckLiveRelease {
     }
 
     async fn pending(&self, site: &Site) -> laravel::Result<bool> {
-        if !site.release_unknown() || site.removing() {
+        if site.removing() || !(site.release_unknown() || site.running_release.is_some()) {
             return Ok(false);
         }
-        let latest = site
-            .deployments()
+        Ok(Self::latest(site).await? == Some(self.deployment_id))
+    }
+
+    async fn latest(site: &Site) -> laravel::Result<Option<u64>> {
+        site.deployments()
             .order_by(Deployment::id.desc())
             .value(Deployment::id)
-            .await?;
-        Ok(latest == Some(self.deployment_id))
+            .await
+    }
+
+    /// Restarts what still runs another release, once, and looks again. Later checks only look.
+    async fn finish_switch(
+        &self,
+        remote: &dyn Remote,
+        site: &Site,
+        seen: releases::Live,
+    ) -> laravel::Result<releases::Live> {
+        if seen.behind.is_empty() {
+            return Ok(seen);
+        }
+        for (kind, _) in &seen.behind {
+            // No deploy starts in the meantime: this would stop its new processes.
+            let lock = deployments::restart_lock(site)?;
+            let restart = lock.block(10.seconds()).get(async || {
+                let fresh = Site::find_or_fail(site.id).await?;
+                if !fresh.release_unknown() || !self.pending(&fresh).await? {
+                    return Ok(false);
+                }
+                sites::restart(remote, site, *kind).await.map(|_| true)
+            });
+            match Box::pin(restart).await {
+                Ok(true) => {}
+                Ok(false) => return Ok(seen),
+                Err(error) => {
+                    tracing::warn!(site_id = site.id, %error, "could not restart what runs an old release");
+                }
+            }
+        }
+        Ok(releases::live(remote, site).await?.unwrap_or(seen))
     }
 }
 
-#[job(name = "deployments.check_live_release", queue = "background", tries = 1, timeout = 15.seconds(), unique_for = 10.minutes())]
+#[job(name = "deployments.check_live_release", queue = "background", tries = 1, timeout = 7.minutes(), unique_for = 10.minutes())]
 impl CheckLiveRelease {
     fn unique_id(&self) -> u64 {
         self.deployment_id
@@ -89,13 +134,14 @@ impl CheckLiveRelease {
         if !self.pending(&site).await? {
             return Ok(());
         }
-        let Some(current) = Box::pin(read_current(&*remote, &site)).await? else {
+        let Some(seen) = Box::pin(releases::live(&*remote, &site)).await? else {
             return Ok(());
         };
-        let release_id = match current {
-            Current::Absent => None,
-            Current::Release(id) => Some(id),
-        };
+        let seen = Box::pin(self.finish_switch(&*remote, &site, seen)).await?;
+        if seen.says_nothing() {
+            return Ok(());
+        }
+        let running = seen.running();
 
         db::transaction(async |_| {
             let Some(mut locked) = Site::query().lock_for_update().find(site.id).await? else {
@@ -105,13 +151,19 @@ impl CheckLiveRelease {
                 && locked.base_dir() == site.base_dir()
                 && self.pending(&locked).await?
             {
+                if locked.release_unknown() {
+                    update!(locked {
+                        current_release_id: seen.release_id,
+                        status: if seen.release_id.is_some() {
+                            SiteStatus::Down
+                        } else {
+                            SiteStatus::Waiting
+                        },
+                    })
+                    .await?;
+                }
                 update!(locked {
-                    current_release_id: release_id,
-                    status: if release_id.is_some() {
-                        SiteStatus::Down
-                    } else {
-                        SiteStatus::Waiting
-                    },
+                    running_release: running
                 })
                 .await?;
             }
@@ -119,42 +171,4 @@ impl CheckLiveRelease {
         })
         .await
     }
-}
-
-enum Current {
-    Absent,
-    Release(u64),
-}
-
-async fn read_current(remote: &dyn Remote, site: &Site) -> laravel::Result<Option<Current>> {
-    let server = Server::query()
-        .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
-        .first_or_fail()
-        .await?;
-    let read = async {
-        let connection = remote.connect_for_poll(&server).await?;
-        let command = commands::read_current(&site.target()?, connection.agent());
-        commands::capture_data(&*connection.runner, &command).await
-    };
-    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(8), read).await else {
-        return Ok(None);
-    };
-    let [target] = output.lines.as_slice() else {
-        return Ok(None);
-    };
-    if !output.succeeded {
-        return Ok(None);
-    }
-    if target == "absent" {
-        return Ok(Some(Current::Absent));
-    }
-    let absolute = format!("{}/releases/", site.base_dir());
-    let Some(folder) = target
-        .strip_prefix("releases/")
-        .or_else(|| target.strip_prefix(&absolute))
-    else {
-        return Ok(None);
-    };
-    let id = crate::actions::releases::id_for_folder(site, folder).await?;
-    Ok(id.map(Current::Release))
 }

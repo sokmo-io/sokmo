@@ -40,7 +40,7 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         icon: 'history',
         about: 'Schedule, copies and restore',
         finds: 'download test storage',
-        asks: ['backups'],
+        asks: ['backups', 'database_choice'],
     },
     queue: {
         label: 'Queue',

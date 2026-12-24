@@ -36,7 +36,8 @@ import { toneText } from '@/lib/status';
 import type { Backup, BackupKey, NightState } from '@/types/models';
 import type { SiteBackups } from '@/types/pages';
 
-const reload = ['backups'];
+/** Without a database there are no backups, and somebody can take it away while this page is open. */
+const reload = ['backups', 'database_choice'];
 
 /** Brings the list of copies into view, and reading goes on there. */
 function showCopies() {
@@ -183,6 +184,22 @@ function LoadedPanel({
                 {canBackUp && <KeyNotice {...keyProps} />}
                 {(canBackUp || rows.length > 0) && backups.app_key === 'server' && (
                     <AppKeyNotice siteId={siteId} canSave={can_start} />
+                )}
+                {(canBackUp || rows.length > 0) && backups.app_key === 'changing' && (
+                    <Banner
+                        folded
+                        tone="warn"
+                        icon="ssh-key"
+                        title="The server does not have the new app key yet."
+                        actions={
+                            <Button size="sm" variant="default" href={`/sites/${siteId}/environment`}>
+                                Open the environment
+                            </Button>
+                        }
+                    >
+                        The app may still encrypt with the old key, and Sokmo has only the new one. If the server is
+                        lost now, nobody can read what the old key encrypted. This ends when the server has the new key.
+                    </Banner>
                 )}
                 {restore && (
                     <RestoreCard

@@ -265,6 +265,11 @@ impl DatabaseAddress {
         })
     }
 
+    /// Whether the program runs on the app's own server.
+    pub fn is_local(&self) -> bool {
+        matches!(self.host.as_str(), "127.0.0.1" | "localhost" | "::1") || self.host.starts_with('/')
+    }
+
     /// The program that the app talks to.
     pub fn kind(&self) -> DatabaseKind {
         self.kind

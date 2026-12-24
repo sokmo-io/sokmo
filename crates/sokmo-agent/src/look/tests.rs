@@ -411,3 +411,22 @@ fn a_page_on_a_port_gives_its_status_or_nothing() {
     assert_eq!(ask(b"HTTP/1.1").0, None);
     assert!(web_page(1, "shop.example.com", "/up", ANSWER).is_err());
 }
+
+#[test]
+fn a_deploy_gets_the_answer_of_the_app_itself() {
+    for spec in [rust(), php()] {
+        // A PHP site that sleeps is asked too: the deploy wants it to start.
+        let server = Server::new().with("systemctl", units("inactive", "active"));
+        let answer = |status| {
+            server.status.set(status);
+            health(&server, &[record(spec.clone())], 1, "/up").unwrap()
+        };
+        assert_eq!([answer(Some(200)), answer(Some(500)), answer(None)], [200, 500, 0]);
+        assert!(server.calls.borrow().iter().any(|call| call.ends_with("/up")));
+        assert!(!server.calls.borrow().iter().any(|call| call.contains("journalctl")));
+        assert!(health(&server, &[record(spec.clone())], 2, "/up").is_err());
+        assert!(health(&server, &[record(spec.clone())], 1, "/up;id\n").is_err());
+    }
+    let empty = Server::new().without("readlink");
+    assert!(health(&empty, &[record(php())], 1, "/up").is_err(), "no release to ask");
+}

@@ -190,7 +190,9 @@ impl SiteBackups {
             last_good,
             backup_key: KeyState::of(site.team_id).await?,
             can_download_key: role == TeamRole::Owner,
-            app_key: if environments::app_key_saved(site) {
+            app_key: if site.current_release_id.is_some() && environments::app_key_changing(site) {
+                Some("changing")
+            } else if environments::app_key_saved(site) {
                 Some("saved")
             } else {
                 site.current_release_id.map(|_| "server")

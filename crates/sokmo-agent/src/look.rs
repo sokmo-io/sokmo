@@ -22,6 +22,8 @@ use crate::registry::{self, Record, validate};
 use crate::{JOURNALCTL, SYSTEMCTL, database, journal_source, release, system};
 
 const ANSWER: Duration = Duration::from_secs(2);
+/// As long as the panel waits for the public address: a slow health page is not a broken one.
+const HEALTH: Duration = Duration::from_secs(10);
 const TIMEOUT: &str = "/usr/bin/timeout";
 const RUNUSER: &str = "/usr/sbin/runuser";
 /// Errors that are read. A site that fails on every visit can write thousands.
@@ -33,13 +35,8 @@ const MAYBE_ERROR: &str =
     "ERROR|CRITICAL|ALERT|EMERGENCY|FATAL|[Ff]atal error|panic|\"(error|critical|alert|emergency|fatal)\"";
 
 pub fn look(host: &impl Host, records: &[Record], id: u64, path: &str, since: i64) -> Result<SiteLook> {
-    validate_health_path(path)?;
     ensure!(since > 0, "Expected a time");
-    ensure!(!host.exists(&registry::removing(id))?, "Site removal in progress");
-    let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
-    // The managed files are not checked: a missing one is a reason to look, not to refuse.
-    let site = validate(&record.site, records, registry::panel_port()?)?;
-    account(host, &site.user, Some(record.uid), None, false)?;
+    let (record, site) = find(host, records, id, path)?;
 
     let (web_server, app) = units(host, &site).unwrap_or_default();
     let error = newest_error(host, &site, record.uid, since);
@@ -55,6 +52,23 @@ pub fn look(host: &impl Host, records: &[Record], id: u64, path: &str, since: i6
         log_read: error.is_ok(),
         error: error.ok().flatten(),
     })
+}
+
+fn find<'a>(host: &impl Host, records: &'a [Record], id: u64, path: &str) -> Result<(&'a Record, SiteTarget)> {
+    validate_health_path(path)?;
+    ensure!(!host.exists(&registry::removing(id))?, "Site removal in progress");
+    let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
+    // The managed files are not checked: a missing one is a reason to look, not to refuse.
+    let site = validate(&record.site, records, registry::panel_port()?)?;
+    account(host, &site.user, Some(record.uid), None, false)?;
+    Ok((record, site))
+}
+
+/// `site answer <id> <health path>`: the status that the app gives by itself, for a deploy that just
+/// restarted it. `0` without an answer.
+pub fn health(host: &impl Host, records: &[Record], id: u64, path: &str) -> Result<u16> {
+    let (_, site) = find(host, records, id, path)?;
+    ask_for(host, &site, path, HEALTH).context("This site has no release")
 }
 
 fn units(host: &impl Host, site: &SiteTarget) -> Result<(Option<UnitLook>, Option<UnitLook>)> {
@@ -95,8 +109,12 @@ fn answer(host: &impl Host, site: &SiteTarget, path: &str, app: Option<UnitLook>
 /// Asks a site on its own socket or port. `Some(0)` when it gives no answer, and `None` when a PHP site
 /// has no release.
 pub fn ask(host: &impl Host, site: &SiteTarget, path: &str) -> Option<u16> {
+    ask_for(host, site, path, ANSWER)
+}
+
+fn ask_for(host: &impl Host, site: &SiteTarget, path: &str, limit: Duration) -> Option<u16> {
     if site.php.is_none() {
-        return Some(host.web_page(site.port, &site.domain, path, ANSWER).unwrap_or(0));
+        return Some(host.web_page(site.port, &site.domain, path, limit).unwrap_or(0));
     }
     let folder = release::live(host, site).ok()??;
     let page = Page {
@@ -105,7 +123,7 @@ pub fn ask(host: &impl Host, site: &SiteTarget, path: &str) -> Option<u16> {
         release: &format!("{}/releases/{folder}", site.base_dir),
     };
     let socket = format!("/run/{}-web.sock", site.slug());
-    Some(host.page(&socket, None, &page, ANSWER).unwrap_or(0))
+    Some(host.page(&socket, None, &page, limit).unwrap_or(0))
 }
 
 /// The status of a page on a port of this server, as the web server would ask for it.

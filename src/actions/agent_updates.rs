@@ -105,6 +105,34 @@ pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site
     ))
 }
 
+/// Somebody else can have installed or updated the agent since the panel last looked.
+pub async fn note_version(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
+    if connection.agent()
+        && let Some(found) = read(connection).await?
+        && server.agent_version.as_deref() != Some(label(found.version).as_str())
+    {
+        update!(server {
+            agent_version: Some(label(found.version))
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// An older agent migrates the live release of a PHP site with the settings that visitors still use.
+pub async fn ready_to_migrate_live(connection: &Connection, server: &mut Server) -> Result<(), String> {
+    let minimum = agent::MIGRATE_LIVE_AGENT;
+    let version = Box::pin(keep_current_now(connection, server, minimum)).await;
+    if matches!(version, Ok(Some(version)) if version >= minimum) {
+        return Ok(());
+    }
+    Err(format!(
+        "This build is live already, and the settings changed since. Its migrations would still use the old ones: \
+         that needs sokmo-agent {} or later. Update the agent on the server page, or deploy a new build.",
+        label(minimum)
+    ))
+}
+
 /// Reads the server's agent version and updates the agent when it is older than the panel
 /// needs, or retries `configure` after a security failure or tuning warning.
 /// Returns the version the server runs afterwards. Servers still on root are left alone.

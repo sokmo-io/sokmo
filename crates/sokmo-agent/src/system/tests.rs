@@ -347,14 +347,21 @@ impl Host for Machine {
             }
             ("/usr/bin/dash", "-c") if args.get(2) == Some(&"pg-check") => "",
             ("/usr/bin/dash", "-c") => {
-                assert!(args[1].contains(
-                    "set -- 'site_1' 'site_1' '1234' '123' postgresql 'app-1-web.service' 'app-1-worker@1.service' 'app-1-worker@2.service'"
-                ));
+                let (start, rest) = args[1].split_once(" 'app-1-web.service'").unwrap();
+                assert!(rest.starts_with(" 'app-1-worker@1.service' 'app-1-worker@2.service'\n"));
+                let place = start.strip_prefix("set -- 'site_1' 'site_1' '1234' '123' ").unwrap();
+                let postgres = if place == "postgresql" {
+                    "active\n100|73|4|3"
+                } else {
+                    "elsewhere"
+                };
                 let mut report = String::new();
                 for name in ["web", "worker@1", "worker@2"] {
                     report.push_str(&format!("Id=app-1-{name}.service\nActiveState=failed\nSubState=failed\nResult=exit-code\nNRestarts=1\nExecMainStatus=2\n\n"));
                 }
-                report.push_str("[memory]\nMemTotal: 4096\nMemAvailable: 1234\nSwapTotal: 900\nSwapFree: 800\noom_kill: 3\noom_kill: 0\n[postgres]\nactive\n100|73|4\n[disks]\nAvail Use% Mounted on\n123 90% /\n123 90% /\n456 80% /data\n[journal]\n");
+                report.push_str("[memory]\nMemTotal: 4096\nMemAvailable: 1234\nSwapTotal: 900\nSwapFree: 800\noom_kill: 3\noom_kill: 0\n[postgres]\n");
+                report.push_str(postgres);
+                report.push_str("\n[disks]\nAvail Use% Mounted on\n123 90% /\n123 90% /\n456 80% /data\n[journal]\n");
                 for n in 0..42 {
                     report.push_str(&format!("line\t{n}\u{1b}\n"));
                 }
@@ -486,7 +493,14 @@ impl Host for Machine {
                     "f"
                 }
             }
-            ("/usr/sbin/runuser", _) if args.contains(&"/usr/bin/head") => "",
+            ("/usr/sbin/runuser", _) if args.contains(&"/usr/bin/head") => {
+                return Ok(self
+                    .files
+                    .borrow()
+                    .get(args[args.len() - 1])
+                    .cloned()
+                    .unwrap_or_default());
+            }
             ("/usr/sbin/runuser", _) => {
                 let sql = std::str::from_utf8(input)?;
                 self.calls.borrow_mut().push(sql.into());
@@ -1255,6 +1269,9 @@ fn diagnosis_requires_a_registered_site_and_only_reads_it() -> Result<()> {
     host.calls.borrow_mut().clear();
     assert!(matches!(crate::diagnose(&host, &[], 1, None), Err(error) if error.to_string() == "Unregistered site"));
     assert!(host.calls.borrow().is_empty());
+    let file = format!("{}/shared/.env", record.site.target()?.base_dir);
+    host.install(&file, Some("DATABASE_URL=postgres://shop:secret@127.0.0.1:5432/shop\n"))?;
+    host.calls.borrow_mut().clear();
     let report = crate::diagnose(&host, &[record], 1, Some(123))?;
     let data = serde_json::to_value(report)?;
     assert_eq!(data["web"]["ActiveState"], "failed");
@@ -1266,13 +1283,36 @@ fn diagnosis_requires_a_registered_site_and_only_reads_it() -> Result<()> {
     assert_eq!(data["memory"]["MemAvailable"], 1234);
     assert_eq!(
         data["postgres"],
-        serde_json::json!({"active":true,"max_connections":100,"backends":73,"site_connections":4})
+        serde_json::json!({"active":true,"max_connections":100,"backends":73,"site_connections":4,"reserved":3})
     );
     assert_eq!(data["disks"].as_array().unwrap().len(), 2);
     assert_eq!(data["app_log"].as_array().unwrap().len(), 40);
     assert_eq!(data["app_log"][0], "line2");
     assert_eq!(data["app_log"][39], "line41");
     assert!(!host.calls.borrow().iter().any(|line| line.starts_with("write ")));
+    Ok(())
+}
+
+/// An app server has no PostgreSQL, and a site can have its data on another server or in a file.
+#[test]
+fn diagnosis_asks_postgresql_only_for_a_site_that_has_its_data_there() -> Result<()> {
+    let url = |host: &str| format!("DATABASE_URL=postgres://shop:secret@{host}:5432/shop\n");
+    for (role, environment, asked) in [
+        ("app_database", url("127.0.0.1"), true),
+        ("app_database", url("10.0.0.2"), false),
+        ("app_database", "DB_CONNECTION=sqlite\n".to_owned(), false),
+        ("app", url("10.0.0.2"), false),
+        ("app", url("127.0.0.1"), false),
+    ] {
+        let (host, record) = upgrade();
+        host.install("/var/lib/sokmo/role.json", Some(&format!("\"{role}\"")))?;
+        let file = format!("{}/shared/.env", record.site.target()?.base_dir);
+        host.install(&file, Some(&environment))?;
+        let data = serde_json::to_value(crate::diagnose(&host, &[record], 1, Some(123))?)?;
+        let counted = data["postgres"]["max_connections"].is_number();
+        assert_eq!(counted, asked, "{role} {environment}");
+        assert_eq!(data["postgres"]["active"], true);
+    }
     Ok(())
 }
 

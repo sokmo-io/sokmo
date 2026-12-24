@@ -16,6 +16,9 @@ pub struct Diagnosis {
     #[serde(default, skip_serializing_if = "DatabaseKind::is_default")]
     database: DatabaseKind,
     postgres: Postgres,
+    /// The site does not keep its data in PostgreSQL on this server, so nothing about it is the cause.
+    #[serde(skip)]
+    postgres_unused: bool,
     app_log: Vec<String>,
 }
 
@@ -78,15 +81,22 @@ struct Postgres {
     /// Also true for MySQL on another server, which this server knows nothing about.
     active: bool,
     max_connections: Option<u64>,
+    /// The clients. For PostgreSQL an agent before 0.15.0 adds up to 9 more: its own question and the
+    /// processes of PostgreSQL itself.
     backends: Option<u64>,
     site_connections: Option<u64>,
+    /// How many connections PostgreSQL keeps for its administrators. An agent before 0.15.0 does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserved: Option<u64>,
 }
 
 /// Where a site has its data, seen from its own server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DatabasePlace {
-    /// In PostgreSQL, or in nothing.
+    /// In PostgreSQL on the same server.
     Postgresql,
+    /// In PostgreSQL on another server, in a file, or in nothing.
+    Elsewhere,
     /// In MySQL on the same server.
     Mysql,
     /// In MySQL on another server.
@@ -110,6 +120,7 @@ pub fn script(site: &SiteTarget, database: DatabasePlace, uid: Option<u32>, sinc
         match database {
             DatabasePlace::Postgresql => "postgresql",
             DatabasePlace::Mysql => "mysql",
+            DatabasePlace::Elsewhere => "no-postgresql",
             DatabasePlace::MysqlElsewhere => "elsewhere",
         },
         include_str!("diagnose.sh")
@@ -181,6 +192,7 @@ impl Diagnosis {
             max_connections: counts.next().flatten(),
             backends: counts.next().flatten(),
             site_connections: counts.next().flatten(),
+            reserved: counts.next().flatten(),
         };
 
         let mut mounts = Vec::new();
@@ -212,6 +224,7 @@ impl Diagnosis {
             disks: mounts,
             database,
             postgres,
+            postgres_unused: false,
             app_log,
         })
     }
@@ -291,10 +304,10 @@ pub fn classify(d: &Diagnosis) -> Cause {
             "Free disk space or expand the volume.",
         ));
     }
-    if d.database == DatabaseKind::Postgresql {
-        postgres_findings(d, &lines, &mut findings);
-    } else {
+    if d.database != DatabaseKind::Postgresql {
         mysql_findings(d, &lines, &mut findings);
+    } else if !d.postgres_unused {
+        postgres_findings(d, &lines, &mut findings);
     }
     let units = std::iter::once(&d.web).chain(&d.workers);
     let own_oom = d.oom_kills.web > 0 || units.clone().any(|unit| unit.result == "oom-kill");
@@ -333,27 +346,30 @@ pub fn classify(d: &Diagnosis) -> Cause {
     }
 }
 
+/// Other services fail with the same words, so a line counts only with a sign of PostgreSQL.
 fn postgres_findings(d: &Diagnosis, lines: &[String], findings: &mut Vec<Finding>) {
-    let mentions = |pattern: &str| lines.iter().any(|line| line.contains(pattern));
-    if !d.postgres.active
-        || mentions("could not connect to server")
-        || lines.iter().any(|line| {
-            line.split_once("connection refused")
-                .is_some_and(|(_, tail)| tail.contains("5432"))
-        })
-    {
+    let refused = |line: &String| {
+        (line.contains("connection refused") || line.contains("could not connect to server"))
+            && (line.split(|c: char| !c.is_ascii_digit()).any(|number| number == "5432")
+                || line.contains("sqlstate[08006]"))
+    };
+    let full = |line: &String| {
+        line.contains("too many clients already")
+            || line.contains("remaining connection slots")
+            || (line.contains("too many connections") && (line.contains("fatal:") || line.contains("sqlstate[")))
+    };
+    if !d.postgres.active || lines.iter().any(refused) {
         findings.push(Finding::new(
             "PostgreSQL is not running",
             "Start PostgreSQL or restart it from the server page.",
         ));
     }
-    if d.postgres
-        .backends
-        .zip(d.postgres.max_connections)
-        .is_some_and(|(used, max)| used >= max.saturating_sub(3))
-        || mentions("too many connections")
-        || mentions("remaining connection slots")
-    {
+    let used_up = |(used, max): (u64, u64)| match d.postgres.reserved {
+        Some(reserved) => used + reserved >= max,
+        // Of the usual 3 reserved ones and up to 9 that are no clients, 6 stay above the limit.
+        None => used >= max + 6,
+    };
+    if d.postgres.backends.zip(d.postgres.max_connections).is_some_and(used_up) || lines.iter().any(full) {
         findings.push(Finding::new(
             "PostgreSQL has no free connection slots",
             "Reduce queue workers or lower the database connection pool size.",
@@ -408,12 +424,18 @@ pub(crate) async fn inspect(
     site: &SiteTarget,
     agent: bool,
     root: bool,
+    postgres_here: bool,
     since: u64,
 ) -> Option<Cause> {
     let mut command = crate::agent::site_diagnose(site.id, since);
     if root {
         // Only the agent puts a site into MySQL.
-        command.script = script(site, DatabasePlace::Postgresql, None, Some(since));
+        let place = if postgres_here {
+            DatabasePlace::Postgresql
+        } else {
+            DatabasePlace::Elsewhere
+        };
+        command.script = script(site, place, None, Some(since));
     } else if !agent {
         return None;
     }
@@ -429,11 +451,12 @@ pub(crate) async fn inspect(
     if !running.wait().await.ok()?.success() {
         return None;
     }
-    let diagnosis = if root {
+    let mut diagnosis = if root {
         Diagnosis::from_report(&output)?
     } else {
         Diagnosis::parse(&output).ok()?
     };
+    diagnosis.postgres_unused = !postgres_here;
     Some(classify(&diagnosis))
 }
 
@@ -480,13 +503,53 @@ mod tests {
     #[test]
     fn postgres_down_or_using_reserved_slots() {
         let mut d = healthy();
-        d.postgres.backends = Some(96);
-        assert_eq!(classify(&d), Cause::Unknown);
-        d.postgres.backends = Some(97);
-        server(&d, "PostgreSQL has no free connection slots");
+        for (reserved, most) in [(Some(3), 97), (Some(13), 87), (None, 106)] {
+            d.postgres.reserved = reserved;
+            d.postgres.backends = Some(most - 1);
+            assert_eq!(classify(&d), Cause::Unknown);
+            d.postgres.backends = Some(most);
+            server(&d, "PostgreSQL has no free connection slots");
+        }
         d.postgres.backends = None;
         d.postgres.active = false;
         server(&d, "PostgreSQL is not running");
+    }
+
+    /// The words of curl are the same for every address, and nearly those of PostgreSQL's own client.
+    #[test]
+    fn another_service_that_is_down_is_not_postgresql() {
+        let mut d = healthy();
+        for line in [
+            "cURL error 7: Failed to connect to localhost port 7700 after 0 ms: Could not connect to server",
+            "Failed to connect to localhost port 7700: Connection refused",
+            "421 Too many connections from your address",
+            "dial tcp 127.0.0.1:15432: connect: connection refused",
+            "dial tcp 127.0.0.1:54321: connect: connection refused",
+        ] {
+            d.app_log = vec![line.into()];
+            assert_eq!(classify(&d), Cause::Unknown, "{line}");
+        }
+        for line in [
+            "SQLSTATE[08006] [7] could not connect to server: Connection refused",
+            "SQLSTATE[08006] [7] connection to server at \"127.0.0.1\", port 5432 failed: Connection refused",
+            "dial tcp 127.0.0.1:5432: connect: connection refused",
+        ] {
+            d.app_log = vec![line.into()];
+            server(&d, "PostgreSQL is not running");
+        }
+        d.app_log = vec!["FATAL:  sorry, too many clients already".into()];
+        server(&d, "PostgreSQL has no free connection slots");
+        // The server runs: only the password is wrong.
+        d.app_log = vec!["SQLSTATE[08006] [7] FATAL:  password authentication failed for user \"shop\"".into()];
+        assert_eq!(classify(&d), Cause::Unknown);
+    }
+
+    /// Agents before 0.15.0 count the processes of PostgreSQL and their own question too: up to 9.
+    #[test]
+    fn ninety_clients_of_a_hundred_are_no_full_database() {
+        let mut d = healthy();
+        d.postgres.backends = Some(99);
+        assert_eq!(classify(&d), Cause::Unknown);
     }
 
     #[test]
@@ -568,7 +631,6 @@ mod tests {
                 "PostgreSQL has no free connection slots",
             ),
             ("OS error: No space left on device", "The disk is full"),
-            ("could not connect to server", "PostgreSQL is not running"),
             ("Connection refused at localhost:5432", "PostgreSQL is not running"),
         ] {
             d.app_log = vec![line.into(), line.into()];

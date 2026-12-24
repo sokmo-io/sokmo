@@ -1215,3 +1215,215 @@ async fn late_news_does_not_describe_the_site_of_now(_app: Application) -> larav
     );
     Ok(())
 }
+
+/// What the server says about the link and the processes, before and after the restart.
+fn runs(runner: &sokmo_engine::FakeRunner, site: &Site, live: &str, before: &[(&str, &str)], after: &[(&str, &str)]) {
+    let answer = |processes: &[(&str, &str)]| {
+        let mut lines = FakeResponse::ok().stdout(format!("releases/{live}"));
+        for (kind, folder) in processes {
+            lines = lines.stdout(format!("{kind} {}/releases/{folder}", site.base_dir()));
+        }
+        lines
+    };
+    let asked = std::sync::atomic::AtomicU32::new(0);
+    runner.on(
+        move |command| command.key == "site.current" && asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0,
+        answer(before),
+    );
+    runner.on_key("site.current", answer(after));
+    runner.on_key("site.restart", FakeResponse::ok().stdout("active"));
+}
+
+#[laravel::test]
+async fn an_app_that_still_runs_the_old_release_restarts_before_it_counts_as_live(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    for (old_parts, restarted) in [
+        (&["web", "worker"][..], &["web", "worker@1"][..]),
+        (&["worker"], &["worker@1"]),
+        (&[], &[]),
+    ] {
+        let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+        let (old, new) = (&releases[0].sha, &releases[1].sha);
+        let run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+        let check = Box::pin(interrupt(&mut site, run, "switch")).await?;
+        let runner = support::FakeRemote::new().install(&app);
+        let before = ["web", "worker"].map(|part| (part, if old_parts.contains(&part) { old } else { new }.as_str()));
+        runs(&runner, &site, new, &before, &[("web", new), ("worker", new)]);
+        app.job(check).await.assert_succeeded();
+
+        let restarts: Vec<_> = runner
+            .history()
+            .into_iter()
+            .filter(|c| c.key == "site.restart")
+            .collect();
+        assert_eq!(restarts.len(), restarted.len(), "{old_parts:?}");
+        for (restart, unit) in restarts.iter().zip(restarted) {
+            assert!(
+                restart.script.contains(&format!("-{unit}.service")),
+                "{}",
+                restart.script
+            );
+        }
+        let saved = Site::find_or_fail(site.id).await?;
+        assert_eq!(saved.current_release_id, Some(releases[1].id));
+        assert_eq!(saved.running_release, None);
+    }
+    Ok(())
+}
+
+/// A deploy that starts between two restarts would have its new workers stopped by the second one.
+#[laravel::test]
+async fn no_deploy_starts_while_an_old_release_is_restarted(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    let (old, new) = (&releases[0].sha, &releases[1].sha);
+    let run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+    let check = Box::pin(interrupt(&mut site, run, "switch")).await?;
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("site.restart");
+    let runner = remote.install(&app);
+    runs(
+        &runner,
+        &site,
+        new,
+        &[("web", old), ("worker", old)],
+        &[("web", new), ("worker", new)],
+    );
+    let deploy = async || {
+        let site = Site::find_or_fail(site.id).await?;
+        actions::deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await
+    };
+    let during = async {
+        pause.started.notified().await;
+        let refused = deploy().await;
+        pause.resume.notify_one();
+        pause.started.notified().await;
+        pause.resume.notify_one();
+        refused
+    };
+    let (job, refused) = tokio::join!(async { app.job(check).await }, during);
+    job.assert_succeeded();
+    assert!(refused.is_err_and(|error| error.is::<actions::deployments::SiteBusy>()));
+    assert_eq!(runner.keys().iter().filter(|key| *key == "site.restart").count(), 2);
+    deploy().await?;
+    Ok(())
+}
+
+/// The server said where `current` leads, but not what the worker runs.
+#[laravel::test]
+async fn a_look_that_failed_does_not_take_the_warning_away(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    let (old, new) = (&releases[0].sha, &releases[1].sha);
+    let run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+    let check = Box::pin(interrupt(&mut site, run.clone(), "switch")).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runs(&runner, &site, new, &[("worker", old)], &[("worker", old)]);
+    app.job(check).await.assert_succeeded();
+    let warned = async || laravel::Result::<bool>::Ok(Site::find_or_fail(site.id).await?.running_release.is_some());
+    assert!(warned().await?);
+
+    for (says, still) in [("worker ?", true), ("web ?", true)] {
+        app.travel(6.minutes());
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "site.current",
+            FakeResponse::ok().stdout(format!("releases/{new}")).stdout(says),
+        );
+        app.job(CheckLiveRelease { deployment_id: run.id })
+            .await
+            .assert_succeeded();
+        assert_eq!(warned().await?, still, "{says}");
+    }
+    app.travel(6.minutes());
+    let runner = support::FakeRemote::new().install(&app);
+    runs(&runner, &site, new, &[("worker", new)], &[("worker", new)]);
+    app.job(CheckLiveRelease { deployment_id: run.id })
+        .await
+        .assert_succeeded();
+    assert!(!warned().await?);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_says_when_the_restart_did_not_bring_the_new_release(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    let (old, new) = (&releases[0].sha, &releases[1].sha);
+    let run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+    let check = Box::pin(interrupt(&mut site, run.clone(), "switch")).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runs(&runner, &site, new, &[("web", old)], &[("web", old)]);
+    app.job(check).await.assert_succeeded();
+    let saved = Site::find_or_fail(site.id).await?;
+    assert_eq!(saved.current_release_id, Some(releases[1].id));
+    assert_eq!(saved.running_release.as_deref(), Some(old.as_str()));
+    actions::health::check_all(&sokmo_engine::FakeHealthChecker::always(200)).await?;
+    let page = async || {
+        app.get(format!("/sites/{}", site.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .page()
+            .props["site"]["running_sha"]
+            .clone()
+    };
+    assert_eq!(page().await, json!(old[..7]));
+
+    // It asks again, but restarts no second time.
+    let restarts =
+        |runner: &sokmo_engine::FakeRunner| runner.keys().iter().filter(|key| *key == "site.restart").count();
+    drop(queue);
+    let queue = queue::fake();
+    app.travel(6.minutes());
+    Box::pin(recovery::recover_lost_runs()).await?;
+    queue.assert_pushed_where::<CheckLiveRelease>(|job| job.deployment_id == run.id);
+    app.job(CheckLiveRelease { deployment_id: run.id })
+        .await
+        .assert_succeeded();
+    assert_eq!(restarts(&runner), 1);
+    assert!(Site::find_or_fail(site.id).await?.running_release.is_some());
+
+    // The button restarts it, and the page is right at once.
+    let runner = support::FakeRemote::new().install(&app);
+    runs(&runner, &site, new, &[("web", old)], &[("web", new)]);
+    app.post(format!("/sites/{}/restart", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect();
+    assert_eq!(restarts(&runner), 2, "web and workers");
+    assert_eq!(page().await, serde_json::Value::Null);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_php_site_restarts_only_its_workers(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    update!(site {
+        runtime: app::models::Runtime::Php,
+        php_version: "8.4",
+        binary_name: app::models::PHP_PROGRAM,
+    })
+    .await?;
+    let run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+    let check = Box::pin(interrupt(&mut site, run, "switch")).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    let (old, new) = (&releases[0].sha, &releases[1].sha);
+    runs(&runner, &site, new, &[("worker", old)], &[("worker", new)]);
+    app.job(check).await.assert_succeeded();
+    let history = runner.history();
+    // The web pages follow the link by themselves.
+    assert!(!history[0].script.contains("-web.service"), "{}", history[0].script);
+    let restarts: Vec<_> = history.iter().filter(|c| c.key == "site.restart").collect();
+    assert_eq!(restarts.len(), 1);
+    assert!(restarts[0].script.contains("-worker@1.service"));
+    Ok(())
+}

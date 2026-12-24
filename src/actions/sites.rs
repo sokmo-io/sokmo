@@ -62,6 +62,9 @@ pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> lara
         })
         .await?;
     }
+    if site.running_release.is_some() {
+        super::releases::refresh_running(remote, site).await?;
+    }
 
     Ok(state)
 }
@@ -290,6 +293,19 @@ pub(crate) fn reserved_on_server(sites: &[Site]) -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// Saved in the transaction of the changes. A setup that runs, or still holds its lock, keeps the next one
+/// from being queued, and then this brings the changes to the server: the end of that setup or
+/// [`super::recovery`] sends it again.
+pub(crate) async fn changes_wait(site: &mut Site) -> laravel::Result<()> {
+    if site.setup_status != SetupStatus::Pending && site.setup_waiting_at.is_none() {
+        update!(site {
+            setup_waiting_at: laravel::now()
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 const FIRST_PORT: i32 = 8001;

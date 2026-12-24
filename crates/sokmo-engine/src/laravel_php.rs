@@ -29,6 +29,10 @@ pub const FOLDERS: &[&str] = &[
 /// The one of [`FOLDERS`] whose files visitors may see, through the `public/storage` link.
 pub const UPLOADS: &str = "storage/app/public";
 
+/// Where `migrate` looks for a cached configuration, in the release's folder. A deploy makes sure that there
+/// is none, so the migrations read `.env`. The live release needs this: its real cache serves visitors.
+pub const MIGRATE_CONFIG: &str = "bootstrap/cache/config.migrate.php";
+
 /// What a deploy runs inside a release. The agent accepts nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseTask {
