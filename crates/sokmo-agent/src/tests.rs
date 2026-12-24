@@ -216,8 +216,8 @@ fn derives_commands_from_registered_units_and_filters_by_uid() {
     unit(&host, &site, "restart", "workers").unwrap();
     unit(&host, &site, "restart", "environment").unwrap();
     assert!(unit(&host, &site, "stop", "environment").is_err());
-    let source = |kind| journal_source(&site, 1234, kind).unwrap();
-    assert!(journal_source(&site, 1234, "ssh.service").is_err());
+    let source = |kind| journal_source(&site, 1234, kind, None).unwrap();
+    assert!(journal_source(&site, 1234, "ssh.service", None).is_err());
     journal(&host, &source("worker"), 99999, &[]).unwrap();
     journal(&host, &source("scheduler"), 10, &[]).unwrap();
     assert!(journal(&host, &source("worker"), 1, &["json", "--file=/tmp/x"]).is_err());
@@ -552,6 +552,53 @@ fn account_creation_resumes_after_useradd_and_group_assignment() {
 }
 
 #[test]
+fn a_new_site_notes_once_when_it_began() -> Result<()> {
+    let host = Accounts::default();
+    let create = |records: &[Record], import| register(&host, spec(1), records, import);
+    // As in the test before, it takes three calls.
+    assert!(create(&[], false).is_err() && create(&[], false).is_err());
+    let began = registry::began(&host, 1)?.context("no time")?;
+    assert!(updates::now()?.abs_diff(began) < 60);
+    host.save(&registry::began_path(1), b"1700000000")?;
+    let saved: Record = serde_json::from_str(&host.config(&registry::path(1))?.unwrap())?;
+    create(&[saved], false)?;
+    assert_eq!(registry::began(&host, 1)?, Some(1_700_000_000));
+
+    // This one worked here before the agent knew about it.
+    let host = Accounts::default();
+    *host.passwd.borrow_mut() = "site_1:x:1234:1234::/home/site_1:/usr/sbin/nologin".into();
+    host.save("/var/lib/sokmo/site_1", b"owner-1:1234")?;
+    assert!(register(&host, spec(1), &[], true).is_err());
+    assert!(host.config(&registry::path(1))?.is_some());
+    assert_eq!(registry::began(&host, 1)?, None);
+    Ok(())
+}
+
+#[test]
+fn the_log_of_a_site_begins_with_the_site() -> Result<()> {
+    struct Lines;
+    impl Host for Lines {
+        fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            if program != JOURNALCTL {
+                return Ok(String::new());
+            }
+            let cursor = args.iter().any(|arg| arg.starts_with("--after-cursor"));
+            // journalctl refuses both together.
+            assert_ne!(args.contains(&"--since=@1700000000"), cursor, "{args:?}");
+            Ok(String::new())
+        }
+    }
+    let source = journal_source(&spec(1).target()?, 1234, "web", Some(1_700_000_000))?;
+    journal(&Lines, &source, 10, &[])?;
+    journal(&Lines, &source, 10, &["json"])?;
+    journal(&Lines, &source, 10, &["json", "s=abc;i=1"])?;
+    let line = |second: u64| format!("{{\"__REALTIME_TIMESTAMP\":\"{second}000000\",\"MESSAGE\":\"{second}\"}}\n");
+    let lines = line(1_699_999_999) + &line(1_700_000_000);
+    assert_eq!(source.of_the_site(lines), line(1_700_000_000));
+    Ok(())
+}
+
+#[test]
 fn import_approval_alone_cannot_claim_an_existing_account() {
     let host = Accounts::default();
     *host.passwd.borrow_mut() = "site_1:x:1234:1234::/home/site_1:/usr/sbin/nologin".into();
@@ -786,8 +833,8 @@ fn sites_without_php_keep_their_exact_files() {
     assert_eq!(
         sum(spec(1)),
         [
-            "160ef69a46c7051c5c86f0c8045e0819",
-            "d40c41c3de7afd4d5a9aea83314e7260",
+            "a43bcc471849d5863a66e845b337b6f1",
+            "a2b49f0aeb2c71583142f14b0d26dd81",
             "7832ce8bb64d3358aeb889e8308b5831",
             "8c358c4d24b5d7e7952f3323acfb341c",
             "4ffc724261ae5acbfe33ce9f8ac311d2",
@@ -796,8 +843,8 @@ fn sites_without_php_keep_their_exact_files() {
     assert_eq!(
         sum(plain),
         [
-            "974e820dfaeeb0e05a8b0ff101256209",
-            "62f8cbc6556af2184cdc7ff6ca1987d6",
+            "d74d4e63ff0084df260e996be90aa0ae",
+            "52a268701e9c419500101ed5360ca7f6",
             "22ad6c6549951d763dfb234135b8ab17",
             "8efe5aeb3f7c0d99e63eb08dfc1aead9",
             "76a1d9ed9d493f9c0b194b9cf4c96db9",

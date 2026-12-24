@@ -492,8 +492,10 @@ fn repair(host: &impl Host, record: &Record) -> Result<()> {
         return Ok(());
     }
     let site = record.site.target()?;
-    if host.exists(&trial_pool_path(&site))? {
-        end_trial(host, &site)?;
+    for name in [trial_name(&site), old_trial_name(&site)] {
+        if host.exists(&pool_path(&name))? {
+            end_trial(host, &name)?;
+        }
     }
     undo(host, record, &site)
 }
@@ -612,42 +614,54 @@ pub fn server_stops(host: &impl Host) -> bool {
 /// Takes away what a change and a deploy keep, when the site itself goes away.
 pub fn forget(host: &impl Host, site: &SiteTarget) -> Result<()> {
     extensions::forget(host, site)?;
-    host.install(&trial_pool_path(site), None)?;
+    host.install(&pool_path(&trial_name(site)), None)?;
+    host.install(&pool_path(&old_trial_name(site)), None)?;
     host.install(&registry::changing(site.id), None)?;
     host.install(&registry::deploying(site.id), None)
 }
 
-pub fn trial_unit(site: &SiteTarget) -> String {
-    format!("{}-trial.service", site.slug())
+/// What the services, the files and the folder of a trial begin with. No site can have `_` in its name,
+/// so none of them is ever the service of another site.
+fn trial_name(site: &SiteTarget) -> String {
+    format!("{}_trial", site.slug())
 }
 
-fn trial_pool_path(site: &SiteTarget) -> String {
-    format!("/run/{}-trial.conf", site.slug())
+/// The name up to agent 0.15.0, for a trial that was cut off.
+fn old_trial_name(site: &SiteTarget) -> String {
+    format!("{}-trial", site.slug())
+}
+
+pub fn trial_units(site: &SiteTarget) -> [String; 2] {
+    [trial_name(site), old_trial_name(site)].map(|name| format!("{name}.service"))
+}
+
+fn pool_path(trial: &str) -> String {
+    format!("/run/{trial}.conf")
 }
 
 fn trial_socket(site: &SiteTarget) -> String {
-    format!("/run/{}-trial/web.sock", site.slug())
+    format!("/run/{}/web.sock", trial_name(site))
 }
 
-fn end_trial(host: &impl Host, site: &SiteTarget) -> Result<()> {
+fn end_trial(host: &impl Host, trial: &str) -> Result<()> {
     // Exit 5: it is already gone.
-    host.run(SYSTEMCTL, &["stop", &trial_unit(site)], &[], &[0, 5])?;
-    host.install(&trial_pool_path(site), None)
+    host.run(SYSTEMCTL, &["stop", &format!("{trial}.service")], &[], &[0, 5])?;
+    host.install(&pool_path(trial), None)
 }
 
 /// The site's own pool, on other sockets and with one process.
 fn trial_pool(site: &SiteTarget, pool: &str) -> Result<String> {
-    let slug = site.slug();
+    let (slug, name) = (site.slug(), trial_name(site));
     let mut trial = pool.to_owned();
     for (live, own) in [
         (format!("/run/{slug}-web.sock"), trial_socket(site)),
         (
             format!("/run/{slug}-web/status.sock"),
-            format!("/run/{slug}-trial/status.sock"),
+            format!("/run/{name}/status.sock"),
         ),
         (
             format!("/run/{slug}-web/requests.log"),
-            format!("/run/{slug}-trial/requests.log"),
+            format!("/run/{name}/requests.log"),
         ),
     ] {
         ensure!(trial.contains(&live), "The pool has no {live}");
@@ -663,10 +677,12 @@ fn trial_pool(site: &SiteTarget, pool: &str) -> Result<String> {
 
 fn trial_args(site: &SiteTarget, version: PhpVersion, web: &str, job: &str) -> Result<Vec<String>> {
     // `notify` waits until PHP-FPM says that it is ready.
-    let mut args = sandbox_args(site, version, web, job, &trial_unit(site), &["--service-type=notify"])?;
+    let name = trial_name(site);
+    let unit = format!("{name}.service");
+    let mut args = sandbox_args(site, version, web, job, &unit, &["--service-type=notify"])?;
     args.push(format!("/usr/sbin/php-fpm{version}"));
     args.extend(["--nodaemonize", "--force-stderr", "--fpm-config"].map(String::from));
-    args.push(trial_pool_path(site));
+    args.push(pool_path(&name));
     Ok(args)
 }
 
@@ -679,7 +695,7 @@ fn sandbox_args(
     unit: &str,
     kind: &[&str],
 ) -> Result<Vec<String>> {
-    let name = format!("{}-trial", site.slug());
+    let name = trial_name(site);
     let mut args: Vec<String> = ["--quiet", "--collect", "--expand-environment=no"]
         .iter()
         .chain(kind)
@@ -710,6 +726,10 @@ fn sandbox_args(
     args.push("--".into());
     Ok(args)
 }
+
+/// Before and after what a PHP says in a trial, with its exit code at the end.
+const TRIAL_STARTED: &str = "sokmo:started";
+const TRIAL_ENDED: &str = "sokmo:ended";
 
 pub struct Change<'a, H> {
     host: &'a H,
@@ -934,14 +954,30 @@ impl<'a, H: Host> Change<'a, H> {
         let mut failing = Vec::new();
         // Each has a unit of its own, because systemd can need a moment to forget one.
         for (program, name) in [("/usr/sbin/php-fpm", "web"), ("/usr/bin/php", "terminal")] {
-            let unit = format!("{}-trial-{name}.service", begun.site.slug());
+            let unit = format!("{}-{name}.service", trial_name(&begun.site));
             let kind = ["--pipe", "--wait", "--service-type=exec"];
             let mut args = sandbox_args(&begun.site, version, &begun.trial, &self.job, &unit, &kind)?;
+            // The first line tells a PHP that crashes from a service that systemd did not start.
+            let say = format!("echo {TRIAL_STARTED}; \"$@\"; echo {TRIAL_ENDED} $?");
+            args.extend(["/usr/bin/dash".into(), "-c".into(), say, "sh".into()]);
             args.extend([format!("{program}{version}"), "-m".into()]);
             let args: Vec<_> = args.iter().map(String::as_str).collect();
-            // One that crashes PHP leaves no answer.
-            let modules = self.host.exec(SYSTEMD_RUN, &args).unwrap_or_default();
-            failing.extend(extensions::not_loaded(on, &modules));
+            // With any exit code, for what it said before the service was killed.
+            let any: Vec<_> = (0..=255).collect();
+            let said = self.host.run(SYSTEMD_RUN, &args, &[], &any).unwrap_or_default();
+            let said = said.strip_prefix(TRIAL_STARTED).context(JobProblem::TrialNotStarted)?;
+            // The shell found no PHP, or may not run it.
+            let ended = said.trim_end().rsplit_once(&format!("{TRIAL_ENDED} "));
+            ensure!(
+                !ended.is_some_and(|(_, code)| matches!(code, "126" | "127")),
+                JobProblem::TrialNotStarted
+            );
+            // The list of a PHP that failed does not count.
+            let modules = said
+                .trim_end()
+                .strip_suffix(&format!("{TRIAL_ENDED} 0"))
+                .unwrap_or_default();
+            failing.extend(extensions::not_loaded(on, modules));
         }
         failing.sort();
         failing.dedup();
@@ -967,17 +1003,33 @@ impl<'a, H: Host> Change<'a, H> {
 
     fn try_page(&self, begun: &Begun, wanted: &Wanted, before: Before, tell: Tell) -> Result<()> {
         let Begun { site, files, .. } = begun;
-        let result = (|| {
+        let name = trial_name(site);
+        let start = || -> Result<bool> {
             let pool = &files.php.as_ref().context("Not a PHP site")?.pool;
             self.host
-                .install(&trial_pool_path(site), Some(&trial_pool(site, &pool.contents)?))?;
+                .install(&pool_path(&name), Some(&trial_pool(site, &pool.contents)?))?;
             let args = trial_args(site, wanted.version, &begun.trial, &self.job)?;
             let args: Vec<_> = args.iter().map(String::as_str).collect();
-            self.host.exec(SYSTEMD_RUN, &args)?;
+            let (started, errors) = self.host.outcome(SYSTEMD_RUN, &args)?;
+            // With --quiet it says nothing when PHP-FPM itself fails.
+            ensure!(started || !errors.contains("Failed to "), "{}", errors.trim());
+            Ok(started)
+        };
+        let started = match start() {
+            Ok(started) => started,
+            // Nothing of ours runs, and the name can be in use by another service.
+            Err(error) => {
+                self.host.install(&pool_path(&name), None)?;
+                return Err(or(error, JobProblem::TrialNotStarted));
+            }
+        };
+        let result = if started {
             let socket = (trial_socket(site), begun.record.uid);
             self.healthy(begun, wanted, Some(socket), 1, before, tell, JobProblem::TrialFailed)
-        })();
-        let ended = end_trial(self.host, site);
+        } else {
+            Err(JobProblem::TrialFailed.into())
+        };
+        let ended = end_trial(self.host, &name);
         result.and(ended)
     }
 

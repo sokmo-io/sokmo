@@ -1559,6 +1559,30 @@ async fn a_site_says_when_the_restart_did_not_bring_the_new_release(app: Applica
 }
 
 #[laravel::test]
+async fn a_site_without_a_release_has_nothing_to_restart(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    update!(site {
+        current_release_id: None::<u64>
+    })
+    .await?;
+    let runner = support::FakeRemote::new().install(&app);
+    let response = app
+        .post(format!("/sites/{}/restart", site.public_id))
+        .acting_as(&owner)
+        .json(serde_json::json!({}))
+        .await;
+    response.assert_status(422);
+    let said = response.json()["errors"]["daemon"][0].to_string();
+    assert!(said.contains("nothing to restart yet"), "{said}");
+    assert!(runner.keys().is_empty());
+    let entry = serde_json::json!({ "action": "daemon.restart", "result": "succeeded" });
+    app.assert_database_missing("audit_logs", entry).await;
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_php_site_restarts_only_its_workers(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (_, team) = support::owner().await?;

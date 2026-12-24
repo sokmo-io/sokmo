@@ -46,6 +46,8 @@ plain.example.com {
 Description=plain.example.com web server (Sokmo)
 After=network-online.target postgresql.service
 Wants=network-online.target
+# Without a release there is nothing to start.
+ConditionPathExists=/home/site_11/plain-example-com/current
 # Keep restarting a crashing app instead of giving up after five tries.
 StartLimitIntervalSec=0
 
@@ -124,6 +126,8 @@ WantedBy=multi-user.target
 Description=plain.example.com queue worker %i (Sokmo)
 After=network-online.target postgresql.service
 Wants=network-online.target
+# Without a release there is nothing to start.
+ConditionPathExists=/home/site_11/plain-example-com/current
 StartLimitIntervalSec=0
 
 [Service]
@@ -926,6 +930,8 @@ WantedBy=multi-user.target
 Description=plain.example.org queue worker %i (Sokmo)
 After=network-online.target postgresql.service
 Wants=network-online.target
+# Without a release there is nothing to start.
+ConditionPathExists=/home/site_31/plain-example-org/current
 StartLimitIntervalSec=0
 
 [Service]

@@ -499,6 +499,8 @@ pub enum JobProblem {
     ExtensionsNotLoaded,
     /// The check of the live release did not give an answer. Nothing was changed.
     CheckFailed,
+    /// systemd did not start the trial. That says nothing about PHP. The live site was not touched.
+    TrialNotStarted,
     /// The new version did not start or answer `200` in the trial. The live site was not touched.
     TrialFailed,
     /// The live site did not work on the new version, and is back on the old one.
@@ -613,6 +615,7 @@ impl JobProblem {
             Self::CheckFailed => {
                 "The server could not check the live release with this PHP version. Nothing was changed."
             }
+            Self::TrialNotStarted => "The server could not start the trial. The live site was not touched. Try again.",
             Self::TrialFailed => {
                 "In a trial with the new PHP version, the health page did not answer 200. The live site was not \
                  touched."

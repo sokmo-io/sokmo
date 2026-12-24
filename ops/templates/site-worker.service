@@ -5,6 +5,8 @@
 Description={{domain}} queue worker %i (Sokmo)
 After=network-online.target postgresql.service
 Wants=network-online.target
+# Without a release there is nothing to start.
+ConditionPathExists={{base_dir}}/current
 StartLimitIntervalSec=0
 
 [Service]

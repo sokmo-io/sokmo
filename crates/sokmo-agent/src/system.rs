@@ -4,16 +4,16 @@
 //! install or upgrade, and the agent bootstrap runs it too, so a new agent version always brings
 //! the settings it needs, on every server, without anyone running a script by hand.
 
+use anyhow::{Context, Result, bail, ensure};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::process::Command;
-
-use anyhow::{Context, Result, bail, ensure};
+use std::time::{Duration, Instant};
 
 use crate::host::{Host, System, metadata, read, remove, replace};
-use crate::{SYSTEMCTL, account, enable_site, postgres, registry};
+use crate::{SYSTEMCTL, account, enable_site, php, postgres, registry};
 use sokmo_engine::database::ownership_sql;
 use sokmo_engine::provision::ProvisionRole;
 use sokmo_engine::{SiteFile, SiteFiles, WebServer};
@@ -79,6 +79,9 @@ const APT_UPGRADES_PATH: &str = "/etc/apt/apt.conf.d/52sokmo-unattended-upgrades
 pub const APT_UPGRADES: &str = "// Sokmo: keep sokmo-agent current. Only this origin is added here.
 Unattended-Upgrade::Origins-Pattern { \"origin=Sokmo,codename=stable\"; };
 ";
+
+/// How long an update of the agent waits while another program works with packages.
+const APT_WAIT: Duration = Duration::from_secs(120);
 
 /// Only required security settings gate the configured stamp.
 pub const CONFIGURED_STAMP: &str = "/var/lib/sokmo/configured";
@@ -224,36 +227,54 @@ fn security(role: ProvisionRole) -> Result<Vec<registry::Record>> {
 /// the pin lets that repository supply sokmo-agent alone, so this cannot install anything else.
 /// The new package's postinst runs `configure`.
 pub fn update() -> Result<()> {
-    let apt = |args: &[&str]| -> Result<()> {
-        let output = Command::new("/usr/bin/apt-get")
-            .args(["-q", "-o", "DPkg::Lock::Timeout=120"])
-            .args(args)
-            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-            .env("DEBIAN_FRONTEND", "noninteractive")
-            .output()
-            .context("cannot run apt-get")?;
-        if !output.status.success() {
-            bail!(
-                "apt-get {} failed: {}",
-                args.first().copied().unwrap_or_default(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        Ok(())
-    };
-    apt(&[
-        "-o",
-        "Dir::Etc::sourcelist=sources.list.d/sokmo.list",
-        "-o",
-        "Dir::Etc::sourceparts=-",
-        "-o",
-        "APT::Get::List-Cleanup=0",
+    let apt = |step, args: &[&str]| apt(php::APT_GET, step, args, APT_WAIT);
+    apt(
         "update",
-    ])?;
-    apt(&["install", "-y", "--only-upgrade", "sokmo-agent"])?;
+        &[
+            "-o",
+            "Dir::Etc::sourcelist=sources.list.d/sokmo.list",
+            "-o",
+            "Dir::Etc::sourceparts=-",
+            "-o",
+            "APT::Get::List-Cleanup=0",
+        ],
+    )?;
+    apt("install", &["-y", "--only-upgrade", "sokmo-agent"])?;
     let version = run("/usr/bin/dpkg-query", &["-W", "-f", "${Version}", "sokmo-agent"])?;
     println!("sokmo-agent {version}");
     Ok(())
+}
+
+/// apt itself waits only for the locks of dpkg. For those of the lists and the downloads it is asked again.
+/// All of it together waits for `wait`.
+fn apt(program: &str, step: &str, args: &[&str], wait: Duration) -> Result<()> {
+    let give_up = Instant::now() + wait;
+    loop {
+        let left = give_up.saturating_duration_since(Instant::now());
+        let output = Command::new(program)
+            .args(["-q", "-o", &format!("DPkg::Lock::Timeout={}", left.as_secs()), step])
+            .args(args)
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("LC_ALL", "C.UTF-8")
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .output()
+            .context("cannot run apt-get")?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let errors = String::from_utf8_lossy(&output.stderr);
+        let left = give_up.saturating_duration_since(Instant::now());
+        if !php::busy(&errors) || left.is_zero() {
+            // In one line, because the panel shows only the last one.
+            let lines = || errors.lines().map(str::trim).filter(|line| !line.is_empty());
+            let mut said: Vec<_> = lines().filter(|line| line.starts_with("E: ")).collect();
+            if said.is_empty() {
+                said = lines().collect();
+            }
+            bail!("apt-get {step} failed: {}", said.join(" "));
+        }
+        std::thread::sleep(left.min(Duration::from_secs(2)));
+    }
 }
 
 #[cfg(test)]

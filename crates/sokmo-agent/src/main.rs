@@ -341,10 +341,11 @@ fn main() -> Result<()> {
     match args.as_slice() {
         ["journal", _, kind, lines, "follow", cursor @ ..] => {
             let lines = lines.parse()?;
+            // Under the locks: a removal takes the time of the site away.
+            let source = journal_source(&site, record.uid, kind, registry::began(&System, id)?)?;
             // It goes on for as long as someone watches, and nothing may wait for that.
             drop(locks);
             let cursor = cursor.first().copied();
-            let source = journal_source(&site, record.uid, kind)?;
             follow::follow(&System, &mut io::stdout(), &source, lines, cursor)
         }
         ["unit", _, verb, kind] => {
@@ -355,7 +356,7 @@ fn main() -> Result<()> {
             change::with_unit(&System, id, verb, kind, run)
         }
         ["journal", _, kind, lines, options @ ..] => {
-            let source = journal_source(&site, record.uid, kind)?;
+            let source = journal_source(&site, record.uid, kind, registry::began(&System, id)?)?;
             journal(&System, &source, lines.parse()?, options)
         }
         _ => bail!("Unknown operation"),
@@ -397,6 +398,7 @@ fn diagnose(host: &impl Host, records: &[Record], id: u64, since: Option<u64>) -
             Err(_) => DatabasePlace::Postgresql,
         }
     };
+    let since = since.max(registry::began(host, id)?);
     let script = sokmo_engine::diagnosis::script(&site, place, Some(record.uid), since);
     let output = host.exec("/usr/bin/dash", &["-c", &script])?;
     sokmo_engine::Diagnosis::from_report(&output).context("Incomplete diagnosis")
@@ -723,6 +725,13 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
     };
     system::guard(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
     if old.is_none() {
+        // First, so that no site stands here without its time. An imported one was here before.
+        if !import {
+            host.save(
+                &registry::began_path(record.site.id),
+                updates::now()?.to_string().as_bytes(),
+            )?;
+        }
         record.save(host)?;
     }
     host.install(&format!("{}/{user}.pending", registry::DIR), None)?;
@@ -1219,6 +1228,7 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
     }
     change::forget(host, &site)?;
     host.install(&registry::keys_version_path(id), None)?;
+    host.install(&registry::began_path(id), None)?;
     // Last, because it cannot come back: when something before it fails, the next try can keep it.
     if drop_database {
         close_database(true)?;
@@ -1305,7 +1315,7 @@ fn remove_services(
     }
     if files.php.is_some() {
         // Exit 5: none is running.
-        for unit in [release::unit(site), change::trial_unit(site)] {
+        for unit in [release::unit(site)].into_iter().chain(change::trial_units(site)) {
             host.run(SYSTEMCTL, &["stop", &unit], &[], &[0, 5])?;
         }
     }
@@ -1506,6 +1516,8 @@ struct Source {
     unit: Option<String>,
     /// For a program that can write a password into its log.
     hide: Option<follow::Hide>,
+    /// Older lines are not of this program. In seconds since 1970.
+    since: Option<u64>,
 }
 
 impl Source {
@@ -1514,6 +1526,24 @@ impl Source {
             Some(hide) => entries.lines().filter_map(hide).map(|line| line + "\n").collect(),
             None => entries,
         }
+    }
+
+    /// `journalctl` takes it with a number of lines, but not together with a cursor.
+    fn start(&self) -> Option<String> {
+        self.since.map(|second| format!("--since=@{second}"))
+    }
+
+    /// The entries, as JSON, that are not older than the site.
+    fn of_the_site(&self, entries: String) -> String {
+        match self.since {
+            Some(_) => entries.split_inclusive('\n').filter(|line| self.has(line)).collect(),
+            None => entries,
+        }
+    }
+
+    fn has(&self, entry: &str) -> bool {
+        self.since
+            .is_none_or(|since| follow::second_of(entry).is_some_and(|at| at >= since))
     }
 
     fn is_missing(&self, host: &impl Host) -> Result<bool> {
@@ -1525,7 +1555,8 @@ impl Source {
     }
 }
 
-fn journal_source(site: &SiteTarget, uid: u32, kind: &str) -> Result<Source> {
+/// `since`: a site of before can have had the same user and name.
+fn journal_source(site: &SiteTarget, uid: u32, kind: &str, since: Option<u64>) -> Result<Source> {
     let mut filters = vec![format!("_UID={uid}")];
     let unit = match kind {
         "web" => {
@@ -1548,6 +1579,7 @@ fn journal_source(site: &SiteTarget, uid: u32, kind: &str) -> Result<Source> {
         fields: "--output-fields=MESSAGE,_SYSTEMD_UNIT",
         unit: Some(unit),
         hide: None,
+        since,
     })
 }
 
@@ -1555,6 +1587,10 @@ fn journal(host: &impl Host, source: &Source, lines: u32, options: &[&str]) -> R
     let limit = lines.clamp(1, 2000).to_string();
     let format = if options.is_empty() { "short-iso" } else { "json" };
     let mut args = vec!["--no-pager", "-o", format, "-n", &limit];
+    let start = source.start();
+    if options.len() < 2 {
+        args.extend(start.as_deref());
+    }
     if !options.is_empty() {
         args.extend(["--quiet", source.fields]);
         if let Some(cursor) = options.get(1) {
@@ -1563,7 +1599,10 @@ fn journal(host: &impl Host, source: &Source, lines: u32, options: &[&str]) -> R
         }
     }
     args.extend(source.filters.iter().map(String::as_str));
-    let output = host.exec(JOURNALCTL, &args)?;
+    let mut output = host.exec(JOURNALCTL, &args)?;
+    if options.len() == 2 {
+        output = source.of_the_site(output);
+    }
     if options == ["json"] && output.trim().is_empty() && source.is_missing(host)? {
         println!("not-found");
     }

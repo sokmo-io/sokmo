@@ -54,6 +54,10 @@ struct Server {
     broken: Cell<(&'static str, &'static str)>,
     /// PHP ends at its start with this one.
     crashes: Cell<&'static str>,
+    /// PHP names its modules and ends with this code.
+    exit_code: Cell<i32>,
+    /// No file can be written in /run.
+    run_is_full: Cell<bool>,
     /// The page answers 500 without this one. The live PHP has what it loaded at its last start.
     page_needs: Cell<&'static str>,
     web_has: RefCell<String>,
@@ -90,6 +94,8 @@ impl Server {
             workers_read: RefCell::default(),
             broken: Cell::new(("", "")),
             crashes: Cell::new(""),
+            exit_code: Cell::new(0),
+            run_is_full: Cell::new(false),
             page_needs: Cell::new(""),
             web_has: RefCell::default(),
             everywhere: Cell::new(&[]),
@@ -312,6 +318,28 @@ fn reads(unit: &str) -> Option<String> {
 
 impl Server {
     /// What `php -m` says when it reads this folder too.
+    fn start_trial(&self, args: &[&str]) -> (bool, String) {
+        if self
+            .files
+            .borrow()
+            .contains_key("/etc/systemd/system/app-1_trial.service")
+        {
+            let error = "Failed to start transient service unit: Unit app-1_trial.service was already loaded";
+            return (false, error.into());
+        }
+        assert!(self.files.borrow().contains_key(*args.last().unwrap()));
+        // With --quiet it says nothing about a program that fails.
+        if self.tried.get() == 0 {
+            return (false, String::new());
+        }
+        self.trial.set(
+            PhpVersion::ALL
+                .into_iter()
+                .find(|version| args.contains(&&*format!("/usr/sbin/php-fpm{version}"))),
+        );
+        (true, String::new())
+    }
+
     fn modules(&self, program: &str, folder: Option<&str>) -> String {
         let links = self.links.borrow();
         // A folder without any link is gone.
@@ -398,6 +426,10 @@ impl Host for Server {
     }
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
         self.step(format!("write {path}"))?;
+        ensure!(
+            !self.run_is_full.get() || content.is_none() || !path.starts_with("/run/"),
+            "No space left on device"
+        );
         match content {
             Some(text) => self.set(path, text),
             None => {
@@ -426,7 +458,7 @@ impl Host for Server {
                     self.live.get()[usize::from(version == NEW)]
                 }
             }
-            "/run/app-1-trial/web.sock" => {
+            "/run/app-1_trial/web.sock" => {
                 assert_eq!(owner, Some(1234));
                 assert!(self.trial.get().is_some());
                 self.tried.get()
@@ -438,6 +470,9 @@ impl Host for Server {
     }
     fn outcome(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
         self.step(format!("{program} {}", args.join(" ")))?;
+        if args.contains(&"--unit=app-1_trial.service") {
+            return Ok(self.start_trial(args));
+        }
         assert!(args.contains(&"--unit=app-1-artisan.service"));
         assert!(args.contains(&"--working-directory=/home/site_1/app-1/releases/1111111aaaaaaa-7"));
         let folder = args
@@ -542,27 +577,36 @@ impl Host for Server {
                 String::new()
             }
             (SYSTEMCTL, "stop") => {
-                assert_eq!(args[1], "app-1-trial.service");
+                assert!(["app-1_trial.service", "app-1-trial.service"].contains(&args[1]));
                 self.trial.set(None);
                 String::new()
             }
             (SYSTEMD_RUN, _) => {
+                let unit = args.iter().find_map(|arg| arg.strip_prefix("--unit=")).unwrap();
+                ensure!(
+                    !self.files.borrow().contains_key(&format!("/etc/systemd/system/{unit}")),
+                    "Unit {unit} was already loaded or has a fragment file."
+                );
                 let folder = args
                     .iter()
                     .find_map(|arg| arg.strip_prefix("--setenv=PHP_INI_SCAN_DIR=:"));
-                if args.ends_with(&["-m"]) {
-                    assert!(args.iter().any(|arg| arg.starts_with("--unit=app-1-trial-")));
-                    return Ok(self.modules(args[args.len() - 2], folder));
-                }
-                assert!(args.contains(&"--unit=app-1-trial.service"));
-                assert!(self.files.borrow().contains_key(*args.last().unwrap()));
-                ensure!(self.tried.get() != 0, "PHP-FPM did not start");
-                self.trial.set(
-                    PhpVersion::ALL
-                        .into_iter()
-                        .find(|version| args.contains(&&*format!("/usr/sbin/php-fpm{version}"))),
-                );
-                String::new()
+                assert!(unit.starts_with("app-1_trial-") && args.ends_with(&["-m"]));
+                let modules = self.modules(args[args.len() - 2], folder);
+                let code = if modules.is_empty() { 139 } else { self.exit_code.get() };
+                // What the agent wraps around PHP really runs here, around a program that ends like this.
+                let program = args.iter().position(|arg| *arg == "--").unwrap() + 1;
+                let ["/usr/bin/dash", wrapper @ .., _, "-m"] = &args[program..] else {
+                    panic!("{args:?}");
+                };
+                let php = [
+                    "/bin/sh",
+                    "-c",
+                    "printf %s \"$0\"; exit $1",
+                    &modules,
+                    &code.to_string(),
+                ];
+                let output = std::process::Command::new("/bin/sh").args(wrapper).args(php).output()?;
+                String::from_utf8(output.stdout)?
             }
             ("/usr/bin/env", _) => self.modules(args[1], args[0].strip_prefix("PHP_INI_SCAN_DIR=:")),
             ("/usr/bin/apt-cache", "pkgnames") => {
@@ -592,9 +636,9 @@ fn a_change_is_tried_first_and_saved_last() {
     let at = |text: &str| calls.iter().position(|call| call.contains(text)).expect(text);
     let order = [
         at("app-1-artisan.service"),
-        at("--unit=app-1-trial.service"),
-        at("ask /run/app-1-trial/web.sock"),
-        at("stop app-1-trial.service"),
+        at("--unit=app-1_trial.service"),
+        at("ask /run/app-1_trial/web.sock"),
+        at("stop app-1_trial.service"),
         at("write /var/lib/sokmo/sites/1.changing"),
         at("write /etc/systemd/system/app-1-web.service"),
         at("daemon-reload"),
@@ -648,7 +692,7 @@ fn settings_change_like_a_version_and_stay_with_the_next_one() {
     let calls = server.calls.borrow().clone();
     let at = |text: &str| calls.iter().position(|call| call.contains(text)).expect(text);
     let order = [
-        at("ask /run/app-1-trial/web.sock"),
+        at("ask /run/app-1_trial/web.sock"),
         at("write /var/lib/sokmo/sites/1.changing"),
         at(&format!("write {POOL}")),
         at("restart app-1-web.service"),
@@ -1013,7 +1057,7 @@ fn a_trial_that_fails_leaves_nothing_and_the_live_site_alone() {
         let (told, problem) = server.run();
         assert_eq!((problem, health(&told)), (Some(JobProblem::TrialFailed), answer));
         assert_eq!(steps(&told), [JobStep::Checking, JobStep::Trying]);
-        assert_eq!(server.called("stop app-1-trial.service"), 1);
+        assert_eq!(server.called("stop app-1_trial.service"), 1);
         server.untouched();
     }
 }
@@ -1177,7 +1221,7 @@ fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
         "--collect",
         "--property=BindsTo=sokmo-job-x.service",
         "--property=RuntimeMaxSec=120",
-        "--property=RuntimeDirectory=app-1-trial",
+        "--property=RuntimeDirectory=app-1_trial",
         "--property=RuntimeDirectoryMode=0700",
     ] {
         assert!(args.contains(&expected.to_owned()), "{expected}");
@@ -1196,13 +1240,13 @@ fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
     assert!(lines > 25 && sandbox.contains("symlink"));
     let text = args.join("\n");
     assert!(!text.contains("[Install]") && !text.contains("FPM_SOCKETS") && !text.contains("WantedBy"));
-    assert!(text.ends_with("--fpm-config\n/run/app-1-trial.conf"));
+    assert!(text.ends_with("--fpm-config\n/run/app-1_trial.conf"));
 
     let pool = &files.php.unwrap().pool.contents;
     let trial = trial_pool(&site, pool).unwrap();
-    assert!(trial.contains("\nlisten = /run/app-1-trial/web.sock\n"));
-    assert!(trial.contains("\npm.status_listen = /run/app-1-trial/status.sock\n"));
-    assert!(trial.contains("\naccess.log = /run/app-1-trial/requests.log\n"));
+    assert!(trial.contains("\nlisten = /run/app-1_trial/web.sock\n"));
+    assert!(trial.contains("\npm.status_listen = /run/app-1_trial/status.sock\n"));
+    assert!(trial.contains("\naccess.log = /run/app-1_trial/requests.log\n"));
     assert!(trial.contains("\npm.max_children = 1\n") && !trial.contains("/run/app-1-web"));
     let differ = pool.lines().zip(trial.lines()).filter(|(live, own)| live != own);
     assert_eq!((differ.count(), pool.lines().count()), (4, trial.lines().count()));

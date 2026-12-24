@@ -10,15 +10,22 @@ use crate::services::remote::Connection;
 use crate::services::scheduler_report::{self, Heartbeat};
 
 pub async fn check(connection: &Connection, sites: &[Site]) -> laravel::Result<()> {
-    let sites: Vec<_> = sites
+    let deployed = sites
         .iter()
-        .filter(|site| site.current_release_id.is_some() && site.setup_status == SetupStatus::Ok && !site.removing())
-        .collect();
+        .filter(|site| site.current_release_id.is_some() && site.setup_status == SetupStatus::Ok && !site.removing());
+    let (mut sites, mut targets) = (Vec::new(), Vec::new());
+    for site in deployed {
+        match site.target() {
+            Ok(target) => {
+                sites.push(site);
+                targets.push(target);
+            }
+            Err(error) => tracing::warn!(site_id = site.id, %error, "could not name the scheduler"),
+        }
+    }
     if sites.is_empty() {
         return Ok(());
     }
-
-    let targets = sites.iter().map(|site| site.target()).collect::<Result<Vec<_>, _>>()?;
     let now = laravel::now().timestamp();
     let reports = scheduler_report::read(&*connection.runner, &targets, now).await?;
     let daemons: HashMap<_, _> = Daemon::query()

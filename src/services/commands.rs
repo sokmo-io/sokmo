@@ -405,6 +405,22 @@ pub fn unit_states(site: &SiteTarget, agent: bool) -> RemoteCommand {
     }
 }
 
+/// [`unit_states`] of several sites at once, as blocks of `Id` and `ActiveState`.
+pub fn all_unit_states<'a>(sites: impl Iterator<Item = &'a SiteTarget>) -> RemoteCommand {
+    let units = sites
+        .flat_map(|site| site.app_units().into_iter().chain([site.scheduler_timer()]))
+        .map(|unit| quote(&unit))
+        .collect::<Vec<_>>()
+        .join(" ");
+    RemoteCommand {
+        key: "site.units".into(),
+        script: format!("systemctl show --property=Id,ActiveState -- {units}\n"),
+        display: "Check the units of the sites".into(),
+        stdin: None,
+        timeout: Duration::from_secs(30),
+    }
+}
+
 pub fn schedulers(sites: &[SiteTarget]) -> RemoteCommand {
     let units = sites
         .iter()

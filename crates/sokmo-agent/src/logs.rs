@@ -75,6 +75,7 @@ pub fn source(host: &impl Host, log: ServerLog) -> Result<Source> {
         fields: "--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,PRIORITY",
         unit: unit.map(str::to_owned),
         hide,
+        since: None,
     })
 }
 

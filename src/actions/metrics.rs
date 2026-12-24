@@ -2,6 +2,9 @@
 //! memory and load, and pending reboots and updates. Each run is one `server_metrics` row, kept
 //! for [`METRICS_KEPT_DAYS`] days, and can start or settle a resource alert.
 
+use std::time::{Duration, Instant};
+
+use laravel::cache;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::{Dates, ToSpan};
@@ -12,6 +15,9 @@ use crate::jobs::{CollectServerMetrics, ServerUpkeep};
 use crate::models::{METRICS_KEPT_DAYS, Server, ServerMetric, ServerStatus, Site};
 use crate::services::health_report::{self, Disk, Memory, Reboot, ReportError};
 use crate::services::remote::{Connection, Remote};
+
+/// How long one run asks the sites of a server for their releases. The job may take twice as long.
+const RELEASES_TIME: Duration = Duration::from_secs(120);
 
 /// Deletes snapshots older than [`METRICS_KEPT_DAYS`] and queues a collection for each ready
 /// server.
@@ -79,28 +85,6 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     if let Err(error) = upkeep.dispatch().await {
         tracing::warn!(server_id = server.id, %error, "could not queue server upkeep");
     }
-    if let Err(error) = Box::pin(ask_what_changed(&connection, server)).await {
-        tracing::warn!(server_id = server.id, %error, "could not read what changed on the server");
-    }
-
-    // The same connection reads each site's units, so the site pages show what is running.
-    let sites = Site::query()
-        .filter(Site::server_id.eq(server.id))
-        .order_by(Site::id)
-        .get()
-        .await?;
-    for site in &sites {
-        if let Err(error) = Box::pin(actions::releases::poll(&connection, site)).await {
-            tracing::warn!(site_id = site.id, %error, "could not read kept releases");
-        }
-        if let Err(error) = Box::pin(actions::sites::refresh_units(&connection, site)).await {
-            tracing::warn!(site_id = site.id, %error, "could not read unit states");
-        }
-    }
-    if let Err(error) = Box::pin(actions::schedulers::check(&connection, &sites)).await {
-        tracing::warn!(server_id = server.id, %error, "could not check site schedulers");
-    }
-    drop(connection);
 
     let mut errors = Vec::new();
     let mut outputs = outputs.into_iter();
@@ -134,14 +118,59 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
         tracing::error!(server_id = server.id, %error, "could not record metric alerts");
     }
 
-    // Last, because an address that does not answer takes a few seconds.
+    if let Err(error) = Box::pin(ask_what_changed(&connection, server)).await {
+        tracing::warn!(server_id = server.id, %error, "could not read what changed on the server");
+    }
+
+    // The same connection reads the sites' units, so the site pages show what is running.
+    let sites = Site::query()
+        .filter(Site::server_id.eq(server.id))
+        .order_by(Site::id)
+        .get()
+        .await?;
+    Box::pin(actions::sites::refresh_all_units(&connection, sites.clone())).await;
+    if let Err(error) = Box::pin(actions::schedulers::check(&connection, &sites)).await {
+        tracing::warn!(server_id = server.id, %error, "could not check site schedulers");
+    }
+
+    // An address that does not answer takes a few seconds.
     if let Some(report) = &reboot
         && let Err(error) = Box::pin(actions::server_addresses::follow(server, report, remote)).await
     {
         tracing::warn!(server_id = server.id, %error, "could not check the second address");
     }
+    Box::pin(read_releases(&connection, server, sites)).await;
 
     Ok(metric)
+}
+
+/// Asks one site after another, last and for a limited time. The next run goes on after the site that
+/// this one reached, also when the job was stopped there.
+async fn read_releases(connection: &Connection, server: &Server, mut sites: Vec<Site>) {
+    let until = Instant::now() + RELEASES_TIME;
+    let key = format!("server:{}:releases-of-site", server.id);
+    begin_after_last(&key, &mut sites).await;
+    for site in &sites {
+        if Instant::now() >= until {
+            break;
+        }
+        reached(&key, site).await;
+        if let Err(error) = Box::pin(actions::releases::poll(connection, site)).await {
+            tracing::warn!(site_id = site.id, %error, "could not read kept releases");
+        }
+    }
+}
+
+/// Puts the sites that follow the last one of [`reached`] first. They come in the order of their ids.
+pub(super) async fn begin_after_last(key: &str, sites: &mut [Site]) {
+    let last = cache::get::<u64>(key).await.ok().flatten().unwrap_or_default();
+    let next = sites.partition_point(|site| site.id <= last);
+    sites.rotate_left(next);
+}
+
+/// Call it before the site is asked. When the cache does not work, each run begins with the first site.
+pub(super) async fn reached(key: &str, site: &Site) {
+    let _ = cache::put(key, site.id, 1.day()).await;
 }
 
 /// A site that just began to fail waits for this answer, and the upkeep that also reads it can be busy

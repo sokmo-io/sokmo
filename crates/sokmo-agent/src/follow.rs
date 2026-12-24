@@ -28,6 +28,18 @@ struct Entry<'a> {
     cursor: &'a str,
 }
 
+#[derive(Deserialize)]
+struct Time<'a> {
+    #[serde(rename = "__REALTIME_TIMESTAMP", borrow)]
+    micros: &'a str,
+}
+
+/// When an entry was written, in seconds since 1970.
+pub fn second_of(entry: &str) -> Option<u64> {
+    let time: Time = serde_json::from_str(entry).ok()?;
+    Some(time.micros.parse::<u64>().ok()? / 1_000_000)
+}
+
 fn cursor_of(entry: Option<&str>) -> Option<&str> {
     serde_json::from_str::<Entry>(entry?).ok().map(|entry| entry.cursor)
 }
@@ -52,7 +64,8 @@ pub fn follow(host: &impl Host, out: &mut impl Write, source: &Source, lines: u3
         ensure!(valid_journal_cursor(cursor), "Invalid cursor");
         // journalctl goes to the nearest entry without a word when this one was cleaned up.
         let at = read(&["-n", "1", "--cursor", cursor])?;
-        if cursor_of(at.lines().next()) != Some(cursor) {
+        let at = at.lines().next().filter(|entry| source.has(entry));
+        if cursor_of(at) != Some(cursor) {
             writeln!(out, "{}", words::CURSOR_GONE)?;
         } else {
             let entries = read(&["-n", &most, "--after-cursor", cursor])?;
@@ -63,11 +76,14 @@ pub fn follow(host: &impl Host, out: &mut impl Write, source: &Source, lines: u3
             }
         }
     }
+    let since = source.start();
+    let since = since.as_deref();
     let (start, after) = match newer {
         Some(entries) => (entries, after),
         None => {
             let limit = lines.clamp(1, words::MOST_ENTRIES).to_string();
-            (read(&["-n", &limit])?, None)
+            let options: Vec<&str> = ["-n", &limit].into_iter().chain(since).collect();
+            (read(&options)?, None)
         }
     };
     if start.trim().is_empty() && after.is_none() && source.is_missing(host)? {
@@ -80,7 +96,7 @@ pub fn follow(host: &impl Host, out: &mut impl Write, source: &Source, lines: u3
     let args = match cursor_of(start.lines().last()).or(after) {
         // `--follow` alone looks only at this boot, and the cursor can be from the one before.
         Some(last) => command(&["--follow", "--merge", "--after-cursor", last]),
-        None => command(&["--follow", "--no-tail"]),
+        None => command(&["--follow", "--no-tail"].into_iter().chain(since).collect::<Vec<_>>()),
     };
     host.follow(JOURNALCTL, &args, words::LONGEST, source.hide)
 }
@@ -244,6 +260,11 @@ mod tests {
             let value = |name: &str| args.iter().position(|arg| *arg == name).map(|at| args[at + 1]);
             let number = |cursor: &str| cursor[2..].parse::<u32>().unwrap();
             let lines: usize = value("-n").unwrap().parse()?;
+            let since = args.iter().find_map(|arg| arg.strip_prefix("--since=@"));
+            assert!(
+                since.is_none() || !args.iter().any(|arg| arg.ends_with("cursor")),
+                "{args:?}"
+            );
             let shown: Vec<u32> = if let Some(cursor) = value("--cursor") {
                 let from = number(cursor);
                 self.entries
@@ -261,11 +282,17 @@ mod tests {
                     .take(lines)
                     .collect()
             } else {
-                self.entries[self.entries.len().saturating_sub(lines)..].to_vec()
+                let since = since.map_or(0, |second| second.parse().unwrap());
+                let from = self.entries.len().saturating_sub(lines);
+                self.entries[from..].iter().copied().filter(|n| *n >= since).collect()
             };
             Ok(shown
                 .iter()
-                .map(|n| format!("{{\"__CURSOR\":\"s={n}\",\"MESSAGE\":\"line {n}\"}}\n"))
+                .map(|n| {
+                    format!(
+                        "{{\"__CURSOR\":\"s={n}\",\"__REALTIME_TIMESTAMP\":\"{n}000000\",\"MESSAGE\":\"line {n}\"}}\n"
+                    )
+                })
                 .collect())
         }
 
@@ -277,13 +304,21 @@ mod tests {
     }
 
     fn web() -> Source {
-        journal_source(&crate::tests::spec(1).target().unwrap(), 1234, "web").unwrap()
+        source(None)
+    }
+
+    fn source(since: Option<u64>) -> Source {
+        journal_source(&crate::tests::spec(1).target().unwrap(), 1234, "web", since).unwrap()
     }
 
     /// The words and the entries' numbers that it printed, and how `journalctl` follows.
     fn told(host: &Journal, lines: u32, after: Option<&str>) -> (Vec<String>, String) {
+        told_since(host, None, lines, after)
+    }
+
+    fn told_since(host: &Journal, since: Option<u64>, lines: u32, after: Option<&str>) -> (Vec<String>, String) {
         let mut out = Vec::new();
-        follow(host, &mut out, &web(), lines, after).unwrap();
+        follow(host, &mut out, &source(since), lines, after).unwrap();
         let said = String::from_utf8(out)
             .unwrap()
             .lines()
@@ -329,6 +364,23 @@ mod tests {
         assert_eq!(said, ["cursor-behind", "s=2001", "following"]);
         let (said, _) = told(&journal(1..=2000), 1, Some("s=1"));
         assert_eq!(said.len(), 2000);
+    }
+
+    #[test]
+    fn it_shows_nothing_from_before_the_site() {
+        let (said, _) = told_since(&journal(1..=5), Some(4), 10, None);
+        assert_eq!(said, ["s=4", "s=5", "following"]);
+        let (said, _) = told_since(&journal(1..=5), Some(4), 10, Some("s=4"));
+        assert_eq!(said, ["s=5", "following"]);
+        // A cursor of the site before.
+        let (said, _) = told_since(&journal(1..=5), Some(4), 10, Some("s=2"));
+        assert_eq!(said, ["cursor-gone", "s=4", "s=5", "following"]);
+        let (said, follows) = told_since(&journal(1..=3), Some(4), 10, None);
+        assert_eq!(said, ["following"]);
+        assert!(
+            follows.ends_with(&format!("--follow --no-tail --since=@4 {ONLY}")),
+            "{follows}"
+        );
     }
 
     #[test]
