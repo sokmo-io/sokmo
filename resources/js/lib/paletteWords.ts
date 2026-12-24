@@ -135,7 +135,7 @@ const help: Array<{ words: string; text: string }> = [
     { words: 'ftp sftp', text: 'Sokmo has no FTP. With an SSH key you can sign in to a site instead.' },
     {
         words: 'mysql',
-        text: 'You choose MySQL when you create a site. “Add MySQL” in the menu of a server installs it before.',
+        text: 'You choose MySQL when you create a site. “Add MySQL” in the menu on the first page of a server installs it before.',
     },
     { words: 'mariadb', text: 'Sokmo sets up PostgreSQL and MySQL for your sites, not MariaDB.' },
     {

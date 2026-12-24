@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The menu with the three dots stands only on the first page of a server. It was the same on every page, so **Copy SSH command**
+or **Re-trust host key** also stood over a list of databases. **Add MySQL** is a button on the Databases page now, and
+**Re-trust host key** is on the Access page, as before.
+
 The page of a deploy reads only the last deploys of its site for the usual time of each step. On a panel with few sites
 PostgreSQL could read every deploy of the others too, when this site had none for a while. The same goes for every page
 while a site is not being checked.

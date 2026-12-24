@@ -26,7 +26,7 @@ import { ConnectPicture, ConnectSteps, Waiting, WaitingFor } from '@/components/
 import { EditServer, ServerProject, useServerProject } from '@/components/server/EditServer';
 import { FoundQuestion } from '@/components/server/Found';
 import { FixDialog, type FixKind } from '@/components/server/FixDialog';
-import { focusRetrust, HostKeyCard } from '@/components/server/HostKey';
+import { HostKeyCard } from '@/components/server/HostKey';
 import { NoSites, Overview } from '@/components/server/Overview';
 import { ServerBackups } from '@/components/server/ServerBackups';
 import { ServerDatabases } from '@/components/server/ServerDatabases';
@@ -286,7 +286,6 @@ export default function ServersShow(page: ServerShowPageProps) {
         }
     }, [server.id, needsSizes]);
 
-    const canRetrust = owner && pinned;
     const switcher = useServerSwitcher(server, tab);
     const answer = serverAnswer(server, sites, disk, page.reading, page.stopped);
 
@@ -496,6 +495,11 @@ export default function ServersShow(page: ServerShowPageProps) {
         );
     const stuckInRestart = failed && steps.some((step) => step.restarts && step.status === 'failed');
     const shared = hasOthers && (tab === 'sites' || tab === 'backups') ? tab : null;
+    // What is about the whole server stands on its first page. The others have only what is about them.
+    const whole = tab === null || tab === 'overview';
+    // Where it cannot be added, a card on the Databases page says why.
+    const addsProgram =
+        available && canManage && !hasSecondProgram(server.programs) && !page.database_programs?.offer?.refusal;
     const menu: MenuItem[] = [
         ...(shared && !wide
             ? [
@@ -516,7 +520,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                   },
               ]
             : []),
-        ...(ready && !available
+        ...(!whole || (ready && !available)
             ? []
             : [
                   {
@@ -532,17 +536,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                       onSelect: () => copyText(ssh, 'the SSH command'),
                   },
               ]),
-        ...(tab === 'sites' && available && canManage
-            ? [
-                  {
-                      label: 'Create a status page',
-                      icon: 'health' as const,
-                      detail: 'For the people who use these sites',
-                      onSelect: () => router.visit(`/status-pages/create?server=${server.id}`),
-                  },
-              ]
-            : []),
-        ...(available && canManage && !hasSecondProgram(server.programs)
+        ...(addsProgram && (whole || (tab === 'databases' && !wide))
             ? [
                   {
                       label: 'Add MySQL',
@@ -553,29 +547,13 @@ export default function ServersShow(page: ServerShowPageProps) {
                   },
               ]
             : []),
-        ...(available && canManage
+        ...(whole && available && canManage
             ? [
                   {
                       label: 'Get the restart command',
                       icon: 'restart' as const,
                       detail: sites.length > 0 ? `${plural(sites.length, 'site')} down for about 40\u00a0s` : undefined,
                       onSelect: () => setFix('restart'),
-                  },
-              ]
-            : []),
-        ...(canRetrust
-            ? [
-                  {
-                      label: 'Re-trust host key',
-                      icon: 'ssh-key' as const,
-                      detail: 'Only after a rebuild; goes to the host key',
-                      danger: true,
-                      onSelect: () =>
-                          tab && tab !== 'access'
-                              ? router.visit(tabHref(server.id, 'access'), {
-                                    onSuccess: () => window.requestAnimationFrame(focusRetrust),
-                                })
-                              : focusRetrust(),
                   },
               ]
             : []),
@@ -701,6 +679,11 @@ export default function ServersShow(page: ServerShowPageProps) {
                         (shared || add) && (
                             <>
                                 {shared && <ServerScope list={shared} />}
+                                {tab === 'databases' && addsProgram && (
+                                    <Button variant="default" icon={Plus} onClick={askForProgram}>
+                                        Add MySQL
+                                    </Button>
+                                )}
                                 {add && (
                                     <Button
                                         href={add.href}
