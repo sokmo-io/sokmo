@@ -21,13 +21,13 @@ import { useShownBusy } from '@/hooks/useShownBusy';
 import { useRoomy } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
-import { formatNumber, plural } from '@/lib/format';
+import { formatList, formatNumber, plural, pluralWord } from '@/lib/format';
 import { compact } from '@/lib/validate';
 import type { StorageConnection } from '@/types/models';
 import type { StorageIndexPageProps } from '@/types/pages';
 
 const BASE = '/storage';
-const about = 'Connect S3-compatible buckets once, then use them on any site of this team.';
+const about = 'Connect S3-compatible buckets once, for your backups and for the files of your sites.';
 
 export default function StorageIndex({ connections, can_manage }: StorageIndexPageProps) {
     const [editing, setEditing] = useState<StorageConnection | 'new' | null>(null);
@@ -49,8 +49,8 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                             are encrypted, and the secret is never shown again.
                         </p>
                         <p>
-                            To use a bucket on a site, open the site’s Environment tab and choose “Use storage”. Sokmo
-                            writes the keys to its .env.
+                            Use one key for backups and another one for sites. To use a bucket on a site, open the
+                            site’s Environment tab and choose “Use storage”. Sokmo writes the keys to its .env.
                         </p>
                     </Context>
                 }
@@ -61,6 +61,8 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                         Only owners and admins of this team can add, change, test or remove connections.
                     </Banner>
                 )}
+
+                <SharedStorage connections={connections} />
 
                 <section aria-labelledby="connections-title" className="flex min-w-0 flex-col">
                     {connections.length === 0 ? (
@@ -123,6 +125,27 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                 {can_manage && <ConnectionDialog editing={editing} onClose={() => setEditing(null)} />}
             </FormLayout>
         </>
+    );
+}
+
+const NAMED = 3;
+
+/** Sites that got the key or the bucket of the backups before Sokmo kept the two apart. */
+function SharedStorage({ connections }: { connections: StorageConnection[] }) {
+    const sites = [...new Set(connections.flatMap((connection) => connection.sites_with_key))];
+    if (sites.length === 0) return null;
+    const more = sites.length - NAMED;
+    return (
+        <Banner
+            folded
+            tone="warning"
+            title={`${plural(sites.length, 'site')} ${pluralWord(sites.length, 'shares', 'share')} storage with your backups`}
+        >
+            {more > 0 ? `${sites.slice(0, NAMED).join(', ')} and ${formatNumber(more)} more` : formatList(sites)}{' '}
+            {pluralWord(sites.length, 'has', 'have')} the key or the bucket of your backups in the .env. Connect a
+            second bucket for the {pluralWord(sites.length, 'site')}, with a key of its own, and choose it there with
+            “Use storage”. Then make a new key for the backups, save it here with Edit, and end the old key.
+        </Banner>
     );
 }
 

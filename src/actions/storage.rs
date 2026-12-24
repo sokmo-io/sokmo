@@ -1,17 +1,23 @@
 //! The team's storage connections: checking what someone typed, testing it, and writing it to a
 //! site's `.env`.
 
+use std::collections::HashMap;
+
+use laravel::crypt::Encrypted;
 use laravel::db;
 use laravel::model::update;
-use laravel::validation::InvalidInput;
+use laravel::validation::{InvalidInput, invalid};
 use serde_json::json;
 use url::{Host, Url};
 
 use super::environments::{self, UpdateEnvironment};
 use crate::config::sokmo::Sokmo;
-use crate::models::{AuditLog, Site, StorageConnection, StorageKeys, User, environment_key};
+use crate::models::{
+    AuditLog, BackupStorage, Shared, Site, StorageConnection, StorageKeys, User, bucket_address, environment_key,
+};
 use crate::services::object_storage::{self, Bucket, Place, StorageError};
 use crate::services::public_http::{Resolver, is_local_name, is_public_ip};
+use crate::support::counted;
 
 fn allows_private() -> bool {
     laravel::config().section::<Sokmo>().allow_private_storage
@@ -249,7 +255,7 @@ pub async fn test(
 /// Writes the connection's keys to the site's `.env`, so its `s3` disk uses the bucket.
 pub async fn attach(user: &User, site: &Site, connection: &StorageConnection, restart: bool) -> laravel::Result<Site> {
     let changes = environment(site, connection, restart);
-    let saved = Box::pin(environments::save(user, site, &changes)).await?;
+    let saved = Box::pin(environments::save_storage(user, site, &changes, connection)).await?;
     AuditLog::for_team(
         user,
         site.team_id,
@@ -260,6 +266,282 @@ pub async fn attach(user: &User, site: &Site, connection: &StorageConnection, re
     )
     .await?;
     Ok(saved)
+}
+
+/// Whether storage is for a site or for backups is decided one by one in a team, until the transaction ends.
+/// Take it after the rows of sites and of the storage.
+pub(super) async fn decide(team_id: u64) -> laravel::Result<()> {
+    let name = format!("storage of team {team_id}");
+    db::query!("SELECT pg_advisory_xact_lock(hashtextextended({name}, 683))")
+        .statement()
+        .await?;
+    Ok(())
+}
+
+/// A site gets no storage that reaches the team's backups. Call it in the transaction that saves the `.env`,
+/// with the site locked.
+pub(super) async fn check_for_site(connection: &StorageConnection) -> laravel::Result<()> {
+    decide(connection.team_id).await?;
+    match BackupStorage::of(connection.team_id).await?.shared_with(connection) {
+        None => Ok(()),
+        Some(Shared::Key) => invalid!(
+            connection => "This key also reaches your backups. Connect a bucket with a key of its own for this site."
+        ),
+        Some(Shared::Bucket) => {
+            invalid!(connection => "Your backups are in this bucket. Choose another bucket for this site.")
+        }
+    }
+}
+
+/// The same for any change of the `.env`, which `had` one text before and `has` another one now. What a site
+/// has already stays, so it can move away step by step.
+pub(super) async fn check_change(team_id: u64, had: &str, has: &str) -> laravel::Result<()> {
+    let (had, mut new) = (Found::read(had), Found::read(has));
+    new.values.retain(|value, _| !had.values.contains_key(value));
+    new.buckets.retain(|address, _| !had.buckets.contains_key(address));
+    if new.values.is_empty() && new.buckets.is_empty() {
+        return Ok(());
+    }
+    decide(team_id).await?;
+    let backups = BackupStorage::of(team_id).await?;
+    if let Some((_, name)) = new.values.iter().find(|(value, _)| backups.has_key(value)) {
+        invalid!(key => format!(
+            "{name} has the key of your backups. Use a bucket with a key of its own for this site."
+        ));
+    }
+    if let Some((_, name)) = new.buckets.iter().find(|(address, _)| backups.has_bucket(address)) {
+        invalid!(key => format!("{name} is the bucket of your backups. Choose another bucket for this site."));
+    }
+    Ok(())
+}
+
+/// What the `.env` of a site says about storage, whatever the names are there.
+pub struct SiteStorage {
+    pub domain: String,
+    now: Found,
+    /// With the lines that the app may still use, although a change took them out.
+    all: Found,
+    /// A change from before Sokmo kept those lines is not in use yet.
+    unknown: bool,
+}
+
+/// Each with the name it has in the `.env`.
+struct Found {
+    values: HashMap<String, String>,
+    buckets: HashMap<String, String>,
+}
+
+/// The domain, the `.env`, the lines that a change took out, and whether those are not known.
+type Row = (String, Encrypted<String>, Option<Encrypted<String>>, bool);
+
+impl SiteStorage {
+    pub async fn of_team(team_id: u64) -> laravel::Result<Vec<Self>> {
+        let team_id = i64::try_from(team_id)?;
+        let sites: Vec<Row> = db::query!(
+            "SELECT domain, environment, environment_before,
+                 environment_before IS NULL AND environment_changes <> '[]'
+                     AND (setup_status = 'ok' OR current_release_id IS NOT NULL)
+             FROM sites WHERE team_id = {team_id} AND environment IS NOT NULL ORDER BY domain"
+        )
+        .select_as()
+        .await?;
+        Ok(sites
+            .into_iter()
+            .map(|(domain, environment, before, unknown)| Self {
+                domain,
+                unknown,
+                now: Found::read(&environment),
+                all: Found::read(&format!(
+                    "{}\n{}",
+                    environment.as_str(),
+                    before.as_deref().map_or("", String::as_str)
+                )),
+            })
+            .collect())
+    }
+
+    pub fn reaches(&self, connection: &StorageConnection) -> bool {
+        self.all.key(&connection.keys) || self.all.bucket(&connection.endpoint, &connection.bucket)
+    }
+}
+
+impl Found {
+    fn read(environment: &str) -> Self {
+        let lines: Vec<(&str, String)> = environment
+            .lines()
+            .filter_map(|line| Some((environment_key(line)?, line.split_once('=')?.1)))
+            .map(|(name, value)| (name, environments::unquote(value.trim().trim_matches('\''))))
+            .filter(|(_, value)| !value.is_empty())
+            .collect();
+        let endpoints: Vec<&str> = lines
+            .iter()
+            .filter(|(name, value)| is_endpoint(name) || value.starts_with("http"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        // Without an address of its own, a bucket is on S3 itself.
+        let on_s3 = |name: &str| {
+            let family = name.split("BUCKET").next().unwrap_or_default();
+            !lines
+                .iter()
+                .any(|(name, _)| is_endpoint(name) && name.starts_with(family))
+        };
+        let buckets = lines
+            .iter()
+            .filter(|(name, _)| name.contains("BUCKET"))
+            .flat_map(|(name, bucket)| {
+                let own = on_s3(name).then_some("");
+                let all = endpoints.iter().copied().chain(own);
+                all.map(|endpoint| (bucket_address(endpoint, bucket), (*name).to_owned()))
+            })
+            .collect();
+        Self {
+            buckets,
+            values: lines
+                .into_iter()
+                .map(|(name, value)| (value, name.to_owned()))
+                .collect(),
+        }
+    }
+
+    fn key(&self, keys: &StorageKeys) -> bool {
+        self.values.contains_key(&keys.access_key)
+    }
+
+    fn bucket(&self, endpoint: &str, bucket: &str) -> bool {
+        self.buckets.contains_key(&bucket_address(endpoint, bucket))
+    }
+}
+
+/// `AWS_ENDPOINT`, but not `AWS_USE_PATH_STYLE_ENDPOINT`, which is yes or no.
+fn is_endpoint(name: &str) -> bool {
+    name.contains("ENDPOINT") && !name.contains("PATH_STYLE")
+}
+
+/// Why nobody can say yet whether a site still has the storage that is chosen for backups.
+fn unknown(sites: &[SiteStorage]) -> Option<String> {
+    let site = sites.iter().find(|site| site.unknown)?;
+    Some(format!(
+        "Sokmo does not know which storage {} still uses: a change of its .env from before the last update of Sokmo \
+         is not in use yet. Finish that on its Environment page, then try again.",
+        site.domain
+    ))
+}
+
+/// The sites that have something, for a message.
+struct Named {
+    /// "shop.example.com and 2 other sites"
+    domains: String,
+    many: bool,
+    /// A change took it out of the `.env` of all of them, and is not in use yet.
+    waits: bool,
+}
+
+impl Named {
+    fn of(sites: &[SiteStorage], has: impl Fn(&Found) -> bool) -> Option<Self> {
+        let found: Vec<_> = sites.iter().filter(|site| has(&site.all)).collect();
+        let (first, more) = found.split_first()?;
+        Some(Self {
+            domains: match more.len() as u64 {
+                0 => first.domain.clone(),
+                more => format!("{} and {}", first.domain, counted(more, "other site")),
+            },
+            many: !more.is_empty(),
+            waits: found.iter().all(|site| !has(&site.now)),
+        })
+    }
+
+    fn verb(&self, one: &'static str, many: &'static str) -> &'static str {
+        if self.many { many } else { one }
+    }
+
+    /// `what` is "the key of Backups", for example.
+    fn still(&self, what: &str) -> String {
+        format!(
+            "{} still {} {what}, because {} last change of the .env is not in use yet. Finish that on {} Environment \
+             page, then try again.",
+            self.domains,
+            self.verb("has", "have"),
+            self.verb("its", "their"),
+            self.verb("its", "their"),
+        )
+    }
+}
+
+/// Backups do not begin in storage that a site can reach by itself. Where they are already, they go on:
+/// the Storage page names the sites. Call it in the transaction that saves the choice.
+pub async fn check_for_backups(connection: &StorageConnection) -> laravel::Result<()> {
+    decide(connection.team_id).await?;
+    if BackupStorage::of(connection.team_id).await?.uses(connection) {
+        return Ok(());
+    }
+    let sites = SiteStorage::of_team(connection.team_id).await?;
+    let name = &connection.name;
+    if let Some(found) = Named::of(&sites, |site| site.key(&connection.keys)) {
+        invalid!(storage => if found.waits {
+            found.still(&format!("the key of {name}"))
+        } else {
+            format!(
+                "The key of {name} is in the .env of {}. Choose a bucket with a key of its own for backups.",
+                found.domains
+            )
+        });
+    }
+    if let Some(found) = Named::of(&sites, |site| site.bucket(&connection.endpoint, &connection.bucket)) {
+        invalid!(storage => if found.waits {
+            found.still(&format!("the bucket of {name}"))
+        } else {
+            format!(
+                "{} {} the bucket of {name}. Choose a bucket of their own for backups.",
+                found.domains,
+                found.verb("uses", "use")
+            )
+        });
+    }
+    if let Some(reason) = unknown(&sites) {
+        invalid!(storage => reason);
+    }
+    Ok(())
+}
+
+/// The same for storage that is used for backups and gets another key or bucket. What it has already stays.
+/// Call it with the connection locked.
+pub async fn check_edit(connection: &StorageConnection, typed: &Checked) -> laravel::Result<()> {
+    let key = typed.keys.access_key != connection.keys.access_key;
+    let bucket =
+        bucket_address(&typed.endpoint, &typed.bucket) != bucket_address(&connection.endpoint, &connection.bucket);
+    if !key && !bucket {
+        return Ok(());
+    }
+    decide(connection.team_id).await?;
+    if !BackupStorage::of(connection.team_id).await?.uses(connection) {
+        return Ok(());
+    }
+    let sites = SiteStorage::of_team(connection.team_id).await?;
+    if let Some(found) = Named::of(&sites, |site| key && site.key(&typed.keys)) {
+        invalid!(access_key => if found.waits {
+            found.still("this key")
+        } else {
+            format!("This key is in the .env of {}. Use a key of its own for backups.", found.domains)
+        });
+    }
+    if let Some(found) = Named::of(&sites, |site| bucket && site.bucket(&typed.endpoint, &typed.bucket)) {
+        invalid!(bucket => if found.waits {
+            found.still("this bucket")
+        } else {
+            format!(
+                "{} {} this bucket. Choose a bucket of their own for backups.",
+                found.domains,
+                found.verb("uses", "use")
+            )
+        });
+    }
+    if let Some(reason) = unknown(&sites) {
+        if key {
+            invalid!(access_key => reason);
+        }
+        invalid!(bucket => reason);
+    }
+    Ok(())
 }
 
 fn environment(site: &Site, connection: &StorageConnection, restart: bool) -> Vec<UpdateEnvironment> {

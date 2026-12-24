@@ -11,9 +11,10 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::actions::storage::{self, Destination};
+use crate::actions::storage::{self, Destination, SiteStorage};
 use crate::models::{
-    AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, StorageConnection, StorageConnectionPolicy, User,
+    AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, BackupStorage, StorageConnection,
+    StorageConnectionPolicy, User,
 };
 use crate::services::public_http::Resolver;
 use crate::support::counted;
@@ -32,11 +33,20 @@ struct ConnectionRow {
     test_error: Option<String>,
     /// The backups it holds. While there are any, it keeps its endpoint and bucket.
     backups: u64,
+    /// The domains of the sites that reach the backups there with their `.env`.
+    sites_with_key: Vec<String>,
 }
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     user.authorize(StorageConnectionPolicy::view_any, ()).await?;
 
+    let backups = BackupStorage::of(user.current_team_id).await?;
+    let sites = SiteStorage::of_team(user.current_team_id).await?;
+    let sites_with = |connection: &StorageConnection| {
+        let used = backups.uses(connection);
+        let sites = sites.iter().filter(|site| used && site.reaches(connection));
+        sites.map(|site| site.domain.clone()).collect()
+    };
     let connections: Vec<ConnectionRow> = StorageConnection::query()
         .filter(StorageConnection::team_id.eq(user.current_team_id))
         .with_count_where(StorageConnection::backups, Backup::is_held())
@@ -46,6 +56,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .into_iter()
         .map(|connection| ConnectionRow {
             backups: connection.backups.count(),
+            sites_with_key: sites_with(&connection),
             key_hint: connection.keys.hint(),
             id: connection.public_id,
             name: connection.name,
@@ -205,6 +216,7 @@ pub async fn update(
         if moved {
             stays_while_it_holds_backups(&connection).await?;
         }
+        storage::check_edit(&connection, &checked).await?;
         update!(connection {
             name: input.name.trim(),
             endpoint: checked.endpoint.clone(),

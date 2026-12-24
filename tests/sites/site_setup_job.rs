@@ -327,6 +327,7 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
         })
         .await?;
         assert_eq!(db.required_agent().await?, (0, 8, 0));
+        share_a_network(&web, &db).await?;
         Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
             .await
             .assert_succeeded();
@@ -1952,6 +1953,24 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
     Ok(())
 }
 
+/// The two were tested as a pair, and share a private network.
+async fn share_a_network(web: &Server, db: &Server) -> laravel::Result<()> {
+    use app::models::{PairNetwork, PairState, ServerPair};
+    laravel::model::create!(ServerPair {
+        team_id: db.team_id,
+        user_id: None,
+        attempt: laravel::str::uuid(),
+        app_server_id: web.id,
+        database_server_id: db.id,
+        database_kind: "postgresql",
+        database_version: "18",
+        state: PairState::Connected,
+        network: Some(PairNetwork::Private),
+    })
+    .await?;
+    Ok(())
+}
+
 /// A Laravel PHP site in MySQL, on two servers with the Sokmo agent.
 async fn mysql_site(team: &app::models::Team, agent: &str, elsewhere: bool) -> laravel::Result<(Site, Server, Server)> {
     use app::models::{ProgramState, ServerDatabase, ServerRole};
@@ -2013,7 +2032,8 @@ async fn a_site_in_mysql_gets_its_address_and_authority(app: Application) -> lar
             move |cmd| fallback && cmd.key == "database.probe" && cmd.script.contains("10.9.2.5"),
             FakeResponse::exit(1),
         );
-        let (site, ..) = mysql_site(&team, "0.15.0", elsewhere).await?;
+        let (site, web, db) = mysql_site(&team, "0.15.0", elsewhere).await?;
+        share_a_network(&web, &db).await?;
         Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
             .await
             .assert_succeeded();
@@ -2071,16 +2091,13 @@ async fn go_gets_mysql_elsewhere_only_over_a_private_network(app: Application) -
     let (_, team) = support::owner().await?;
     for private in [true, false] {
         let runner = support::FakeRemote::new().install(&app);
-        let (mut site, mut web, _) = mysql_site(&team, "0.15.0", true).await?;
+        let (mut site, web, db) = mysql_site(&team, "0.15.0", true).await?;
         update!(site {
             runtime: app::models::Runtime::Go
         })
         .await?;
-        if !private {
-            update!(web {
-                private_ip_address: None
-            })
-            .await?;
+        if private {
+            share_a_network(&web, &db).await?;
         }
         let job = app.job(SetUpSite { site: site.clone() });
         let result = Box::pin(job.into_future()).await;

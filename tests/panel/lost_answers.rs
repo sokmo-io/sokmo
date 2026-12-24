@@ -6,17 +6,17 @@ use crate::support;
 use crate::support::FakeRemote;
 use crate::support::backups::{World, sent_request};
 use crate::support::lost_answers::{app_that_loses_answers, app_without_a_queue, ready};
-use app::actions::{database_people, database_programs, php_versions, recovery};
+use app::actions::{backup_plans, database_people, database_programs, php_versions, recovery};
 use app::jobs::RunDeployment;
 use app::models::{
-    AuditLog, BackupStatus, Deployment, DeploymentStatus, LoginAccess, OpenDatabaseLogin, PhpChangeState, PhpLeftover,
-    ServerDatabase, SitePhpChange, Team,
+    AuditLog, BackupDefault, BackupEvery, BackupPlan, BackupStatus, Deployment, DeploymentStatus, LoginAccess,
+    OpenDatabaseLogin, PhpChangeState, PhpLeftover, ServerDatabase, Site, SitePhpChange, Team,
 };
 use app::notifications::{
     self, Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, EventType, SiteMonitor,
 };
 use app::services::jobs::Next;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeRunner;
@@ -282,5 +282,109 @@ async fn a_new_channel_is_there_once(app: Application) -> laravel::Result<()> {
     assert_eq!(Channel::query().filter(Channel::team_id.eq(team.id)).count().await?, 1);
     let lines = AuditLog::query().filter(AuditLog::team_id.eq(team.id)).count().await?;
     assert_eq!(lines, 1);
+    Ok(())
+}
+
+/// The scheduler gives a new site the plan of the team, while somebody turns that plan off and gives its bucket
+/// to a site.
+#[laravel::test(app = app_that_loses_answers)]
+async fn a_plan_for_new_sites_and_a_site_never_share_a_bucket(app: Application) -> laravel::Result<()> {
+    ready(&app).await;
+    let world = World::ready(app).await?;
+    let blog = support::backups::site(&world.team).await?;
+    let mut default = create!(BackupDefault {
+        team_id: world.team.id,
+        storage_connection_id: Some(world.connection.id),
+        every: BackupEvery::Daily,
+        keep_days: 14_i16,
+        time_zone: "UTC",
+        chosen_by: "Ada",
+    })
+    .await?;
+    update!(default {
+        created_at: laravel::now().minus(1.hour())
+    })
+    .await?;
+    // Nobody can save a plan before this ends, and everybody can read them.
+    let (locked, wait) = (tokio::sync::Notify::new(), std::time::Duration::from_millis(1500));
+    let hold = laravel::db::transaction(async |_| {
+        laravel::db::query!("LOCK TABLE backup_plans IN SHARE MODE")
+            .statement()
+            .await?;
+        locked.notify_one();
+        tokio::time::sleep(wait).await;
+        Ok(())
+    });
+    let both = async {
+        locked.notified().await;
+        let second = async {
+            tokio::time::sleep(wait / 3).await;
+            default.delete().await?;
+            Ok::<_, laravel::Error>(
+                world
+                    .app
+                    .post(format!("/sites/{}/storage", blog.public_id))
+                    .acting_as(&world.owner)
+                    .json(json!({ "connection": world.connection.public_id }))
+                    .await,
+            )
+        };
+        tokio::join!(Box::pin(backup_plans::start_due()), second)
+    };
+    let (held, (started, attached)) = tokio::join!(hold, both);
+    held?;
+    started?;
+    let plans = BackupPlan::query()
+        .filter(BackupPlan::team_id.eq(world.team.id))
+        .count()
+        .await?;
+    assert!(plans > 0);
+    attached?.assert_status(422).assert_invalid(&["connection"]);
+    Ok(())
+}
+
+/// One person gives a bucket to a site while another one sends backups there. Whoever is second hears no,
+/// also when both looked before either of them saved.
+#[laravel::test(app = app_that_loses_answers)]
+async fn a_bucket_is_for_a_site_or_for_backups_and_never_for_both(app: Application) -> laravel::Result<()> {
+    ready(&app).await;
+    let world = World::ready(app).await?;
+    let blog = support::backups::site(&world.team).await?;
+    let attach = async || {
+        world
+            .app
+            .post(format!("/sites/{}/storage", blog.public_id))
+            .acting_as(&world.owner)
+            .json(json!({ "connection": world.connection.public_id }))
+            .await
+    };
+    // Nobody can save a backup before this ends, and everybody can read them.
+    let (locked, wait) = (tokio::sync::Notify::new(), std::time::Duration::from_millis(1500));
+    let hold = laravel::db::transaction(async |_| {
+        laravel::db::query!("LOCK TABLE backups IN SHARE MODE")
+            .statement()
+            .await?;
+        locked.notify_one();
+        tokio::time::sleep(wait).await;
+        Ok(())
+    });
+    let both = async {
+        locked.notified().await;
+        let second = async {
+            tokio::time::sleep(wait / 3).await;
+            attach().await
+        };
+        tokio::join!(world.request(), second)
+    };
+    let (held, (backup, attached)) = tokio::join!(hold, both);
+    held?;
+    backup?;
+    attached.assert_status(422).assert_invalid(&["connection"]);
+    assert!(
+        Site::find_or_fail(blog.id)
+            .await?
+            .environment
+            .is_none_or(|env| !env.contains("AWS_BUCKET"))
+    );
     Ok(())
 }

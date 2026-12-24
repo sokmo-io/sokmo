@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { teamClient } from '@/lib/shownTeam';
 import AppLayout from './AppLayout';
 
 const page = vi.hoisted(() => ({ url: '/servers', component: 'Servers/Index', props: {} as Record<string, unknown> }));
@@ -48,6 +49,24 @@ const fold = () =>
     act(() => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', metaKey: true, bubbles: true }));
     });
+
+it('sends the team of the page on the screen until the next page is there', async () => {
+    const request = vi.fn().mockResolvedValue({ status: 200, data: '', headers: {} });
+    const save = async () => {
+        await teamClient({ request }).request({ method: 'post', url: '/projects' });
+        return request.mock.lastCall![0].headers?.['X-Sokmo-Team'];
+    };
+    open('Projects/Index', '/projects');
+    expect(await save()).toBe('team');
+
+    // The answer for another page has arrived, with another team, and its code is still loading.
+    const next = { url: '/servers', component: 'Servers/Index', props: { ...people, team: { ...team, id: 'client' } } };
+    document.dispatchEvent(new CustomEvent('inertia:beforeUpdate', { detail: { page: next } }));
+    expect(await save()).toBe('team');
+
+    open('Servers/Index', '/servers', next.props);
+    expect(await save()).toBe('client');
+});
 
 it('folds the main menu beside the menu of a server and keeps the choice for other pages', () => {
     open('Servers/Index', '/servers');

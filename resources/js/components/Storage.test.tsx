@@ -34,6 +34,7 @@ const backups: StorageConnection = {
     key_hint: '…WXYZ',
     tested_at: '2026-12-22T01:00:00Z',
     backups: 0,
+    sites_with_key: [],
     test_error: 'There is no bucket named acme-files at this endpoint.',
 };
 
@@ -106,8 +107,8 @@ it('keeps the form with the reason at its field, and can save anyway', () => {
 
 it('says which .env keys it adds and which it replaces', () => {
     const connections = [
-        { id: 'a', name: 'Backups', bucket: 'acme-files', prefix: null },
-        { id: 'b', name: 'Uploads', bucket: 'acme-uploads', prefix: 'shop' },
+        { id: 'a', name: 'Files', bucket: 'acme-files', prefix: null, for_backups: false },
+        { id: 'b', name: 'Uploads', bucket: 'acme-uploads', prefix: 'shop', for_backups: false },
     ];
     act(() =>
         root.render(
@@ -137,4 +138,36 @@ it('sends a team without a bucket to the Storage page', () => {
     );
     act(() => button('Use storage')!.click());
     expect(document.querySelector('a[href="/storage"]')?.textContent).toContain('Open Storage');
+});
+
+it('does not offer the storage of the backups to a site', () => {
+    const kept = { id: 'a', name: 'Backups', bucket: 'acme-files', prefix: null, for_backups: true };
+    const uploads = { id: 'b', name: 'Uploads', bucket: 'acme-uploads', prefix: null, for_backups: false };
+    const show = (connections: (typeof kept)[]) =>
+        act(() =>
+            root.render(
+                <AttachStorage siteId="site-1" connections={connections} existing={[]} live={false} healthPath="/up" />,
+            ),
+        );
+    show([kept]);
+    act(() => button('Use storage')!.click());
+    expect(document.querySelector('dialog')!.textContent).toContain('Connect a second bucket');
+    expect(document.querySelector('a[href="/storage"]')).not.toBeNull();
+
+    show([kept, uploads]);
+    expect(document.querySelector('[role="combobox"]')?.textContent).toContain('Uploads');
+    act(() => document.querySelector<HTMLButtonElement>('[role="combobox"]')!.click());
+    const options = Array.from(document.querySelectorAll('[role="option"]'));
+    expect(options.map((option) => option.getAttribute('aria-disabled'))).toEqual(['true', null]);
+    expect(options[0].textContent).toContain('For your backups');
+});
+
+it('names the sites that share storage with the backups', () => {
+    const sites = ['a.example.com', 'b.example.com', 'c.example.com', 'd.example.com'];
+    act(() => root.render(<Storage connections={[{ ...backups, sites_with_key: sites }]} can_manage />));
+    expect(document.body.textContent).toContain('4 sites share storage with your backups');
+    expect(document.body.textContent).toContain('a.example.com, b.example.com, c.example.com and 1 more have the key');
+
+    act(() => root.render(<Storage connections={[backups]} can_manage />));
+    expect(document.body.textContent).not.toContain('storage with your backups');
 });

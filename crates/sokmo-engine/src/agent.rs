@@ -773,6 +773,9 @@ pub const WEB_SERVER_AGENT: (u64, u64, u64) = (0, 15, 0);
 /// Redirect other domains of a site to its main one.
 pub const REDIRECTS_AGENT: (u64, u64, u64) = (0, 13, 0);
 
+/// Prove with a word that two servers share a private network.
+pub const NETWORK_PROOF_AGENT: (u64, u64, u64) = (0, 15, 0);
+
 /// Follow a site's log for as long as someone watches it.
 pub const FOLLOW_AGENT: (u64, u64, u64) = (0, 15, 0);
 

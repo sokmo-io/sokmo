@@ -4,15 +4,17 @@
 use crate::support;
 
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use crate::server_pairs::World;
 use crate::support::FakeRemote;
 use app::actions::{connect, databases, own_pairs, server_pairs};
 use app::jobs::{ConnectServerPair, ProvisionServer};
 use app::models::{
-    ConnectToken, Droplet, PairNetwork, PairProblem, PairState, Project, Server, ServerPair, ServerRole, ServerStatus,
-    Site, SshKey, User,
+    ConnectToken, Droplet, PairNetwork, PairProblem, PairState, Project, Runtime, Server, ServerPair, ServerRole,
+    ServerStatus, Site, SshKey, User,
 };
 use app::services::remote::Remote as _;
 use app::services::ssh_keys;
@@ -21,7 +23,8 @@ use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
-use sokmo_engine::FakeResponse;
+use sokmo_engine::{FakeResponse, RemoteCommand, Runner, RunnerError, RunningCommand};
+use tokio::sync::Barrier;
 
 fn panel() -> Application {
     app::testing::configure()
@@ -296,15 +299,31 @@ async fn another_server_takes_the_place_of_one_that_stays_as_it_is(app: Applicat
 
 /// Two servers that Sokmo did not make, which it knows no private address of.
 async fn own() -> laravel::Result<World> {
+    own_in([&["10.108.0.11"], &["10.108.0.12"]]).await
+}
+
+/// The same with the private addresses that each server has.
+async fn own_in(private: [&[&str]; 2]) -> laravel::Result<World> {
     let world = World::new("postgresql", "18", [None; 2]).await?;
     Droplet::query().delete().await?;
-    update!(Server::query() { private_ip_address: None::<IpAddr> }).await?;
-    for (remote, end) in [(&world.remote.app, 11), (&world.remote.data, 12)] {
-        let lines = FakeResponse::ok()
+    let team = Server::team_id.eq(world.team.id);
+    update!(Server::query().filter(team) { private_ip_address: None::<IpAddr> }).await?;
+    for (remote, end, private) in [
+        (&world.remote.app, 11, private[0]),
+        (&world.remote.data, 12, private[1]),
+    ] {
+        let mut lines = FakeResponse::ok()
             .stdout("default via 203.0.113.1 dev eth0 proto static")
-            .stdout(format!("2: eth0    inet 203.0.113.{end}/24 scope global eth0"))
-            .stdout(format!("3: eth1    inet 10.108.0.{end}/20 scope global eth1"))
-            .stdout("4: docker0    inet 172.17.0.1/16 scope global docker0");
+            .stdout(format!("2: eth0    inet 203.0.113.{end}/24 scope global eth0"));
+        for (at, ip) in private.iter().enumerate() {
+            lines = lines.stdout(format!(
+                "{}: eth{}    inet {ip}/20 scope global eth{}",
+                at + 3,
+                at + 1,
+                at + 1
+            ));
+        }
+        let lines = lines.stdout("9: docker0    inet 172.17.0.1/16 scope global docker0");
         remote.runner.on_key("network.addresses", lines);
     }
     Ok(world)
@@ -411,6 +430,301 @@ async fn somebody_else_at_the_same_address_is_not_the_database_server(app: Appli
     queue.assert_not_pushed::<ConnectServerPair>();
     assert_eq!(ServerPair::find_or_fail(pair.id).await?.state, PairState::Connected);
     drop(app);
+    Ok(())
+}
+
+const CA: &str = "-----BEGIN CERTIFICATE-----\nU29rbW8=\n-----END CERTIFICATE-----\n";
+
+/// The database server opens itself to the internet, with the certificate that the app checks.
+fn encrypts(world: &World) {
+    let public = |command: &RemoteCommand| {
+        command.key == "database.grant"
+            && String::from_utf8_lossy(command.stdin.as_deref().unwrap_or_default()).contains("\"public\":true")
+    };
+    world.remote.data.runner.on(public, FakeResponse::ok().stdout(CA));
+}
+
+/// The site comes over the internet, and checks who answers.
+fn assert_encrypted(world: &World, site: &Site) {
+    assert_eq!(grants(world), [true]);
+    assert_eq!(site.database_network.as_deref(), Some("public"));
+    let environment = site.environment.as_deref().unwrap();
+    let url = environment
+        .lines()
+        .find(|line| line.starts_with("DATABASE_URL="))
+        .unwrap();
+    assert!(
+        url.contains("@203.0.113.12:5432/") && url.contains("sslmode=verify-full"),
+        "{url}"
+    );
+}
+
+/// Two servers with addresses that look right, and a site whose database is to go on the second one.
+async fn site_between(world: &World, kind: &str, runtime: Runtime) -> laravel::Result<Site> {
+    for (server, end) in [(&world.web, 11), (&world.data, 12)] {
+        let mut server = Server::find_or_fail(server.id).await?;
+        update!(server {
+            private_ip_address: Some(IpAddr::from([10, 108, 0, end]))
+        })
+        .await?;
+    }
+    site_on(world, kind, runtime).await
+}
+
+async fn site_on(world: &World, kind: &str, runtime: Runtime) -> laravel::Result<Site> {
+    let mut site = Site::factory()
+        .recycle(&world.team)
+        .recycle(&world.web)
+        .create()
+        .runtime(runtime)
+        .await?;
+    update!(site {
+        server_id: world.web.id,
+        database: "server",
+        database_kind: kind,
+        database_server_id: Some(world.data.id),
+    })
+    .await?;
+    Ok(site)
+}
+
+async fn connect_site(world: &World, site: &mut Site) -> laravel::Result<()> {
+    let mut web = Server::find_or_fail(world.web.id).await?;
+    let connection = world.remote.connect(&web).await?;
+    Box::pin(databases::create(&world.remote, &mut web, &connection, site)).await
+}
+
+/// Whether each request to open the database of the site was for the internet.
+fn grants(world: &World) -> Vec<bool> {
+    let all = operations(world).into_iter().filter(|(word, _)| word == "grant");
+    all.map(|(_, public)| public).collect()
+}
+
+#[laravel::test]
+async fn a_site_uses_a_private_address_only_after_a_proof(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for pair in ["none", "still being made", "failed"] {
+        let world = own().await?;
+        let stranger = FakeResponse::ok().stdout("SSH-2.0-OpenSSH_9.6");
+        world.remote.app.runner.on_key("network.fetch", stranger);
+        match pair {
+            "none" => ServerPair::query().delete().await?,
+            "failed" => {
+                update!(ServerPair::query() { state: PairState::Failed, problem: Some(PairProblem::Unreachable) })
+                    .await?
+            }
+            _ => 0,
+        };
+        encrypts(&world);
+        let mut site = site_between(&world, "postgresql", Runtime::Rust).await?;
+        connect_site(&world, &mut site).await?;
+        assert_encrypted(&world, &site);
+    }
+
+    // With the right word it does.
+    let world = own().await?;
+    ServerPair::query().delete().await?;
+    joined(&world);
+    let mut site = site_between(&world, "postgresql", Runtime::Rust).await?;
+    connect_site(&world, &mut site).await?;
+    assert_eq!(grants(&world), [false]);
+    assert_eq!(site.database_network.as_deref(), Some("private"));
+
+    // DigitalOcean named the same network for both, so nobody has to ask.
+    let world = World::new("postgresql", "18", [Some("net-1"); 2]).await?;
+    ServerPair::query().delete().await?;
+    let mut site = site_between(&world, "postgresql", Runtime::Rust).await?;
+    connect_site(&world, &mut site).await?;
+    assert_eq!(operations(&world), [("grant".to_owned(), false)]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_old_agent_that_cannot_prove_a_network_takes_the_encrypted_way(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let world = own().await?;
+    ServerPair::query().delete().await?;
+    let unknown = FakeResponse::exit(1).stderr("Error: Invalid database request");
+    let runner = &world.remote.data.runner;
+    runner.on_key("database.prove", unknown);
+    let version = FakeResponse::ok().stdout("sokmo-agent 0.12.0 protocol 1 configured");
+    runner.on_key("agent.version", version);
+    let failed = FakeResponse::exit(1).stderr("apt could not reach the packages.");
+    runner.on_key("agent.update", failed);
+    encrypts(&world);
+    let mut site = site_between(&world, "postgresql", Runtime::Rust).await?;
+    connect_site(&world, &mut site).await?;
+    // It was asked for a newer one first, and it still has the old one.
+    assert!(runner.keys().contains(&"agent.update".to_owned()));
+    let data = Server::find_or_fail(world.data.id).await?;
+    assert_eq!(data.agent_version.as_deref(), Some("0.12.0"));
+    assert_encrypted(&world, &site);
+    Ok(())
+}
+
+/// Something else changed the address of a server since the pair was tested.
+#[laravel::test]
+async fn a_pair_whose_addresses_no_longer_fit_is_tested_again(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let world = own().await?;
+    joined(&world);
+    encrypts(&world);
+    assert_eq!(world.step().await?.network, Some(PairNetwork::Private));
+    let mut site = site_between(&world, "postgresql", Runtime::Rust).await?;
+    let mut web = Server::find_or_fail(world.web.id).await?;
+    update!(web {
+        private_ip_address: Some(IpAddr::from([10, 2, 0, 11]))
+    })
+    .await?;
+    connect_site(&world, &mut site).await?;
+    assert_eq!(grants(&world), [false]);
+    assert_eq!(site.database_network.as_deref(), Some("private"));
+    let web = Server::find_or_fail(world.web.id).await?;
+    assert_eq!(web.private_ip_address, Some(IpAddr::from([10, 108, 0, 11])));
+    Ok(())
+}
+
+/// The app server is in two networks, with another database server in each.
+#[laravel::test]
+async fn a_test_with_another_server_keeps_the_address_of_a_pair(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let first = own().await?;
+    joined(&first);
+    assert_eq!(first.step().await?.network, Some(PairNetwork::Private));
+
+    let mut other = own_in([&["10.108.0.11", "10.2.0.11"], &["10.2.0.12"]]).await?;
+    joined(&other);
+    encrypts(&other);
+    update!(other.data {
+        team_id: first.team.id,
+        project_id: first.web.project_id,
+    })
+    .await?;
+    other.team = first.team.clone();
+    other.web = first.web.clone();
+    let mut site = site_on(&other, "postgresql", Runtime::Rust).await?;
+    connect_site(&other, &mut site).await?;
+    assert_encrypted(&other, &site);
+
+    let web = Server::find_or_fail(first.web.id).await?;
+    assert_eq!(web.private_ip_address, Some(IpAddr::from([10, 108, 0, 11])));
+    let mut site = site_on(&first, "postgresql", Runtime::Rust).await?;
+    connect_site(&first, &mut site).await?;
+    assert_eq!(grants(&first), [false]);
+    Ok(())
+}
+
+/// A server that waits with the test of the port until the setup of another site is as far.
+struct Meets(Arc<dyn Runner>, Arc<Barrier>);
+
+#[async_trait::async_trait]
+impl Runner for Meets {
+    async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        if command.key == "database.probe" {
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.1.wait()).await;
+        }
+        self.0.run(command).await
+    }
+}
+
+/// Two sites on two app servers get their database on one server at the same time, over two networks. A server
+/// has one private address, and every site that comes privately uses that one.
+#[laravel::test(app = support::lost_answers::app_that_loses_answers)]
+async fn two_setups_at_once_agree_on_the_address_of_a_server(app: Application) -> laravel::Result<()> {
+    support::lost_answers::ready(&app).await;
+    let _queue = queue::fake();
+    let first = own_in([&["10.2.0.11"], &["10.2.0.12", "10.9.0.12"]]).await?;
+    let mut other = own_in([&["10.9.0.11"], &["10.2.0.12", "10.9.0.12"]]).await?;
+    ServerPair::query()
+        .filter(ServerPair::team_id.is_in([first.team.id, other.team.id]))
+        .delete()
+        .await?;
+    for world in [&first, &other] {
+        joined(world);
+        encrypts(world);
+    }
+    update!(other.web {
+        team_id: first.team.id,
+        project_id: first.web.project_id,
+        ip_address: IpAddr::from([203, 0, 113, 21]),
+    })
+    .await?;
+    other.team = first.team.clone();
+    other.data = first.data.clone();
+    other.remote.data_id = first.data.id;
+    let mut one = site_on(&first, "postgresql", Runtime::Rust).await?;
+    let mut two = site_on(&other, "postgresql", Runtime::Rust).await?;
+    let meeting = Arc::new(Barrier::new(2));
+    let setup = async |world: &World, site: &mut Site| {
+        let mut web = Server::find_or_fail(world.web.id).await?;
+        let mut connection = world.remote.connect(&web).await?;
+        connection.runner = Arc::new(Meets(connection.runner, Arc::clone(&meeting)));
+        Box::pin(databases::create(&world.remote, &mut web, &connection, site)).await
+    };
+    let (a, b) = tokio::join!(setup(&first, &mut one), setup(&other, &mut two));
+    assert!(a.is_ok() || b.is_ok(), "{a:?} {b:?}");
+    for error in [a.err(), b.err()].into_iter().flatten() {
+        assert_eq!(
+            error.to_string(),
+            "Another setup changed the private address of app-1 or db-1 meanwhile. Retry setup."
+        );
+    }
+    // Trying again works, in whatever way is left.
+    for (world, site) in [(&first, &mut one), (&other, &mut two)] {
+        if site.database_network.is_none() {
+            connect_site(world, site).await?;
+        }
+    }
+    let saved = Server::find_or_fail(first.data.id).await?.private_ip_address.unwrap();
+    let mut ways = Vec::new();
+    for site in [one, two] {
+        let environment = site.environment.as_deref().unwrap();
+        let private = site.database_network.as_deref() == Some("private");
+        assert_eq!(
+            environment.contains(&format!("@{saved}:5432/")),
+            private,
+            "{environment}"
+        );
+        ways.push(private);
+    }
+    ways.sort_unstable();
+    assert_eq!(ways, [false, true]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn laravel_for_go_says_which_part_of_the_private_way_failed(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let world = own().await?;
+    ServerPair::query().delete().await?;
+    let mut site = site_between(&world, "mysql", Runtime::Go).await?;
+    let error = connect_site(&world, &mut site).await.unwrap_err().to_string();
+    assert!(error.contains("Sokmo could not prove that"), "{error}");
+    assert!(grants(&world).is_empty());
+
+    // They share one, but nothing answers on the port of MySQL. The test of a pair saw that too, and then took
+    // the encrypted way.
+    for network in [None, Some(PairNetwork::Encrypted)] {
+        let world = own().await?;
+        joined(&world);
+        if network.is_some() {
+            let pair = ServerPair::query().filter(ServerPair::team_id.eq(world.team.id));
+            update!(pair {
+                state: PairState::Connected,
+                network
+            })
+            .await?;
+        }
+        world.remote.app.runner.on_key("database.probe", FakeResponse::exit(1));
+        let mut site = site_between(&world, "mysql", Runtime::Go).await?;
+        let error = connect_site(&world, &mut site).await.unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "app-1 cannot reach MySQL on db-1 over their private network. Check that the firewall of db-1 and of its \
+             provider let app-1 in on port 3306, then retry setup."
+        );
+        assert_eq!(grants(&world), [false]);
+    }
     Ok(())
 }
 

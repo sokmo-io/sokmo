@@ -30,6 +30,7 @@ import { TopbarSlot, MobileBackSlot, MobileNameSlot } from '@/components/TopbarS
 import type { ServerDetail } from '@/types/models';
 import type { DeploymentShowPageProps, ServerShowPageProps, SiteShowPageProps } from '@/types/pages';
 import { loadsSearchIndex } from '@/lib/searchIndex';
+import { useShownTeam } from '@/lib/shownTeam';
 import type { Tone } from '@/lib/status';
 import { follow, pageOf, savedTrail, saveTrail, type Trail } from '@/lib/trail';
 
@@ -59,6 +60,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     const [crumbSlot, setCrumbSlot] = useState<HTMLElement | null>(null);
     const { url, component, props } = usePage();
     const { auth, team, fleet, panel_updating } = props;
+    useShownTeam(team?.id);
     /** A place has a menu of its own. The main menu is a rail beside it, whatever this person chose elsewhere. */
     const server = component === 'Servers/Show' ? (props as unknown as ServerShowPageProps) : null;
     const site = component === 'Sites/Show' ? (props as unknown as SiteShowPageProps) : null;

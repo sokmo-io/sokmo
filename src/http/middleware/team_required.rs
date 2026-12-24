@@ -1,11 +1,13 @@
 use laravel::auth::Auth;
 use laravel::db;
 use laravel::http::{Next, Request, Response, middleware};
+use laravel::inertia;
 use laravel::prelude::*;
+use serde_json::json;
 
 use crate::actions::team_members;
 use crate::http::handlers::{overview, teams};
-use crate::models::User;
+use crate::models::{Team, User};
 
 /// How exact "last active" on the Team page is.
 const ACTIVE_EVERY_MINUTES: i64 = 5;
@@ -19,6 +21,72 @@ fn is_open(request: &Request) -> bool {
         || path == "/invitation"
         || path.starts_with("/invitation/")
         || (path == "/teams" && *request.method() == http::Method::POST)
+}
+
+/// The team that the page shows. The panel's own pages send it with everything that changes something.
+const SHOWN: &str = "x-sokmo-team";
+
+/// What belongs to the person and not to a team: signing in and out, the profile, and the teams themselves.
+fn is_personal(path: &str) -> bool {
+    path == "/logout"
+        || path == "/teams"
+        || [
+            "/teams/",
+            "/invitation",
+            "/confirm",
+            "/oauth/",
+            "/settings/profile",
+            "/settings/password",
+            "/settings/two-factor",
+            "/settings/security",
+            "/settings/ssh-keys",
+        ]
+        .iter()
+        .any(|start| path.starts_with(start))
+}
+
+/// A page of the panel from before it said which team it shows. Only pages send these headers.
+fn from_older_page(request: &Request) -> bool {
+    ["x-inertia", "x-requested-with"]
+        .iter()
+        .any(|header| request.header(*header).is_some())
+}
+
+/// Such a page knows this answer: it asks whether it may load again, and until then keeps what was typed.
+fn load_again() -> Response {
+    Json(json!({ "message": "This page is from before the last update of Sokmo. Load it again." }))
+        .with_status(419)
+        .with_header("x-csrf-error", "token-mismatch")
+        .into_response()
+}
+
+/// The person switched to another team somewhere else, and this page still shows the old one. What it sends
+/// would land in the wrong team, so nothing runs and the panel opens again in the team of now.
+async fn other_team(user: &User, now: &Team, request: &Request) -> laravel::Result<Option<Response>> {
+    if request.method().is_safe() || is_personal(request.path()) {
+        return Ok(None);
+    }
+    let Some(shown) = request.header(SHOWN) else {
+        return Ok(from_older_page(request).then(load_again));
+    };
+    if shown == now.public_id.to_string() {
+        return Ok(None);
+    }
+    let teams = user.teams().joined().get().await?;
+    let back = teams
+        .iter()
+        .find(|team| team.model.public_id.to_string() == shown)
+        .map(|team| format!(" Switch back to {} to do this.", team.model.name))
+        .unwrap_or_default();
+    let message = format!("Nothing was changed: you work in {} now.{back}", now.name);
+    inertia::flash("info", &message)?;
+    inertia::clear_history()?;
+    Ok(Some(
+        Json(json!({ "message": message }))
+            .with_status(409)
+            .with_header("x-inertia-location", "/")
+            .into_response(),
+    ))
 }
 
 /// Someone who left their current team, or was taken out of it, goes to another of their teams, or
@@ -59,5 +127,5 @@ async fn turn_away(auth: &Auth<User>, request: &Request) -> laravel::Result<Opti
             .update()
             .await?;
     }
-    Ok(None)
+    Box::pin(other_team(&user, &membership.model, request)).await
 }

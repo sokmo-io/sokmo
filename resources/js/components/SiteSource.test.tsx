@@ -436,8 +436,12 @@ it('defaults to a database host on app servers and previews the network', () => 
     const html = view('10.2.4.5');
     expect(html).toMatch(/Database server.*db-1/s);
     expect(html).toContain('Memory of db-1');
-    expect(html).toContain('Private network if reachable');
-    expect(view('10.3.1.1')).toContain('Connects over the internet, encrypted');
+    expect(html).toContain('Laravel for Go needs a private network to MySQL. Setup tests it.');
+    // The addresses that Sokmo knows say nothing: setup tests every one that the servers have.
+    state.detection = phpApp;
+    for (const address of ['10.2.4.5', '10.3.1.1']) {
+        expect(view(address)).toContain('Private network if reachable. Otherwise over the internet, encrypted.');
+    }
     expect(view()).toContain('This project has no database server that is ready.');
     expect(view()).toContain('A database somewhere else, or none');
 });

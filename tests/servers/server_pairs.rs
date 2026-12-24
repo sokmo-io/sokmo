@@ -436,7 +436,7 @@ pub struct World {
 pub struct Two {
     pub app: FakeRemote,
     pub data: FakeRemote,
-    data_id: u64,
+    pub data_id: u64,
 }
 
 impl Two {

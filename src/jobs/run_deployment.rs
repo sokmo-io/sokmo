@@ -230,6 +230,7 @@ impl RunDeployment {
             update!(site {
                 environment_restart: true,
                 environment_changes: Vec::<String>::new(),
+                environment_before: None::<String>,
             })
             .await?;
         }

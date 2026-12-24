@@ -238,7 +238,7 @@ async fn registering_the_app_checks_the_state_and_stores_secrets_encrypted(app: 
         .equals("can_manage", true)
         .equals("app", Value::Null);
 
-    let state = json!({ "github": { "manifest_state": { "value": "the-right-state", "expires_at": u64::MAX } } });
+    let state = json!({ "github": { "manifest_state": { "value": "the-right-state", "team_id": team.id, "expires_at": u64::MAX } } });
     app.get("/settings/github/callback?code=abc123&state=wrong-state")
         .acting_as(&user)
         .with_session(state.clone())
@@ -319,10 +319,54 @@ async fn the_manifest_state_survives_a_refresh(app: Application) -> laravel::Res
     Ok(())
 }
 
+/// Somebody opens the page in one team, switches on another device, and comes back from GitHub.
+#[laravel::test]
+async fn a_registration_belongs_to_the_team_it_started_in(app: Application) -> laravel::Result<()> {
+    let (mut user, mut studio) = support::owner().await?;
+    update!(studio { name: "Studio" }).await?;
+    let client = app::models::Team::factory().create().name("Client").await?;
+    let owner = laravel::model::joined!(app::models::Membership {
+        role: app::models::TeamRole::Owner
+    });
+    user.teams().attach((client.id, owner)).await?;
+    let theirs = support::github_app(&client).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(Arc::clone(&http)));
+
+    let state_of = |page: &laravel::testing::TestResponse| {
+        let url = page.assert_inertia().page().props["register_url"].clone();
+        url.as_str().unwrap().split_once("state=").unwrap().1.to_owned()
+    };
+    let page = app.get("/github").acting_as(&user).await;
+    let state = state_of(&page);
+    update!(user {
+        current_team_id: client.id
+    })
+    .await?;
+    let back = app
+        .get(format!("/settings/github/callback?code=abc123&state={state}"))
+        .acting_as(&user)
+        .with_cookies_from(&page)
+        .await;
+    back.assert_redirect_to("/github");
+    let shown = app.get("/github").acting_as(&user).with_cookies_from(&back).await;
+    assert_eq!(
+        shown.assert_inertia().page().flash["info"],
+        "Nothing was changed: you work in Client now. Switch back to Studio, then register the app again."
+    );
+    assert!(http.requests().is_empty());
+    assert_eq!(GitHubApp::query().pluck(GitHubApp::id).await?, [theirs.id]);
+
+    // The page of another team starts a registration of its own.
+    let other = app.get("/github").acting_as(&user).with_cookies_from(&page).await;
+    assert_ne!(state_of(&other), state);
+    Ok(())
+}
+
 #[laravel::test]
 async fn an_expired_manifest_state_is_replaced_and_rejected(app: Application) -> laravel::Result<()> {
     let (user, _) = support::owner().await?;
-    let expired = json!({ "github": { "manifest_state": { "value": "old-state", "expires_at": 1 } } });
+    let expired = json!({ "github": { "manifest_state": { "value": "old-state", "team_id": 0, "expires_at": 1 } } });
 
     let page = app.get("/github").acting_as(&user).with_session(expired.clone()).await;
     let url = page.assert_ok().assert_inertia().page().props["register_url"].clone();

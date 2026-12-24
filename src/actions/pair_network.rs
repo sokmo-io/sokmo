@@ -7,11 +7,12 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
+use laravel::db;
 use laravel::model::update;
 use sokmo_engine::RemoteCommand;
 use sokmo_engine::agent::{PROOF_PORTS, PROOF_WAIT, RemoteDatabase, private_pair};
 
-use crate::models::{Opening, Server, Site};
+use crate::models::{Opening, PairNetwork, PairState, Server, ServerPair, Site};
 use crate::services::commands;
 use crate::services::remote::Connection;
 
@@ -34,25 +35,56 @@ pub(super) async fn find(
     database: &mut Server,
 ) -> laravel::Result<Shared> {
     let (mut sources, mut addresses) = (addresses_of(from, app).await, addresses_of(to, database).await);
-    // A site that is there already comes from the saved address, so that one stays.
-    if comes_privately(app).await? {
+    let ids = (app.id, database.id);
+    // A site or another pair that is there already uses the saved address, so that one stays.
+    if Box::pin(comes_privately(app, ids)).await? {
         sources.retain(|ip| Some(IpAddr::V4(*ip)) == app.private_ip_address);
     }
-    if comes_privately(database).await? {
+    if Box::pin(comes_privately(database, ids)).await? {
         addresses.retain(|ip| Some(IpAddr::V4(*ip)) == database.private_ip_address);
     }
     for way in ways(&sources, &addresses).into_iter().take(MOST_TRIES) {
         match prove(from, to, way).await? {
             Shared::Yes(way) => {
-                save(app, way.source).await?;
-                save(database, way.address).await?;
-                return Ok(Shared::Yes(way));
+                // The test took a while, and others test too.
+                let kept = db::transaction(async |_| keep(app, database, (way.source, way.address)).await).await?;
+                if kept {
+                    return Ok(Shared::Yes(way));
+                }
             }
             Shared::OldAgent => return Ok(Shared::OldAgent),
             Shared::No => {}
         }
     }
     Ok(Shared::No)
+}
+
+/// Saves the addresses of a way that works, unless something uses another address of one of the two by now.
+/// Call it in a transaction, before the rows of sites are locked.
+pub(super) async fn keep(
+    app: &mut Server,
+    database: &mut Server,
+    (source, address): (IpAddr, IpAddr),
+) -> laravel::Result<bool> {
+    let ids = (app.id, database.id);
+    let locked = Server::query()
+        .filter(Server::id.is_in([ids.0, ids.1]))
+        .order_by(Server::id)
+        .lock_for_update()
+        .get()
+        .await?;
+    for server in locked {
+        let this = if server.id == ids.0 { &mut *app } else { &mut *database };
+        this.private_ip_address = server.private_ip_address;
+    }
+    for (server, ip) in [(&*app, source), (&*database, address)] {
+        if server.private_ip_address != Some(ip) && Box::pin(comes_privately(server, ids)).await? {
+            return Ok(false);
+        }
+    }
+    save(app, source).await?;
+    save(database, address).await?;
+    Ok(true)
 }
 
 async fn save(server: &mut Server, address: IpAddr) -> laravel::Result<()> {
@@ -65,11 +97,21 @@ async fn save(server: &mut Server, address: IpAddr) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Whether a site on this server, or with its data on it, uses a private network.
-async fn comes_privately(server: &Server) -> laravel::Result<bool> {
-    Site::query()
+/// Whether a site on this server, or with its data on it, uses a private network, or a pair that was tested.
+/// The pair of the `tested` two themselves does not count: this test is about it.
+async fn comes_privately(server: &Server, tested: (u64, u64)) -> laravel::Result<bool> {
+    let site = Site::query()
         .filter(Site::server_id.eq(server.id) | Site::database_server_id.eq(server.id))
         .filter(Site::database_network.eq("private"))
+        .exists()
+        .await?;
+    if site {
+        return Ok(true);
+    }
+    ServerPair::query()
+        .filter(ServerPair::app_server_id.eq(server.id) | ServerPair::database_server_id.eq(server.id))
+        .filter(ServerPair::app_server_id.ne(tested.0) | ServerPair::database_server_id.ne(tested.1))
+        .filter(ServerPair::state.eq(PairState::Connected) & ServerPair::network.eq(PairNetwork::Private))
         .exists()
         .await
 }

@@ -112,7 +112,9 @@ pub use status_page::{
     DomainState, ImageKind, ImageVersion, PageLayout, PageLink, PageTheme, StatusPage, StatusPageImage,
     StatusPagePolicy, StatusPageSite,
 };
-pub use storage_connection::{StorageConnection, StorageConnectionPolicy, StorageKeys, StorageOption};
+pub use storage_connection::{
+    BackupStorage, Shared, StorageConnection, StorageConnectionPolicy, StorageKeys, StorageOption, bucket_address,
+};
 pub use team::{Membership, Team, TeamFactory, TeamOption, TeamPolicy, TeamRole, shown_teams, team_access};
 pub use team_invitation::TeamInvitation;
 pub use user::{User, UserFactory};

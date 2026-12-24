@@ -2471,6 +2471,12 @@ export function pages({
                         key_hint: 'X7QP',
                         tested_at: before,
                         test_error: longText,
+                        sites_with_key: [
+                            'customer-support.europe.acme-logistics.example.com',
+                            'shop.europe.acme-logistics.example.com',
+                            'docs.example.com',
+                            'status.example.com',
+                        ],
                     },
                 ],
             },

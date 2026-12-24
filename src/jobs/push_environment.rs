@@ -158,6 +158,12 @@ impl Outcome {
         } else {
             keys.clone()
         };
+        if changes.is_empty() {
+            update!(site {
+                environment_before: None::<String>
+            })
+            .await?;
+        }
         update!(site {
             environment_pending_at: None::<laravel::time::Timestamp>,
             environment_claimed: false,
