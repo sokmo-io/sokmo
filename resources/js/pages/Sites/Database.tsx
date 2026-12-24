@@ -75,7 +75,7 @@ export function DatabasePanel({
                         {facts ? (
                             <span>
                                 <b className="font-medium text-fg">
-                                    {program} {facts.version}
+                                    {program} {facts.release ?? facts.version}
                                 </b>{' '}
                                 answers.
                             </span>

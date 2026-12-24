@@ -850,6 +850,8 @@ export interface SiteDatabase {
     role: string;
     facts: {
         version: number;
+        /** Such as `9.7`, when the first number does not say enough. */
+        release?: string;
         bytes: number;
         connections: number;
         tables: number;
