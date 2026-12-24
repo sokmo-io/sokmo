@@ -18,6 +18,7 @@ import type {
     SiteChange,
     SiteDetail,
     WhatChanged,
+    WhereItStops,
 } from '@/types/models';
 
 export type StoryStep =
@@ -128,6 +129,7 @@ export function siteStory({
     canRestart,
     toldDown = false,
     changed,
+    reason,
 }: {
     site: SiteDetail;
     latest?: DeploymentRow;
@@ -143,6 +145,8 @@ export function siteStory({
     toldDown?: boolean;
     /** What changed before it went down. */
     changed?: WhatChanged | null;
+    /** Where it stops, when a fact says so. */
+    reason?: WhereItStops['reason'];
 }): SiteStory | null {
     const down = siteDown(site) || (toldDown && !site.release_unknown);
     const running = latest?.status === 'running' || latest?.status === 'queued';
@@ -210,7 +214,10 @@ export function siteStory({
         return story(
             'bad',
             [
-                ...(webStopped.length > 0 ? webStopped : ['Its health check gets no good answer.']),
+                ...webStopped,
+                // That the app does not run is said once.
+                ...(reason && (webStopped.length === 0 || reason.part !== 'app') ? [reason.text] : []),
+                ...(webStopped.length === 0 && !reason ? ['Its health check gets no good answer.'] : []),
                 ...(near && changed ? [changeSentence(near, changed.since)] : []),
                 ...(broken ? [`Before that, ${outcome(broken, steps, site.release_sha)}`] : []),
                 ...alsoBuild,

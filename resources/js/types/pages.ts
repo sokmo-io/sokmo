@@ -55,6 +55,7 @@ import type {
     SiteUnit,
     WebServer,
     WhatChanged,
+    WhereItStops,
     SiteIncident,
     DnsTarget,
     StatusPageDetail,
@@ -587,6 +588,8 @@ export interface SiteShowPageProps {
     outage?: Outage | null;
     /** Only on the overview of a site that is down. */
     what_changed?: WhatChanged | null;
+    /** Only there too. It comes after the page, because the server is asked for it. */
+    where_it_stops?: WhereItStops | null;
     /** The newest build that failed on GitHub, until a good one comes after it. */
     failed_build?: FailedBuild | null;
     app_news?: AppNews | null;

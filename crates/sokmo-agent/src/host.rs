@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use crate::fastcgi::{self, Page};
 use crate::follow;
 use crate::listen::{self, Hear};
+use crate::look;
 use crate::registry::{self, Record};
 use crate::usage;
 
@@ -82,6 +83,11 @@ pub trait Host {
     /// The HTTP status that a site's PHP-FPM gives. See [`fastcgi::status`].
     fn page(&self, socket: &str, owner: Option<u32>, page: &Page, limit: Duration) -> Result<u16> {
         fastcgi::status(socket, owner, page, limit)
+    }
+
+    /// The HTTP status of a page that an app gives on its own port. See [`look::web_page`].
+    fn web_page(&self, port: u16, domain: &str, path: &str, limit: Duration) -> Result<u16> {
+        look::web_page(port, domain, path, limit)
     }
 
     /// What a site's PHP-FPM says about itself, as JSON.

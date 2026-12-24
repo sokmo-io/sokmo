@@ -6,6 +6,7 @@ mod jobs;
 mod listen;
 mod logins;
 mod logs;
+mod look;
 mod php;
 mod registry;
 mod release;
@@ -113,6 +114,15 @@ fn main() -> Result<()> {
             registry::check_parents()?;
             let report = diagnose(&System, &registry::load()?, id.parse()?, since)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
+        ["site", "look", id, path, since] => {
+            ensure!(data.is_empty(), "Unexpected input");
+            System.check_directory("/var/lib/sokmo")?;
+            System.check_directory(registry::DIR)?;
+            registry::check_parents()?;
+            let look = look::look(&System, &registry::load()?, id.parse()?, path, since.parse()?)?;
+            println!("{}", serde_json::to_string(&look)?);
             return Ok(());
         }
         // Jobs have their own lock: a deploy or a removal must not wait for one.

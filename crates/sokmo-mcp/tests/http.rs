@@ -95,6 +95,7 @@ fn site_status(site: Site) -> SiteStatus {
         ],
         releases_kept: vec![release(2, "b2c3d4e"), release(1, "a1b2c3d")],
         changed_before: None,
+        stops_at: None,
     }
 }
 

@@ -1,0 +1,543 @@
+//! What a server says about a site that is down: which part of the way from a visitor to the database
+//! works. Each part can be unknown on its own, and no part names a cause.
+
+use serde::{Deserialize, Serialize};
+
+/// The answer of `site look`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteLook {
+    /// The server's own web server, such as Nginx.
+    pub web_server: Option<UnitLook>,
+    /// The unit that runs the app.
+    pub app: Option<UnitLook>,
+    /// The HTTP status that the app gives on its own socket or port, without the web server. `0` when it
+    /// gives none in time.
+    pub answer: Option<u16>,
+    /// PostgreSQL on this server.
+    pub postgres: Option<PostgresLook>,
+    /// What the database says to the app's own login. `None` without a PostgreSQL database.
+    pub login: Option<LoginLook>,
+    /// Whether the app's log could be read.
+    pub log_read: bool,
+    /// The newest error in it.
+    pub error: Option<ErrorLook>,
+}
+
+/// What systemd says about a unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitLook {
+    /// How it is now.
+    pub state: UnitState,
+    /// Since when, in Unix seconds.
+    pub since: Option<i64>,
+}
+
+/// How a unit is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitState {
+    /// It runs.
+    Running,
+    /// systemd starts it now, or waits to start it again after it stopped by itself.
+    Restarting,
+    /// It stopped by itself and does not start again.
+    Failed,
+    /// It does not run.
+    Stopped,
+}
+
+impl UnitState {
+    /// From systemd's `ActiveState`.
+    pub fn from_active_state(state: &str) -> Option<Self> {
+        Some(match state {
+            "active" | "reloading" | "refreshing" => Self::Running,
+            "activating" => Self::Restarting,
+            "failed" => Self::Failed,
+            "inactive" | "deactivating" | "maintenance" => Self::Stopped,
+            _ => return None,
+        })
+    }
+}
+
+/// PostgreSQL on the site's own server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostgresLook {
+    /// Its major version.
+    pub version: u32,
+    /// Whether it runs.
+    pub runs: bool,
+    /// Connections in use, and how many there can be.
+    pub connections: Option<(u32, u32)>,
+}
+
+/// What the database said to the login in the site's environment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginLook {
+    /// It let the app in.
+    Ok,
+    /// PostgreSQL says the same for a login that does not exist.
+    RefusedPassword,
+    /// The database or its login is not there.
+    DoesNotExist,
+    /// Nothing answered at that address.
+    NotReachable,
+    /// Every connection is in use.
+    TooManyConnections,
+    /// It could not be tried, or the answer was another one.
+    Unknown,
+}
+
+impl LoginLook {
+    /// Reads what `psql` printed. The text itself has names and addresses, so it goes no further.
+    pub fn from_psql(output: &str) -> Self {
+        let says = |parts: &[&str]| parts.iter().any(|part| output.contains(part));
+        if output.trim() == "1" {
+            Self::Ok
+        } else if says(&["password authentication failed", "no password supplied"]) {
+            Self::RefusedPassword
+        } else if says(&[
+            "too many connections",
+            "too many clients",
+            "remaining connection slots are reserved",
+        ]) {
+            Self::TooManyConnections
+        } else if says(&["\" does not exist"]) {
+            Self::DoesNotExist
+        } else if says(&[
+            "Connection refused",
+            "Connection timed out",
+            "timeout expired",
+            "No route to host",
+            "Network is unreachable",
+            "could not translate host name",
+            "Name or service not known",
+            "Temporary failure in name resolution",
+            "No such file or directory",
+        ]) {
+            Self::NotReachable
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+/// An error that the app wrote down.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorLook {
+    /// Its first line, as the app wrote it. It can hold a secret, so whoever shows it filters it first.
+    pub line: String,
+    /// How many equal ones there are since the asked time.
+    pub count: u32,
+    /// There were more errors than were read, so the count and the first time are too low.
+    pub more: bool,
+    /// The first and the last of them, in Unix seconds.
+    pub first: i64,
+    /// See `first`.
+    pub last: i64,
+}
+
+/// How the app signs in to PostgreSQL. It has no `Debug`, so that no log can print the password.
+#[derive(Default, PartialEq, Eq)]
+pub struct DatabaseAddress {
+    host: String,
+    port: String,
+    database: String,
+    user: String,
+    password: String,
+    ssl_mode: String,
+    root_certificate: String,
+}
+
+impl DatabaseAddress {
+    /// From the site's `.env`. `None` when it names no PostgreSQL database.
+    pub fn from_environment(environment: &str) -> Option<Self> {
+        let get = |key| value(environment, key, 0).filter(|value| !value.is_empty());
+        let address = match get("DB_URL").or_else(|| get("DATABASE_URL")) {
+            Some(url) => Self::from_url(&url)?,
+            None if get("DB_CONNECTION").as_deref() == Some("pgsql") => Self {
+                host: get("DB_HOST").unwrap_or_else(|| "127.0.0.1".into()),
+                port: get("DB_PORT").unwrap_or_else(|| "5432".into()),
+                database: get("DB_DATABASE")?,
+                user: get("DB_USERNAME")?,
+                password: get("DB_PASSWORD").unwrap_or_default(),
+                ssl_mode: get("DB_SSLMODE").unwrap_or_default(),
+                root_certificate: String::new(),
+            },
+            None => return None,
+        };
+        // Each goes to the client on a line of its own.
+        let safe = address.fields().iter().all(|text| !text.contains(['\n', '\r', '\0']));
+        safe.then_some(address)
+    }
+
+    /// By hand: a crate for every kind of URL would make the agent a tenth larger.
+    fn from_url(url: &str) -> Option<Self> {
+        let (scheme, rest) = url.split_once("://")?;
+        if !matches!(scheme, "postgres" | "postgresql" | "pgsql") {
+            return None;
+        }
+        let (rest, options) = rest.split_once('?').unwrap_or((rest, ""));
+        let (login, place) = rest.rsplit_once('@')?;
+        let (user, password) = login.split_once(':').unwrap_or((login, ""));
+        let (address, database) = place.split_once('/')?;
+        let (host, port) = match address.rsplit_once(':') {
+            // The colons of an IPv6 address stand in brackets.
+            Some((host, port)) if !port.contains(']') => (host, port),
+            _ => (address, "5432"),
+        };
+        let option = |name: &str| {
+            let found = options.split('&').find_map(|option| {
+                let (key, value) = option.split_once('=')?;
+                (key == name).then_some(value)
+            });
+            decoded(found.unwrap_or_default())
+        };
+        Some(Self {
+            host: host.trim_matches(['[', ']']).to_owned(),
+            port: port.to_owned(),
+            database: decoded(database)?,
+            user: decoded(user)?,
+            password: decoded(password)?,
+            ssl_mode: option("sslmode")?,
+            root_certificate: option("sslrootcert")?,
+        })
+    }
+
+    fn fields(&self) -> [&str; 7] {
+        [
+            &self.host,
+            &self.port,
+            &self.database,
+            &self.user,
+            &self.password,
+            &self.ssl_mode,
+            &self.root_certificate,
+        ]
+    }
+
+    /// The standard input of [`TRY_LOGIN`].
+    pub fn input(&self) -> Vec<u8> {
+        let mut input = self.fields().join("\n");
+        input.push('\n');
+        input.into_bytes()
+    }
+}
+
+/// Signs in as the app would and asks for `1`. The values come on standard input, so that no list of
+/// processes shows them. A server without a database has no client: there it only tries the address.
+pub const TRY_LOGIN: &str = r#"for name in PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD PGSSLMODE PGSSLROOTCERT; do
+    IFS= read -r value || exit 0
+    if [ -n "$value" ]; then export "$name=$value"; fi
+done
+export LC_ALL=C PGCONNECT_TIMEOUT=2 PGPASSFILE=/dev/null
+exec </dev/null 2>&1
+if [ -x /usr/bin/psql ]; then
+    exec /usr/bin/timeout 3 /usr/bin/psql -XAtqw -c 'SELECT 1'
+fi
+/usr/bin/timeout 2 /usr/bin/bash -c ': 3<>"/dev/tcp/$PGHOST/$PGPORT"'
+if [ $? = 124 ]; then echo 'Connection timed out'; fi
+"#;
+
+fn decoded(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.bytes();
+    while let Some(byte) = rest.next() {
+        if byte == b'%' {
+            let pair = [rest.next()?, rest.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&pair).ok()?, 16).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The value of a key in a `.env`, with `${OTHER}` filled in as Laravel does.
+fn value(environment: &str, key: &str, depth: u8) -> Option<String> {
+    let raw = environment
+        .lines()
+        .filter_map(|line| line.trim_start().trim_start_matches("export ").split_once('='))
+        .filter(|(name, _)| name.trim() == key)
+        .map(|(_, value)| value.trim())
+        .next_back()?;
+    if let Some(plain) = raw.strip_prefix('\'').and_then(|raw| raw.strip_suffix('\'')) {
+        return Some(plain.to_owned());
+    }
+    let quoted = raw.strip_prefix('"').and_then(|raw| raw.strip_suffix('"'));
+    let mut text = String::new();
+    let mut rest = quoted.unwrap_or(raw);
+    while let Some(letter) = rest.chars().next() {
+        let after = &rest[letter.len_utf8()..];
+        if quoted.is_some() && letter == '\\' {
+            let next = after.chars().next()?;
+            match next {
+                'n' => text.push('\n'),
+                '"' | '\\' | '$' => text.push(next),
+                _ => text.extend(['\\', next]),
+            }
+            rest = &after[next.len_utf8()..];
+        } else if let Some((name, end)) = after
+            .strip_prefix('{')
+            .filter(|_| letter == '$')
+            .and_then(|named| named.split_once('}'))
+        {
+            if depth < 3 {
+                text += &value(environment, name, depth + 1).unwrap_or_default();
+            }
+            rest = end;
+        } else {
+            text.push(letter);
+            rest = after;
+        }
+    }
+    Some(text)
+}
+
+/// What an app's log line says when it is an error, without its time and level. The shapes are those of
+/// Laravel, PHP itself, Rust's `tracing`, Go's `slog` and their JSON forms.
+pub fn error_in(line: &str) -> Option<String> {
+    let line = without_colours(line);
+    let line = line.trim();
+    if line.starts_with('{') {
+        return json_error(line);
+    }
+    for start in ["PHP Fatal error: ", "PHP Parse error: ", "panic: ", "fatal error: "] {
+        if let Some(at) = line.find(start).filter(|at| *at < 80) {
+            return Some(line[at..].to_owned());
+        }
+    }
+    if line.contains(" panicked at ") {
+        return Some(line.to_owned());
+    }
+    if line.contains("level=ERROR ") {
+        let said = line.split_once("msg=").map_or(line, |(_, said)| said);
+        return Some(match said.strip_prefix('"').and_then(|said| said.split_once('"')) {
+            Some((said, _)) => said.to_owned(),
+            None => said.to_owned(),
+        });
+    }
+    let (before, said) = ["ERROR", "CRITICAL", "ALERT", "EMERGENCY", "FATAL"]
+        .iter()
+        .filter_map(|level| {
+            let at = line.find(level)?;
+            Some((&line[..at], &line[at + level.len()..]))
+        })
+        .min_by_key(|(before, _)| before.len())?;
+    // Only a time stands before the level, and for Laravel the name of the environment.
+    let laravel = before.starts_with('[') && before.ends_with('.') && before.len() <= 64;
+    let time = before
+        .split_whitespace()
+        .all(|word| word.starts_with(|sign: char| sign.is_ascii_digit() || sign == '['));
+    if !(laravel || time) || !said.starts_with([':', ' ', ']']) {
+        return None;
+    }
+    let said = said.trim_start_matches([':', ' ', ']']);
+    // Laravel puts the whole exception behind the message, as JSON.
+    let said = said.split_once(" {\"").map_or(said, |(said, _)| said).trim();
+    (!said.is_empty()).then(|| said.to_owned())
+}
+
+fn json_error(line: &str) -> Option<String> {
+    let entry: serde_json::Value = serde_json::from_str(line).ok()?;
+    let level = ["level_name", "level", "severity"]
+        .iter()
+        .find_map(|key| entry.get(key)?.as_str())?
+        .to_ascii_lowercase();
+    if !["error", "critical", "alert", "emergency", "fatal", "panic"].contains(&level.as_str()) {
+        return None;
+    }
+    let said = [
+        entry.get("message"),
+        entry.get("msg"),
+        entry.pointer("/fields/message"),
+        entry.get("error"),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|said| said.as_str())?;
+    let first = said.lines().next()?.trim();
+    (!first.is_empty()).then(|| first.to_owned())
+}
+
+fn without_colours(line: &str) -> String {
+    let mut text = String::with_capacity(line.len());
+    let mut letters = line.chars();
+    while let Some(letter) = letters.next() {
+        if letter == '\u{1b}' {
+            for part in letters.by_ref() {
+                if part.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else if !letter.is_control() {
+            text.push(letter);
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(environment: &str) -> Option<String> {
+        let address = DatabaseAddress::from_environment(environment)?;
+        Some(String::from_utf8(address.input()).unwrap())
+    }
+
+    #[test]
+    fn the_login_is_the_one_that_the_app_uses() {
+        for (environment, expected) in [
+            (
+                "DATABASE_URL=postgres://shop:p%40ss%2F1@127.0.0.1:5432/shop",
+                "127.0.0.1\n5432\nshop\nshop\np@ss/1\n\n\n",
+            ),
+            (
+                "DATABASE_URL=\"postgres://shop:one@10.0.0.4/shop?sslmode=verify-full&sslrootcert=/home/a/pg-ca.pem\"\n\
+                 DB_URL=\"${DATABASE_URL}\"",
+                "10.0.0.4\n5432\nshop\nshop\none\nverify-full\n/home/a/pg-ca.pem\n",
+            ),
+            (
+                "DATABASE_URL=postgresql://shop:one@[fd00::4]:6432/shop",
+                "fd00::4\n6432\nshop\nshop\none\n\n\n",
+            ),
+            (
+                "# DB_PASSWORD=old\nDB_CONNECTION=pgsql\nDB_HOST=db.example.com\nDB_DATABASE=shop\nDB_USERNAME=web\n\
+                 DB_PASSWORD='two words $x'",
+                "db.example.com\n5432\nshop\nweb\ntwo words $x\n\n\n",
+            ),
+            (
+                "DB_CONNECTION=pgsql\nDB_DATABASE=shop\nDB_USERNAME=web\nDB_PASSWORD=\"a\\\"b\\$c\"",
+                "127.0.0.1\n5432\nshop\nweb\na\"b$c\n\n\n",
+            ),
+        ] {
+            assert_eq!(input(environment).as_deref(), Some(expected), "{environment}");
+        }
+        for none in [
+            "",
+            "APP_NAME=Shop",
+            "DB_CONNECTION=sqlite\nDB_DATABASE=/home/a/x.sqlite",
+            "DATABASE_URL=mysql://shop:one@127.0.0.1/shop",
+            // It would become a second setting of the client.
+            "DB_CONNECTION=pgsql\nDB_DATABASE=shop\nDB_USERNAME=web\nDB_PASSWORD=\"a\\nb\"",
+            "DB_URL=\"${DB_URL}\"",
+        ] {
+            assert_eq!(input(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn what_the_database_said_becomes_one_of_a_few_answers() {
+        let failed = "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: ";
+        for (said, expected) in [
+            ("1\n", LoginLook::Ok),
+            (
+                "FATAL:  password authentication failed for user \"shop\"",
+                LoginLook::RefusedPassword,
+            ),
+            ("fe_sendauth: no password supplied", LoginLook::RefusedPassword),
+            ("FATAL:  database \"shop\" does not exist", LoginLook::DoesNotExist),
+            ("FATAL:  sorry, too many clients already", LoginLook::TooManyConnections),
+            (
+                "FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute",
+                LoginLook::TooManyConnections,
+            ),
+            ("Connection refused\n\tIs the server running?", LoginLook::NotReachable),
+            ("timeout expired", LoginLook::NotReachable),
+            ("FATAL:  the database system is starting up", LoginLook::Unknown),
+            ("", LoginLook::Unknown),
+        ] {
+            let output = if said.starts_with('1') {
+                said.to_owned()
+            } else {
+                format!("{failed}{said}")
+            };
+            assert_eq!(LoginLook::from_psql(&output), expected, "{said}");
+        }
+        assert_eq!(
+            LoginLook::from_psql(""),
+            LoginLook::Unknown,
+            "a server without the client"
+        );
+        assert_eq!(
+            LoginLook::from_psql("bash: connect: Connection refused\nbash: /dev/tcp/10.0.0.4/5432: Connection refused"),
+            LoginLook::NotReachable
+        );
+    }
+
+    #[test]
+    fn an_error_is_found_in_the_log_of_every_kind_of_app() {
+        for (line, expected) in [
+            (
+                "[2026-12-24 14:02:11] production.ERROR: SQLSTATE[08006] [7] password authentication failed \
+                 {\"exception\":\"[object] (PDOException(code: 7)\"}",
+                "SQLSTATE[08006] [7] password authentication failed",
+            ),
+            (
+                "[2026-12-24 14:02:11] production.CRITICAL: Out of space",
+                "Out of space",
+            ),
+            (
+                "[24-Dec-2026 14:02:11 UTC] PHP Fatal error:  Allowed memory size of 128 bytes exhausted",
+                "PHP Fatal error:  Allowed memory size of 128 bytes exhausted",
+            ),
+            (
+                "2026-12-24T14:02:11.123456Z ERROR shop::db: pool timed out",
+                "shop::db: pool timed out",
+            ),
+            (
+                "\u{1b}[2m2026-12-24T14:02:11Z\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m shop: broken",
+                "shop: broken",
+            ),
+            (
+                "time=2026-12-24T14:02:11Z level=ERROR msg=\"no database\" user=5",
+                "no database",
+            ),
+            (
+                r#"{"message":"Broken\nline two","level":400,"level_name":"ERROR"}"#,
+                "Broken",
+            ),
+            (
+                r#"{"timestamp":"x","level":"ERROR","fields":{"message":"no pool"}}"#,
+                "no pool",
+            ),
+            (
+                "thread 'main' panicked at src/main.rs:5:9:",
+                "thread 'main' panicked at src/main.rs:5:9:",
+            ),
+            (
+                "panic: runtime error: index out of range",
+                "panic: runtime error: index out of range",
+            ),
+        ] {
+            assert_eq!(error_in(line).as_deref(), Some(expected), "{line}");
+        }
+        for line in [
+            "[2026-12-24 14:02:11] production.INFO: ERROR budget is fine",
+            "[2026-12-24 14:02:11] production.WARNING: slow",
+            "#12 /home/shop/vendor/ERROR.php(5): run()",
+            "2026-12-24T14:02:11Z  INFO shop: 0 errors",
+            "2026-12-24T14:02:11Z  INFO shop: ERROR is a word here",
+            r#"{"level":"info","msg":"ERROR"}"#,
+            "{not json ERROR",
+            "ERRORS: 0",
+            "",
+        ] {
+            assert_eq!(error_in(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn states_of_systemd_have_one_meaning_each() {
+        for (state, expected) in [
+            ("active", Some(UnitState::Running)),
+            ("activating", Some(UnitState::Restarting)),
+            ("failed", Some(UnitState::Failed)),
+            ("inactive", Some(UnitState::Stopped)),
+            ("", None),
+        ] {
+            assert_eq!(UnitState::from_active_state(state), expected);
+        }
+    }
+}

@@ -259,6 +259,22 @@ pub fn site_diagnose(id: u64, since: u64) -> RemoteCommand {
     }
 }
 
+/// Say which part of the way to a site's app works.
+pub const SITE_LOOK_AGENT: (u64, u64, u64) = (0, 15, 0);
+
+/// Asks for a [`crate::look::SiteLook`]. It counts the errors in the app's log since `since`, in Unix
+/// seconds.
+pub fn site_look(id: u64, health_path: &str, since: i64) -> Result<RemoteCommand, ValidationError> {
+    crate::target::validate_health_path(health_path)?;
+    Ok(RemoteCommand {
+        key: "site.look".into(),
+        script: format!("{HELPER} site look {id} {} {since}", crate::shell::quote(health_path)),
+        display: format!("Look at site {id}"),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(10),
+    })
+}
+
 /// The public key that signs apt.sokmo.io. The bootstrap installs it only if its fingerprint
 /// matches the one in `ops/provision/08-agent.sh`.
 pub const APT_KEY: &str = include_str!("../../../ops/provision/sokmo-archive-keyring.asc");

@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The page of a site that is down shows **Where it stops**: visitors, the web server, the app and its database in a row, with a
+cross on the part or on the line between two parts that does not work. The frame of the server is around what lives on it. For
+this the panel asks the server when somebody opens the page: whether the web server and the app run, what the app answers there,
+and whether the app's own login gets into the database. What Sokmo could not find out is grey and says "Not known". **What the
+app says** shows the newest error of the app's log, how often it came and since when, with secrets taken out. The sentence at the
+top names the reason when a fact shows it, such as "The database refuses the password of the app", and AI agents get it from
+`site_status`. The server needs agent 0.15.0 for this. With an older one the page shows what the last health check says.
+
 When a site goes down, its page shows **What changed before it**: deploys, changes of the environment, PHP, domains, the
 database and the server in the 2 days before, the nearest first, with how long before it was and who did it. The names of
 environment keys are shown, never a value. Above the list are the health checks, with a mark where each change was. The page
@@ -836,6 +844,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.15.0 — not published yet
 
+- A new question tells where a site that is down stops: whether the web server and the app run, what the app answers on its own
+  socket or port, whether the app's login gets into its database, and the newest error of its log with how often it came. It only
+  reads and starts nothing. No password leaves the server, and it is never in a command line.
 - A new job restores a backup into a new database. It reads the file from storage with a signed link, goes on after a lost
   connection, and gets the key of that one file, never the team's key.
 - It restores through a temporary login that has only the rights of the site's role. The new database counts as ready only

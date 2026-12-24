@@ -152,6 +152,19 @@ describe('the banner of a site', () => {
         expect(story({ site: down, latest: full as DeploymentRow })?.facts[1]).toBe('The disk is full. Free space.');
     });
 
+    it('says where it stops, and only once that the app does not run', () => {
+        const refused = { part: 'database', text: 'The database refuses the password of the app.' } as const;
+        const stopped = { part: 'app', text: 'The app stopped by itself.' } as const;
+        const daemons = [daemon('web', 'failed')];
+        expect(story({ site: down, reason: refused })?.facts).toEqual([refused.text]);
+        expect(story({ site: down, reason: stopped })?.facts).toEqual([stopped.text]);
+        expect(story({ site: down, daemons, reason: stopped })?.facts).toEqual(['The web process does not run.']);
+        expect(story({ site: down, daemons, reason: refused })?.facts).toEqual([
+            'The web process does not run.',
+            refused.text,
+        ]);
+    });
+
     it('offers a restart only when the web process stopped and this person may restart it', () => {
         const daemons = [daemon('web', 'failed')];
         const told = story({ site: down, daemons });

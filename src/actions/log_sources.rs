@@ -146,7 +146,7 @@ pub fn has_server_logs(server: &Server) -> bool {
     has_agent(server, SERVER_LOGS_AGENT)
 }
 
-fn has_agent(server: &Server, needed: (u64, u64, u64)) -> bool {
+pub(super) fn has_agent(server: &Server, needed: (u64, u64, u64)) -> bool {
     server.ssh_user == USER
         && server
             .agent_version
