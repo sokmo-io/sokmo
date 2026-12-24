@@ -125,6 +125,9 @@ function sentence(pair: MakingPair, look: MakingLook, commands: Commands): [Tone
                 </>,
             ];
         case 'question':
+            if (placeInLife(app) === 'question' && placeInLife(database) === 'question') {
+                return ['warn', 'Both servers need an answer from you. Nothing is installed on them yet.'];
+            }
             return [
                 'warn',
                 <>

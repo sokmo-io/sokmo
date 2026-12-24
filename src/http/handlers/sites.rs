@@ -46,8 +46,8 @@ use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
-    Runtime, Server, ServerMetric, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy, SiteStatus,
-    StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
+    Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy,
+    SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -162,6 +162,9 @@ struct ServerOption {
     role: crate::models::ServerRole,
     web_server: crate::models::WebServer,
     private_ip_address: Option<std::net::IpAddr>,
+    /// The one it is connected to, or else the one that its newest site uses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    database_server_id: Option<Uuid>,
     taken_names: Vec<String>,
     taken_slugs: Vec<String>,
     site_users: Vec<ShareOption>,
@@ -477,6 +480,17 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
     Server::load_latest_metric(&mut team_servers).await?;
     let programs = Server::programs_of(&team_servers).await?;
     let mut databases = DatabaseHost::of_all(&team_servers, &programs).await?;
+    let public_ids: HashMap<u64, Uuid> = team_servers
+        .iter()
+        .map(|server| (server.id, server.public_id))
+        .collect();
+    let pairs: HashMap<u64, u64> = ServerPair::query()
+        .filter(ServerPair::team_id.eq(user.current_team_id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|pair| (pair.app_server_id, pair.database_server_id))
+        .collect();
     for server in team_servers {
         let databases = databases.remove(&server.id).unwrap_or_default();
         if !server.role.can_create_site() {
@@ -500,6 +514,14 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
                 user: site.unix_user(),
             })
             .collect();
+        let used = || {
+            let newest = sites
+                .iter()
+                .filter(|site| site.database_server_id.is_some())
+                .max_by_key(|site| site.id)?;
+            newest.database_server_id
+        };
+        let database_server = pairs.get(&server.id).copied().or_else(used);
         let unreachable = server.unreachable_since().is_some();
         let reading = server.latest_metric.as_ref();
         let fresh =
@@ -528,6 +550,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             role: server.role,
             web_server: server.web_server,
             private_ip_address: server.private_ip_address,
+            database_server_id: database_server.and_then(|id| public_ids.get(&id).copied()),
             site_users,
             taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
             taken_names: crate::actions::sites::reserved_on_server(sites),

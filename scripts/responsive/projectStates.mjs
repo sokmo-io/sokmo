@@ -339,8 +339,29 @@ function joined(more = {}) {
     return state;
 }
 
+/** Several pairs: one can be tested again, and one database server has two app servers of which one waits. */
+function pairs() {
+    const program = { databases: [{ kind: 'postgresql', version: '18', count: 0, bytes: null }] };
+    const state = pair({ total: 2, deploys: 4 });
+    state.servers = [
+        ...['app-1', 'app-2', 'app-3', 'app-4'].map((name) => server(name, 'app', [0.4, 1.9], [4, 48])),
+        ...['db-1', 'db-2', 'db-3'].map((name) => server(name, 'database', [0.6, 1.9], [5, 48], program)),
+    ];
+    state.sites = null;
+    const ready = { state: 'ready', network: 'public', test_again: 'pair' };
+    state.links = [
+        link('app-1', 'db-1', 0, ready),
+        link('app-2', 'db-2', 0, ready),
+        link('app-3', 'db-2', 0, { state: 'waiting', network: null, can_connect: true }),
+        link('app-4', 'db-3', 0, { state: 'ready' }),
+    ];
+    return state;
+}
+
 const states = {
     pair,
+    pairs,
+    'pairs-long': () => long(pairs()),
     apart,
     'apart-long': () => long(apart()),
     joined,

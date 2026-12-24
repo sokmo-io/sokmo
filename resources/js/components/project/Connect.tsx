@@ -46,13 +46,13 @@ export function ConnectThem({ app, keeper }: { app: ProjectServer; keeper: Proje
     );
 }
 
-/** The same as a row of the app server, where several of them share one line. */
-export function ConnectRow({ app, keeper }: { app: ProjectServer; keeper: ProjectServer }) {
+/** The same as a row, where several app servers share one line. A row in a table of servers says which one. */
+export function ConnectRow({ app, keeper, named }: { app: ProjectServer; keeper: ProjectServer; named?: boolean }) {
     const { connect, busy, error } = useConnect(app, keeper);
     return (
         <LastRow>
             <span className={cn('min-w-0 flex-1 [overflow-wrap:anywhere]', error && 'text-danger-fg')}>
-                {error || `Not connected to ${keeper.name}`}
+                {error || `${named ? `${app.name} is not` : 'Not'} connected to ${keeper.name}`}
             </span>
             <button
                 type="button"
@@ -67,13 +67,15 @@ export function ConnectRow({ app, keeper }: { app: ProjectServer; keeper: Projec
 }
 
 /** An encrypted connection can become a private one until a site uses it. */
-export function TestAgain({ app }: { app: MapApp }) {
+export function TestAgain({ app, named }: { app: MapApp; named?: boolean }) {
     const [busy, setBusy] = useState(false);
     if (!app.link.test_again) return null;
     return (
         <LastRow>
-            <span className="min-w-0 flex-1">
-                For a private network, put both into one at your provider. Then test again.
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                {named
+                    ? `For a private network with ${app.server.name}, put both into one at your provider. Then test again.`
+                    : 'For a private network, put both into one at your provider. Then test again.'}
             </span>
             <button
                 type="button"

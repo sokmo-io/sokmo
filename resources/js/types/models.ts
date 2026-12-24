@@ -426,6 +426,8 @@ export interface ServerOption {
     role?: 'app_database' | 'app';
     web_server?: WebServer;
     private_ip_address?: string | null;
+    /** The database server that belongs to it. */
+    database_server_id?: PublicId;
     taken_names?: string[];
     taken_slugs?: string[];
     site_users?: { id: PublicId; name: string; domain: string; user: string }[];

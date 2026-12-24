@@ -91,15 +91,16 @@ pub async fn draft(
     laravel::db::transaction(async |_| {
         lock_user(user).await?;
         let project = Project::resolve(user.current_team_id, project_id).await?;
-        if let Some(candidate) = ConnectToken::unused_drafts()
+        // The form again for the same server. Another name or role is another server, and both commands work.
+        let same = Server::query().filter(Server::project_id.eq(project.id) & Server::role.eq(role));
+        let mut drafts = ConnectToken::unused_drafts();
+        if let Some(name) = name {
+            let named = same.clone().filter(Server::name.eq(name)).select_column(Server::id);
+            drafts = drafts.filter(ConnectToken::use_hostname.eq(true) | ConnectToken::server_id.is_in(named));
+        }
+        if let Some(candidate) = drafts
             .filter(ConnectToken::team_id.eq(user.current_team_id) & ConnectToken::user_id.eq(user.id))
-            .filter(
-                ConnectToken::server_id.is_in(
-                    Server::query()
-                        .filter(Server::project_id.eq(project.id))
-                        .select_column(Server::id),
-                ),
-            )
+            .filter(ConnectToken::server_id.is_in(same.select_column(Server::id)))
             // Those have a command of their own, which must go on working.
             .filter(!exists(ServerPair::query().filter(
                 ServerPair::app_server_id.eq(ConnectToken::server_id)

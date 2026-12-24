@@ -11,6 +11,15 @@ A command of Sokmo no longer gets lost while somebody guesses SSH passwords on t
 new connections at random. Sokmo tries again, up to three times, when the server hung up before the sign-in. A command that
 may have started never runs twice.
 
+A new site stands on the database server that belongs to its app server: the one it is connected to, or else the one that its
+newest site uses. The list says which one that is. Before, the form took the first one by name.
+
+A second server that you add no longer takes the place of the first one that still waits for its command. Both commands
+work. Before, the first one stopped working without a word.
+
+**Connect them** and **Test again** are there in a project with many servers too, and the page says so when both servers of a
+pair wait for an answer. A new pair stands once on that page, in its own cards.
+
 **Connect two servers that you have.** **App and database on two servers** now works for servers that you own already, from
 any provider. You get one command for each. Run them in any order: each server has its own command, checks and setup on
 one page, and a new command for one leaves the other alone. One of the two, or both, can be in Sokmo already. What runs on

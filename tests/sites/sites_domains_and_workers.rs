@@ -1,9 +1,11 @@
 use crate::support;
 
 use app::jobs::SetUpSite;
-use app::models::{AuditLog, Project, Server, ServerRole, ServerStatus, SetupStatus, Site, Team, TeamRole, User};
+use app::models::{
+    AuditLog, Project, Server, ServerPair, ServerRole, ServerStatus, SetupStatus, Site, Team, TeamRole, User,
+};
 use laravel::db;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::testing::TestRequest;
 use laravel::testing::prelude::*;
 
@@ -282,6 +284,45 @@ async fn only_managers_can_change_the_settings(app: Application) -> laravel::Res
         .assert_forbidden();
     assert_eq!(Site::find_or_fail(site.id).await?.workers, 1);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_server_names_the_database_server_that_belongs_to_it(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Admin).await?;
+    let server = async |name: &str, role| {
+        let server = Server::factory().recycle(&team).create();
+        server.role(role).name(name).await
+    };
+    let first = server("db-1", ServerRole::Database).await?;
+    let second = server("db-2", ServerRole::Database).await?;
+    let web = server("web-1", ServerRole::App).await?;
+    let named = async || {
+        let page = app.get("/sites/create").acting_as(&user).await;
+        page.assert_inertia()
+    };
+    named().await.missing("servers.0.database_server_id");
+
+    for (name, host) in [("old", &second), ("new", &first)] {
+        let mut site = Site::factory().recycle(&team).recycle(&web).create().name(name).await?;
+        update!(site {
+            database_server_id: Some(host.id)
+        })
+        .await?;
+    }
+    named().await.equals("servers.0.database_server_id", first.public_id);
+
+    create!(ServerPair {
+        team_id: team.id,
+        user_id: Some(user.id),
+        attempt: laravel::str::uuid(),
+        app_server_id: web.id,
+        database_server_id: second.id,
+        database_kind: "postgresql",
+        database_version: "18",
+    })
+    .await?;
+    named().await.equals("servers.0.database_server_id", second.public_id);
     Ok(())
 }
 

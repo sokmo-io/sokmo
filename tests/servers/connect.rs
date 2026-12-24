@@ -68,13 +68,6 @@ async fn a_draft_role_is_editable_without_revoking_the_install_command(app: Appl
     let (user, _) = support::owner().await?;
     let (server, _) = command(&app, &user).await?;
     assert_eq!(server.role, ServerRole::AppDatabase);
-    let draft = app
-        .post("/servers/connect")
-        .acting_as(&user)
-        .json(json!({"role":"database"}))
-        .await;
-    draft.assert_ok();
-    assert_eq!(Server::find_or_fail(server.id).await?.role, ServerRole::Database);
     let url = format!("/servers/{}", server.public_id);
     app.put(&url)
         .acting_as(&user)
@@ -91,6 +84,39 @@ async fn a_draft_role_is_editable_without_revoking_the_install_command(app: Appl
         .json(json!({"role":"invalid"}))
         .await
         .assert_invalid(&["role"]);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_second_server_leaves_the_command_of_the_first_alone(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let order = async |body: Value| {
+        let response = app.post("/servers/connect").acting_as(&user).json(body).await;
+        response.assert_ok();
+        let body = response.json();
+        let command = body["command"].as_str().unwrap();
+        let path = command.split(['/', ' ']).find(|part| part.len() > 30).unwrap();
+        (body["id"].clone(), format!("/connect/{path}"))
+    };
+    let (first, command) = order(json!({"name":"app-1","role":"app"})).await;
+    let (second, _) = order(json!({"name":"db-1","role":"database"})).await;
+    let (third, _) = order(json!({"name":"app-2","role":"app"})).await;
+    assert_eq!(Server::query().count().await?, 3);
+    app.get(&command).header("x-forwarded-proto", "https").await.assert_ok();
+
+    // The form again for one of them, and the last one again without its name.
+    assert_eq!(order(json!({"name":"db-1","role":"database"})).await.0, second);
+    assert_eq!(order(json!({"name":"app-1","role":"app"})).await.0, first);
+    assert_eq!(order(json!({"role":"app"})).await.0, first);
+    assert_ne!(first, third);
+    assert_eq!(Server::query().count().await?, 3);
+
+    // One without a name can get it later.
+    let (unnamed, _) = order(json!({"role":"app_database"})).await;
+    assert_eq!(
+        order(json!({"name":"all-in-one","role":"app_database"})).await.0,
+        unnamed
+    );
     Ok(())
 }
 

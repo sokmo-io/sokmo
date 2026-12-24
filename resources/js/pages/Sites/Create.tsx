@@ -294,7 +294,9 @@ export default function SitesCreate({
 
     function hostsFor(id: string) {
         const app = ready.find((s) => s.id === id);
-        return app ? hosts.filter((db) => db.project_id === app.project_id) : [];
+        if (!app) return [];
+        const own = (db: { id: string }) => db.id === app.database_server_id;
+        return hosts.filter((db) => db.project_id === app.project_id).toSorted((a, b) => +own(b) - +own(a));
     }
 
     function defaults(id: string) {
@@ -1408,8 +1410,14 @@ export default function SitesCreate({
                                                             value: id,
                                                             label: name,
                                                             hint:
-                                                                programNames(databases?.programs).join(', ') ||
-                                                                undefined,
+                                                                [
+                                                                    id === server?.database_server_id &&
+                                                                        database_servers.length > 1 &&
+                                                                        `goes with ${server.name}`,
+                                                                    programNames(databases?.programs).join(', '),
+                                                                ]
+                                                                    .filter(Boolean)
+                                                                    .join(' · ') || undefined,
                                                         }))}
                                                         onChange={(next) => {
                                                             form.clearErrors(...databaseFields);
