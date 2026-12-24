@@ -42,7 +42,9 @@ still too long, the panel says so.
 
 A full disk or a power cut during a panel update can no longer take the panel off its domain. The installer writes the web
 server's file for the panel beside the old one, and keeps the old one until the web server took the new one. What a
-stopped run left is put back by the next run, or when the server starts.
+stopped run left is put back by the next run, or when the server starts. When the web server refused the new file at that
+start, it is started again with the old one. This already holds for the first update that brings this repair. A copy
+that you keep beside the panel's file, such as `sokmo-panel.caddy.old`, is left alone.
 
 After a long outage the panel finds out which PHP version and values a site has. When a server finished a change that the
 panel had given up, the regular look corrects the site and writes it into the Diary. This needs sokmo-agent 0.15.0. The

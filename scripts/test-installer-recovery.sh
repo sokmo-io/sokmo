@@ -21,8 +21,14 @@ if [[ ${1:-} == stubs ]]; then
     useradd() { touch "$ROOT/user"; }
     chown() { :; }
     sleep() { :; }
-    caddy() { [[ ! -f $ROOT/config-fails ]] || { echo bad; return 1; }; }
-    nginx() { [[ ! -f $ROOT/config-fails ]] || { printf 'nginx: [emerg] bad\nnginx: test failed\n'; return 1; }; }
+    caddy() { web_config || { echo bad; return 1; }; }
+    nginx() { web_config || { printf 'nginx: [emerg] bad\nnginx: test failed\n'; return 1; }; }
+    # Whether the web server takes its files. `refuses-new`: not with the site of this installer.
+    web_config() {
+        [[ ! -f $ROOT/die-at-check ]] || kill -KILL 0
+        [[ ! -f $ROOT/config-fails ]] || return 1
+        [[ ! -f $ROOT/refuses-new ]] || ! grep -qs "$NEW_SITE" "$ROOT"/etc/{caddy/sites/sokmo-panel.caddy,nginx/sites/sokmo-panel.conf}
+    }
     # A disk without room for the panel's site.
     if [[ -f $ROOT/disk-full ]]; then
         cat() {
@@ -102,9 +108,12 @@ if [[ ${1:-} == stubs ]]; then
                 until [[ -e $ROOT/ready || -e $ROOT/ended ]]; do command sleep 0.05; done
                 [[ -e $ROOT/ready ]]
                 ;;
-            reload)
+            # Only the second one starts a web server that does not run.
+            reload | reload-or-restart)
                 [[ ! -f $ROOT/die-at-reload ]] || kill -KILL 0
-                [[ ! -f $ROOT/reload-fails ]]
+                [[ $1 == reload-or-restart || -f $ROOT/running/$2 ]] || return 1
+                [[ ! -f $ROOT/reload-fails ]] && web_config || return 1
+                touch "$ROOT/running/$2"
                 ;;
             is-active) [[ -f $ROOT/running/${!#} ]] ;;
             show) echo 4242 ;;
@@ -169,7 +178,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 work=$(readlink -f "$work")
 trap 'gpgconf --kill gpg-agent || true; rm -rf "$work"' EXIT
-export SELF=$PWD/scripts/test-installer-recovery.sh
+export SELF=$PWD/scripts/test-installer-recovery.sh NEW_SITE='Managed by the Sokmo installer'
 export GNUPGHOME=$work/gnupg
 mkdir -m 700 "$GNUPGHOME"
 gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Test <test@example.invalid>' ed25519 sign 1d 2>/dev/null
@@ -274,7 +283,7 @@ serves() {
 }
 no_leftovers() {
     local found
-    found=$(find "$(panel)" "$root/var" "$root/root" "$root/usr" "$root/etc" ! -name status.json.new \( -name '*.new' -o -name '*.old' -o -name '*.tmp' -o -name '*.tmp.*' -o -name '.env.*' \
+    found=$(find "$(panel)" "$root/var" "$root/root" "$root/usr" "$root/etc" ! -name status.json.new \( -name '*.new' -o -name '*.old' -o -name '*.old.*' -o -name 'site-before' -o -name '*.tmp' -o -name '*.tmp.*' -o -name '.env.*' \
         -o -name 'previous*' -o -name 'sokmo-release.*' -o -name 'settings.*' \) 2>/dev/null || true)
     [[ -z $found ]] || die "left behind ($1): $found"
 }
@@ -299,12 +308,37 @@ keeps_site() {
         touch "$root/die-at-reload"
         if install_panel rebuilt; then die "still alive"; fi
         rm "$root/die-at-reload"
-        cmp -s "$1" "$2.old" || die "the old file ${2##*/} is not on the disk"
+        cmp -s "$1" "$(sed -n 2p "$root/var/lib/sokmo-installer/site-before")" || die "the old file ${2##*/} is not on the disk"
         if cmp -s "$1" "$2"; then die "killed too early"; fi
         # The second one fails before it comes to the web server.
         $next || [[ $next != boot ]] || die "boot"
         cmp -s "$1" "$2" || die "$next did not bring the old file ${2##*/} back"
         no_leftovers "$next after a killed run"
+    done
+    # The power went before anything checked the new file. At its next start the web server refuses it.
+    local service=caddy
+    [[ $2 != *.conf ]] || service=nginx
+    cp "$1" "$2"
+    touch "$root/die-at-check" "$root/refuses-new"
+    if install_panel rebuilt; then die "still alive"; fi
+    rm "$root/die-at-check"
+    if cmp -s "$1" "$2"; then die "killed too early"; fi
+    boot || die "boot after a refused file"
+    cmp -s "$1" "$2" || die "boot did not bring the old file ${2##*/} back"
+    [[ -f $root/running/$service.service ]] || die "$service stays down after a refused file"
+    rm "$root/refuses-new"
+    no_leftovers "a refused file"
+    # Somebody's own file beside the site is not ours, whatever is in it.
+    for own in 'other.example.com { }' ''; do
+        cp "$1" "$2"
+        printf '%s' "$own" >"$2.old"
+        if install_panel no-migrate; then die "no-migrate was accepted"; fi
+        cmp -s "$1" "$2" || die "a file of somebody else replaced the panel's site ${2##*/}"
+        install_panel rebuilt || die "an install beside somebody's own file"
+        grep -q "$NEW_SITE" "$2" || die "no new site beside somebody's own file"
+        [[ -f $2.old && $(cat "$2.old") == "$own" ]] || die "somebody's own file ${2##*/}.old changed"
+        rm "$2.old"
+        no_leftovers "somebody's own file"
     done
 }
 private() { [[ $(stat -c %a "$1") == 600 ]] || die "$1 is not mode 600 ($2)"; }
@@ -402,9 +436,16 @@ update_panel() {
 }
 # updater <arguments>: update.sh alone, which something may kill.
 updater() { alone bash "$root/usr/local/lib/sokmo-update/current/update.sh" "$@" >"$root/log" 2>&1; }
-# What sokmo-update-boot.service runs.
+# A start of the server: the web server reads its files, and then sokmo-update-boot.service runs.
 boot() {
+    local service site
     echo 66666666-7777-8888-9999-000000000000 >"$root/proc/sys/kernel/random/boot_id"
+    for service in caddy nginx; do
+        site=$(find "$root/etc/$service/sites" -name 'sokmo-panel.c*' ! -name '*.new' ! -name '*.old*')
+        if [[ -f $root/refuses-new && -n $site ]] && grep -q "$NEW_SITE" "$site"; then
+            rm -f "$root/running/$service.service"
+        fi
+    done
     updater finish
 }
 # request <archive> <bytes>: sends them to the socket's unit and prints the answer.
@@ -821,6 +862,21 @@ no_leftovers "boot after an SSH upgrade"
 [[ ! -e $root/var/lib/sokmo-update/status.json ]] || die "boot wrote a status for an SSH upgrade"
 echo "ok: a restart in the middle of an upgrade over SSH goes back too"
 
+# The server has the updater of a release that does not know the note about the site. The power goes when
+# the new site is there and not loaded.
+updatable "$work/first-with-note"
+sed -i '/^    put_site_back$/d' "$root/usr/local/lib/sokmo-update/current/install.sh"
+site=$root/etc/caddy/sites/sokmo-panel.caddy
+cp "$work/old.caddy" "$site"
+touch "$root/die-at-reload"
+if install_panel rebuilt; then die "still alive"; fi
+rm "$root/die-at-reload"
+if cmp -s "$work/old.caddy" "$site"; then die "killed too early"; fi
+boot || die "boot"
+cmp -s "$work/old.caddy" "$site" || die "the updater of the release before did not bring the old site back"
+no_leftovers "boot after the first upgrade with a note"
+echo "ok: the first upgrade that keeps a note already goes back after a power cut"
+
 # The real ss and /proc, with python as the panel.
 if [[ $(uname) == Linux ]] && command -v python3 >/dev/null; then
     (
@@ -828,7 +884,9 @@ if [[ $(uname) == Linux ]] && command -v python3 >/dev/null; then
         source ops/install.sh
         trap - ERR
         problem=
-        app_dir=$work/linux port=8765
+        # Another run of this test can be going on.
+        port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+        app_dir=$work/linux
         mkdir -p "$app_dir"/releases/{one,two} "$work/www"
         touch "$work/www/up"
         ln -s "$(readlink -f "$(command -v python3)")" "$app_dir/releases/one/sokmo"
