@@ -51,6 +51,13 @@ it('opens a part at once with the title that the server will give it', () => {
     expect(open('logs', '$1 shop')).toMatchObject({ head: ['<title data-inertia="title">Logs of $1 shop</title>'] });
 });
 
+it('asks for what the server sends only with the part that shows it', () => {
+    expect(siteTabVisit('overview').only).toEqual(expect.arrayContaining(['what_changed', 'php_limit', 'app_news']));
+    expect(siteTabVisit('php').only).toEqual(expect.arrayContaining(['php_values', 'php_extensions']));
+    expect(siteTabVisit('backups').only).toContain('backups');
+    expect(siteTabVisit('environment').only).toContain('storage_connections');
+});
+
 it('says when the environment still has to be applied', () => {
     expect(siteLook({ ...site, environment_status: 'pending' })).toMatchObject({ tone: 'info' });
     expect(siteLook({ ...site, status: 'down', environment_status: 'pending' })).toMatchObject({ tone: 'bad' });

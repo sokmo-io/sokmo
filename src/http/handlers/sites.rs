@@ -681,7 +681,10 @@ pub async fn show(
                     None => Ok(Vec::new()),
                 }
             }),
-            app_news => inertia::lazy(page.callback(async |page| {
+            app_news => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Overview) {
+                    return Ok(None);
+                }
                 let recent = recent_deployments(page.site.id).await?;
                 app_readings::news(&page.site, recent.first().map(|newest| newest.release_id)).await
             })),
@@ -758,16 +761,19 @@ pub async fn show(
                 DatabaseLogins::load(&page.site).await
             })),
             database_login_change => inertia::lazy(async move || PasswordChange::load(site_id).await),
-            storage_connections => inertia::lazy(page.callback(async |page| {
-                if page.can_manage().await? {
+            storage_connections => inertia::lazy(page.callback(async move |page| {
+                if matches!(tab, SiteTab::Environment) && page.can_manage().await? {
                     StorageConnection::options(page.site.team_id).await
                 } else {
                     Ok(Vec::new())
                 }
             })),
-            backups => inertia::lazy(page.callback(async |page| {
+            backups => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Backups) {
+                    return Ok(None);
+                }
                 let (can_start, can_manage) = laravel::task::try_join!(page.can_deploy(), page.can_manage())?;
-                SiteBackups::load(&page.site, &page.user, can_start, can_manage).await
+                SiteBackups::load(&page.site, &page.user, can_start, can_manage).await.map(Some)
             })),
             domains => inertia::lazy(page.callback(async |page| SiteDomains::load(page.with_server().await?).await)),
             env_plain => inertia::lazy(page.callback(async |page| {

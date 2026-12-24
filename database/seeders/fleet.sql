@@ -132,6 +132,7 @@ WHERE sites.team_id = team AND p.name = CASE WHEN sites.name IN ('prototype-book
 
 -- A few of the PHP sites have an extension or a value of their own.
 UPDATE sites SET
+  php_version = CASE WHEN id % 6 = 0 THEN '8.3' WHEN id % 3 = 0 THEN '8.4' ELSE '8.5' END,
   php_extensions = CASE
     WHEN name = 'shop-my' THEN jsonb_build_object('on', '["imagick","xdebug"]'::jsonb, 'until', to_char(now() AT TIME ZONE 'UTC' + interval '4 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
     WHEN repository = 'acme/shop' THEN '{"on":["imagick"]}'
