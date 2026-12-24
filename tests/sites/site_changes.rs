@@ -900,6 +900,9 @@ async fn a_health_path_is_tried_before_it_is_saved(app: Application) -> laravel:
     for bad in ["up", "/a b", "/../up", ""] {
         save(bad, true).await.assert_invalid(&["health_path"]);
     }
+    save("/../up", true)
+        .await
+        .assert_invalid_messages(&[("health_path", "Leave out the “..” and enter the whole path, like /up.")]);
     assert_eq!(shop.health.requests().len(), asked);
     Ok(())
 }

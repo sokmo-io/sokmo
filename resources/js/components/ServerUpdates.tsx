@@ -7,6 +7,7 @@ import { partName } from '@/components/icons/Chips';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { formatList, plural, pluralWord } from '@/lib/format';
+import { phpReload } from '@/lib/phpValues';
 import type { OldFiles, ServerUpdates, UpdateSource, UpdatesNote, WaitingUpdate } from '@/types/models';
 
 /** Longer lists end with "and 4 more". */
@@ -183,11 +184,14 @@ export function RestartOldFiles({
     serverId,
     serverName,
     rows,
+    started = false,
     children = 'Restart',
 }: {
     serverId: string;
     serverName: string;
     rows: OldFiles[];
+    /** The agent also reloads sites that started during an installation. */
+    started?: boolean;
     children?: ReactNode;
 }) {
     const [busy, setBusy] = useState(false);
@@ -200,7 +204,8 @@ export function RestartOldFiles({
         [sites > 0 ? plural(sites, 'PHP site') : '', services > 0 ? plural(services, 'service') : ''].filter(Boolean),
     );
     const effects = [
-        sites > 0 ? 'PHP sites reload without losing a request.' : '',
+        // Always: the old files can be those of a worker, and a site that lacks an extension is not in the rows.
+        `If the web processes of a PHP site use old files${started ? ' or started during an installation' : ''}, they reload. ${phpReload}`,
         services > 0 ? 'A service is away for a moment; if it is the web server, open requests can fail.' : '',
         'Rust and Go sites and PostgreSQL stay as they are.',
     ];

@@ -5,9 +5,10 @@
 //! until it is reloaded. Neither of them installs anything; unattended-upgrades does that.
 //! After `refresh`, [`crate::changes`] asks the sites whether they still answer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,13 +16,14 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::known::Known;
 use sokmo_engine::updates::{
-    OldFiles, OldFilesKind, SourceKind, SourceProblem, UpdateSource, UpdatesStatus, WaitingUpdate,
+    INSTALLING, OldFiles, OldFilesKind, RESTARTING, SourceKind, SourceProblem, UpdateSource, UpdatesStatus,
+    WaitingUpdate,
 };
 
 use crate::SYSTEMCTL;
 use crate::changes::Changes;
-use crate::host::{self, Host, System};
-use crate::php::{self, Php};
+use crate::host::{self, Host, Lock, System};
+use crate::php::{self, Php, dpkg_is_busy};
 use crate::registry::{self, Record};
 use crate::system::timer;
 
@@ -69,11 +71,17 @@ Persistent=true
 WantedBy=timers.target
 ";
 
-/// The hook starts a unit and does not wait for it, so no failure or delay reaches apt or dpkg.
+/// The second hook starts a unit and does not wait for it, so no failure or delay reaches apt or dpkg.
 const HOOK_PATH: &str = "/etc/apt/apt.conf.d/55sokmo-updates";
 const HOOK: &str = r#"// Managed by the sokmo-agent package.
+DPkg::Pre-Invoke { "if [ -x /usr/sbin/sokmo-agent ] && [ ! -e /run/sokmo-dpkg-began ]; then touch /run/sokmo-dpkg-began || true; fi"; };
 DPkg::Post-Invoke { "if [ -x /usr/sbin/sokmo-agent ]; then /usr/bin/systemd-run --quiet --no-block --collect /usr/sbin/sokmo-agent updates refresh </dev/null >/dev/null 2>&1 || true; fi"; };
 "#;
+
+/// Since when dpkg worked, as the hook above keeps it until the PHP sites are looked after.
+const BEGAN_PATH: &str = "/run/sokmo-dpkg-began";
+/// PHP-FPM starts again up to this many seconds after its reload, when its requests are done.
+const FINISH: u64 = 10;
 
 /// needrestart leaves these alone too: a restart would cut off logins, the network or containers,
 /// or leave an install halfway.
@@ -106,27 +114,14 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     let updates = Updates::new(&System);
     match args {
         ["status"] => crate::say(&answer(&updates)?),
-        ["look"] => updates.look(),
-        ["refresh"] => {
-            let changes = Changes::new(&System);
-            // Now, because apt's daily work can end while this waits.
-            let mut automatic = changes.daily_work()?;
-            let refreshed = (|| {
-                let _lock = host::lock(REFRESH_LOCK)?;
-                automatic = changes.wait(automatic)?;
-                let reloaded = updates.reload_sites();
-                updates.recount(true)?;
-                reloaded
-            })();
-            refreshed.and(changes.check(automatic))
-        }
+        ["look"] => updates.look().and(updates.reload_left()),
+        ["refresh"] => updates.refresh(&Changes::new(&System)),
         ["check"] => {
             let changes = Changes::new(&System);
             changes.check(changes.daily_work()?)
         }
         ["restart"] => {
-            let _lock = host::lock(REFRESH_LOCK)?;
-            let restarted = updates.reload_sites().and(updates.restart_services());
+            let (_lock, restarted) = updates.restart(Duration::from_secs(20))?;
             let records = records()?;
             // A site answers its open requests first, and a worker finishes its job.
             let give_up = Instant::now() + Duration::from_secs(15);
@@ -217,8 +212,11 @@ struct Updates<'a, H> {
     /// `/var/lib/apt/lists`
     lists: PathBuf,
     dpkg: PathBuf,
+    dpkg_lock: PathBuf,
     daily_lock: PathBuf,
     look_lock: PathBuf,
+    refresh_lock: PathBuf,
+    began: PathBuf,
     patience: Duration,
 }
 
@@ -230,8 +228,11 @@ impl<'a, H: Host> Updates<'a, H> {
             etc: "/etc/apt".into(),
             lists: "/var/lib/apt/lists".into(),
             dpkg: "/var/lib/dpkg/status".into(),
+            dpkg_lock: DPKG_LOCK.into(),
             daily_lock: DAILY_LOCK.into(),
             look_lock: LOOK_LOCK.into(),
+            refresh_lock: REFRESH_LOCK.into(),
+            began: BEGAN_PATH.into(),
             patience: Duration::from_secs(10 * 60),
         }
     }
@@ -606,20 +607,121 @@ impl<'a, H: Host> Updates<'a, H> {
         Ok(old)
     }
 
-    /// Reloads the PHP sites and restarts the PHP workers that still use replaced files.
+    /// After each run of dpkg.
+    fn refresh(&self, changes: &Changes<'_, H>) -> Result<()> {
+        // Now, because apt's daily work can end while this waits.
+        let mut automatic = changes.daily_work()?;
+        let refreshed = {
+            let _lock = host::lock(&self.refresh_lock)?;
+            // When dpkg does not end, `reload_left` does the rest later.
+            automatic = changes.wait(automatic)?;
+            let reloaded = self.reload_sites();
+            self.recount(true).and(reloaded)
+        };
+        refreshed.and(changes.check(automatic))
+    }
+
+    /// What is left of a refresh that gave up. Another refresh does it by itself.
+    fn reload_left(&self) -> Result<()> {
+        match host::try_lock(&self.refresh_lock)? {
+            Some(_lock) if !dpkg_is_busy(&self.dpkg_lock)? => self.reload_sites(),
+            _ => Ok(()),
+        }
+    }
+
+    /// The lock, and whether all of it did restart. PHP can start without an extension while dpkg works,
+    /// so this stops then and says so. The refresh after dpkg does the rest.
+    fn restart(&self, patience: Duration) -> Result<(Lock, Result<()>)> {
+        // A refresh has the lock for as long as dpkg works, and a person does not wait for that.
+        let give_up = Instant::now() + patience;
+        let lock = loop {
+            self.calm()?;
+            if let Some(lock) = host::try_lock(&self.refresh_lock)? {
+                break lock;
+            }
+            ensure!(Instant::now() < give_up, RESTARTING);
+            std::thread::sleep(Duration::from_millis(500));
+        };
+        let or_installing = |done: Result<()>| match done {
+            Err(error) if error.to_string() == INSTALLING => Err(error),
+            done => Ok(done),
+        };
+        // A site that fails holds up no service.
+        let sites = or_installing(self.reload_sites())?;
+        let services = or_installing(self.restart_services())?;
+        Ok((lock, sites.and(services)))
+    }
+
+    fn calm(&self) -> Result<()> {
+        ensure!(!dpkg_is_busy(&self.dpkg_lock)?, INSTALLING);
+        Ok(())
+    }
+
+    /// Takes apt's mark away before the reloads, so that apt makes a new one when it begins during them.
+    /// Then its own refresh does the same sites again. Returns where the mark is now, if there was one.
+    fn take_mark(&self) -> Result<PathBuf> {
+        let seen = self.began.with_extension("seen");
+        if modified(&seen)?.is_some() {
+            // The older one counts.
+            remove(&self.began)?;
+        } else if let Err(error) = fs::rename(&self.began, &seen)
+            && error.kind() != ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        Ok(seen)
+    }
+
+    /// Reloads the PHP sites and restarts the PHP workers that still use replaced files, or that started
+    /// while dpkg worked. The caller has the lock for a refresh.
     fn reload_sites(&self) -> Result<()> {
+        let seen = self.take_mark()?;
+        self.calm()?;
+        let old = self.old_units()?.into_iter().filter(|(_, unit)| unit.site);
+        let mut names: BTreeSet<_> = old.map(|(name, _)| name).collect();
+        let mut starting = false;
+        let left = self.began.with_extension("failed");
+        let mut again = BTreeSet::new();
+        let marked = modified(&seen)?;
+        if let Some(began) = marked {
+            again = lines(&left)?;
+            for (name, is_ready) in self.started_since(began, &again)? {
+                if is_ready {
+                    names.insert(name);
+                } else {
+                    starting |= self.php_site_unit(&name)?.is_some();
+                }
+            }
+        }
         let mut failed = Vec::new();
-        for (name, _) in self.old_units()?.into_iter().filter(|(_, unit)| unit.site) {
+        for name in names {
+            // What is left stays for the refresh after this installation.
+            self.calm()?;
             let result = match self.php_site_unit(&name)? {
                 Some(PhpUnit::Web) => self.host.exec(SYSTEMCTL, &["reload", &name]),
                 // It first finishes its job, which can take minutes.
-                Some(PhpUnit::Worker) => self.host.exec(SYSTEMCTL, &["--no-block", "restart", &name]),
+                Some(PhpUnit::Worker) => self.host.exec(SYSTEMCTL, &["--no-block", "try-restart", &name]),
                 None => continue,
             };
-            match result {
-                Ok(_) => eprintln!("{name}: uses the new files"),
-                Err(error) => failed.push(format!("{name}: {error:#}")),
+            let moved = match result {
+                Ok(_) => {
+                    eprintln!("{name}: uses the new files");
+                    again.remove(&name)
+                }
+                Err(error) => {
+                    failed.push(format!("{name}: {error:#}"));
+                    again.insert(name)
+                }
+            };
+            // At once, because an installation can end this at the next one.
+            if moved && marked.is_some() {
+                fs::write(&left, again.iter().map(|name| format!("{name}\n")).collect::<String>())?;
             }
+        }
+        // Otherwise the next look tries the rest again.
+        if failed.is_empty() && !starting {
+            remove(&left)?;
+            remove(&seen)?;
         }
         ensure!(
             failed.is_empty(),
@@ -627,6 +729,48 @@ impl<'a, H: Host> Updates<'a, H> {
             failed.join("; ")
         );
         Ok(())
+    }
+
+    /// The units of sites that started or reloaded from this time until dpkg was done, and whether they are
+    /// ready, because one that still starts cannot reload. PHP can lack an extension since then, and no file
+    /// of theirs was replaced. Those that `failed` to reload count for as long as they have the process of
+    /// that time, because a reload that fails looks like one that worked.
+    fn started_since(&self, began: u64, failed: &BTreeSet<String>) -> Result<Vec<(String, bool)>> {
+        let ended = modified(&self.dpkg)?.unwrap_or(u64::MAX);
+        let shown = self.host.exec(
+            SYSTEMCTL,
+            &[
+                "show",
+                "--timestamp=unix",
+                "--property=Id,Slice,ActiveState,StateChangeTimestamp,ActiveEnterTimestamp,ExecMainStartTimestamp",
+                "--",
+                "*-web.service",
+                "*-worker@*.service",
+            ],
+        )?;
+        let started = shown.split("\n\n").filter_map(|block| {
+            let field = |name: &str| block.lines().find_map(|line| line.strip_prefix(name));
+            let time = |name: &str| field(name)?.parse::<u64>().ok();
+            let is_ready = match field("ActiveState=")? {
+                "active" | "reloading" => true,
+                "activating" => false,
+                _ => return None,
+            };
+            let id = field("Id=")?;
+            let changed = time("StateChangeTimestamp=@")?;
+            let started = time("ExecMainStartTimestamp=@");
+            // PHP reads its extensions at the start of its process, which can be long before it is ready. A
+            // reload changes the state once more.
+            let at = if !is_ready || time("ActiveEnterTimestamp=@") == Some(changed) {
+                started.unwrap_or(changed)
+            } else {
+                changed
+            };
+            let meanwhile = at.saturating_add(FINISH) >= began && at <= ended;
+            let again = failed.contains(id) && started.is_none_or(|at| at <= ended);
+            ((meanwhile || again) && field("Slice=")? == "sokmo-sites.slice").then_some((id.to_owned(), is_ready))
+        });
+        Ok(started.collect())
     }
 
     /// `None` for a unit of a site in another language: its restart leaves a gap.
@@ -657,12 +801,14 @@ impl<'a, H: Host> Updates<'a, H> {
             .map(|(name, _)| name)
             .partition(|name| name.starts_with("sokmo-"));
         for name in others {
+            self.calm()?;
             if let Err(error) = self.host.exec(SYSTEMCTL, &["restart", &name]) {
                 failed.push(format!("{name}: {error:#}"));
             }
         }
         // The panel can be on this server and ask for this. Its programs first finish their work.
         for name in own {
+            self.calm()?;
             if let Err(error) = self.host.exec(SYSTEMCTL, &["--no-block", "restart", &name]) {
                 failed.push(format!("{name}: {error:#}"));
             }
@@ -689,6 +835,30 @@ const MYSQL_HOST: &str = "repo.mysql.com";
 
 pub fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+fn lines(path: &Path) -> Result<BTreeSet<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// When a file changed last, in seconds since 1970.
+fn modified(path: &Path) -> Result<Option<u64>> {
+    match fs::metadata(path) {
+        Ok(about) => Ok(Some(about.modified()?.duration_since(UNIX_EPOCH)?.as_secs())),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn remove(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 /// `shop-worker@2.service` comes from the file `shop-worker@.service`.

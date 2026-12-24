@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
+use crate::actions::sites::health_path_problem;
 use crate::models::{AuditLog, Site, SitePolicy, User};
 use crate::services::remote::Remote;
 
@@ -31,8 +32,8 @@ pub async fn update(
     Valid(input): Valid<NewHealthPath>,
 ) -> laravel::Result<Redirect> {
     let path = input.health_path.as_str();
-    if sokmo_engine::target::validate_health_path(path).is_err() {
-        invalid!(health_path => "Enter a path that starts with /, like /up.");
+    if let Some(problem) = health_path_problem(path) {
+        invalid!(health_path => problem);
     }
     if site.current_release_id.is_some() && path != site.health_path && !input.anyway {
         match remote.health().check(&format!("https://{}{path}", site.domain)).await {

@@ -63,6 +63,8 @@ struct Server {
     web_has: RefCell<String>,
     /// On for every site.
     everywhere: Cell<&'static [&'static str]>,
+    /// A site can be removed while the records are read without the lock.
+    guarded: Cell<bool>,
     dir: tempfile::TempDir,
 }
 
@@ -99,6 +101,7 @@ impl Server {
             page_needs: Cell::new(""),
             web_has: RefCell::default(),
             everywhere: Cell::new(&[]),
+            guarded: Cell::new(false),
             dir: tempfile::tempdir().unwrap(),
         };
         fs::create_dir(server.dir.path().join("proc")).unwrap();
@@ -404,6 +407,10 @@ impl Host for Server {
         Ok(())
     }
     fn records(&self) -> Result<Vec<Record>> {
+        ensure!(
+            !self.guarded.get() || host::try_lock(self.lock_dir().join("sokmo-agent.lock"))?.is_none(),
+            "a site was removed meanwhile"
+        );
         let files = self.files.borrow();
         files
             .iter()
@@ -574,6 +581,9 @@ impl Host for Server {
             }
             (SYSTEMCTL, "try-reload-or-restart") => {
                 ensure!(args[1] != "app-4-web.service" || self.workers_start.get(), "no reload");
+                if args[1] == "app-1-web.service" {
+                    self.pool.replace(self.file(POOL));
+                }
                 String::new()
             }
             (SYSTEMCTL, "stop") => {
@@ -769,6 +779,24 @@ fn a_limit_for_background_work_moves_only_that() {
             .file("/etc/systemd/system/app-1-worker@.service")
             .contains("SOKMO_JOB_MEMORY")
     );
+}
+
+#[test]
+fn a_limit_for_background_work_leaves_a_pool_that_waits_for_its_turn() {
+    let server = with_sites(9);
+    let restarts = host::own_lock(&server, 1).unwrap();
+    share_memory(&server, None).unwrap();
+    drop(restarts);
+    let waits = [vec![1], (2..=9).collect()];
+    assert_eq!(pools(&server), waits);
+
+    assert_eq!(server.run_to(&background(Some(256))).1, None);
+    assert_eq!(pools(&server), waits, "PHP still runs with it");
+    server.whole(OLD);
+    server.forget_calls();
+    share_left(&server).unwrap();
+    assert_eq!((pools(&server), reloads(&server)), ([vec![], (1..=9).collect()], 1));
+    assert_eq!(*server.pool.borrow(), server.file(POOL), "PHP has read it");
 }
 
 #[test]
@@ -1376,11 +1404,11 @@ fn reloads(server: &Server) -> usize {
 #[test]
 fn many_php_sites_share_the_memory_and_give_it_back() {
     let server = with_sites(8);
-    share_memory(&server).unwrap();
+    share_memory(&server, None).unwrap();
     assert!(server.calls.borrow().is_empty(), "eight fit as they are");
 
     let server = with_sites(9);
-    share_memory(&server).unwrap();
+    share_memory(&server, None).unwrap();
     assert_eq!(pools(&server), [vec![], (1..=9).collect()]);
     // The last one was written with the new rule already. Nothing restarts.
     assert_eq!(reloads(&server), 8);
@@ -1390,30 +1418,52 @@ fn many_php_sites_share_the_memory_and_give_it_back() {
         assert_eq!(record.installed.get(&path), server.files.borrow().get(&path));
     }
     server.forget_calls();
-    share_memory(&server).unwrap();
+    share_memory(&server, None).unwrap();
     assert!(server.calls.borrow().is_empty(), "once is enough");
 
     server.files.borrow_mut().remove(&registry::path(9));
-    share_memory(&server).unwrap();
+    share_memory(&server, None).unwrap();
     assert_eq!(pools(&server), [(1..=8).collect(), vec![]]);
 }
 
 #[test]
 fn a_site_that_cannot_follow_stops_no_other() {
     let server = with_sites(9);
-    // One changes its PHP version, one change was cut off, one file was edited by hand, and one
-    // does not reload.
+    // One changes its PHP version, one restarts, one change was cut off, one file was edited by hand,
+    // and one does not reload.
     let _busy = try_hold(&server, 2).unwrap().unwrap();
+    let _restarts = host::own_lock(&server, 6).unwrap();
     server.set(&registry::changing(3), "{\"php\":\"8.4\"}");
     server.workers_start.set(false);
     let edited = format!("{}; mine\n", server.files.borrow()[&pool_path(5)]);
     server.set(&pool_path(5), &edited);
 
-    let error = share_memory(&server).unwrap_err().to_string();
+    let error = share_memory(&server, None).unwrap_err().to_string();
     assert!(
         error.contains("site 4: ") && error.contains("site 5: Unmanaged or modified file"),
         "{error}"
     );
-    assert_eq!(pools(&server), [vec![2, 3, 4, 5], vec![1, 6, 7, 8, 9]]);
+    assert_eq!(pools(&server), [vec![2, 3, 4, 5, 6], vec![1, 7, 8, 9]]);
     assert_eq!(server.files.borrow()[&pool_path(5)], edited);
+
+    // Those that were busy follow by themselves.
+    drop((_busy, _restarts));
+    server.files.borrow_mut().remove(&registry::changing(3));
+    server.set(&pool_path(5), edited.strip_suffix("; mine\n").unwrap());
+    assert!(share_left(&server).is_err(), "one still does not reload");
+    assert_eq!(pools(&server), [vec![4], vec![1, 2, 3, 5, 6, 7, 8, 9]]);
+    server.workers_start.set(true);
+    server.forget_calls();
+    share_left(&server).unwrap();
+    assert_eq!(pools(&server), [vec![], (1..=9).collect()]);
+    server.forget_calls();
+    share_left(&server).unwrap();
+    assert!(server.calls.borrow().is_empty(), "once is enough");
+}
+
+#[test]
+fn a_repair_reads_the_records_while_nobody_removes_a_site() {
+    let server = with_sites(2);
+    server.guarded.set(true);
+    repair_all(&server).unwrap();
 }

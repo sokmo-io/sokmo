@@ -11,12 +11,29 @@ The page of a deploy reads only the last deploys of its site for the usual time 
 PostgreSQL could read every deploy of the others too, when this site had none for a while. The same goes for every page
 while a site is not being checked.
 
+Sokmo now says what happens to open requests when PHP reloads: they may finish for up to 10 seconds, and longer ones are
+cut off. Before, it said that no request is lost. The setting **Time for one request** says it too when it is above 10
+seconds. Long work, such as an export, belongs in the queue.
+
+**Restart** on the Updates tab no longer reloads PHP sites while the server installs packages, because PHP could start
+without one of its extensions. It says so, and you try again a few minutes later. A PHP site that reloads at such a
+moment for another reason, such as a deploy, reloads once more when the packages are done. This needs sokmo-agent 0.16.0.
+
+When Sokmo cannot read its record of one PHP site, the PHP numbers of the other sites on that server go on. Before, they
+stopped, and the server slowly lost memory. When the record is good again, the failures of that site count from then on.
+This needs sokmo-agent 0.16.0.
+
+A worker that needs minutes to finish its job no longer holds up the other sites on its server when a deploy or a person
+restarts it. Only its own site waits. A change of the site's domain still holds up the others. This needs sokmo-agent
+0.16.0.
+
 A new site refuses a health path with `..` in it, such as `/api/../up`, and says so at the field. Before, the site was saved
 and its setup failed. One site with a wrong value no longer keeps Sokmo from noticing that the scheduler of another site on
 the server stopped.
 
-Restart on a site without a release says that there is nothing to restart yet. A server that Sokmo still reaches as root and
-that has sites switches only to sokmo-agent 0.16.0 or later. With an older one its sites stay as they are.
+Restart on a site without a release says that there is nothing to restart yet, also after a first deploy that was cut off
+before it made one. A server that Sokmo still reaches as root and that has sites switches only to sokmo-agent 0.16.0 or
+later. With an older one its sites stay as they are.
 
 A server with hundreds of sites keeps getting new readings, and the warning about a full disk comes. Sokmo saves the
 reading before it asks for the sites. It asks for the services of all sites with a few commands instead of one for each
@@ -1437,6 +1454,25 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - The trial services of a PHP change have names that no site can have, such as `shop_trial-web.service`. Before, a site
   named `shop-trial` stopped every change of PHP extensions on `shop`. When systemd does not start a trial, the job says
   `trial_not_started` and names no extension.
+- `unit` waits for systemd with a lock of its one site, `/run/sokmo-site-<id>.lock`. Commands of other sites go on.
+  Commands that change the same site wait as before; `is-active` answers at once. `site apply` and `site remove` still hold
+  up the other sites while a worker finishes. A PHP site that was busy when the memory was shared between the PHP sites
+  or did not reload gets its new pool from the next `php count`, also after the agent was cut off right after a PHP site
+  came or went. `configure` leaves a busy site out and names it in its report, and the panel runs it again.
+- `php count` leaves out a record that it cannot read, and names it in its log. The requests file of such a site is emptied
+  when it is larger than 4 MB. A purge of the package takes the line for this file out of the pools that Sokmo made, and
+  the next agent puts it back. When a running PHP does not reload, still starts after 10 seconds, or systemd does not say
+  whether it runs, the purge ends with an error and names it. Purge again after its restart.
+- The removal of a site stops a trial service only when the agent began that trial.
+- `updates restart` changes nothing while apt or dpkg works, and says so. When dpkg works for more than an hour,
+  `updates refresh` reloads nothing, and `updates look` does it later. Both also reload the PHP sites that started or
+  reloaded while dpkg worked. A second apt hook notes in `/run/sokmo-dpkg-began` when that began. A site that still starts
+  or does not reload gets another try at the next look.
+- When an installation begins during `updates restart`, it stops before the next site or service and says so. It waits at
+  most 20 seconds for another restart or a refresh, and then says that this one still goes on.
+- A new limit for background work leaves the web part of a PHP site alone, also when its pool still has to follow the number
+  of PHP sites.
+- An update of packages no longer starts a worker that somebody stopped at that moment.
 
 ### 0.15.0 — 2026-12-25
 - An update of the agent no longer fails on Ubuntu 24.04 when nobody has connected with SSH since the server started.

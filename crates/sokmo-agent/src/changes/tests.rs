@@ -152,18 +152,7 @@ impl Fixture {
 
     fn changes(&self) -> Changes<'_, Server> {
         let dir = self.dir.path();
-        Changes {
-            host: &self.server,
-            dpkg: dir.join("status"),
-            info: dir.join("info"),
-            dpkg_lock: dir.join("no-lock"),
-            daily_lock: dir.join("daily"),
-            look_lock: dir.join("look"),
-            lock: dir.join("lock"),
-            after_update: Duration::from_millis(20),
-            after_restart: Duration::from_millis(20),
-            pause: Duration::from_millis(1),
-        }
+        Changes::in_folder(&self.server, dir, dir.join("no-lock"), Duration::from_secs(60))
     }
 
     fn check(&self) {

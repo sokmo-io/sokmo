@@ -18,6 +18,9 @@ use changes::ServerChanges;
 /// The first sokmo-agent that answers `updates status`.
 pub const UPDATES_AGENT: (u64, u64, u64) = (0, 13, 0);
 
+/// The first sokmo-agent whose `updates restart` also reloads PHP sites that started while apt installed.
+pub const RELOADS_STARTED_AGENT: (u64, u64, u64) = (0, 16, 0);
+
 /// How old the last good look at a source may be. Afterwards nobody knows what waits.
 pub const LOOK_VALID: Duration = Duration::from_secs(48 * 60 * 60);
 
@@ -147,7 +150,7 @@ pub struct OldFiles {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OldFilesKind {
-    /// A PHP site. The agent reloads it by itself without losing a request.
+    /// A PHP site. The agent reloads it by itself. Requests of up to 10 seconds finish.
     PhpSite,
     /// A Rust or Go site. Its restart leaves a gap, so a person decides.
     Site,
@@ -239,6 +242,12 @@ pub fn status() -> RemoteCommand {
         timeout: Duration::from_secs(60),
     }
 }
+
+/// What [`restart`] says while apt or dpkg works. Nothing changes then.
+pub const INSTALLING: &str = "The server is installing packages. Try again in a few minutes.";
+
+/// What [`restart`] says when another one or a refresh is at work.
+pub const RESTARTING: &str = "Another restart is still going on. Try again in a minute.";
 
 /// Reloads the PHP sites and restarts the services that use old files, then answers like
 /// [`status`]. Rust and Go sites and the database programs stay as they are.

@@ -606,6 +606,7 @@ it('says why a restart helps, and leads to what is still on old files', () => {
         old_files: [{ kind: 'service', name: 'redis-server.service', php: false }],
         skipped: 0,
         agent_needed: '0.13.0',
+        reloads_started: true,
     };
     const needed = { at, reboot_required: true };
     const fine = { at, reboot_required: false };

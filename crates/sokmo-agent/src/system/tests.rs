@@ -250,8 +250,12 @@ impl Machine {
 
 impl Host for Machine {
     fn records(&self) -> Result<Vec<registry::Record>> {
-        let record = self.config(&registry::path(1))?.filter(|_| self.known.get());
-        record.iter().map(|text| registry::Record::decode(text)).collect()
+        let files = self.files.borrow();
+        let records = [1, 2].into_iter().filter_map(|id| files.get(&registry::path(id)));
+        records
+            .filter(|_| self.known.get())
+            .map(|text| registry::Record::decode(text))
+            .collect()
     }
     fn web_page(&self, _: u16, _: &str, _: &str, _: std::time::Duration) -> Result<u16> {
         Ok(302)
@@ -1270,6 +1274,22 @@ fn a_failed_registry_write_restores_cron_and_reports_one_line() -> Result<()> {
     let site = record.site.target()?;
     let files = registry::render(&host, &site)?;
     assert!(registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?.is_some());
+    Ok(())
+}
+
+#[test]
+fn configure_leaves_out_a_site_whose_units_restart() -> Result<()> {
+    let (host, record) = upgrade();
+    let configured = || configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record.clone()], None)));
+    let before = host.config(&registry::path(1))?;
+    let restarts = crate::host::own_lock(&host, 1)?;
+    configured();
+    assert_eq!(tuning_errors(&host), ["site 1: A command of this site is running"]);
+    assert_eq!(host.config(&registry::path(1))?, before);
+    drop(restarts);
+    configured();
+    assert!(tuning_errors(&host).is_empty());
+    assert_ne!(host.config(&registry::path(1))?, before);
     Ok(())
 }
 
@@ -3391,7 +3411,7 @@ fn what_was_written_before_a_cut_off_is_loaded_by_the_next_run() -> Result<()> {
     cut_off_and_repeat("a pool by an apply", &host, php)?;
     again();
     cut_off_and_repeat("a pool by its share of the memory", &host, |host| {
-        crate::change::share_memory(host)
+        crate::change::share_memory(host, None)
     })
 }
 
@@ -3512,6 +3532,63 @@ fn removing_a_site_takes_a_change_that_was_cut_off_with_it() -> Result<()> {
     assert!(left.is_empty(), "{left:?}");
     let calls = host.calls.borrow().join("\n");
     assert!(calls.contains("stop app-1-trial.service") && !calls.contains(" restart app-1"));
+    // Without its pool file, a service with the other name is not from Sokmo.
+    assert!(!calls.contains("stop app-1_trial.service"));
+    drop(calls);
+
+    let host = Machine::default();
+    let record = cut_off_change(&host)?;
+    host.install("/run/app-1-trial.conf", None)?;
+    host.install("/run/app-1_trial.conf", Some("trial"))?;
+    crate::unregister(&host, &[record], 1, false)?;
+    let calls = host.calls.borrow().join("\n");
+    assert!(calls.contains("stop app-1_trial.service") && !calls.contains("stop app-1-trial.service"));
+    Ok(())
+}
+
+#[test]
+fn a_cut_after_a_php_site_came_or_went_leaves_word_to_share_the_memory() -> Result<()> {
+    let host = Machine::default();
+    host.php.set(true);
+    host.known.set(true);
+    let mark = "/var/lib/sokmo/php-memory-left";
+    let marked_before = |change: &str| {
+        let calls = host.calls.take();
+        let at = |text: &str| calls.iter().position(|call| call == text);
+        let first = at(&format!("write {mark}"));
+        assert!(first.is_some() && first < at(change), "{calls:#?}");
+    };
+    crate::apply(&host, php_spec(1), &[])?;
+    marked_before(&format!("write {}", registry::path(1)));
+    assert!(!host.exists(mark)?, "all is done");
+    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    crate::apply(&host, php_spec(1), std::slice::from_ref(&record))?;
+    assert!(!host.calls.take().iter().any(|call| call.contains(mark)));
+    crate::unregister(&host, &[record], 1, false)?;
+    // The last of these takes the record away.
+    marked_before(&format!("write {}", registry::path(1)));
+    assert!(!host.exists(mark)?, "all is done");
+    Ok(())
+}
+
+#[test]
+fn a_new_php_site_leaves_nothing_to_share_unless_another_site_is_busy() -> Result<()> {
+    let mark = "/var/lib/sokmo/php-memory-left";
+    for busy in [false, true] {
+        let host = Machine::default();
+        host.php.set(true);
+        host.known.set(true);
+        // The command has the lock of its own site.
+        let first = crate::host::own_lock(&host, 1)?;
+        crate::apply(&host, php_spec(1), &[])?;
+        assert!(!host.exists(mark)?, "the only site");
+        let _still_works = busy.then_some(first);
+        let _own = crate::host::own_lock(&host, 2)?;
+        let mut second = php_spec(2);
+        second.share_with = Some("owner-1".into());
+        crate::apply(&host, second, &host.records()?)?;
+        assert_eq!(host.exists(mark)?, busy, "the second site");
+    }
     Ok(())
 }
 

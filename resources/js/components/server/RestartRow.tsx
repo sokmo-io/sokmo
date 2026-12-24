@@ -54,6 +54,7 @@ export function RestartRow({
             serverId={server.id}
             serverName={server.name}
             rows={[...restarts.phpSites, ...restarts.services]}
+            started={updates?.reloads_started}
         >
             {both ? 'Restart both' : 'Restart'}
         </RestartOldFiles>

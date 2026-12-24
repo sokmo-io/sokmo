@@ -12,7 +12,7 @@ use std::os::unix::fs::MetadataExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::host::{Host, System, metadata, read, remove, replace};
+use crate::host::{Host, System, metadata, read, remove, replace, try_own_lock};
 use crate::{SYSTEMCTL, account, enable_site, php, postgres, registry};
 use sokmo_engine::database::ownership_sql;
 use sokmo_engine::provision::ProvisionRole;
@@ -830,7 +830,8 @@ fn reconcile(
     if host.exists(&registry::removing(record.site.id))? {
         return Ok(());
     }
-    // During a change this is an error, so the panel runs `configure` again later.
+    // During a restart or a change this is an error, so the panel runs `configure` again later.
+    let _own = try_own_lock(host, record.site.id)?.context("A command of this site is running")?;
     crate::change::settle(host, record)?;
     let site = registry::validate(&record.site, records, port)?;
     account(host, &site.user, Some(record.uid), None, false)?;

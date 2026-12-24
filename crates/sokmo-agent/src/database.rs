@@ -357,6 +357,9 @@ fn add(host: &impl Host, php: &Php<'_, impl Host>, program: &Program, wanted: &I
             let script = include_str!("database/first-data.sh");
             host.exec("/usr/bin/dash", &["-ec", script, "first-data"])?;
         }
+        // Together, or a count between them finds nothing to share yet and takes the mark away.
+        let _locks = host::site_locks(host)?;
+        crate::change::will_share(host)?;
         host.install(UNFINISHED, None)?;
     }
     clear_tries(host, program.unit)?;
@@ -555,7 +558,7 @@ fn make_room(host: &impl Host) -> Result<()> {
     let _locks = host::site_locks(host)?;
     system::share_with_databases(host)?;
     // The limit is right from the next change or the next agent on.
-    if let Err(error) = crate::change::share_memory(host) {
+    if let Err(error) = crate::change::share_memory(host, None) {
         eprintln!("Cannot share the memory between the PHP sites: {error:#}");
     }
     Ok(())

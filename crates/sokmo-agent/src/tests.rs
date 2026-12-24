@@ -1019,3 +1019,86 @@ fn php_sites_reload_the_web_server_where_others_restart_it() {
         ]
     );
 }
+
+/// A server where a restart lasts until the test ends it. Each command runs in a thread of its own.
+struct Slow {
+    locks: std::path::PathBuf,
+    restart: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+}
+
+impl Host for Slow {
+    fn lock_dir(&self) -> std::path::PathBuf {
+        self.locks.clone()
+    }
+
+    fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+        assert_eq!(program, SYSTEMCTL);
+        if let Some((began, end)) = self.restart.as_ref().filter(|_| args[0] == "restart") {
+            began.send(())?;
+            end.recv()?;
+        }
+        Ok("active".into())
+    }
+}
+
+#[test]
+fn a_long_restart_holds_up_only_its_own_site() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let begin = |command: &str, restart| {
+        let (tell, done) = channel();
+        let host = Slow {
+            locks: dir.path().into(),
+            restart,
+        };
+        let command = command.to_owned();
+        std::thread::spawn(move || {
+            let args: Vec<_> = command.split(' ').collect();
+            let data = match args[..] {
+                ["site", "apply"] => serde_json::to_vec(&spec(1)).unwrap(),
+                _ => Vec::new(),
+            };
+            let (_site, locks) = command_locks(&host, &args, &data).unwrap();
+            if let ["unit", id, verb, kind] = args[..] {
+                let site = spec(id.parse().unwrap()).target().unwrap();
+                unit_command(&host, &site, verb, kind, locks).unwrap();
+            }
+            let _ = tell.send(());
+        });
+        done
+    };
+    let soon = Duration::from_secs(10);
+
+    let ((began, begun), (finish, end)) = (channel(), channel());
+    let restart = begin("unit 1 restart workers", Some((began, end)));
+    begun.recv_timeout(soon).unwrap();
+    for command in [
+        "unit 1 is-active workers",
+        "unit 2 is-active all",
+        "unit 2 restart workers",
+        "site remove 2",
+    ] {
+        assert!(begin(command, None).recv_timeout(soon).is_ok(), "{command} waits");
+    }
+    let own = [
+        "unit 1 restart all",
+        "site apply",
+        "site remove 1",
+        "site remove 1 --drop-database",
+        "site release 1 1111111aaaaaaa migrate",
+    ]
+    .map(|command| (command, begin(command, None)));
+    for (command, done) in &own {
+        assert!(
+            done.recv_timeout(Duration::from_millis(100)).is_err(),
+            "{command} began"
+        );
+    }
+    finish.send(()).unwrap();
+    restart.recv_timeout(soon).unwrap();
+    for (command, done) in &own {
+        assert!(done.recv_timeout(soon).is_ok(), "{command} never began");
+    }
+}

@@ -807,9 +807,10 @@ fn only_these_commands_exist_and_none_takes_input() {
 
 #[test]
 fn a_refresh_goes_on_when_nothing_holds_the_lock_of_dpkg() {
-    while_dpkg_works("/nonexistent/lock", || Ok(())).unwrap();
+    let works = |lock: &Path| while_dpkg_works(lock, Duration::ZERO, || Ok(())).unwrap();
+    assert!(works("/nonexistent/lock".as_ref()));
     let file = tempfile::NamedTempFile::new().unwrap();
-    while_dpkg_works(file.path(), || Ok(())).unwrap();
+    assert!(works(file.path()));
 }
 
 #[test]

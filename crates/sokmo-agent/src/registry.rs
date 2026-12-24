@@ -50,11 +50,12 @@ impl Record {
             .collect();
     }
 
-    /// Whether Sokmo wrote this file, also in a change that was cut off.
-    pub fn wrote(&self, path: &str, text: &String) -> bool {
+    /// Whether Sokmo wrote this file, also in a change that was cut off, or before the package was purged.
+    pub fn wrote(&self, path: &str, text: &str) -> bool {
         [&self.installed, &self.coming]
             .iter()
-            .any(|files| files.get(path) == Some(text))
+            .filter_map(|files| files.get(path))
+            .any(|known| known == text || crate::usage::uncounted(known) == text)
     }
 
     pub fn save(&self, host: &impl Host) -> Result<()> {
@@ -126,21 +127,33 @@ pub fn tidy(dir: &Path) -> Result<()> {
 }
 
 pub fn load() -> Result<Vec<Record>> {
-    let mut records = Vec::new();
-    for entry in fs::read_dir(DIR)? {
+    entries(DIR.as_ref(), read)?
+        .into_iter()
+        .map(|(_, record)| record)
+        .collect()
+}
+
+/// The name of each entry, and what is in it.
+pub fn entries(dir: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Result<Vec<(String, Result<Record>)>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
         let file = entry?.path();
         if file.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let name = file.to_str().context("bad registry path")?;
-        let record = Record::decode(&read(name)?.context("missing registry entry")?)?;
-        ensure!(
-            path(record.site.id) == name && fs::symlink_metadata(name)?.mode() & 0o7777 == 0o600,
-            "Invalid registry entry {name}"
-        );
-        records.push(record);
+        let record = (|| {
+            let name = file.to_str().context("bad registry path")?;
+            let record = Record::decode(&read(name)?.context("missing registry entry")?)?;
+            ensure!(
+                file == dir.join(format!("{}.json", record.site.id))
+                    && fs::symlink_metadata(name)?.mode() & 0o7777 == 0o600,
+                "Invalid registry entry {name}"
+            );
+            Ok(record)
+        })();
+        entries.push((file.to_string_lossy().into_owned(), record));
     }
-    Ok(records)
+    Ok(entries)
 }
 
 pub fn validate(spec: &SiteSpec, records: &[Record], panel_port: Option<u16>) -> Result<SiteTarget> {

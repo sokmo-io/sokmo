@@ -127,6 +127,15 @@ pub trait Host {
         }
     }
 
+    /// The same with the entries that cannot be read, for work that changes no site.
+    fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
+        if self.exists(registry::DIR)? {
+            registry::entries(registry::DIR.as_ref(), read)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
     /// The HTTP status that a site's PHP-FPM gives. See [`fastcgi::status`].
     fn page(&self, socket: &str, owner: Option<u32>, page: &Page, limit: Duration) -> Result<u16> {
         fastcgi::status(socket, owner, page, limit)
@@ -471,6 +480,21 @@ impl Drop for Lock {
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
+}
+
+/// For a command that can wait long for systemd: it keeps this lock of its one site, and lets go of
+/// [`site_locks`] meanwhile, so that no other site waits. Taken before those. Whoever has those only
+/// tries it.
+pub fn own_lock(host: &impl Host, id: u64) -> Result<Lock> {
+    lock(own_path(host, id))
+}
+
+pub fn try_own_lock(host: &impl Host, id: u64) -> Result<Option<Lock>> {
+    try_lock(own_path(host, id))
+}
+
+fn own_path(host: &impl Host, id: u64) -> PathBuf {
+    host.lock_dir().join(format!("sokmo-site-{id}.lock"))
 }
 
 /// Every command that changes a site takes both. `configure` takes only the second, because the

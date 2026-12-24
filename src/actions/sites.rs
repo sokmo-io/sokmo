@@ -68,6 +68,12 @@ pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> lara
         })
         .await?;
     }
+    // Without a release, systemd starts nothing and does not call that a failure.
+    if site.release_unknown() && state == "inactive" {
+        return Err(laravel::Error::msg(
+            "the server has no release of this site, so nothing started. Deploy it first.",
+        ));
+    }
     if site.running_release.is_some() {
         super::releases::refresh_running(remote, site).await?;
     }
@@ -449,12 +455,22 @@ async fn install_again(user: &User, site: &Site) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Why `path` cannot be a site's health path.
+pub fn health_path_problem(path: &str) -> Option<&'static str> {
+    sokmo_engine::target::validate_health_path(path).err()?;
+    Some(if path.split('/').any(|part| part == "..") {
+        "Leave out the “..” and enter the whole path, like /up."
+    } else {
+        "Enter a path that starts with /, like /up."
+    })
+}
+
 /// Saves the site and queues its setup. When the server of its database lacks the program, that is
 /// installed first and the setup waits for it.
 pub async fn create(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
     let path = input.health_path.as_deref().unwrap_or("/up");
-    if sokmo_engine::target::validate_health_path(path).is_err() {
-        invalid!(health_path => "Enter a path that starts with /, like /up.");
+    if let Some(problem) = health_path_problem(path) {
+        invalid!(health_path => problem);
     }
     let (site, server, installation) = Box::pin(save(user, team_id, input)).await?;
     if let Some(id) = installation {

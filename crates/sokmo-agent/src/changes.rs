@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::SiteTarget;
 use sokmo_engine::updates::changes::{ProgramChange, SAME_CHANGE, ServerChange, ServerChanges, StoppedService};
@@ -117,6 +117,8 @@ pub struct Changes<'a, H> {
     after_update: Duration,
     after_restart: Duration,
     pause: Duration,
+    /// How long dpkg may work.
+    patience: Duration,
 }
 
 pub fn configure(host: &impl Host) -> Result<()> {
@@ -137,6 +139,25 @@ impl<'a, H: Host> Changes<'a, H> {
             after_update: AFTER_UPDATE,
             after_restart: AFTER_RESTART,
             pause: Duration::from_secs(3),
+            patience: Duration::from_secs(60 * 60),
+        }
+    }
+
+    /// For tests: everything is in one folder.
+    #[cfg(test)]
+    pub fn in_folder(host: &'a H, dir: &std::path::Path, dpkg_lock: PathBuf, patience: Duration) -> Self {
+        Self {
+            host,
+            dpkg: dir.join("status"),
+            info: dir.join("info"),
+            dpkg_lock,
+            daily_lock: dir.join("daily"),
+            look_lock: dir.join("look"),
+            lock: dir.join("lock"),
+            after_update: Duration::from_millis(20),
+            after_restart: Duration::from_millis(20),
+            pause: Duration::from_millis(1),
+            patience,
         }
     }
 
@@ -155,12 +176,14 @@ impl<'a, H: Host> Changes<'a, H> {
     }
 
     /// Waits for dpkg. Whether apt's daily work installs, now that `automatic` said so or while this waits:
-    /// the hook of an earlier step may have begun just before the daily work did.
+    /// the hook of an earlier step may have begun just before the daily work did. An error when dpkg
+    /// does not end.
     pub fn wait(&self, mut automatic: bool) -> Result<bool> {
-        while_dpkg_works(&self.dpkg_lock, || {
+        let ended = while_dpkg_works(&self.dpkg_lock, self.patience, || {
             automatic = automatic || self.daily_work()?;
             Ok(())
         })?;
+        ensure!(ended, "dpkg still works after {} minutes", self.patience.as_secs() / 60);
         Ok(automatic)
     }
 

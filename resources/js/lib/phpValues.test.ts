@@ -4,6 +4,7 @@ import type { PhpMore, PhpValues } from '@/types/models';
 
 import {
     aboutMore,
+    FINISH_SECONDS,
     maxMemory,
     nextPhp,
     phpChanges,
@@ -196,4 +197,15 @@ it('knows when the largest page has no room any more', () => {
     expect(phpTooSmall(page(203), { memory: 256, max_memory: 256 })).toBeNull();
     // It raises its own limit, so a lower normal one changes nothing for it.
     expect(phpTooSmall(page(203), { memory: 64 })).toBeNull();
+});
+
+it('gives open requests as long as the pool file does', () => {
+    const [pool] = Object.values(
+        import.meta.glob<string>('../../../ops/templates/site-php-web.conf', {
+            query: '?raw',
+            import: 'default',
+            eager: true,
+        }),
+    );
+    expect(pool).toContain(`\nprocess_control_timeout = ${FINISH_SECONDS}s\n`);
 });
