@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { CommandText } from '@/components/CommandBox';
 import { CopyConnection, ShowPassword } from '@/components/database/AppLogin';
 import { Logins } from '@/components/database/Logins';
 import { NewPassword } from '@/components/database/NewPassword';
@@ -418,7 +419,7 @@ function CommandLine({ label, value }: { label: string; value?: string }) {
     return (
         <div className="flex items-center gap-3 rounded-lg border border-line bg-sunken py-1.5 pr-1.5 pl-3">
             <code className="min-w-0 flex-1 text-[12px] leading-[18px] text-fg [overflow-wrap:anywhere]">
-                {value ?? <Skeleton className="w-64" />}
+                {value ? <CommandText value={value} /> : <Skeleton className="w-64" />}
             </code>
             <CopyButton size="sm" aria-label={label} value={value ?? ''} className={value ? undefined : 'invisible'} />
         </div>

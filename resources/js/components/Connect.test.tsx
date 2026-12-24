@@ -48,9 +48,12 @@ const server: ServerDetail = {
 function view(changes: Partial<ServerDetail>) {
     return renderToStaticMarkup(<Show server={{ ...server, ...changes }} sites={[]} steps={[]} can_manage />);
 }
+/** What a person reads and copies, without the colours. */
+const words = (html: string) =>
+    Object.assign(document.createElement('div'), { innerHTML: html }).textContent.replaceAll('\u00a0', ' ');
 it('requires an owner to verify an unpinned host before provisioning', () => {
     const html = view({ host_key_fingerprint: null });
-    expect(html).toContain('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub');
+    expect(words(html)).toContain('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub');
     expect(html).toContain('Verify host key');
     expect(html).toMatch(/<button[^>]+disabled[^>]*>[^<]*(?:<[^>]+>)*Start provisioning/);
     expect(view({})).toContain('SHA256:pinned');
@@ -192,12 +195,10 @@ it('only renders a fresh command for the right draft, then shows the failed chec
     handoff({ id: 'one', expires_at, command, wget_command });
     expect(view({ id: 'two', connection })).not.toContain('secret');
     const waiting = view({ connection });
-    expect(waiting).toContain(command);
-    const alternative = waiting.match(
-        /<details><summary[^>]*>No curl\? Use wget instead<\/summary>.*?<\/details>/,
-    )?.[0];
-    expect(alternative).toContain(wget_command);
-    expect(alternative).toContain('>Copy<');
+    expect(words(waiting)).toContain(command);
+    // One command at a time: the other one is a press away.
+    expect(words(waiting)).not.toContain(wget_command);
+    expect(waiting.match(/>Copy</g)).toHaveLength(1);
     expect(waiting).toContain('Waiting for your server');
     const buttons = waiting.match(/<button\b.*?<\/button>/g) ?? [];
     expect(buttons.find((button) => button.includes('>Copy<'))).toContain('bg-accent');
@@ -205,10 +206,9 @@ it('only renders a fresh command for the right draft, then shows the failed chec
     expect(waiting).not.toContain('Start provisioning');
     const retry = { ...connection, reported: true, failures: ['Free disk space.'] };
     const failed = view({ connection: retry });
-    expect(failed).toMatch(/<aside.*?Connection checks.*?Free disk space./s);
+    expect(failed.match(/Free disk space\./g)).toHaveLength(1);
     expect(failed).toContain('run the same command again');
-    expect(failed).toContain(command);
-    expect(failed).toContain(wget_command);
+    expect(words(failed)).toContain(command);
     expect(failed).not.toContain('Continue setup');
     const revoked = view({ connection: { ...retry, active: false, host_changed: true } });
     expect(revoked).not.toContain('secret');
@@ -412,7 +412,7 @@ it('turns automatic restarts off at once and offers Undo in the toast', async ()
     }
 });
 
-it('continues the connection report with actual provisioning output in one checklist', () => {
+it('continues the connection report with actual provisioning output beside the steps', () => {
     const html = renderToStaticMarkup(
         <Show
             server={{
@@ -438,10 +438,11 @@ it('continues the connection report with actual provisioning output in one check
             can_manage
         />,
     );
-    const list = html.match(/<ol[^>]*>.*?<\/ol>/gs)?.find((part) => part.includes('Ubuntu 24.04 or 26.04'));
-    expect(list).toMatch(
-        /Ubuntu 24.04 or 26.04.*?Panel SSH key.*?SSH connection.*?Connected to web.*?Install packages.*?running/s,
-    );
+    const list = html.match(/<ol[^>]*>.*?<\/ol>/gs)?.find((part) => part.includes('Install packages'));
+    expect(list).toMatch(/SSH connection.*?Connected to web.*?Install packages.*?running/s);
+    // The checks stand beside it, once.
+    expect(list).not.toContain('Panel SSH key');
+    expect(html).toMatch(/<aside.*?Run the command.*?Checks.*?System.*?SSH.*?Setup.*?Now/s);
     expect(list).not.toContain('animation-delay');
 });
 
@@ -578,7 +579,7 @@ it('shows the owner’s saved keys and confirms a root key with a copyable SSH c
             visit.onFinish?.(expect.anything());
         });
         expect(document.querySelector('dialog[open]')).toBeNull();
-        const success = document.querySelector('[role="status"]')!;
+        const success = [...document.querySelectorAll('[role="status"]')].find((one) => one.querySelector('button'))!;
         expect(success.textContent).toContain('MacBook is on root. Test it:ssh root@203.0.113.8');
         expect(success.querySelector('button')?.getAttribute('aria-label')).toContain('Copy SSH command');
         act(() => button('Continue setup').click());

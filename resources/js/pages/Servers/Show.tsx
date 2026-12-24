@@ -1,4 +1,4 @@
-import { router, useForm, useHttp, usePage, Link } from '@inertiajs/react';
+import { router, useForm, usePage, Link } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
@@ -12,7 +12,7 @@ import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
 import { NextStep } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
-import { partName, ProviderChip, providerName } from '@/components/icons/Chips';
+import { ProviderChip, providerName } from '@/components/icons/Chips';
 import { ServerAddress } from '@/components/ServerAddress';
 import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Menu, type MenuItem } from '@/components/Menu';
@@ -21,6 +21,7 @@ import { PartPicker } from '@/components/PartPicker';
 import { DetailsToggle } from '@/components/PhoneRows';
 import { Access } from '@/components/server/Access';
 import { InlineCode, PublicKey, ReadOnlyNote, Summary } from '@/components/server/bits';
+import { ConnectPicture, ConnectSteps, Waiting, WaitingFor } from '@/components/server/Connect';
 import { EditServer, ServerProject, useServerProject } from '@/components/server/EditServer';
 import { FixDialog, type FixKind } from '@/components/server/FixDialog';
 import { focusRetrust, HostKeyCard } from '@/components/server/HostKey';
@@ -42,16 +43,15 @@ import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
-import { useNow } from '@/hooks/useNow';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useServerSwitcher } from '@/hooks/useServerSwitcher';
 import { useWide } from '@/hooks/useWide';
-import { Context, FormLayout } from '@/layouts/FormLayout';
+import { FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
 import { addProgramHref, hasSecondProgram, programNames } from '@/lib/databasePrograms';
-import { formatDuration, formatList, formatServerSize, plural } from '@/lib/format';
+import { formatServerSize, plural } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
-import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
+import { commandFor } from '@/lib/installCommand';
 import { newDatabaseHref, partLabel, serverParts, tabHref } from '@/lib/serverParts';
 import { serverAnswer } from '@/lib/serverState';
 import { lookFor, provisionLabels, serverStatus, type StatusLook } from '@/lib/status';
@@ -138,6 +138,8 @@ export default function ServersShow(page: ServerShowPageProps) {
     const waiting = server.status === 'waiting';
     const provisioning = server.status === 'provisioning';
     const connection = server.connection;
+    // It came through "Connect your server", and keeps the picture and the steps of that page.
+    const connected = (provisioning || failed) && Boolean(connection?.reported);
     const accessBlocked =
         failed && Boolean(server.provision_error?.includes('Setup stopped before changing SSH passwords'));
     // A key of yours already on root is the proof setup needs: say so plainly instead of warning.
@@ -277,12 +279,11 @@ export default function ServersShow(page: ServerShowPageProps) {
                     ]}
                     title="Connect your server"
                     actions={project}
-                    badge={<RoleChip role={server.role} />}
                 />
                 {canManage ? (
                     <Waiting key={server.id} server={server} reveal={awaitingReport} />
                 ) : (
-                    <ReadOnlyNote>Waiting for an owner or admin to connect this server.</ReadOnlyNote>
+                    <WaitingFor server={server} />
                 )}
             </>
         );
@@ -351,8 +352,8 @@ export default function ServersShow(page: ServerShowPageProps) {
                         { label: server.name, switcher },
                     ]}
                     title={server.name}
-                    description={address}
-                    badge={<RoleChip role={server.role} />}
+                    description={connection ? undefined : address}
+                    badge={connection ? undefined : <RoleChip role={server.role} />}
                     actions={
                         <>
                             {project}
@@ -361,14 +362,15 @@ export default function ServersShow(page: ServerShowPageProps) {
                     }
                 />
                 {canManage ? (
-                    <FormLayout aside={<ConnectionStatus server={server} reveal={awaitingReport} />}>
-                        <Card>
+                    <FormLayout level aside={<ConnectSteps server={server} reveal={awaitingReport} />}>
+                        <Card className="flex flex-col">
+                            {connection && <ConnectPicture server={server} line="connected" />}
                             <CardHeader
                                 title="Confirm access"
                                 icon="ssh-key"
                                 description="Check your recovery options before setup"
                             />
-                            <div className="grid gap-3 p-4">
+                            <div className="grid grow content-start gap-3 p-4">
                                 {pinned ? accessCheck : <HostKeyCard server={server} mismatch={false} />}
                                 {accessBlocked && (
                                     <p className="text-ui text-attention-fg">
@@ -385,13 +387,15 @@ export default function ServersShow(page: ServerShowPageProps) {
                                         Continue setup
                                     </Button>
                                 </ActionBar>
-                                {waiting && (
-                                    <details className="group">
-                                        <Summary>Server options</Summary>
-                                        <RemoveServerButton server={server} disabled={false} />
-                                    </details>
-                                )}
                             </div>
+                            {waiting && (
+                                <details className="group border-t border-line">
+                                    <Summary icon="settings">Server options</Summary>
+                                    <div className="flex justify-end px-4 pt-1.5 pb-4 sm:px-5">
+                                        <RemoveServerButton server={server} disabled={false} />
+                                    </div>
+                                </details>
+                            )}
                         </Card>
                     </FormLayout>
                 ) : (
@@ -522,7 +526,8 @@ export default function ServersShow(page: ServerShowPageProps) {
                 badge={<StateLabel size="sm" look={look} />}
                 pages={tab && <PartPicker name={server.name} tab={tab} parts={serverParts(page)} state={[look]} />}
                 description={
-                    (tab === null || tab === 'overview') && (
+                    (tab === null || tab === 'overview') &&
+                    !(connected && provisioning) && (
                         <span
                             id="server-facts"
                             className={cn(
@@ -620,10 +625,15 @@ export default function ServersShow(page: ServerShowPageProps) {
                     )
                 }
                 // There the button is a plus beside the name, so the pages come right after it.
-                actionsClassName={listed || (ready && tab === 'overview') ? 'max-lg:hidden' : 'max-sm:justify-end!'}
+                actionsClassName={
+                    listed || (ready && tab === 'overview')
+                        ? 'max-lg:hidden'
+                        : // The card stays where it was while the server waited.
+                          connected && provisioning
+                          ? 'max-sm:hidden'
+                          : 'max-sm:justify-end!'
+                }
             />
-
-            {pinned && server.status === 'provisioning' && <NextStep after="server" id={server.id} />}
 
             {!pinned && !failed && <HostKeyCard server={server} mismatch={false} />}
 
@@ -710,96 +720,109 @@ export default function ServersShow(page: ServerShowPageProps) {
             )}
 
             {(provisioning || failed) && (
-                <Card as="section" aria-labelledby="setup-title" className={cn(failed && 'border-danger-line')}>
-                    <CardHeader
-                        icon="server"
-                        id="setup-title"
-                        title={
-                            hostKeyMismatch
-                                ? 'Stopped: this server’s identity changed'
-                                : failed
-                                  ? unreachable
-                                      ? 'Couldn’t reach your server over SSH'
-                                      : 'Setup stopped'
-                                  : 'Setting up the server'
-                        }
-                        actions={
-                            <span className="num text-[11.5px] text-fg-muted">
-                                {done}/{items.length} steps
-                            </span>
-                        }
-                    />
-                    <div className="flex flex-col gap-3 px-4 pb-3">
-                        <p className="prose-width text-[12.5px] leading-relaxed text-fg-muted">
-                            {hostKeyMismatch
-                                ? 'The server answered with a different SSH host key than the one Sokmo trusted, so nothing was sent to it. Read “SSH host key” below before you retry.'
-                                : failed
-                                  ? unreachable
-                                      ? `Allow SSH from the panel through your provider’s firewall on port ${server.ssh_port ?? 22}. Check that SSH is running, then retry.`
-                                      : 'One step failed, so setup stopped there. Fix what it needs on the server, then retry: setup resumes at the step that failed.'
-                                  : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'}
-                        </p>
-                        <SetupBar total={items.length} done={done} failed={failed} />
-                        {failed && server.provision_error && (
-                            <pre className="rounded-md border border-danger-line bg-danger-muted px-3 py-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-danger-fg [overflow-wrap:anywhere]">
-                                {server.provision_error}
-                            </pre>
-                        )}
-                    </div>
-                    <div aria-live="polite" className="border-t border-line">
-                        <StepChecklist
-                            items={[...(droplet ? dropletSteps(droplet, true) : []), ...checks, ...items]}
-                            reveal={awaitingReport ? checks.length : 0}
-                            waterfall
+                <FormLayout aside={connected && <ConnectSteps server={server} reveal={awaitingReport} />}>
+                    <Card as="section" aria-labelledby="setup-title" className={cn(failed && 'border-danger-line')}>
+                        {connected && provisioning && <ConnectPicture server={server} line="connected" />}
+                        <CardHeader
+                            icon="server"
+                            id="setup-title"
+                            title={
+                                hostKeyMismatch
+                                    ? 'Stopped: this server’s identity changed'
+                                    : failed
+                                      ? unreachable
+                                          ? 'Couldn’t reach your server over SSH'
+                                          : 'Setup stopped'
+                                      : 'Setting up the server'
+                            }
+                            actions={
+                                <span className="num text-[11.5px] text-fg-muted">
+                                    {done}/{items.length} steps
+                                </span>
+                            }
                         />
-                    </div>
-                    {failed && !hostKeyMismatch && server.public_key && (
-                        <details className="group border-t border-line">
-                            <Summary>Couldn’t connect? Check Sokmo’s key is on the server</Summary>
-                            <div className="flex flex-col gap-2 px-4 pb-4">
-                                <PublicKey value={server.public_key} />
-                                <CommandBox value={authorizeCommand(server.public_key)} label="Copy command" />
-                            </div>
-                        </details>
-                    )}
-                    {failed && (
-                        <div className="flex flex-col items-start gap-3 border-t border-line px-4 py-3.5">
-                            {canManage ? (
-                                <>
-                                    <FormAlert title="Couldn’t retry" messages={startMessages} />
-                                    <ActionBar>
-                                        <Button
-                                            icon="rollback"
-                                            variant={hostKeyMismatch || !pinned ? 'default' : 'primary'}
-                                            onClick={provision}
-                                            disabled={!pinned}
-                                            loading={starting}
-                                            loadingText="Retrying"
-                                        >
-                                            Retry
-                                        </Button>
-                                        {hostKeyMismatch && (
-                                            <Button href="#host-key" icon="firewall">
-                                                Check the host key
-                                            </Button>
-                                        )}
-                                    </ActionBar>
-                                    {!pinned && (
-                                        <p className="self-end text-[12.5px] text-fg-muted">
-                                            To retry,{' '}
-                                            <a href="#host-key" className="tap-compact text-accent-fg hover:underline">
-                                                verify the host key
-                                            </a>{' '}
-                                            first.
-                                        </p>
-                                    )}
-                                </>
-                            ) : (
-                                <ReadOnlyNote>Only owners and admins can retry provisioning.</ReadOnlyNote>
+                        <div className="flex flex-col gap-3 px-4 pb-3">
+                            <p className="prose-width text-[12.5px] leading-relaxed text-fg-muted">
+                                {hostKeyMismatch
+                                    ? 'The server answered with a different SSH host key than the one Sokmo trusted, so nothing was sent to it. Read “SSH host key” below before you retry.'
+                                    : failed
+                                      ? unreachable
+                                          ? `Allow SSH from the panel through your provider’s firewall on port ${server.ssh_port ?? 22}. Check that SSH is running, then retry.`
+                                          : 'One step failed, so setup stopped there. Fix what it needs on the server, then retry: setup resumes at the step that failed.'
+                                      : server.setup_waits
+                                        ? 'Waiting to start. Sokmo sets up a few servers at a time. You can leave this page.'
+                                        : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'}
+                            </p>
+                            <SetupBar total={items.length} done={done} failed={failed} waits={server.setup_waits} />
+                            {failed && server.provision_error && (
+                                <pre className="rounded-md border border-danger-line bg-danger-muted px-3 py-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-danger-fg [overflow-wrap:anywhere]">
+                                    {server.provision_error}
+                                </pre>
                             )}
                         </div>
-                    )}
-                </Card>
+                        <div aria-live="polite" className="border-t border-line">
+                            <StepChecklist
+                                items={[
+                                    ...(droplet ? dropletSteps(droplet, true) : []),
+                                    ...(connected ? [] : checks),
+                                    ...items,
+                                ]}
+                                reveal={awaitingReport && !connected ? checks.length : 0}
+                                waterfall
+                            />
+                        </div>
+                        {failed && !hostKeyMismatch && server.public_key && (
+                            <details className="group border-t border-line">
+                                <Summary>Couldn’t connect? Check Sokmo’s key is on the server</Summary>
+                                <div className="flex flex-col gap-2 px-4 pb-4">
+                                    <PublicKey value={server.public_key} />
+                                    <CommandBox value={authorizeCommand(server.public_key)} label="Copy command" />
+                                </div>
+                            </details>
+                        )}
+                        {failed && (
+                            <div className="flex flex-col items-start gap-3 border-t border-line px-4 py-3.5">
+                                {canManage ? (
+                                    <>
+                                        <FormAlert title="Couldn’t retry" messages={startMessages} />
+                                        <ActionBar>
+                                            <Button
+                                                icon="rollback"
+                                                variant={hostKeyMismatch || !pinned ? 'default' : 'primary'}
+                                                onClick={provision}
+                                                disabled={!pinned}
+                                                loading={starting}
+                                                loadingText="Retrying"
+                                            >
+                                                Retry
+                                            </Button>
+                                            {hostKeyMismatch && (
+                                                <Button href="#host-key" icon="firewall">
+                                                    Check the host key
+                                                </Button>
+                                            )}
+                                        </ActionBar>
+                                        {!pinned && (
+                                            <p className="self-end text-[12.5px] text-fg-muted">
+                                                To retry,{' '}
+                                                <a
+                                                    href="#host-key"
+                                                    className="tap-compact text-accent-fg hover:underline"
+                                                >
+                                                    verify the host key
+                                                </a>{' '}
+                                                first.
+                                            </p>
+                                        )}
+                                    </>
+                                ) : (
+                                    <ReadOnlyNote>Only owners and admins can retry provisioning.</ReadOnlyNote>
+                                )}
+                            </div>
+                        )}
+                    </Card>
+                    {pinned && provisioning && <NextStep after="server" id={server.id} />}
+                </FormLayout>
             )}
 
             {ready && (tab === null || tab === 'overview') && (
@@ -1028,158 +1051,5 @@ function StepNumber({ n }: { n: number }) {
         >
             {n}
         </span>
-    );
-}
-
-function ConnectionStatus({
-    server,
-    reveal,
-    expired = false,
-}: {
-    server: ServerDetail;
-    reveal: boolean;
-    expired?: boolean;
-}) {
-    const checks = connectionChecks(server);
-    const state = server.connection;
-    return (
-        <Context icon="health" title="Connection checks">
-            <div role="status">
-                {state?.failures.length ? (
-                    <Banner tone="warning" title="Fix these checks first">
-                        <ul className="list-disc pl-4">
-                            {state.failures.map((hint) => (
-                                <li key={hint}>{hint}</li>
-                            ))}
-                        </ul>
-                    </Banner>
-                ) : state?.reported ? (
-                    <p className="text-success-fg">Server checks passed · {server.ip_address}</p>
-                ) : state?.active && !expired ? (
-                    <p>Waiting for the server to report its operating system, memory and free disk space.</p>
-                ) : (
-                    <p>No active command.</p>
-                )}
-            </div>
-            {checks.length > 0 && (
-                <StepChecklist items={checks} reveal={reveal ? checks.length : 0} className="-mx-4" />
-            )}
-            <ol className="list-decimal space-y-2 border-t border-line pt-3 pl-4">
-                <li>Confirm you can get back in through SSH or the provider console.</li>
-                <li>
-                    Start setup to configure the firewall and install{' '}
-                    {formatList(
-                        [
-                            ...programNames(server.programs),
-                            server.web_server && partName(server.web_server),
-                            'the Sokmo agent',
-                        ].filter((name) => typeof name === 'string'),
-                    )}
-                    .
-                </li>
-                {server.role !== 'database' && <li>Once the agent is connected, add your first site.</li>}
-            </ol>
-        </Context>
-    );
-}
-function Waiting({ server, reveal }: { server: ServerDetail; reveal: boolean }) {
-    const [command, setCommand] = useState(() => commandFor(server.id));
-    const now = useNow(10000);
-    const [error, setError] = useState('');
-    const renew = useHttp<Record<string, never>, InstallCommand>({});
-    useEffect(() => {
-        handoff();
-    }, []);
-    const state = server.connection;
-    if (!state) return null;
-    const minutes = Math.floor((Date.parse(state.expires_at) - now) / 60000);
-    const expired = Date.parse(state.expires_at) <= now;
-    const currentCommand = command?.expires_at === state.expires_at ? command : undefined;
-    async function replace() {
-        setError('');
-        try {
-            const next = await renew.post(`/servers/${server.id}/connect`);
-            setCommand(next);
-            router.reload({ only: ['server'] });
-        } catch {
-            setError('Couldn’t get a new command. Reload the page and try again.');
-        }
-    }
-    return (
-        <FormLayout aside={<ConnectionStatus server={server} reveal={reveal} expired={expired} />}>
-            <Card>
-                <CardHeader icon="terminal" title="Install command" description={server.name} />
-                <div className="grid min-w-0 grid-cols-1 gap-3 p-5 text-ui">
-                    {state.active && !expired ? (
-                        <>
-                            {state.reported ? (
-                                <p>After fixing the checks, run the same command again.</p>
-                            ) : currentCommand ? (
-                                <p>
-                                    Run it on your new server as root, or as a user with sudo. You can paste it in your
-                                    provider&apos;s web console.
-                                </p>
-                            ) : (
-                                <p>Already ran the command? Leave this page open. Otherwise, get a new one.</p>
-                            )}
-                            {currentCommand && (
-                                <div className="grid gap-1">
-                                    <CommandBox value={currentCommand.command} label="Copy" primary />
-                                    <details>
-                                        <summary className="w-fit cursor-pointer py-1 text-xs text-fg-muted hover:text-fg">
-                                            No curl? Use wget instead
-                                        </summary>
-                                        <CommandBox value={currentCommand.wget_command} label="Copy" />
-                                    </details>
-                                </div>
-                            )}
-                            <p role="status" className="flex flex-wrap items-center gap-x-2">
-                                {/* A slow pulse says the page is listening, not stuck. */}
-                                <i
-                                    aria-hidden="true"
-                                    className="size-2 shrink-0 animate-pulse-dot rounded-full bg-attention-fg motion-reduce:animate-none"
-                                />
-                                Waiting for your server…
-                                <span className="text-fg-muted">
-                                    Token expires in {minutes > 0 ? formatDuration(minutes * 60000) : '<1\u00a0min'}
-                                </span>
-                            </p>
-                        </>
-                    ) : (
-                        <p role="status">{expired ? 'Token expired' : 'This command is no longer valid.'}</p>
-                    )}
-                    <ActionBar cancel="/servers" busy={renew.processing}>
-                        <Button
-                            variant={currentCommand && state.active && !expired ? 'default' : 'primary'}
-                            loading={renew.processing}
-                            onClick={replace}
-                        >
-                            Get a new command
-                        </Button>
-                    </ActionBar>
-                    {error && <FormAlert messages={[error]} />}
-                </div>
-                {!state.reported && !server.droplet && (
-                    <details className="group border-t border-line">
-                        <Summary>Can&apos;t run commands on it? Add Sokmo&apos;s key by hand</Summary>
-                        <div className="grid gap-3 px-4 pb-4 text-ui">
-                            <p>Enter the IP address and SSH port. This cancels the command.</p>
-                            <ActionBar>
-                                <EditServer server={server} manual />
-                            </ActionBar>
-                        </div>
-                    </details>
-                )}
-                {state.host_changed && server.host_key_fingerprint && <HostKeyCard server={server} mismatch />}
-                {/* A failed check may ask for another choice here. */}
-                <details className="group border-t border-line" open={state.failures.length > 0}>
-                    <Summary>Server options</Summary>
-                    <div className="flex justify-end gap-2 px-4 pb-4">
-                        <EditServer server={server} />
-                        <RemoveServerButton server={server} disabled={false} />
-                    </div>
-                </details>
-            </Card>
-        </FormLayout>
     );
 }

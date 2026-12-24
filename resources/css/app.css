@@ -116,6 +116,8 @@
     --color-code-fg: var(--s-code-fg);
     --color-code-muted: var(--s-code-muted);
     --color-code-line: var(--s-code-line);
+    --color-code-option: var(--s-code-option);
+    --color-code-root: var(--s-code-root);
 
     --radius-sm: 4px;
     --radius-md: 6px;
@@ -377,6 +379,9 @@
     --s-code-fg: #d7dce7;
     --s-code-muted: #767e8f;
     --s-code-line: var(--s-line);
+    /* In a command: its options, and `sudo`. No colour of a state, because neither is one. */
+    --s-code-option: #b7a6f7;
+    --s-code-root: #f29ad2;
 
     --s-shadow-color: rgb(0 0 0 / 0.5);
     --s-shadow-strong: rgb(0 0 0 / 0.6);
@@ -407,6 +412,8 @@
     --s-cell-quiet: #2b6b50;
     --s-cell-neutral: #6f7888;
     --s-on-accent: #1c2128;
+    /* The ground is lighter here: this grey keeps 4.5:1 on it. */
+    --s-code-muted: #828a9b;
 }
 
 [data-theme='dark'][data-tone='black'] {
@@ -491,6 +498,8 @@
     --s-code-fg: #12151a;
     --s-code-muted: #5e6573;
     --s-code-line: #e3e5ea;
+    --s-code-option: #6a46c4;
+    --s-code-root: #a3246f;
 
     --s-shadow-color: rgb(18 21 26 / 0.05);
     --s-shadow-strong: rgb(18 21 26 / 0.14);
@@ -727,9 +736,9 @@
         outline-offset: 2px;
     }
 
-    /* The title takes focus on a new page. */
+    /* The program gives the title focus on a new page, for screen readers. Nobody can press it: no frame. */
     h1:focus-visible {
-        border-radius: var(--radius-sm);
+        outline: none;
     }
 
     ::selection {
@@ -1563,6 +1572,43 @@
         transition: transform var(--dur-reveal) var(--ease-in-out);
     }
 
+    /* ---------------------------------------------------------------- connect a server */
+
+    /* A server that Sokmo waits for: one dot goes along the line to Sokmo, then a pause. */
+    .ui-calling {
+        animation: calling 3.2s var(--ease-in-out) infinite;
+    }
+    .ui-calling > i {
+        animation: calling-dot 3.2s linear infinite;
+    }
+    @keyframes calling {
+        70%,
+        100% {
+            transform: translateX(100%);
+        }
+    }
+    @keyframes calling-dot {
+        0%,
+        70%,
+        100% {
+            opacity: 0;
+        }
+        14%,
+        54% {
+            opacity: 1;
+        }
+    }
+    /* It answered: the line grows from the server to Sokmo. */
+    .ui-answered {
+        transform-origin: left;
+        transition: transform var(--dur-reveal) var(--ease-out);
+    }
+    @starting-style {
+        .ui-answered {
+            transform: scaleX(calc(1 - var(--motion)));
+        }
+    }
+
     /* ---------------------------------------------------------------- empty-state art */
 
     /* Empty-state art: one slow loop, a few times, then rest (a rare screen, so it may play). */
@@ -1600,8 +1646,13 @@
         .ui-stripes::before,
         .ui-changed::before,
         .ui-art-float,
-        .ui-art-orbit {
+        .ui-art-orbit,
+        .ui-calling,
+        .ui-calling > i {
             animation: none;
+        }
+        .ui-calling > i {
+            opacity: 0;
         }
         .ui-skeleton {
             animation: fade-in 200ms var(--ease-out) 300ms backwards;

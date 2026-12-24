@@ -398,7 +398,7 @@ const found = [];
 
 async function work(number) {
     const tab = await browser(`${process.env.AGENT_BROWSER_SESSION ?? 'sokmo-responsive'}-${number}`);
-    tab.on('Fetch.requestPaused', async (paused) => {
+    const reply = async (paused) => {
         const { requestId, request, resourceType, responseStatusCode, responseHeaders = [] } = paused;
         const answer = Object.entries(tab.page?.answers ?? {}).find(([part]) => request.url.includes(part));
         if (answer && !responseStatusCode) {
@@ -424,7 +424,13 @@ async function work(number) {
             responseHeaders: responseHeaders.filter(({ name }) => !/^content-(length|encoding)$/i.test(name)),
             body: Buffer.from(tab.page ? (part ? rewritePart : rewrite)(html, tab.page) : html).toString('base64'),
         });
-    });
+    };
+    tab.on('Fetch.requestPaused', (paused) =>
+        reply(paused).catch((error) => {
+            // A page that polls had one on its way when the check went on to the next page.
+            if (!/Invalid InterceptionId/.test(error.message)) throw error;
+        }),
+    );
     try {
         let current;
         for (let job = queue.shift(); job; job = queue.shift()) {

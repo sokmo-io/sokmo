@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Sokmo sets up to four servers up at the same time. Before, the second server waited until the first was ready, and its page
+said "running" all that time. When a setup does wait for its turn, the page says so. An installed panel gets this with the
+next update.
+
+When a setup step fails, the page shows the line that says what to do. Before, it could show a warning from just before it.
+
+The icon of the scheduler is a calendar with a clock now, so it is no longer taken for a plain date.
+
 **Deploy again** on the page of a site opens the review again. It always answered that the build was not found, because it
 asked for a shortened commit instead of the release.
 
@@ -24,6 +32,13 @@ only said that there was no untried build, also after you had added what was mis
 
 The page of a new server stays on the screen when the setup finishes. Before, it went blank at that moment until you loaded
 it again. A server without databases no longer says "Loading sizes…" for ever.
+
+**Connect your server** is easier to read. A picture shows your server, Sokmo and the line between them: dashed while Sokmo waits,
+solid once the server answers. Below it stands one command, with `curl` or `wget` to choose, and how long it still works. The
+steps are a list at the side: the checks with what your server has, then the programs that Sokmo installs, with their logos. The
+same picture and list stay while Sokmo sets up the server, so nothing jumps. Every command that Sokmo gives you to copy has
+colours now, for the program, its options, addresses and `sudo`; what you copy is the same as before. The title of a page no
+longer gets a frame when the page opens.
 
 The page of a **project** shows its servers as one picture: app servers on the left, their database server on the right, and
 the line between them. The line says how they are connected, **Private network** or **Encrypted**, and whether it works. Each

@@ -426,7 +426,7 @@ Use `QUEUE_CONNECTION=database` and `CACHE_STORE=database`. Run all three worker
 | Unit | Command | Work |
 | --- | --- | --- |
 | `sokmo-worker.service` | `./sokmo queue:work --queue=high --concurrency=2 --sleep=1` | GitHub builds, deploys, rollbacks, environment updates, site setup and removal |
-| `sokmo-maintenance.service` | `./sokmo queue:work --queue=maintenance --sleep=1` | Server setup, agent switches, agent updates and SSH key upkeep, one job at a time |
+| `sokmo-maintenance.service` | `./sokmo queue:work --queue=maintenance --concurrency=4 --sleep=1` | Server setup, agent switches, agent updates and SSH key upkeep, up to four servers at a time |
 | `sokmo-background.service` | `./sokmo queue:work --queue=default,background --concurrency=8 --sleep=1` | Notifications and older jobs on `default`, then metrics, uptime, favicons and live release checks on `background` |
 
 Two site jobs share one process and one database pool. Different sites can deploy together. The panel locks the server and site while it checks for conflicts and queues a deploy. The queued or running record protects the site during SSH. A server must be ready and cannot switch agents during a deploy.

@@ -8,6 +8,7 @@ import { CopyButton } from '@/components/Actions';
 import { AppExamples, AppProgress, AppState, useAppNews } from '@/components/AppProgress';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { CommandText } from '@/components/CommandBox';
 import { Checkbox } from '@/components/Checkbox';
 import { LineChart } from '@/components/charts';
 import { Cell, cellFrom, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
@@ -945,7 +946,9 @@ function ConnectClient({ url }: { url: string }) {
                             aria-label={`${client.label} configuration`}
                             className="px-3 py-2.5 font-mono text-[11.5px] leading-[18px] text-fg max-lg:whitespace-pre-wrap lg:overflow-x-auto"
                         >
-                            <code>{text}</code>
+                            <code>
+                                <CommandText value={text} />
+                            </code>
                         </pre>
                     </div>
                     <details key={client.key} className="text-[12px] text-fg-muted">
@@ -960,7 +963,7 @@ function ConnectClient({ url }: { url: string }) {
                             <CopyButton value={tokenText} label="Copy" size="sm" />
                         </div>
                         <pre className="overflow-x-auto rounded-md border border-line bg-sunken p-3 font-mono text-[11.5px] text-fg">
-                            <code>{tokenText}</code>
+                            <code>{client.key === 'claude' ? <CommandText value={tokenText} /> : tokenText}</code>
                         </pre>
                     </details>
                 </div>

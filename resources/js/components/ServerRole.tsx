@@ -8,6 +8,8 @@ const roles = {
     database: { title: 'Database only', description: 'PostgreSQL for your app servers.' },
 } as const;
 
+export const roleTitle = (role: ServerRole) => roles[role].title;
+
 function RoleIcon({ role }: { role: ServerRole }) {
     return (
         <span className="inline-flex items-center gap-0.5">

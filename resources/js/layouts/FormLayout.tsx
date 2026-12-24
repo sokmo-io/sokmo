@@ -11,9 +11,11 @@ interface FormLayoutProps {
     asideAt?: 'xl' | '2xl';
     /** When stacked (narrow screens), show the aside above the form: for pages where the list is what you came for. */
     asideFirst?: boolean;
+    /** Beside each other both columns end level: for one card at each side that are nearly as high. */
+    level?: boolean;
 }
 
-export function FormLayout({ children, aside, asideAt = 'xl', asideFirst = false }: FormLayoutProps) {
+export function FormLayout({ children, aside, asideAt = 'xl', asideFirst = false, level = false }: FormLayoutProps) {
     return (
         <div
             className={cn(
@@ -22,6 +24,7 @@ export function FormLayout({ children, aside, asideAt = 'xl', asideFirst = false
                     (asideAt === '2xl'
                         ? 'gap-3.5 2xl:grid-cols-[minmax(0,1fr)_21rem] 2xl:gap-6'
                         : 'gap-4 xl:grid-cols-[minmax(0,1.75fr)_minmax(19rem,1fr)] xl:gap-6'),
+                level && 'xl:items-stretch xl:*:*:grow',
             )}
         >
             <div className="flex min-w-0 flex-col gap-3.5">{children}</div>

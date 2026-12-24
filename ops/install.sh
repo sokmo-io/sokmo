@@ -688,7 +688,7 @@ install_services() {
         "/usr/bin/env SERVER_HOST=127.0.0.1 SERVER_PORT=$port $app_dir/current/$binary" 30
     # Allow twice the longest job plus five minutes, including old jobs on high and background.
     write_unit sokmo-worker "Sokmo panel actions" "$app_dir/current/$binary queue:work --queue=high --concurrency=2 --sleep=1" 21900
-    write_unit sokmo-maintenance "Sokmo server maintenance" "$app_dir/current/$binary queue:work --queue=maintenance --sleep=1" 21900
+    write_unit sokmo-maintenance "Sokmo server maintenance" "$app_dir/current/$binary queue:work --queue=maintenance --concurrency=4 --sleep=1" 21900
     write_unit sokmo-background "Sokmo panel polling" "$app_dir/current/$binary queue:work --queue=default,background --concurrency=8 --sleep=1" 6900
 
     # cron skips files whose names contain a dot, so the temporary name has none.

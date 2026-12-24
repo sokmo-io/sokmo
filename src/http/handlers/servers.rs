@@ -176,6 +176,9 @@ struct ServerDetail {
     public_key: Option<String>,
     /// Whether provisioning has run at least once...
     provision_started: bool,
+    /// Its setup has a place in the queue and no worker has taken it yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    setup_waits: bool,
     console_access: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     provision_error: Option<String>,
@@ -517,12 +520,17 @@ pub async fn show(
         Vec::new()
     };
     let provision_started = server.status != ServerStatus::Waiting;
+    let setup_waits = server.setup_waits();
     let steps = if !rows.is_empty() {
         rows.into_iter()
             .map(|step| ProvisionStepRow {
                 position: step.position,
                 label: step.label,
-                status: step.status,
+                // The step that failed is the first one of the retry.
+                status: match step.status {
+                    StepStatus::Failed if setup_waits => StepStatus::Pending,
+                    status => status,
+                },
                 started_at: step.started_at.filter(|_| step.status == StepStatus::Running),
                 duration_ms: step.duration_ms,
                 output: step.output,
@@ -808,7 +816,7 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
                 ServerStatus::Ready => StepStatus::Ok,
                 _ if position <= server.provision_step => StepStatus::Ok,
                 ServerStatus::Failed if position == next => StepStatus::Failed,
-                ServerStatus::Provisioning if position == next => StepStatus::Running,
+                ServerStatus::Provisioning if position == next && !server.setup_waits() => StepStatus::Running,
                 _ => StepStatus::Pending,
             };
 
@@ -834,6 +842,7 @@ impl ServerDetail {
         droplet: Option<DropletDetail>,
         programs: Vec<ServerProgram>,
     ) -> Self {
+        let setup_waits = server.setup_waits();
         Self {
             droplet,
             project_id: server.project.public_id,
@@ -844,6 +853,7 @@ impl ServerDetail {
             connection,
             public_key: server.ssh_public_key,
             provision_started,
+            setup_waits,
             console_access: server.console_access,
             provision_error: server.provision_error,
             ssh_user: server.ssh_user,

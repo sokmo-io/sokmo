@@ -3,18 +3,29 @@ import { cn } from '@/lib/cn';
 
 import { CommandBox } from '@/components/CommandBox';
 import { Banner } from '@/components/FormAlert';
+import { Icon } from '@/components/Icon';
 import { ChevronRight } from '@/components/icons';
+import type { IconName } from '@/lib/status';
 
-/** A disclosure row that reads like a box header, with a turning chevron. */
-export function Summary({ children }: { children: ReactNode }) {
+/** A disclosure row that reads like a box header, with a turning chevron. With an icon the chevron stands at the end. */
+export function Summary({ icon, children }: { icon?: IconName; children: ReactNode }) {
+    const chevron = (
+        <ChevronRight
+            size={14}
+            aria-hidden="true"
+            className="ui-chevron shrink-0 text-fg-subtle group-open:rotate-90"
+        />
+    );
     return (
-        <summary className="focus-inset flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-ui font-medium text-fg-2 hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden">
-            <ChevronRight
-                size={14}
-                aria-hidden="true"
-                className="ui-chevron shrink-0 text-fg-subtle group-open:rotate-90"
-            />
-            {children}
+        <summary
+            className={cn(
+                'focus-inset flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-ui font-medium text-fg-2 hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden',
+                icon && 'gap-3 sm:px-5',
+            )}
+        >
+            {icon ? <Icon name={icon} size={16} className="text-fg-muted" /> : chevron}
+            {icon ? <span className="min-w-0 flex-1">{children}</span> : children}
+            {icon && chevron}
         </summary>
     );
 }

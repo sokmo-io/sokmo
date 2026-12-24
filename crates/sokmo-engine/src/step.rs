@@ -182,7 +182,9 @@ pub(crate) async fn run_command(
 }
 
 fn failure_reason(display: &str, how: &str, tail: &VecDeque<String>) -> String {
-    match tail.back() {
+    // Our scripts say why they stopped in one line. A warning on standard output can arrive after it.
+    let reason = tail.iter().rfind(|line| line.starts_with("[err] ")).or(tail.back());
+    match reason {
         Some(last) => format!("`{display}` failed with {how}: {last}"),
         None => format!("`{display}` failed with {how}"),
     }
@@ -263,4 +265,27 @@ where
         }
     }
     failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_quotes_the_reason_and_not_a_late_warning() {
+        let quote = |lines: &[&str]| {
+            let tail = lines.iter().map(|line| (*line).to_owned()).collect();
+            failure_reason("bash step.sh", "exit status 1", &tail)
+        };
+
+        assert_eq!(
+            quote(&["[err] The lists cannot be read.", "[warn] Attempt 3 of 3 failed."]),
+            "`bash step.sh` failed with exit status 1: [err] The lists cannot be read."
+        );
+        assert_eq!(
+            quote(&["Reading package lists...", "E: Unable to locate package"]),
+            "`bash step.sh` failed with exit status 1: E: Unable to locate package"
+        );
+        assert_eq!(quote(&[]), "`bash step.sh` failed with exit status 1");
+    }
 }

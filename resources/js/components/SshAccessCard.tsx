@@ -7,6 +7,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { CommandText } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { Field } from '@/components/Field';
 import { Banner } from '@/components/FormAlert';
@@ -129,7 +130,9 @@ export function SshAccessCard({
                 {access.keys.length > 0 && (
                     <>
                         <div className="flex max-lg:flex-wrap max-lg:justify-end items-center gap-2 font-mono text-[12px]">
-                            <code className="lg:truncate max-lg:w-full">{command}</code>
+                            <code className="lg:truncate max-lg:w-full">
+                                <CommandText value={command} />
+                            </code>
                             <CopyButton value={command} label="Copy SSH command" />
                         </div>
                         <ul className="divide-y divide-border rounded-md border border-border max-sm:-mx-4 max-sm:rounded-none max-sm:border-x-0">

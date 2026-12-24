@@ -262,6 +262,11 @@ impl Server {
             .is_some_and(|at| at.plus(5.minutes()).is_future())
     }
 
+    /// Its setup is in the queue and no worker has taken it yet.
+    pub fn setup_waits(&self) -> bool {
+        self.status == ServerStatus::Provisioning && !self.maintenance_claimed
+    }
+
     pub async fn required_agent(&self) -> laravel::Result<(u64, u64, u64)> {
         let mut version = self.required_agent_for_databases().await?;
         if self.role.can_create_site() && self.web_server != WebServer::Caddy {
