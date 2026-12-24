@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+When the first deploy of a site fails, **Deploy now** offers the same build again and says at which step it failed. Before, it
+only said that there was no untried build, also after you had added what was missing. The page of the site has **Deploy again**.
+
 The page of a **project** shows its servers as one picture: app servers on the left, their database server on the right, and
 the line between them. The line says how they are connected, **Private network** or **Encrypted**, and whether it works. Each
 site stands beside its database, with the size of that database, and every server shows its memory and storage in GB. When a

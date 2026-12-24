@@ -214,6 +214,12 @@ describe('the banner of a site', () => {
         expect(first?.facts[0]).toContain('took too long on GitHub');
     });
 
+    it('offers the same build again while nothing is live', () => {
+        const waiting = { ...site, status: 'waiting' as const, release_id: null, release_sha: null };
+        expect(kinds(story({ site: waiting, latest: failed }))).toEqual(['deploy-log', 'redeploy']);
+        expect(kinds(story({ site: waiting, latest: failed, canDeploy: false }))).toEqual(['deploy-log']);
+    });
+
     it('warns about a site that is up only when the title names the problem', () => {
         expect(story({ latest: failed })).toMatchObject({
             tone: 'ok',

@@ -6,13 +6,21 @@ use serde_json::{Value, json};
 
 use crate::actions::deployments::{self, Actor, NotSetUp, SiteBusy};
 use crate::http::handlers;
-use crate::models::{Deployment, DeploymentStatus, Release, Site, SitePolicy, Trigger, User};
-use crate::services::github::GitHub;
+use crate::models::{
+    Deployment, DeploymentStatus, DeploymentStep, Release, Site, SitePolicy, StepStatus, Trigger, User,
+};
+use crate::services::github::{GitHub, LatestBuild};
 
 #[laravel::query]
 pub struct Preview {
     sha: Option<String>,
     release_id: Option<u64>,
+}
+
+/// What a deploy would take: a build Sokmo already knows, or one that is only on GitHub yet.
+enum Found {
+    Release(Release),
+    Build(LatestBuild),
 }
 
 /// Reading the plan must not create a release or change which releases can be restored.
@@ -36,10 +44,34 @@ pub async fn show(
     } else {
         deployments::deploy_target(&site).await?
     };
-    let release_id = release.as_ref().map(|r| r.id);
+    let found = match release {
+        Some(release) => Found::Release(release),
+        None => match github.latest_build(&site).await {
+            Ok(Some(build)) => Found::Build(build),
+            // Every build was tried and none is live: the newest one may work now, for example
+            // after a missing extension was added. The review says that it failed.
+            Ok(None) => match deployments::last_tried(&site).await? {
+                Some(release) => Found::Release(release),
+                None => {
+                    return Ok(Json(
+                        json!({"error":format!("No successful build of {} yet.",site.branch)}),
+                    ));
+                }
+            },
+            Err(_) => {
+                return Ok(Json(
+                    json!({"error":"Could not check builds. Check the GitHub App and repository access."}),
+                ));
+            }
+        },
+    };
+    let release_id = match &found {
+        Found::Release(release) => Some(release.id),
+        Found::Build(_) => None,
+    };
     let repeated = crate::actions::releases::repeated(&site).await?;
-    let (sha, message, artifact_id, rolled_back_at, failed_at) = match release {
-        Some(release) => {
+    let (sha, message, artifact_id, rolled_back_at, failed_at, failed_step) = match found {
+        Found::Release(release) => {
             let prior = site
                 .deployments()
                 .filter(Deployment::release_id.eq(release.id))
@@ -53,6 +85,17 @@ pub async fn show(
                 .filter(Deployment::status.eq(DeploymentStatus::Failed))
                 .first()
                 .await?;
+            let failed_step = match &failed {
+                Some(deployment) => {
+                    deployment
+                        .steps()
+                        .filter(DeploymentStep::status.eq(StepStatus::Failed))
+                        .order_by(DeploymentStep::position)
+                        .first()
+                        .await?
+                }
+                None => None,
+            };
             let message = github.commit_message(&site, &release).await;
             (
                 release.sha,
@@ -60,26 +103,10 @@ pub async fn show(
                 release.build_id,
                 rolled_back.map(|d| d.finished_at.unwrap_or(d.created_at)),
                 failed.map(|d| d.finished_at.unwrap_or(d.created_at)),
+                failed_step.map(|step| json!({ "key": step.key, "label": step.label })),
             )
         }
-        None => match github.latest_build(&site).await {
-            Ok(Some(build)) => (build.sha, build.message, Some(build.artifact.id), None, None),
-            Ok(None) if site.deployments().exists().await? => {
-                return Ok(Json(
-                    json!({"error":"No healthy or untried build yet. Choose a commit from Deployments to retry."}),
-                ));
-            }
-            Ok(None) => {
-                return Ok(Json(
-                    json!({"error":format!("No successful build of {} yet.",site.branch)}),
-                ));
-            }
-            Err(_) => {
-                return Ok(Json(
-                    json!({"error":"Could not check builds. Check the GitHub App and repository access."}),
-                ));
-            }
-        },
+        Found::Build(build) => (build.sha, build.message, Some(build.artifact.id), None, None, None),
     };
     let live = site.current_release.as_ref().map(|r| &r.sha);
     Ok(Json(json!({
@@ -98,6 +125,7 @@ pub async fn show(
         "release_unknown": site.release_unknown(),
         "rolled_back_at": rolled_back_at,
         "failed_at": failed_at,
+        "failed_step": failed_step,
     })))
 }
 
