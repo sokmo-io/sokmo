@@ -44,6 +44,25 @@ When the server cannot start the trial of a PHP change, Sokmo says so. Before, i
 The sentence at the top of the Overview and of Backups is as small as the rest of the page. It was as large as the
 page's own title. A server that is not connected yet has no copy button without an address any more.
 
+A site with its database on another server uses the private network only after a test shows that the two servers share one.
+Without that the connection goes over the internet, encrypted. The setup can take a minute longer for the test. Laravel for
+Go needs the private network for MySQL, and now says whether the network or port 3306 is missing. The form for a new site
+says so before the setup.
+
+When you switch teams on another device, a page that still shows the old team changes nothing any more. The panel opens in
+the team of now and says so: "Nothing was changed: you work in Client now. Switch back to Studio to do this." Joining a team
+through an invitation tells the other tabs of the browser too. A page that was open before this update asks to load again
+when you save there. **Cancel** keeps what you typed, so you can copy it.
+
+Storage that holds your backups cannot be given to a site any more, and backups do not begin in storage that a site uses.
+The same key counts, and so does the same bucket with another key. "Use storage" offers only the other buckets, and a
+change of the `.env` follows the same rule. Where a site shares storage with your backups already, the backups go on, and
+the **Storage** page names the site and says what to do. A change of the `.env` that was not in use yet at the time of this
+update has to be finished before backups get new storage.
+
+The registration of a GitHub App belongs to the team that started it, also when you switch teams before GitHub sends you
+back.
+
 Sokmo suggests **Nginx** for a new server, in every form, over MCP and in the panel's installer. In our measurements it
 answers more requests on one core and needs less memory than Caddy. Caddy stays a choice: it has HTTP/3 and certificates
 built in. Servers and panels that run keep the web server they have.

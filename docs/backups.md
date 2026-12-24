@@ -6,7 +6,7 @@ Once a week Sokmo [restores the newest one as a test](#the-weekly-restore-test).
 
 ## Before the first one
 
-1. **Connect a bucket** under **Storage**. Use a bucket for backups only, or at least a folder, and a key that reaches only that bucket.
+1. **Connect a bucket** under **Storage**. Use a bucket for backups only, and a key that reaches only that bucket. Use one key for backups and another one for the files of your apps: Sokmo gives a site no storage that your backups need, also not the same bucket with another key.
 2. **Save the backup key.** The owner of the team downloads it under **Backups**. Keep the file away from your servers, such as in a password manager. No backup starts before this.
 3. **Use the Sokmo agent.** A server that Sokmo still reaches as root cannot make backups. The panel names it under **Backups**, with a button to switch. It needs sokmo-agent 0.12.0 or later, which servers install within a day. For a database in MySQL it needs 0.15.0.
 

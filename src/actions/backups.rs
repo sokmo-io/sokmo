@@ -151,6 +151,7 @@ pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Res
         let Some(connection) = connection else {
             invalid!(storage => "Choose one of this team's storage connections.");
         };
+        storage::check_for_backups(&connection).await?;
         if site.removing() || !site.databases().exists().await? {
             invalid!(backup => "This site has no database to back up.");
         }

@@ -1099,6 +1099,8 @@ export interface StorageConnection {
     test_error: string | null;
     /** The backups kept there. While there are any, the endpoint and the bucket stay as they are. */
     backups: number;
+    /** The domains of the sites that have the key or the bucket of the backups in their .env. */
+    sites_with_key: string[];
 }
 
 /** "expired": past its time; its file is being deleted. */
@@ -1379,8 +1381,14 @@ export interface BackupKey {
     downloaded_at: Timestamp | null;
 }
 
-/** A connection as a site's Environment tab offers it. */
+/** A connection as a choice for backups. */
 export type StorageOption = Pick<StorageConnection, 'id' | 'name' | 'bucket' | 'prefix'>;
+
+/** A connection as a site's Environment tab offers it. */
+export type SiteStorage = StorageOption & {
+    /** Its key or its bucket is the one of the team's backups, so no site gets it. */
+    for_backups: boolean;
+};
 
 /** What a status page says about a site. "no_data": Sokmo did not check, so it does not know. */
 export type PublicState = 'operational' | 'degraded' | 'down' | 'no_data';

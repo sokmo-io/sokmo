@@ -229,6 +229,13 @@ describe('server messages', () => {
         ]);
     });
 
+    it('says what somebody should know without calling it an error', () => {
+        notifyFlash({ info: 'Nothing was changed: you work in Client now.' });
+        expect(getToasts().map(({ kind, message }) => [kind, message])).toEqual([
+            ['info', 'Nothing was changed: you work in Client now.'],
+        ]);
+    });
+
     it('says that queued work started, not that it is done', () => {
         const visit = visitToast({ loading: 'Restarting…', failed: 'Not restarted' });
         visit.onStart();

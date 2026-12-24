@@ -297,3 +297,116 @@ async fn navigation_and_site_actions_follow_the_current_role(app: Application) -
     }
     Ok(())
 }
+
+/// The page on one device still shows the first team, and another device switched to the second one.
+#[laravel::test]
+async fn nothing_goes_to_another_team_than_the_page_shows(app: Application) -> laravel::Result<()> {
+    let mail = laravel::mail::fake();
+    let (mut user, mut studio) = support::owner().await?;
+    update!(studio { name: "Studio" }).await?;
+    let client = Team::factory().create().name("Client").await?;
+    let owner = laravel::model::joined!(app::models::Membership { role: TeamRole::Owner });
+    user.teams().attach((client.id, owner)).await?;
+    update!(user {
+        current_team_id: client.id
+    })
+    .await?;
+
+    let invitation = json!({ "email": "anna@example.com", "role": "deployer" });
+    let token = json!({ "name": "Claude Code", "scope": "deploy" });
+    let forms = [("/settings/team/invitations", invitation), ("/agents/tokens", token)];
+    let send = async |path: &str, body: &serde_json::Value, shown: Option<String>| {
+        let mut request = app.post(path).signed_in_as(&user).header("x-inertia", "true");
+        if let Some(shown) = shown {
+            request = request.header("x-sokmo-team", shown);
+        }
+        request.json(body.clone()).await
+    };
+
+    for (path, body) in &forms {
+        let refused = send(path, body, Some(studio.public_id.to_string())).await;
+        refused
+            .assert_status(409)
+            .assert_header("x-inertia-location", "/")
+            .assert_header_missing("x-inertia");
+        let page = app.get("/").acting_as(&user).with_cookies_from(&refused).await;
+        assert_eq!(
+            page.assert_inertia().page().flash["info"],
+            "Nothing was changed: you work in Client now. Switch back to Studio to do this."
+        );
+    }
+    // A site of the first team says so too, and not only that it is not there.
+    let (site, _) = support::site_with_releases(&studio, 1).await?;
+    let removed = app
+        .delete(format!("/sites/{}", site.public_id))
+        .signed_in_as(&user)
+        .header("x-sokmo-team", studio.public_id.to_string())
+        .await;
+    removed.assert_status(409);
+    app.assert_database_empty("team_invitations").await;
+    app.assert_database_empty("access_tokens").await;
+    mail.assert_nothing_sent();
+
+    // A team that the person left has no way back.
+    let (_, stranger) = support::owner().await?;
+    for shown in [stranger.public_id.to_string(), "?".to_owned()] {
+        let refused = send(forms[1].0, &forms[1].1, Some(shown)).await;
+        refused.assert_status(409);
+        let page = app.get("/").acting_as(&user).with_cookies_from(&refused).await;
+        assert_eq!(
+            page.assert_inertia().page().flash["info"],
+            "Nothing was changed: you work in Client now."
+        );
+    }
+
+    // What belongs to the person works in every team, and so does a look.
+    let shown = studio.public_id.to_string();
+    app.patch("/settings/profile")
+        .acting_as(&user)
+        .header("x-sokmo-team", &shown)
+        .json(json!({ "name": "Ada Example", "email": user.email }))
+        .await
+        .assert_redirect();
+    app.get("/settings/team")
+        .acting_as(&user)
+        .header("x-sokmo-team", &shown)
+        .await
+        .assert_ok();
+
+    // The team of the page.
+    for (path, body) in &forms {
+        send(path, body, Some(client.public_id.to_string()))
+            .await
+            .assert_redirect();
+    }
+    // A page from before the panel's update says none. It asks to load again, and what was typed stays there.
+    let another = json!({ "name": "Another", "scope": "read" });
+    for from in ["x-inertia", "x-requested-with"] {
+        app.post(forms[1].0)
+            .signed_in_as(&user)
+            .header(from, "true")
+            .json(another.clone())
+            .await
+            .assert_status(419)
+            .assert_header("x-csrf-error", "token-mismatch")
+            .assert_header_missing("x-inertia-location");
+    }
+    app.assert_database_count("access_tokens", 1).await;
+    app.patch("/settings/profile")
+        .acting_as(&user)
+        .header("x-inertia", "true")
+        .json(json!({ "name": "Ada Example", "email": user.email }))
+        .await
+        .assert_redirect();
+    app.assert_database_has("team_invitations", json!({ "team_id": client.id }))
+        .await;
+
+    // The way back that the message names.
+    app.post(format!("/teams/{}/switch", studio.public_id))
+        .acting_as(&user)
+        .header("x-sokmo-team", stranger.public_id.to_string())
+        .await
+        .assert_redirect_to("/");
+    assert_eq!(User::find_or_fail(user.id).await?.current_team_id, studio.id);
+    Ok(())
+}

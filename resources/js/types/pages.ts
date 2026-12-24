@@ -84,6 +84,7 @@ import type {
     NewSitesPlan,
     OldServer,
     StorageConnection,
+    SiteStorage,
     StorageOption,
     Timestamp,
     TokenScope,
@@ -913,7 +914,7 @@ export interface SiteShowPageProps {
     env_keys?: EnvKey[];
     env_plain?: PlainSettings;
     /** The team's buckets, for the Environment tab; empty for people who can't change settings. */
-    storage_connections?: StorageOption[];
+    storage_connections?: SiteStorage[];
     /** The Backups tab, loaded when it opens; null for a site without a database. */
     backups?: SiteBackups | null;
 }
@@ -1087,7 +1088,7 @@ export interface SiteEnvironmentPageProps {
     site: SiteDetail;
     keys: EnvKey[];
     plain?: PlainSettings;
-    storage?: StorageOption[];
+    storage?: SiteStorage[];
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
 }

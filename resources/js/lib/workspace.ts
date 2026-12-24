@@ -40,4 +40,17 @@ export function watchWorkspace() {
             if (visit.completed) channel?.postMessage('changed');
         });
     });
+    // An invitation that was not accepted answers with its own page again, and then nothing changed here.
+    router.on('start', ({ detail: { visit } }) => {
+        if (visit.method !== 'post' || !/^\/invitation(\/account)?$/.test(visit.url.pathname)) return;
+        const stops = [
+            router.on('success', ({ detail }) => {
+                if (detail.visitId !== visit.id) return;
+                if (!['Auth/Invitation', 'Error'].includes(detail.page.component)) channel?.postMessage('changed');
+            }),
+            router.on('finish', ({ detail }) => {
+                if (detail.visit === visit) stops.forEach((stop) => stop());
+            }),
+        ];
+    });
 }

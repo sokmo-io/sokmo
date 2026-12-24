@@ -7,8 +7,8 @@ import { CheckboxCard } from '@/components/Checkbox';
 import { Dialog } from '@/components/Dialog';
 import { Field } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
-import type { StorageOption } from '@/types/models';
-import { named, Picker } from '@/components/Picker';
+import type { SiteStorage } from '@/types/models';
+import { Picker } from '@/components/Picker';
 import { OpenRow } from '@/components/PhoneRows';
 
 const KEYS = [
@@ -23,7 +23,7 @@ const KEYS = [
 
 interface AttachStorageProps {
     siteId: string;
-    connections: StorageOption[];
+    connections: SiteStorage[];
     /** The names of the keys the site has. */
     existing: string[];
     /** The site runs a release, so it can restart. */
@@ -45,8 +45,9 @@ export function AttachStorage({
     row = false,
 }: AttachStorageProps) {
     const [open, setOpen] = useState(false);
-    const form = useForm({ connection: connections[0]?.id ?? '', restart: live });
-    const chosen = connections.find((connection) => connection.id === form.data.connection) ?? connections[0];
+    const free = connections.filter((connection) => !connection.for_backups);
+    const form = useForm({ connection: free[0]?.id ?? '', restart: live });
+    const chosen = free.find((connection) => connection.id === form.data.connection) ?? free[0];
     const errors = form.errors as Record<string, string | undefined>;
     const written = chosen?.prefix ? [...KEYS, 'AWS_PREFIX'] : KEYS;
     const replaced = written.filter((key) => existing.includes(key));
@@ -89,7 +90,9 @@ export function AttachStorage({
                 description={
                     chosen
                         ? 'Sokmo writes the bucket and its keys to the site’s .env. Anyone who can log in to the site can read them.'
-                        : 'No bucket is connected to this team yet. Connect one on the Storage page, then come back here.'
+                        : connections.length > 0
+                          ? 'Your storage is for backups. Connect a second bucket for this site, with a key of its own.'
+                          : 'No bucket is connected to this team yet. Connect one on the Storage page, then come back here.'
                 }
             >
                 {chosen ? (
@@ -107,7 +110,16 @@ export function AttachStorage({
                                         describedBy={describedBy}
                                         invalid={invalid}
                                         value={chosen.id}
-                                        options={named(connections)}
+                                        options={connections.map(({ id, name, for_backups }) => ({
+                                            value: id,
+                                            label: name,
+                                            disabled: for_backups,
+                                            detail: for_backups && (
+                                                <span className="text-[11.5px] leading-normal text-fg-muted">
+                                                    For your backups. A site needs a bucket with a key of its own.
+                                                </span>
+                                            ),
+                                        }))}
                                         onChange={(id) => form.setData('connection', id)}
                                     />
                                 )}

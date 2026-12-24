@@ -7,6 +7,7 @@ import { watchFocus } from './lib/focus';
 import { trackInputModality } from './lib/motion';
 import { watchPageLoading } from './lib/pageLoading';
 import { watchPanelConnection } from './lib/panelConnection';
+import { teamClient } from './lib/shownTeam';
 import { watchTimeZone } from './lib/timeZone';
 import { watchWorkspace } from './lib/workspace';
 
@@ -32,7 +33,7 @@ const standalonePages = new Set([
 ]);
 
 void createInertiaApp({
-    http: confirmingClient(http.getClient()),
+    http: teamClient(confirmingClient(http.getClient())),
     serverHead: true,
     layout: (name) => (standalonePages.has(name) ? undefined : AppLayout),
     // The panel draws its own: lib/pageLoading.ts.

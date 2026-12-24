@@ -454,14 +454,10 @@ async fn test(
         return Ok(Err((PairProblem::Server, None)));
     };
     let kind = pair.program();
-    let private = match same_network(app, database).await? {
-        Network::Same(way) => Some(way),
-        Network::Apart => None,
-        Network::Unknown => match Box::pin(pair_network::find([from, to], app, database)).await? {
-            Shared::Yes(way) => Some(way),
-            Shared::No => None,
-            Shared::OldAgent => return Ok(Err((PairProblem::Agent, None))),
-        },
+    let private = match private_way([from, to], app, database).await? {
+        Shared::Yes(way) => Some(way),
+        Shared::No => None,
+        Shared::OldAgent => return Ok(Err((PairProblem::Agent, None))),
     };
     let ways = private.into_iter().chain([Opening {
         source: app.ip_address,
@@ -502,6 +498,19 @@ async fn test(
         }
     }
     Ok(Err((PairProblem::Unreachable, None)))
+}
+
+/// The private way between two servers, when there is one for certain: DigitalOcean says so, or a word does.
+pub(super) async fn private_way(
+    connections: [&Connection; 2],
+    app: &mut Server,
+    database: &mut Server,
+) -> laravel::Result<Shared> {
+    match same_network(app, database).await? {
+        Network::Same(way) => Ok(Shared::Yes(way)),
+        Network::Apart => Ok(Shared::No),
+        Network::Unknown => Box::pin(pair_network::find(connections, app, database)).await,
+    }
 }
 
 /// Whether DigitalOcean named the same network for both. Nothing while it has not named one of them.

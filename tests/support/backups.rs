@@ -80,7 +80,11 @@ impl World {
     }
 
     pub async fn latest(&self) -> laravel::Result<Backup> {
-        Backup::query().order_by(Backup::id.desc()).first_or_fail().await
+        Backup::query()
+            .filter(Backup::team_id.eq(self.team.id))
+            .order_by(Backup::id.desc())
+            .first_or_fail()
+            .await
     }
 
     /// Lets the panel start the backup on a server that takes every job.

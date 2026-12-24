@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::databases::no_backups;
 use super::status_report::array;
-use super::{backups, restore_tests};
+use super::{backups, restore_tests, storage};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, BackupStatus, BackupTrigger, Server, Site,
     SiteDatabase, StorageConnection, Team, User,
@@ -87,6 +87,9 @@ pub async fn configure(
         };
         if on && storage.is_none() {
             invalid!(storage => "Choose one of this team's storage connections.");
+        }
+        if on && let Some(storage) = &storage {
+            storage::check_for_backups(storage).await?;
         }
         if on && backups::saved_key(team_id).await?.is_none() {
             invalid!(plan => "The owner must download the backup key first. Without it, nobody can open a backup.");
@@ -324,7 +327,20 @@ async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
         let Some(site) = site.filter(|site| !site.removing() && no_backups(site, "backups").is_none()) else {
             return Ok(());
         };
-        let default = BackupDefault::first_where(BackupDefault::team_id.eq(site.team_id)).await?;
+        let default = async || BackupDefault::first_where(BackupDefault::team_id.eq(site.team_id)).await;
+        let Some(storage_id) = default().await?.and_then(|default| default.storage_connection_id) else {
+            return Ok(());
+        };
+        // In the order of whoever chooses storage for backups. Only then the choice stays as it is.
+        StorageConnection::query()
+            .filter(StorageConnection::id.eq(storage_id))
+            .lock_for_update()
+            .first()
+            .await?;
+        storage::decide(site.team_id).await?;
+        let default = default()
+            .await?
+            .filter(|default| default.storage_connection_id == Some(storage_id));
         let planned = BackupPlan::query()
             .filter(BackupPlan::site_id.eq(site.id))
             .exists()

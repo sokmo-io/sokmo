@@ -182,6 +182,36 @@ async fn a_failed_health_check_rolls_the_site_back(app: Application) -> laravel:
     Ok(())
 }
 
+/// The deploy starts the app with the `.env` that a save brought to the server. One that never came there is
+/// not in use after a deploy either.
+#[laravel::test]
+async fn a_deploy_puts_a_saved_environment_in_use(app: Application) -> laravel::Result<()> {
+    for (error, before) in [(None, None), (Some("Could not connect."), Some("OLD_KEY=old\n"))] {
+        let runner = support::FakeRemote::new().install(&app);
+        let (mut site, releases, deployment, _) = queued_deploy(&app).await?;
+        update!(site {
+            environment: "APP_KEY=kept\n",
+            environment_id: laravel::str::uuid(),
+            environment_changes: vec!["OLD_KEY".to_owned()],
+            environment_before: Some("OLD_KEY=old\n"),
+            environment_error: error,
+        })
+        .await?;
+        switch_from(&runner, &releases[0].sha);
+        let _queue = queue::fake();
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+        let deployment = Deployment::find_or_fail(deployment.id).await?;
+        assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+        let site = Site::find_or_fail(site.id).await?;
+        assert_eq!(site.environment_before.as_deref().map(String::as_str), before);
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_failed_migration_leaves_the_live_release_alone(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);

@@ -29,6 +29,8 @@ const STATE_LIFETIME_SECONDS: u64 = 60 * 60;
 #[derive(Serialize, Deserialize)]
 struct ManifestState {
     value: String,
+    /// Where the registration started. The person can work in another team when GitHub sends them back.
+    team_id: u64,
     expires_at: u64,
 }
 
@@ -46,6 +48,20 @@ fn now_seconds() -> u64 {
 /// GitHub's redirects, so "back" would not land anywhere useful.
 fn fail(message: impl Into<String>) -> laravel::Result<Redirect> {
     inertia::flash("error", message.into())?;
+    Ok(redirect!(show))
+}
+
+async fn started_elsewhere(user: &User, team_id: u64) -> laravel::Result<Redirect> {
+    let teams = user.teams().joined().get().await?;
+    let name = |id: u64| {
+        let team = teams.iter().find(|team| team.model.id == id)?;
+        Some(team.model.name.as_str())
+    };
+    let now = name(user.current_team_id).unwrap_or("another team");
+    let back = name(team_id)
+        .map(|team| format!(" Switch back to {team}, then register the app again."))
+        .unwrap_or_default();
+    inertia::flash("info", format!("Nothing was changed: you work in {now} now.{back}"))?;
     Ok(redirect!(show))
 }
 
@@ -128,10 +144,11 @@ pub async fn show(
     // Reuse a state that is still valid, so a refresh or a second tab does not expire the form
     // that is already open.
     let state = match session.get::<ManifestState>(STATE_KEY) {
-        Some(state) if state.is_valid() => state.value,
+        Some(state) if state.is_valid() && state.team_id == user.current_team_id => state.value,
         _ => {
             let state = ManifestState {
                 value: laravel::str::random(40),
+                team_id: user.current_team_id,
                 expires_at: now_seconds() + STATE_LIFETIME_SECONDS,
             };
             session.put(STATE_KEY, &state);
@@ -164,11 +181,14 @@ pub async fn callback(
 
     // The state is used once, and compared in constant time.
     let expected: Option<ManifestState> = session.pull(STATE_KEY);
-    let matches = expected
+    let expected = expected
         .filter(ManifestState::is_valid)
-        .is_some_and(|expected| Secret::new(expected.value) == Secret::new(query.state.as_str()));
-    if !matches {
+        .filter(|expected| Secret::new(expected.value.as_str()) == Secret::new(query.state.as_str()));
+    let Some(expected) = expected else {
         return fail("This GitHub link expired or did not start here. Register the app again.");
+    };
+    if expected.team_id != user.current_team_id {
+        return started_elsewhere(&user, expected.team_id).await;
     }
 
     let credentials = match github.exchange_manifest_code(&query.code).await {

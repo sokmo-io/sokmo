@@ -13,8 +13,10 @@ use sokmo_engine::{
 };
 
 use super::database_logins::OwnDatabase;
+use super::pair_network::Shared;
+use super::server_pairs;
 use crate::models::{
-    PairNetwork, Runtime, Server, ServerDatabase, ServerPair, ServerRole, ServerStatus, SetupStatus, Site,
+    PairNetwork, PairState, Runtime, Server, ServerDatabase, ServerPair, ServerRole, ServerStatus, SetupStatus, Site,
     SiteDatabase, SiteDatabaseLogin,
 };
 use crate::services::{
@@ -275,6 +277,71 @@ pub async fn refresh_public(
     Ok(())
 }
 
+/// The private addresses to use, when the two servers certainly share a network. Two networks can use the
+/// same addresses, so the addresses alone prove nothing. `only`: the site has no other way.
+async fn private_way(
+    [from, to]: [&Connection; 2],
+    app: &mut Server,
+    database: &mut Server,
+    only: bool,
+) -> laravel::Result<Option<(IpAddr, IpAddr)>> {
+    let pair = ServerPair::first_where(ServerPair::app_server_id.eq(app.id))
+        .await?
+        .filter(|pair| pair.database_server_id == database.id && pair.state == PairState::Connected);
+    match pair.and_then(|pair| pair.network) {
+        // The test of the pair saved the addresses that worked. When they changed since, it is tested again.
+        Some(PairNetwork::Private) => {
+            let saved = app.private_ip_address.zip(database.private_ip_address);
+            if let Some((source, address)) = saved
+                && agent::private_pair(source, address)
+            {
+                return Ok(Some((source, address)));
+            }
+        }
+        // Perhaps they share a network, and only the port of the database did not answer there.
+        Some(PairNetwork::Encrypted) if !only => return Ok(None),
+        Some(PairNetwork::Encrypted) => {}
+        None => {}
+    }
+    let mut shared = Box::pin(server_pairs::private_way([from, to], app, database)).await?;
+    if matches!(shared, Shared::OldAgent) {
+        let minimum = agent::NETWORK_PROOF_AGENT;
+        let version = Box::pin(super::agent_updates::keep_current_now(to, database, minimum)).await?;
+        if version.is_some_and(|version| version >= minimum) {
+            shared = Box::pin(server_pairs::private_way([from, to], app, database)).await?;
+        }
+    }
+    Ok(match shared {
+        Shared::Yes(way) => Some((way.source, way.address)),
+        Shared::No | Shared::OldAgent => None,
+    })
+}
+
+/// Why a site of Laravel for Go cannot use the database of the other server. `found`: the two share a private
+/// network.
+fn no_private_way(app: &Server, server: &Server, kind: DatabaseKind, found: bool) -> laravel::Error {
+    let (app, server, name) = (&app.name, &server.name, kind.name());
+    laravel::Error::msg(if found {
+        format!(
+            "{app} cannot reach {name} on {server} over their private network. Check that the firewall of {server} \
+             and of its provider let {app} in on port {}, then retry setup.",
+            kind.port()
+        )
+    } else {
+        format!(
+            "Laravel for Go reaches {name} on another server only over a private network. Sokmo could not prove that \
+             {app} and {server} share one. Put both in one, then retry setup."
+        )
+    })
+}
+
+fn address_changed(app: &Server, server: &Server) -> laravel::Error {
+    laravel::Error::msg(format!(
+        "Another setup changed the private address of {} or {} meanwhile. Retry setup.",
+        app.name, server.name
+    ))
+}
+
 pub async fn create(
     remote: &dyn Remote,
     app: &mut Server,
@@ -310,20 +377,15 @@ pub async fn create(
     Box::pin(ready_for(&db, &mut server, kind)).await?;
     Box::pin(ready_for(connection, app, kind)).await?;
     let password = laravel::str::random(32);
-    // The test of a pair knows more than the addresses: two networks can use the same ones.
-    let apart = ServerPair::first_where(ServerPair::app_server_id.eq(app.id))
-        .await?
-        .is_some_and(|pair| pair.database_server_id == server.id && pair.network == Some(PairNetwork::Encrypted));
-    let private = app
-        .private_ip_address
-        .zip(server.private_ip_address)
-        .filter(|(a, b)| !apart && agent::private_pair(*a, *b));
+    // Its driver takes the authority of MySQL only from the code of the app, not from an address.
+    let only_private = kind != DatabaseKind::Postgresql && site.runtime == Runtime::Go;
+    let private = Box::pin(private_way([connection, &db], app, &mut server, only_private)).await?;
     let mut candidates =
         private
             .into_iter()
             .map(|(a, b)| (a, b, false))
             .chain([(app.ip_address, server.ip_address, true)]);
-    let (address, public) = loop {
+    let (source, address, public) = loop {
         let Some((source, address, public)) = candidates.next() else {
             return Err(laravel::Error::msg(format!(
                 "The app server cannot reach {} on port {}.",
@@ -331,14 +393,8 @@ pub async fn create(
                 kind.port()
             )));
         };
-        // Its driver takes the authority of MySQL only from the code of the app, not from an address.
-        if public && kind != DatabaseKind::Postgresql && site.runtime == Runtime::Go {
-            return Err(laravel::Error::msg(format!(
-                "Laravel for Go reaches {} on another server only over a private network. Put {} and {} in one, then retry setup.",
-                kind.name(),
-                app.name,
-                server.name
-            )));
+        if public && only_private {
+            return Err(no_private_way(app, &server, kind, private.is_some()));
         }
         if public {
             Box::pin(tls_agent(&db, &mut server)).await?;
@@ -410,7 +466,7 @@ pub async fn create(
                 give_up(&db, site).await?;
                 return Err(error);
             }
-            break (address, public);
+            break (source, address, public);
         }
         give_up(&db, site).await?;
     };
@@ -423,6 +479,9 @@ pub async fn create(
         base
     };
     let saved = db::transaction(async |_| {
+        if !public && !Box::pin(super::pair_network::keep(app, &mut server, (source, address))).await? {
+            return Err(address_changed(app, &server));
+        }
         create!(SiteDatabase {
             site: &*site,
             name: &name,

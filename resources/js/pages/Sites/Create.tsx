@@ -361,11 +361,6 @@ export default function SitesCreate({
     const server = ready.find((server) => server.id === server_id);
     const database_servers = hostsFor(server_id);
     const host = database_servers.find((db) => db.id === form.data.database_server_id);
-    const network = (ip?: string | null) => ip?.split('.').slice(0, 2).join('.');
-    const privateNetwork =
-        server?.private_ip_address &&
-        server.private_ip_address !== host?.private_ip_address &&
-        network(server.private_ip_address) === network(host?.private_ip_address);
     const ip = server?.ip_address ?? '';
     // Until a person picks one, a site goes where its server is.
     const project_id = form.data.project_id ?? server?.project_id ?? '';
@@ -1474,9 +1469,9 @@ export default function SitesCreate({
                                                     />
                                                     {database_kind !== 'sqlite' && (
                                                         <p className="text-xs leading-relaxed text-fg-muted">
-                                                            {privateNetwork
-                                                                ? 'Private network if reachable. Otherwise over the internet, encrypted.'
-                                                                : 'Connects over the internet, encrypted.'}
+                                                            {runtime === 'go' && database_kind === 'mysql'
+                                                                ? 'Laravel for Go needs a private network to MySQL. Setup tests it.'
+                                                                : 'Private network if reachable. Otherwise over the internet, encrypted.'}
                                                         </p>
                                                     )}
                                                 </>

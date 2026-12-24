@@ -19,7 +19,7 @@ use super::databases;
 use crate::jobs::PushEnvironment;
 use crate::models::{
     AuditLog, Deployment, DeploymentStatus, KeyChange, Runtime, Server, SetupStatus, Site, SitePolicy, SiteStatus,
-    User, environment_key,
+    StorageConnection, User, environment_key,
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
@@ -267,7 +267,8 @@ async fn modify(
     site: &mut Site,
     change: impl FnOnce(&str, &mut Vec<String>) -> laravel::Result<String>,
 ) -> laravel::Result<()> {
-    *site = db::transaction(async |_| {
+    // Boxed: a site on two servers comes here in the middle of its setup, deep in the stack.
+    *site = Box::pin(db::transaction(async |_| {
         let mut latest = Site::query()
             .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
             .lock_for_update()
@@ -281,7 +282,7 @@ async fn modify(
         })
         .await?;
         Ok(latest)
-    })
+    }))
     .await?;
     Ok(())
 }
@@ -301,6 +302,25 @@ pub(crate) async fn busy(site: &Site) -> laravel::Result<bool> {
 /// Saves every change or none. Without changes, a retry uses the last saved input, including its
 /// restart choice, and a standalone restart reapplies the saved file without asking for its values.
 pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> laravel::Result<Site> {
+    save_checked(user, site, changes, None).await
+}
+
+/// The same for the keys of storage, once it is sure that the site may have it.
+pub async fn save_storage(
+    user: &User,
+    site: &Site,
+    changes: &[UpdateEnvironment],
+    storage: &StorageConnection,
+) -> laravel::Result<Site> {
+    save_checked(user, site, changes, Some(storage)).await
+}
+
+async fn save_checked(
+    user: &User,
+    site: &Site,
+    changes: &[UpdateEnvironment],
+    storage: Option<&StorageConnection>,
+) -> laravel::Result<Site> {
     let environment_id = laravel::str::uuid();
     let job = || PushEnvironment {
         site_id: site.id,
@@ -313,6 +333,9 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
         }
         if busy(&latest).await? {
             invalid!(key => "Wait for deployment, setup or removal to finish.");
+        }
+        if let Some(storage) = storage {
+            Box::pin(super::storage::check_for_site(storage)).await?;
         }
         let ready = latest.setup_status == SetupStatus::Ok;
         let uncertain = latest.database_switch_open;
@@ -349,6 +372,7 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                 .await?;
             }
             let mut kinds = BTreeMap::new();
+            let old = contents(&latest).to_owned();
             for input in changes {
                 let known = contents(&latest)
                     .lines()
@@ -360,6 +384,14 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                 if changed && !keys.contains(&input.key) {
                     keys.push(input.key.clone());
                 }
+            }
+            if storage.is_none() && !kinds.is_empty() {
+                let had = format!("{old}\n{}", before(&latest));
+                Box::pin(super::storage::check_change(latest.team_id, &had, contents(&latest))).await?;
+            }
+            // An app that never ran uses nothing yet.
+            if !kinds.is_empty() && (ready || latest.current_release_id.is_some()) {
+                Box::pin(remember_lines(&mut latest, &old)).await?;
             }
             // One key alone does not say what the app will read.
             if !keep_own_database(&mut latest).await?
@@ -408,6 +440,8 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
             }
             if latest.pending_database_url.is_some() && !keys.iter().any(|key| key == "DATABASE_URL") {
                 keys.push("DATABASE_URL".to_owned());
+                let same = contents(&latest).to_owned();
+                Box::pin(remember_lines(&mut latest, &same)).await?;
             }
             AuditLog::for_team(
                 user,
@@ -443,6 +477,37 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
         invalid!(key => "Could not queue the update. Check the queue and retry.");
     }
     result
+}
+
+fn before(site: &Site) -> &str {
+    site.environment_before.as_deref().map_or("", String::as_str)
+}
+
+/// Keeps the lines of `old` that are not in the environment any more. What earlier changes took out stays,
+/// because none of them is in use yet. Call it before the change is in `environment_changes`: nothing kept
+/// beside a change means that Sokmo did not see its start.
+async fn remember_lines(site: &mut Site, old: &str) -> laravel::Result<()> {
+    let first = site.environment_before.is_none();
+    if first && !site.environment_changes.0.is_empty() {
+        return Ok(());
+    }
+    let mut before = before(site).to_owned();
+    let mut found = first;
+    for line in old.lines() {
+        let known = |text: &str| text.lines().any(|other| other == line);
+        if environment_key(line).is_some() && !known(contents(site)) && !known(&before) {
+            before.push_str(line);
+            before.push('\n');
+            found = true;
+        }
+    }
+    if found {
+        update!(site {
+            environment_before: Some(before)
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 impl UpdateEnvironment {
