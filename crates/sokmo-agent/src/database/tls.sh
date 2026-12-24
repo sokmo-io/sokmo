@@ -1,3 +1,4 @@
+#!/bin/sh
 # Copies the certificate from root's private directory $1 to $2, where only root writes and mysql reads.
 set -eu
 umask 027
