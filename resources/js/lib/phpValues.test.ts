@@ -54,7 +54,7 @@ const values = {
     usual,
     more: [uploads, timeout],
     chosen: {},
-    memory: { total: 3891, kept: 1152 },
+    memory: { total: 3891, kept: 1152, database: true },
     neighbours: 2,
 } as unknown as PhpValues;
 
@@ -110,7 +110,7 @@ it('warns about memory only when somebody chose too much', () => {
     expect(phpUse(values, {})).toMatchObject({ most: 2048, room: 2739, free: 691, tooMuch: false });
     expect(phpUse(values, { memory: 192 })).toMatchObject({ most: 3072, free: -333, tooMuch: true });
     // On 1 GB the defaults alone are above the room.
-    const small = { ...values, usual: { ...usual, processes: 4 }, memory: { total: 957, kept: 600 } };
+    const small = { ...values, usual: { ...usual, processes: 4 }, memory: { total: 957, kept: 600, database: true } };
     expect(phpUse(small, {})).toMatchObject({ free: 357 - 512, tooMuch: false });
     expect(phpUse(small, { processes: 3 })).toMatchObject({ tooMuch: false });
     expect(phpUse(small, { processes: 5 })).toMatchObject({ tooMuch: true });
@@ -159,7 +159,9 @@ it('suggests what helps and fits the server', () => {
     expect(phpHelp(used(), {}, 'memory')).toEqual({ memory: 192, processes: 14 });
     expect(phpHelp(used({ processes: { most: 15, at } }), {}, 'memory')).toBeNull();
     expect(phpHelp(used({ processes: undefined }), {}, 'memory')).toBeNull();
-    expect(phpHelp({ ...used(), memory: { total: 7937, kept: 1500 } }, {}, 'memory')).toEqual({ memory: 192 });
+    expect(phpHelp({ ...used(), memory: { total: 7937, kept: 1500, database: true } }, {}, 'memory')).toEqual({
+        memory: 192,
+    });
     expect(phpHelp(used(), {}, 'processes')).toEqual({ processes: 21 });
     expect(phpHelp({ ...used(), chosen: { memory: 256 } }, { memory: 256 }, 'processes')).toBeNull();
     expect(phpHelp(used(), {}, 'seconds')).toEqual({ seconds: 60 });
@@ -173,7 +175,7 @@ it('suggests a limit when the app gives a page more memory than the limit says',
     expect(phpRaised(page(143))?.value).toBe(143);
     // What a page took before the values changed says nothing about them.
     expect(phpRaised({ ...page(143), changed_at: '2026-12-23T11:00:00Z' })).toBeNull();
-    const large = { total: 63_000, kept: 1500 };
+    const large = { total: 63_000, kept: 1500, database: true };
     // Both, because PHP gives nothing to an app that asks for more than the most.
     expect(phpCap({ ...page(143), memory: large }, {})).toEqual({ memory: 256, max_memory: 256 });
     // With room to grow: 250 of 256 MB would be the next page that fails.

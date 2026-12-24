@@ -553,6 +553,7 @@ async fn a_site_gets_the_values_that_work(app: Application) -> laravel::Result<(
         .equals("php_values.more.1.usual", 20)
         .missing("php_values.more.1.form")
         .equals("php_values.memory.total", 3891)
+        .equals("php_values.memory.database", true)
         .equals("php_values.neighbours", 0)
         .missing("php_values.problem")
         .missing("php_values.before");

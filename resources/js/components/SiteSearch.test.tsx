@@ -201,7 +201,7 @@ it.each([
 
 it.each([
     ['billing', 'Your server company sends the bill.'],
-    ['mysql', 'PostgreSQL'],
+    ['mysql', 'when you create a site'],
     ['redis', 'does not set up Redis'],
     ['node', 'Rust, Go and PHP'],
     ['ftp', 'With an SSH key'],

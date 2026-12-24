@@ -12,7 +12,7 @@ use sokmo_engine::php::settings::{self as values, PhpSettings, PhpStart};
 
 use super::php_usage::PhpUsed;
 use super::php_versions;
-use crate::models::{PhpChangeState, Runtime, Server, ServerMetric, Site, SitePhpChange};
+use crate::models::{PhpChangeState, Runtime, Server, ServerMetric, ServerRole, Site, SitePhpChange};
 
 /// Why these values cannot be tried, although each of them is a number from its field.
 pub fn refused(from: PhpSettings, to: PhpSettings, version: PhpVersion) -> Option<String> {
@@ -207,8 +207,9 @@ struct Limits {
 #[derive(Serialize)]
 struct Memory {
     total: u64,
-    /// For the system and the database.
+    /// For the system and the database, when the server has one.
     kept: u64,
+    database: bool,
 }
 
 #[derive(Serialize)]
@@ -264,6 +265,7 @@ impl PhpValues {
             memory: memory.map(|total| Memory {
                 total,
                 kept: total.saturating_sub(sites_memory_beside(total, other).1),
+                database: site.server.role != ServerRole::App,
             }),
             neighbours,
             problem: php_versions::cannot_choose(&site.server, site),
