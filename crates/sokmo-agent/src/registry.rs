@@ -25,6 +25,9 @@ pub struct Record {
     // Exact bytes from the last successful installation. No secrets live in these files.
     #[serde(default)]
     pub installed: BTreeMap<String, String>,
+    // The files of a change that has begun and is not done. See `system::install_site`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub coming: BTreeMap<String, String>,
 }
 
 impl Record {
@@ -45,6 +48,13 @@ impl Record {
             .into_iter()
             .map(|f| (f.path.clone(), f.contents.clone()))
             .collect();
+    }
+
+    /// Whether Sokmo wrote this file, also in a change that was cut off.
+    pub fn wrote(&self, path: &str, text: &String) -> bool {
+        [&self.installed, &self.coming]
+            .iter()
+            .any(|files| files.get(path) == Some(text))
     }
 
     pub fn save(&self, host: &impl Host) -> Result<()> {
@@ -334,7 +344,7 @@ pub fn check_files(
             Access::Import => text == file.contents || previous,
             Access::Update(record, next) => {
                 text == file.contents
-                    || record.installed.get(&file.path) == Some(&text)
+                    || record.wrote(&file.path, &text)
                     || (record.installed.is_empty() && previous)
                     || all(next).iter().any(|f| f.path == file.path && f.contents == text)
             }

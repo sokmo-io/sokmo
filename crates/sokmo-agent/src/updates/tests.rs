@@ -75,6 +75,8 @@ impl Host for Server {
             php::APT_GET => self.plan.get().into(),
             "/usr/bin/dpkg-query" => self.installed.get().into(),
             SYSTEMCTL if args[0] == "show" => self.mains.get().into(),
+            SYSTEMCTL if args[0] == "is-enabled" => "enabled\n".into(),
+            SYSTEMCTL if args[0] == "is-active" => "active\n".into(),
             SYSTEMCTL => String::new(),
             _ => bail!("unexpected {call}"),
         })
@@ -217,7 +219,7 @@ impl Fixture {
         calls
             .iter()
             .filter_map(|call| call.strip_prefix(&format!("{SYSTEMCTL} ")))
-            .filter(|call| !call.starts_with("show"))
+            .filter(|call| !call.starts_with("show") && !call.starts_with("is-"))
             .map(String::from)
             .collect()
     }
@@ -505,6 +507,7 @@ fn record(id: u64, php: bool) -> Record {
         user: format!("site_{id}"),
         uid: 1000,
         installed: Default::default(),
+        coming: Default::default(),
     }
 }
 

@@ -25,6 +25,10 @@ use crate::{RemoteCommand, ValidationError};
 /// The first sokmo-agent that runs jobs. An older one answers "Unknown operation".
 pub const JOB_AGENT: (u64, u64, u64) = (0, 11, 0);
 
+/// How the agent ends a question about a switch of databases while only PostgreSQL knows the answer. An older
+/// agent gives other reasons.
+pub const SWITCH_NOT_KNOWN: &str = "PostgreSQL has not said yet whether the switch happened";
+
 /// The first sokmo-agent that knows [`JobWork::BackUp`].
 pub const BACKUP_AGENT: (u64, u64, u64) = (0, 12, 0);
 

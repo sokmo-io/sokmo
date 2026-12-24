@@ -17,6 +17,34 @@ the list.
 
 The list of branches has a search as soon as there are two of them, when you create a site and in its settings.
 
+**Caddy, Nginx and the database start again by themselves after a crash**, first after 2 seconds and then after longer
+pauses. A web server goes on once a minute until it runs. A database stops after about five tries, because each start can
+repair data. What a person stopped or turned off stays off. Servers that you have get this with agent 0.15.0, and nothing
+restarts for it.
+
+A site no longer stays away after a setup that was cut off. When the agent was ended right after it wrote the web server's
+file, **Retry** ended well and the web server had still never loaded the site, or still had its old domain. The next run now
+sees that and loads the file. The same goes for the PHP settings of a site. This needs sokmo-agent 0.15.0.
+
+The timers of the agent come on again by themselves. When an installation was cut off right after a timer's file was
+written, that timer stayed off for good, and the list of waiting updates grew old without a word. The agent now asks at
+each installation whether its timers are on. This needs sokmo-agent 0.15.0.
+
+A power cut during the first connection from another server can no longer keep PostgreSQL down, or without TLS. Its
+certificate and its key are now set together, in one file. When a file of your own decides about the certificate, Sokmo
+names that file and changes nothing. Before **Restart PostgreSQL** does its work, Sokmo checks that the two belong together,
+and says so when they do not. When the key has a password, Sokmo cannot check it and does not restart, and it shows the
+command to do it yourself. This needs sokmo-agent 0.15.0.
+
+A site can go back to its old domain after a change that was cut off. When the last write fails, the old files go back by
+themselves. If the disk has no room for them either, the next change works once there is room. Before, every later change
+of that site ended with "Unmanaged or modified file". This needs sokmo-agent 0.15.0.
+
+"Nothing was changed" after a switch to a restored database is now always true. When PostgreSQL stops answering in the
+middle of a switch, or still writes it to a slow disk, Sokmo waits and then says what happened. The same goes for the way
+back to the old data. Meanwhile the page says that PostgreSQL has not answered yet, and no longer that the server is away.
+A time limit that you saved for the database no longer ends a switch. This needs sokmo-agent 0.15.0.
+
 Removing a server or a site closes a database login only when the dialog showed that login. A dialog that stayed open for a
 while could close another one: that of a new site with the same domain, or one on a database server that did not answer
 when the dialog was opened. Now nothing happens then, and the dialog shows what would go. A page that was open during the
@@ -1158,6 +1186,29 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 ### 0.15.0 — not published yet
 
 - A refusal because of a PostgreSQL role that belongs to somebody else names the role.
+- After a crash systemd starts Caddy, Nginx and PostgreSQL again: after 2 seconds, then after longer pauses. A web server
+  goes on once a minute, PostgreSQL and MySQL end after about five tries. `configure` writes the rule and restarts nothing.
+  It gives MySQL no new tries, unless it repaired one of its files. A rule that was written and never loaded, after a
+  cut-off, is loaded by the next `configure`: the mark for that is `/var/lib/sokmo/systemd-loading`.
+- When the memory is full and Linux ends one connection of PostgreSQL, the others are back in about a second. Before,
+  systemd then stopped the whole program, and PostgreSQL 18 hung in that stop until somebody killed it.
+- `database start` no longer waits for the next try of systemd, and says at once when a start failed.
+- Before it changes a file of the web server, the agent leaves a mark in `/var/lib/sokmo/web-server-loading`, and takes it
+  away once the web server has loaded the files. `apply` and `configure` also load a file that is right on the disk and was
+  never loaded, and the PHP pool of a site the same way. Without the mark, a second run sends no reload.
+- `configure` asks whether each timer of the agent is enabled and active, and turns on what is not. Before, it did so only
+  in the run that wrote the file. When all is on, it changes nothing.
+- The three TLS settings of PostgreSQL are in `conf.d/90-sokmo-tls.conf`. Settings that an older agent saved with
+  `ALTER SYSTEM` stay; other values there are taken out. The file first gets the values of now, so PostgreSQL has a
+  certificate with its key at every moment, and TLS stays on. The agent stops when a later file wants another certificate.
+  `postgres restart` refuses when certificate and key differ, and when the key has a password.
+- The record of a site has the new files beside the old ones while they are written, so a site that was cut off between the
+  two takes the next change. When the last write fails, the old files go back and the web server reads them again. Only in
+  that time, an older agent cannot read the record.
+- A switch of databases has no result before PostgreSQL says whether it happened, and is not tried again before that. While
+  a session still works on it, there is no answer yet. The settings of the database are copied, and do not count for the
+  switch itself. A switch that never began is a failure at once, so other jobs do not wait. A result that comes late is
+  kept for 7 days from then.
 - Every answer is printed over several lines, so the panel can read the ones about hundreds of PHP sites. A panel from
   before reads them too.
 - One address can have at most 10 open sign-ins over SSH, and the server takes 30 before it turns new ones away. So one

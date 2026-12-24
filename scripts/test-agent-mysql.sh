@@ -8,7 +8,7 @@
 # /usr/sbin/sokmo-agent.
 #
 #   test-agent-mysql.sh all <9.7|8.4>      every check, about 10 minutes; MySQL stays
-#   test-agent-mysql.sh after-reboot       run it once more after a restart of the server
+#   test-agent-mysql.sh after-reboot       run it once after a restart of the server, before the ones below
 #   test-agent-mysql.sh sites              databases for sites, once MySQL is there: on a database server
 #                                          for sites elsewhere, on another one for its own
 #   test-agent-mysql.sh backups            backups and tests of them, once MySQL is there: about 15 minutes.
@@ -83,7 +83,7 @@ no_files() {
 ended() { # <id> <seconds>: waits, then prints the last answer
     local answer='' end=$((SECONDS + $2))
     while ((SECONDS < end)); do
-        answer=$("$agent" job status "$1")
+        answer=$("$agent" job status "$1" | tr -d '\n')
         [[ $(field state <<<"$answer") == running ]] || break
         sleep 1
     done
@@ -272,7 +272,7 @@ time.sleep(600)' &
     check "the other version is refused" is "$(job "$other" | field problem)" other_database_version
 
     echo "== What the agent says about it"
-    answer=$("$agent" database status)
+    answer=$("$agent" database status | tr -d '\n')
     echo "       $answer"
     check "MySQL runs" grep -qE "\"kind\":\"mysql\",\"version\":\"$version\.[0-9]+\",\"running\":true,\"memory_bytes\":[0-9]+" <<<"$answer"
     if command -v pg_lsclusters >/dev/null; then
@@ -281,13 +281,14 @@ time.sleep(600)' &
     stopped=$(main_pid)
     kill -STOP "$stopped"
     before=$SECONDS
-    answer=$("$agent" database status)
+    answer=$("$agent" database status | tr -d '\n')
     kill -CONT "$stopped"
     stopped=''
     check "a MySQL that hangs is shown without numbers" grep -qE '"kind":"mysql".*"connections":null' <<<"$answer"
     check "after $((SECONDS - before)) s" test $((SECONDS - before)) -lt 25
     systemctl stop mysql.service
-    check "one that is down is shown as down" grep -qE '"kind":"mysql",[^}]*"running":false' <<<"$("$agent" database status)"
+    answer=$("$agent" database status | tr -d '\n')
+    check "one that is down is shown as down" grep -qE '"kind":"mysql",[^}]*"running":false' <<<"$answer"
     systemctl start mysql.service
 
     echo "== A new agent"
@@ -336,7 +337,7 @@ time.sleep(600)' &
     dpkg -i "$work/old/old.deb" >/dev/null 2>&1 || true
     check "an old package is installed" is "$(dpkg-query -W -f '${Version} ${db:Status-Status}' mysql-community-server)" "$new~old installed"
     systemctl start sokmo-updates.service || true
-    answer=$("$agent" updates status)
+    answer=$("$agent" updates status | tr -d '\n')
     check "the agent sees the source" grep -qE '"kind":"mysql","name":"repo\.mysql\.com","read_at":[0-9]+,"problem":null' <<<"$answer"
     check "and the update" grep -qE "\"kind\":\"mysql\",\"program\":\"$version\",\"release\":\"$version\.[0-9.]+\",\"packages\":1" <<<"$answer"
     answer=$(unattended-upgrade --dry-run --debug 2>&1 || true)
@@ -415,6 +416,7 @@ after_reboot() {
     set_up
     check "the data is there" is "$(sql 'SELECT id FROM shop.orders')" 7
     check "nothing waits for a restart" has "$("$agent" version)" database_restart_pending=false
+    sql 'DROP DATABASE IF EXISTS shop'
     result
 }
 
@@ -447,6 +449,11 @@ sites() {
     local first second
     runs || { echo "Install MySQL first: $0 all <9.7|8.4>" >&2; exit 1; }
     nothing_left || { echo "MySQL has a shop_1 or shopx1 already." >&2; exit 1; }
+    # With data of an app, the agent does not restart MySQL by itself, and these checks need that.
+    [[ $(sql "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'shop'") == 0 ]] || {
+        echo "Restart the server and run this first: $0 after-reboot" >&2
+        exit 1
+    }
     exec </dev/null
     trap clean EXIT
     mkdir -p "$work"
@@ -588,8 +595,14 @@ sites_elsewhere() {
     check "MySQL starts without an address that is gone" systemctl restart mysql.service
     check "and listens on the other" is "$(bound)" "127.0.0.1:3306 $public:3306 "
     ip address add "$here/24" dev sokmo-here
-    check "at the next start" systemctl restart mysql.service
+    pid=$(main_pid)
+    check "the address is back: it waits for a restart" has "$("$agent" version)" database_restart_pending=true
+    check "and says where nobody reaches it" has "$("$agent" version)" "database_unreachable=mysql $here"
+    check "it does not restart by itself" is "$(main_pid)" "$pid"
+    check "a person restarts it" "$agent" database restart mysql
     check "it listens there again" is "$(bound)" "$here:3306 127.0.0.1:3306 $public:3306 "
+    check "nothing waits any more" has "$("$agent" version)" database_restart_pending=false
+    check "and nothing is out of reach" lacks "$("$agent" version)" database_unreachable
 
     echo "== Removal"
     check "one that keeps the data" revoke shopx1 false
@@ -1030,7 +1043,9 @@ SQL
     echo "== Afterwards"
     check "no password in the journal" lacks "$(journalctl -b -o cat --no-pager)" "$first"
     check "nor data or a link" lacks "$(journalctl -u 'sokmo-job-*' -o cat --no-pager)" planted
-    check "no state file holds the request or data" fails grep -rqE "planted|http|age1|$shop" /var/lib/sokmo/jobs
+    # An installation may name the addresses of its packages.
+    mapfile -t states < <(grep -rLE '"kind": ?"install_database"' /var/lib/sokmo/jobs)
+    check "no state file holds the request or data" fails grep -qE "planted|http|age1|$shop" "${states[@]}"
     clean_backups
     trap - EXIT
     check "every database and account is as it was at first" is "$(who_and_what)" "$at_first"

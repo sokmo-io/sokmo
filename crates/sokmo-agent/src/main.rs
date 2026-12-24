@@ -22,6 +22,8 @@ mod usage;
 mod visitors;
 mod worker;
 
+use std::cell::Cell;
+
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::{
     SiteFile, SiteFiles, SiteTarget, WebServer,
@@ -352,6 +354,8 @@ fn registered<'a>(
     let next = change::pending(host, record)?;
     let access = match &next {
         Some(next) => registry::Access::Update(record, next),
+        // The site can have some files of before and some new ones.
+        None if !record.coming.is_empty() => registry::Access::Update(record, &files),
         None => registry::Access::Registered(record),
     };
     let legacy = check_files(host, &site, &files, access)?;
@@ -462,6 +466,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         Some(version) => Some(Php::new(host, Duration::ZERO).reserve(version)?),
         None => None,
     };
+    let saved = records.iter().find(|r| r.site.id == spec.id).cloned();
     let renamed = rename_database(host, &spec, records)?;
     let records = renamed.as_deref().unwrap_or(records);
     let site = validate(&spec, records, registry::panel_port()?)?;
@@ -498,29 +503,54 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         change::offer_job_memory(host, &files)?;
     }
     let front = &files.site;
-    let visible = host.config(&front.path)?.as_ref() != Some(&front.contents);
-    let all = std::iter::once(front).chain(registry::units(&files));
-    let installed = system::install_files(host, all.map(|f| (&*f.path, Some(&*f.contents))), |_| {
+    // As it is on disk, without a new name for the database: a record that differs is saved.
+    let before = saved.unwrap_or_else(|| record.clone());
+    let visible = system::stale(host, &before, front)?;
+    let pool_changed = match &files.php {
+        Some(php) => system::stale(host, &before, &php.pool)?,
+        None => false,
+    };
+    let (units, reloaded, pool_reloaded) = (Cell::new(false), Cell::new(false), Cell::new(false));
+    let install = |_| {
         // First, so that a configuration the web server refuses changes nothing else.
         if visible {
             check_web_server(host, web_server)?;
         }
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        enable_site(host, &site, &files, legacy.as_deref())?;
+        units.set(true);
+        enable_site(host, &site, &files)?;
         // Last, right before the restart: an app answers only the domain in the `.env` it started
         // with, so until then it refuses visitors of a new main domain.
         if visible {
             host.exec(SYSTEMCTL, &["reload", web_server.unit()])?;
+            reloaded.set(true);
+        }
+        // The restart would do it too, but before that the record already says that all is loaded.
+        if pool_changed {
+            change::reload(host, &site)?;
+            pool_reloaded.set(true);
         }
         Ok(())
-    });
-    if installed.is_err() {
-        // The units of before are back on disk.
-        let _ = host.exec(SYSTEMCTL, &["daemon-reload"]);
-    }
-    installed?;
-    record.remember(&files);
-    record.save(host)?;
+    };
+    let undo = || {
+        let units = if units.get() {
+            host.exec(SYSTEMCTL, &["daemon-reload"]).map(drop)
+        } else {
+            Ok(())
+        };
+        let pool = if pool_reloaded.get() {
+            change::reload(host, &site)
+        } else {
+            Ok(())
+        };
+        let front = if reloaded.get() {
+            reload_web_server(host, web_server)
+        } else {
+            Ok(())
+        };
+        units.and(pool).and(front)
+    };
+    system::install_site(host, &before, &mut record, &files, legacy.as_deref(), install, undo)?;
     if old.is_some() {
         visitors::follow(host, record.site.id);
     }
@@ -666,6 +696,7 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
         user: user.into(),
         uid,
         installed: Default::default(),
+        coming: Default::default(),
     };
     system::guard(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
     if old.is_none() {
@@ -686,34 +717,22 @@ fn has_account(host: &impl Host, user: &str, owner: &str) -> Result<bool> {
     )
 }
 
-fn enable_site(host: &impl Host, site: &SiteTarget, files: &SiteFiles, legacy: Option<&str>) -> Result<()> {
+fn enable_site(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result<()> {
     stop_excess(host, site)?;
     let units = site.socket_unit().into_iter().chain(site.app_units());
     let mut disabled = Vec::new();
     for name in units {
-        if host.run(SYSTEMCTL, &["is-enabled", &name], &[], &[0, 1, 4])?.trim() != "enabled" {
+        if !system::enabled(host, &name)? {
             disabled.push(name);
         }
     }
     if !disabled.is_empty() {
         systemctl(host, &["enable"], &disabled)?;
     }
-    let start = |unit: &str| {
-        if host.run(SYSTEMCTL, &["is-enabled", unit], &[], &[0, 1, 4])?.trim() != "enabled"
-            || host.run(SYSTEMCTL, &["is-active", unit], &[], &[0, 3, 4])?.trim() != "active"
-        {
-            host.exec(SYSTEMCTL, &["enable", "--now", unit])?;
-        }
-        Ok(())
-    };
     if files.hold.is_some() {
-        start(&site.hold_socket())?;
+        system::turn_on(host, &site.hold_socket())?;
     }
-    let start_timer = || start(&site.scheduler_timer());
-    match legacy {
-        Some(path) => system::change(host, [(path, None)], start_timer),
-        None => start_timer(),
-    }
+    system::turn_on(host, &site.scheduler_timer())
 }
 
 fn stop_excess(host: &impl Host, site: &SiteTarget) -> Result<()> {
@@ -1211,6 +1230,7 @@ fn interrupted_registration(host: &impl Host, records: &[Record], id: u64) -> Re
                 user,
                 uid,
                 installed: Default::default(),
+                coming: Default::default(),
             };
             record.save(host)?;
             return Ok(Some(record));

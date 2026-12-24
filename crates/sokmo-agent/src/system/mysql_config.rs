@@ -14,7 +14,7 @@ pub const LISTEN_FOLDER: &str = "/etc/mysql/conf.d";
 pub const LISTEN: &str = "/etc/mysql/conf.d/sokmo-listen.cnf";
 pub const FOLDER: &str = "/etc/mysql/mysql.conf.d";
 /// After the package's own `mysqld.cnf`, which sends the log to a file. The last value counts.
-pub(super) const SETTINGS: &str = "/etc/mysql/mysql.conf.d/sokmo.cnf";
+pub const SETTINGS: &str = "/etc/mysql/mysql.conf.d/sokmo.cnf";
 /// The certificate for sites on other servers. The profile of MySQL lets it read below `/etc/mysql`.
 pub const TLS: &str = "/etc/mysql/sokmo-tls";
 /// On the disk, on every Ubuntu.

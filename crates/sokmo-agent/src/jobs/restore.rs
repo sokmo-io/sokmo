@@ -397,14 +397,20 @@ GRANT ALL ON DATABASE "{name}" TO "{site}";
         Ok(query(self.host, "postgres", &sql)?.trim() == "1")
     }
 
-    /// Both databases change their names, or neither does.
+    /// Both databases change their names, or neither does. After an error, only [`switch_happened`]
+    /// knows which.
     pub fn switch(&self, copy: &str, keep_as: &str) -> Result<Option<JobProblem>> {
-        if !self.has(copy)? {
-            return Ok(Some(JobProblem::CopyMissing));
+        // Up to the first try nothing has happened, so an error is an answer too.
+        match self.has(copy) {
+            Ok(true) => {}
+            Ok(false) => return Ok(Some(JobProblem::CopyMissing)),
+            Err(_) => return Ok(Some(JobProblem::SwitchFailed)),
         }
         let live = &self.database.name;
         // Before the switch, so that being cut off cannot leave people outside.
-        logins::admit(self.host, self.database, copy)?;
+        if logins::admit(self.host, self.database, copy).is_err() {
+            return Ok(Some(JobProblem::SwitchFailed));
+        }
         let sql = format!(
             "{}BEGIN;\n{}\nSET LOCAL lock_timeout = '10s';\n\
              ALTER DATABASE \"{live}\" RENAME TO \"{keep_as}\";\n\
@@ -421,7 +427,8 @@ GRANT ALL ON DATABASE "{name}" TO "{site}";
             let mut closer = self.close_connections(live, copy)?;
             let result = query(self.host, "postgres", &sql);
             closer.wait()?;
-            if result.is_ok() || switched(self.host, self.id)? {
+            // PostgreSQL can have done it although the answer was lost.
+            if result.is_ok() || switch_happened(self.host, self.id)? {
                 return Ok(None);
             }
         }
@@ -583,7 +590,7 @@ fn report(host: &impl Host, status: &mut JobStatus, folder: &str, tell: Tell<'_>
 fn settings_sql(live: &str, copy: &str) -> String {
     format!(
         r"DO $sokmo$
-DECLARE item record;
+DECLARE item record; had text;
 BEGIN
   FOR item IN
     SELECT r.rolname, split_part(line, '=', 1) AS name, substr(line, strpos(line, '=') + 1) AS value
@@ -594,12 +601,15 @@ BEGIN
     CONTINUE WHEN item.name !~ '^[A-Za-z_][A-Za-z0-9_]*([.][A-Za-z_][A-Za-z0-9_]*)?$'
       OR item.name IN ('role', 'session_authorization');
     BEGIN
+      had := pg_catalog.current_setting(item.name, true);
       PERFORM pg_catalog.set_config(item.name, item.value, true);
       IF item.rolname IS NULL THEN
         EXECUTE format('ALTER DATABASE %I SET %s FROM CURRENT', '{copy}', item.name);
       ELSE
         EXECUTE format('ALTER ROLE %I IN DATABASE %I SET %s FROM CURRENT', item.rolname, '{copy}', item.name);
       END IF;
+      -- This session keeps its own: a time limit would end the switch, and its name is how `end_work` finds it.
+      PERFORM pg_catalog.set_config(item.name, had, true);
     EXCEPTION WHEN OTHERS THEN NULL;
     END;
   END LOOP;
@@ -627,9 +637,19 @@ fn end_work_sql(id: &str) -> String {
 }
 
 /// PostgreSQL goes on with a statement after the program that asked for it is gone. This ends what it
-/// still does for a job, and waits for it.
-pub fn end_work(host: &impl Host, id: &str) -> Result<()> {
-    query(host, "postgres", &end_work_sql(id))?;
+/// still does for a job, and waits for it. A commit cannot be ended, and on a slow disk it can take longer
+/// than the wait: then this is an error, and what the job did is not known yet.
+fn end_work(host: &impl Host, id: &str) -> Result<()> {
+    let sql = format!(
+        "{}SELECT count(*) FROM pg_stat_activity WHERE application_name = '{}';\n",
+        end_work_sql(id),
+        temporary(id)
+    );
+    let left = query(host, "postgres", &sql)?;
+    ensure!(
+        left.lines().last().map(str::trim) == Some("0"),
+        "PostgreSQL still works on this job"
+    );
     Ok(())
 }
 
@@ -648,8 +668,14 @@ pub fn clean(host: &impl Host, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether this switch happened. The mark is written in the same transaction as the names.
-pub fn switched(host: &impl Host, id: &str) -> Result<bool> {
+/// Whether this switch happened, once nothing works on it any more. An error means that nobody knows.
+pub fn switch_happened(host: &impl Host, id: &str) -> Result<bool> {
+    end_work(host, id)?;
+    switched(host, id)
+}
+
+/// The mark is written in the same transaction as the names.
+fn switched(host: &impl Host, id: &str) -> Result<bool> {
     let sql =
         format!("SELECT count(*) FROM pg_database WHERE shobj_description(oid, 'pg_database') LIKE 'sokmo:%:{id}';");
     Ok(query(host, "postgres", &sql)?.trim() == "1")

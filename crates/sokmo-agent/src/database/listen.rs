@@ -16,6 +16,7 @@ use crate::SYSTEMCTL;
 use crate::host::Host;
 use crate::remote_db;
 use crate::system::mysql_config::{self, TLS};
+use crate::system::start_again::clear_tries;
 
 const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -71,6 +72,7 @@ pub(super) fn refresh(host: &impl Host) -> Result<()> {
 fn restart_if_unused(host: &impl Host, program: &Program) -> Result<bool> {
     let unused = mysql_config::unused(host)?;
     if unused {
+        clear_tries(host, program.unit)?;
         host.exec(SYSTEMCTL, &["restart", program.unit])?;
     }
     Ok(unused)

@@ -183,6 +183,30 @@ if [[ ! -f $dropin || $(<"$dropin") != "$dropin_wanted" ]]; then
     info "Wrote $dropin"
     restart_caddy=1
 fi
+# The package leaves Caddy down after a crash. The agent writes the same file on servers from before.
+rule=$dropin_dir/50-sokmo-restart.conf
+rule_wanted=$(
+    cat <<'EOF'
+# Managed by Sokmo. It starts again by itself after a crash, never after a stop by a person.
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=60
+# systemd keeps the longer pause for as long as it runs. Once it has started, the next crash waits 2 seconds.
+ExecStartPost=-+/usr/bin/systemctl reset-failed %n
+EOF
+)
+if [[ ! -f $rule || $(<"$rule") != "$rule_wanted" ]]; then
+    printf '%s\n' "$rule_wanted" >"$rule"
+    chmod 644 "$rule"
+    info "Wrote $rule"
+fi
+# Always: a run that was cut off can have written it without this.
+systemctl daemon-reload
 
 desired=$(
     printf '%s Edits are overwritten on the next provision.\n' "$marker"
@@ -237,7 +261,9 @@ if grep -q . < <(ss -Htln 'sport = :2019' 2>/dev/null); then
     restart_caddy=1
 fi
 if ! systemctl is-active --quiet caddy.service; then
-    systemctl start caddy.service
+    # Exit 1: systemd does not know it yet. And between two tries, a start would wait for the next one.
+    systemctl reset-failed caddy.service 2>/dev/null || true
+    systemctl restart caddy.service
 elif [[ -n $restart_caddy ]]; then
     info "Restarting Caddy to move its admin API to $admin_socket"
     systemctl restart caddy.service

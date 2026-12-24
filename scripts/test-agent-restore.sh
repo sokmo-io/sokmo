@@ -53,7 +53,7 @@ new_id() {
     random=$(</proc/sys/kernel/random/uuid)
     echo "${time:0:8}-${time:8:4}-7${random:15:3}-${random:19}"
 }
-status() { "$agent" job status "$1"; }
+status() { "$agent" job status "$1" | tr -d '\n' && echo; }
 field() { sed -nE "s/.*\"$1\":\"?([^\",}]*).*/\1/p"; }
 is() { [[ $1 == "$2" ]]; }
 has() { [[ $1 == *"$2"* ]]; }
@@ -64,6 +64,15 @@ kill_job() { # <id>: a job that has ended has the PID 0, and killing that would 
     local pid
     pid=$(systemctl show -p MainPID --value "$(unit "$1")")
     ((pid == 0)) || kill -9 "$pid" 2>/dev/null || true
+}
+crash() { # systemd starts PostgreSQL again, seconds later
+    local pid unit
+    unit=postgresql@$(pg_lsclusters --no-header | awk '$3 == 5432 { print $1 "-" $2 }').service
+    pid=$(systemctl show -p MainPID --value "$unit")
+    ((pid > 1)) && kill -9 "$pid"
+    sleep 1
+    local end=$((SECONDS + 60))
+    until sql 'select 1' postgres >/dev/null 2>&1 || ((SECONDS > end)); do sleep 0.2; done
 }
 exists() { [[ $(sql "select count(*) from pg_database where datname = '$1'" postgres) == 1 ]]; }
 no_program() { ! pgrep -x pg_restore && ! pgrep -x curl; }
@@ -331,7 +340,7 @@ weekly_test() { # needs the storage that works. It sets $before and $id
     restore good null
     check "the next job starts right after a stop" is "$(ended "$id" 300 | field state)" succeeded
     serve slow
-    for victim in job pg_restore postgres; do
+    for victim in job pg_restore postgres crash; do
         restore good null
         reaches "$id" 60 restoring_data
         sleep 2
@@ -339,9 +348,12 @@ weekly_test() { # needs the storage that works. It sets $before and $id
         job) kill_job "$id" ;;
         pg_restore) pkill -9 -x pg_restore ;;
         postgres) systemctl restart postgresql ;;
+        crash) crash ;;
         esac
         case $victim in
         job) tells "a killed test" interrupted restoring_data ;;
+        # Nothing can be removed while PostgreSQL is away, so the job ends without an answer of its own.
+        crash) tells "a test without its $victim" interrupted restoring_data ;;
         # Looks like a backup that PostgreSQL refuses, so the panel tests such a one twice.
         *) tells "a test without its $victim" restore_failed restoring_data ;;
         esac
@@ -480,7 +492,7 @@ all() {
 
     echo "== Killed"
     local victim
-    for victim in job pg_restore postgres; do
+    for victim in job pg_restore postgres crash; do
         restore good "$(copy restored)"
         reaches "$id" 60 restoring_data
         sleep 2
@@ -488,6 +500,7 @@ all() {
         job) kill_job "$id" ;;
         pg_restore) pkill -9 -x pg_restore ;;
         postgres) systemctl restart postgresql ;;
+        crash) crash ;;
         esac
         answer=$(ended "$id" 90)
         check "$victim: it failed" is "$(field state <<<"$answer")" failed

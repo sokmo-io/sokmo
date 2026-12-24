@@ -10,7 +10,7 @@ use sokmo_engine::{SiteTarget, WebServer};
 
 use crate::host::Host;
 use crate::registry::{self, Record};
-use crate::{reload_web_server, system};
+use crate::system;
 
 /// The request as it was applied last.
 pub const STATE: &str = "/var/lib/sokmo/visitors.json";
@@ -114,17 +114,10 @@ fn write(
         }
     }
 
-    let mut loaded = false;
     let files = files.iter().map(|(path, content)| (path.as_str(), content.as_deref()));
-    let written = system::change(host, files, || {
-        reload_web_server(host, web_server)?;
-        loaded = true;
+    system::change_web_server(host, web_server, files, || {
         if visit_after { visit(host, visitors) } else { Ok(()) }
-    });
-    if written.is_err() && loaded {
-        reload_web_server(host, web_server).context("Could not load the answers of before")?;
-    }
-    written
+    })
 }
 
 /// Asks this server the way a stranger does, and compares.
@@ -227,6 +220,7 @@ mod tests {
             user: format!("site_{id}"),
             uid: 1234,
             installed: Default::default(),
+            coming: Default::default(),
         }
     }
 

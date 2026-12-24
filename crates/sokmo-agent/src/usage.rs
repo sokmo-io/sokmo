@@ -12,10 +12,9 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::usage::{DAYS, Peak, PhpUsage, SiteUsage, Times};
 
-use crate::SYSTEMCTL;
 use crate::host::{self, Host};
 use crate::registry::Record;
-use crate::system::change;
+use crate::system::timer;
 
 const STATE: &str = "/var/lib/sokmo/php-usage.json";
 const DAY: u64 = 24 * 60 * 60;
@@ -92,13 +91,8 @@ struct Kept {
 }
 
 pub fn configure(host: &impl Host) -> Result<()> {
-    change(host, [(SERVICE_PATH, Some(SERVICE)), (TIMER_PATH, Some(TIMER))], || {
-        host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        // A timer that already waits would keep its old times.
-        host.exec(SYSTEMCTL, &["reenable", TIMER_NAME])?;
-        host.exec(SYSTEMCTL, &["restart", TIMER_NAME])?;
-        Ok(())
-    })
+    let files = [(SERVICE_PATH, Some(SERVICE)), (TIMER_PATH, Some(TIMER))];
+    timer(host, TIMER_NAME, files, None)
 }
 
 /// Counts what is new, and gives the last days of every site.
@@ -438,6 +432,7 @@ mod tests {
                 user: slug.into(),
                 uid: 1000,
                 installed: BTreeMap::new(),
+                coming: BTreeMap::new(),
             };
             Ok(vec![
                 record(1, "shop", Some(PhpVersion::V8_5)),

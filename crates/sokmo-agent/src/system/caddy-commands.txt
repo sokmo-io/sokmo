@@ -4,6 +4,7 @@ write /etc/systemd/system/app-1-worker@.service
 write /etc/caddy/sites/app-1.caddy
 write /etc/cron.d/sokmo-app-1
 write /etc/caddy/Caddyfile
+write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/role.json
 write /etc/sysctl.d/60-sokmo-swap.conf
 write /etc/needrestart/conf.d/50-sokmo.conf
@@ -34,11 +35,18 @@ write /etc/systemd/system/sokmo-php-extensions.timer
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reenable sokmo-php-extensions.timer
 /usr/bin/systemctl restart sokmo-php-extensions.timer
+write /var/lib/sokmo/web-server-loading
 write /etc/caddy/Caddyfile
 /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 /usr/bin/systemctl reload caddy
+write /var/lib/sokmo/web-server-loading
+write /var/lib/sokmo/systemd-loading
+write /etc/systemd/system/caddy.service.d/50-sokmo-restart.conf
+/usr/bin/systemctl daemon-reload
+write /var/lib/sokmo/systemd-loading
 write /etc/systemd/system/sokmo-sites.slice
 /usr/bin/systemctl daemon-reload
+write /var/lib/sokmo/sites/1.json
 write /etc/systemd/system/app-1-web.service
 write /etc/systemd/system/app-1-worker@.service
 write /etc/systemd/system/app-1-scheduler.service
@@ -53,6 +61,10 @@ write /var/lib/sokmo/tuning.json
 === a database server
 write /etc/sysctl.d/60-sokmo-swap.conf
 write /etc/postgresql/18/main/conf.d/50-sokmo.conf
+write /var/lib/sokmo/systemd-loading
+write /etc/systemd/system/postgresql@.service.d/50-sokmo-restart.conf
+/usr/bin/systemctl daemon-reload
+write /var/lib/sokmo/systemd-loading
 write /etc/needrestart/conf.d/50-sokmo.conf
 write /etc/systemd/journald.conf.d/60-sokmo.conf
 /usr/bin/systemctl restart systemd-journald.service
@@ -79,11 +91,12 @@ write /etc/sokmo-guard.nft
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/sites/shop.pending
 write /var/lib/sokmo/sites/1.creating
-write /etc/caddy/sites/app-1.caddy
+write /var/lib/sokmo/sites/1.json
 write /etc/systemd/system/app-1-web.service
 write /etc/systemd/system/app-1-worker@.service
 write /etc/systemd/system/app-1-scheduler.service
 write /etc/systemd/system/app-1-scheduler.timer
+write /etc/caddy/sites/app-1.caddy
 /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable --now app-1-scheduler.timer
@@ -94,10 +107,11 @@ write /var/lib/sokmo/sites/1.json
 === a site on a port: another main domain
 write /var/lib/sokmo/sites/shop.pending
 write /var/lib/sokmo/sites/1.creating
-write /etc/caddy/sites/app-1.caddy
+write /var/lib/sokmo/sites/1.json
 write /etc/systemd/system/app-1-web.service
 write /etc/systemd/system/app-1-worker@.service
 write /etc/systemd/system/app-1-scheduler.service
+write /etc/caddy/sites/app-1.caddy
 /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reload caddy
@@ -192,17 +206,19 @@ for folder in "$@"; do
     esac
 done
  folders /home/shop /home/shop/app-1 storage/app/public storage storage/app storage/app/public storage/app/private storage/framework storage/framework/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
-write /etc/caddy/sites/app-1.caddy
+write /var/lib/sokmo/sites/1.json
 write /etc/systemd/system/app-1-web.service
 write /etc/systemd/system/app-1-worker@.service
 write /etc/systemd/system/app-1-scheduler.service
 write /etc/systemd/system/app-1-scheduler.timer
 write /etc/systemd/system/app-1-web.socket
 write /etc/systemd/system/app-1-web.conf
+write /etc/caddy/sites/app-1.caddy
 /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable --now app-1-scheduler.timer
 /usr/bin/systemctl reload caddy
+/usr/bin/systemctl try-reload-or-restart app-1-web.service
 write /var/lib/sokmo/sites/1.json
 /usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
 /usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current
@@ -227,15 +243,17 @@ for folder in "$@"; do
     esac
 done
  folders /home/shop /home/shop/app-1 storage/app/public storage storage/app storage/app/public storage/app/private storage/framework storage/framework/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
-write /etc/caddy/sites/app-1.caddy
+write /var/lib/sokmo/sites/1.json
 write /etc/systemd/system/app-1-web.service
 write /etc/systemd/system/app-1-worker@.service
 write /etc/systemd/system/app-1-scheduler.service
 write /etc/systemd/system/app-1-web.socket
 write /etc/systemd/system/app-1-web.conf
+write /etc/caddy/sites/app-1.caddy
 /usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl reload caddy
+/usr/bin/systemctl try-reload-or-restart app-1-web.service
 write /var/lib/sokmo/sites/1.json
 /usr/bin/systemctl try-restart app-1-web.service app-1-worker@1.service app-1-worker@2.service
 /usr/sbin/runuser -u shop -- /usr/bin/readlink -- /home/shop/app-1/current

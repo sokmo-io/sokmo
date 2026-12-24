@@ -236,6 +236,80 @@ impl Host for Local {
     }
 }
 
+/// A PostgreSQL that does what it is asked, and loses the answer to a switch. After that it says each
+/// time whether the switch happened, or nothing at all.
+struct Losing {
+    /// It is down before the switch begins.
+    down: bool,
+    says: RefCell<Vec<Option<bool>>>,
+    heard: RefCell<Vec<&'static str>>,
+    /// A session of the switch that does not end, such as one that still writes its commit to a slow disk.
+    stuck: bool,
+}
+
+impl Host for Losing {
+    fn run(&self, _: &str, _: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+        let sql = String::from_utf8_lossy(input);
+        ensure!(!self.down, "PostgreSQL is down");
+        if sql.contains(" RENAME TO ") {
+            self.heard.borrow_mut().push("switch");
+            anyhow::bail!("server closed the connection unexpectedly");
+        } else if sql.starts_with("SELECT pg_terminate_backend") {
+            self.heard.borrow_mut().push("end");
+            return Ok(if self.stuck { "f\n1\n" } else { "t\n0\n" }.into());
+        } else if sql.starts_with("SELECT count(*) FROM pg_database WHERE shobj_description") {
+            self.heard.borrow_mut().push("ask");
+            let happened = self.says.borrow_mut().remove(0).context("PostgreSQL is not up yet")?;
+            return Ok(format!("{}\n", u8::from(happened)));
+        } else if sql.starts_with("SELECT count(*)") {
+            return Ok("1\n".into());
+        }
+        Ok(String::new())
+    }
+}
+
+/// The names can have changed although the answer never came, so the next try waits for the truth.
+#[test]
+fn a_switch_whose_answer_is_lost_is_not_tried_again_before_postgresql_says_what_happened() {
+    const ROUND: [&str; 3] = ["switch", "end", "ask"];
+    let failed = Some(Some(JobProblem::SwitchFailed));
+    for (says, stuck, down, result, heard) in [
+        (vec![Some(true)], false, false, Some(None), ROUND.to_vec()),
+        (vec![None], false, false, None, ROUND.to_vec()),
+        (vec![Some(false), None], false, false, None, ROUND.repeat(2)),
+        (vec![Some(false); 3], false, false, failed, ROUND.repeat(3)),
+        // While it still works on the switch, the mark that is not there yet says nothing.
+        (vec![Some(false); 3], true, false, None, ROUND[..2].to_vec()),
+        // Before the first try there is nothing to find out.
+        (vec![], false, true, failed, vec![]),
+    ] {
+        let host = Losing {
+            down,
+            says: RefCell::new(says),
+            heard: RefCell::default(),
+            stuck,
+        };
+        let database = DatabaseIdentity {
+            name: "shop".into(),
+            owner: "owner-1".into(),
+            kind: Default::default(),
+        };
+        let restore = Restore {
+            host: &host,
+            programs: Programs {
+                prefix: ["/bin/sh", "-c", "cat > /dev/null"].map(Into::into).into(),
+                ..Programs::of("18")
+            },
+            version: 18,
+            id: "019b4d3c-7a00-7c3e-9b1a-0123456789ab",
+            database: &database,
+        };
+        let copies = NAMES.map(|time| copy_name("shop", Copy::Restored, time));
+        assert_eq!(restore.switch(&copies[0], &copies[1]).ok(), result);
+        assert_eq!(*host.heard.borrow(), heard);
+    }
+}
+
 struct Fixture {
     host: Local,
     /// The major version of the server.
@@ -534,6 +608,38 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
     assert_eq!(restore.remove(&copy).unwrap(), None);
     assert_eq!(restore.remove(&copy).unwrap(), None);
     assert_eq!(fixture.left(), [live]);
+}
+
+/// The name of the job is how [`end_work`] finds the session, and a time limit of the app is none for a switch.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_switch_copies_the_settings_of_the_database_and_does_not_take_them_itself() {
+    let fixture = Fixture::new("named");
+    let live = &fixture.database.name;
+    let copy = format!("{live}_copy");
+    fixture.sql(
+        "postgres",
+        &format!(
+            "ALTER DATABASE \"{live}\" SET application_name = 'shop-production';
+             ALTER DATABASE \"{live}\" SET statement_timeout = '1ms';
+             CREATE DATABASE \"{copy}\" TEMPLATE template0;"
+        ),
+    );
+    let sql = format!(
+        "{}BEGIN;\n{}\nSHOW application_name;\nSHOW statement_timeout;\nCOMMIT;\nSHOW application_name;\n",
+        named(&fixture.id),
+        settings_sql(live, &copy),
+    );
+    let name = temporary(&fixture.id);
+    assert_eq!(fixture.sql("postgres", &sql), format!("{name}\n0\n{name}"));
+    let copied = format!(
+        "SELECT unnest(setconfig) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = setdatabase
+         WHERE datname = '{copy}' AND setrole = 0 ORDER BY 1;"
+    );
+    assert_eq!(
+        fixture.sql("postgres", &copied),
+        "TimeZone=Asia/Kuala_Lumpur\napplication_name=shop-production\nsearch_path=public, \"Odd, name\"\nstatement_timeout=1ms"
+    );
 }
 
 /// What closes the connections works in one statement, which goes on without the program.

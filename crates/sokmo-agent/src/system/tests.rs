@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
 };
 
 use sokmo_engine::database::DatabaseKind;
@@ -56,6 +56,21 @@ struct Machine {
     files: RefCell<HashMap<String, String>>,
     calls: RefCell<Vec<String>>,
     reject: Cell<&'static str>,
+    /// How many files can still be written before the power goes. After that nothing works.
+    power: Cell<Option<usize>>,
+    /// The same, for files and commands together.
+    steps: Cell<Option<usize>>,
+    /// Whether a command finds the records of the sites by itself.
+    known: Cell<bool>,
+    /// The files as the web server and PHP-FPM read them last.
+    loaded: RefCell<BTreeMap<String, String>>,
+    /// The disk is full when the record of a site is saved for the last time.
+    full: Cell<bool>,
+    /// So many files can still be written. Commands and removals need no room.
+    room: Cell<Option<usize>>,
+    /// Units of the agent that are not enabled, and ones that do not run.
+    disabled: RefCell<BTreeSet<String>>,
+    stopped: RefCell<BTreeSet<String>>,
     timer: Cell<bool>,
     hold: Cell<bool>,
     shop: Cell<bool>,
@@ -67,6 +82,12 @@ struct Machine {
     pending: Cell<bool>,
     unused: Cell<Option<bool>>,
     listen: Cell<&'static str>,
+    /// Somebody gave PostgreSQL another certificate with `ALTER SYSTEM`.
+    other_tls: Cell<bool>,
+    /// The certificate and the key that PostgreSQL would start with are not of one pair.
+    mixed_tls: Cell<bool>,
+    /// The key has a password.
+    locked_key: Cell<bool>,
     /// PostgreSQL refuses a pg_hba.conf with this.
     bad_hba: Cell<Option<&'static str>>,
     foreign_role: Cell<bool>,
@@ -83,7 +104,48 @@ struct Machine {
     locks: std::cell::OnceCell<tempfile::TempDir>,
 }
 
+const POOL: &str = "/etc/systemd/system/app-1-web.conf";
+
+impl Machine {
+    fn step(&self) -> Result<()> {
+        if let Some(left) = self.steps.get() {
+            self.steps.set(Some(left.checked_sub(1).context("cut off")?));
+        }
+        Ok(())
+    }
+
+    fn load(&self, of: impl Fn(&str) -> bool) {
+        let mut loaded = self.loaded.borrow_mut();
+        loaded.retain(|path, _| !of(path));
+        let files = self.files.borrow();
+        let read = files.iter().filter(|(path, _)| of(path));
+        loaded.extend(read.map(|(path, text)| (path.clone(), text.clone())));
+    }
+
+    /// The files that a program does not have as they are on the disk.
+    fn not_loaded(&self) -> Vec<String> {
+        let files = self.files.borrow();
+        let loaded = self.loaded.borrow();
+        let read = |path: &&String| {
+            path.starts_with("/etc/caddy/") || path.as_str() == POOL || path.ends_with("-sokmo-restart.conf")
+        };
+        let paths: BTreeSet<&String> = files.keys().chain(loaded.keys()).filter(read).collect();
+        paths
+            .into_iter()
+            .filter(|path| files.get(*path) != loaded.get(*path))
+            .cloned()
+            .collect()
+    }
+}
+
 impl Host for Machine {
+    fn records(&self) -> Result<Vec<registry::Record>> {
+        let record = self.config(&registry::path(1))?.filter(|_| self.known.get());
+        record.iter().map(|text| registry::Record::decode(text)).collect()
+    }
+    fn web_page(&self, _: u16, _: &str, _: &str, _: std::time::Duration) -> Result<u16> {
+        Ok(302)
+    }
     fn php_lock(&self) -> std::path::PathBuf {
         let lock = self.php_lock.get_or_init(|| tempfile::NamedTempFile::new().unwrap());
         lock.path().into()
@@ -109,6 +171,14 @@ impl Host for Machine {
             || self.files.borrow().contains_key(path))
     }
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
+        if let Some(left) = self.power.get() {
+            self.power.set(Some(left.checked_sub(1).context("no power")?));
+        }
+        if let Some(left) = self.room.get().filter(|_| content.is_some()) {
+            self.room
+                .set(Some(left.checked_sub(1).context("No space left on device")?));
+        }
+        self.step()?;
         self.calls.borrow_mut().push(format!("write {path}"));
         if let Some(text) = content {
             self.files.borrow_mut().insert(path.into(), text.into());
@@ -119,16 +189,53 @@ impl Host for Machine {
     }
     fn save(&self, path: &str, data: &[u8]) -> Result<()> {
         ensure!(path != self.reject.get(), "Could not save\n{path}");
-        self.install(path, Some(std::str::from_utf8(data)?))
+        let data = std::str::from_utf8(data)?;
+        let last = path == registry::path(1) && !data.contains("\"coming\"");
+        ensure!(!(self.full.get() && last), "No space left on device");
+        self.install(path, Some(data))
     }
     fn check_home(&self, _: &str, _: u32, _: u32, _: bool) -> Result<()> {
         Ok(())
     }
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
         let call = format!("{program} {}", args.join(" "));
+        ensure!(self.power.get() != Some(0), "no power");
+        self.step()?;
         self.calls.borrow_mut().push(call.clone());
         if !self.reject.get().is_empty() && call.contains(self.reject.get()) {
             bail!("rejected {call}")
+        }
+        if call == "/usr/bin/systemctl reload caddy" {
+            self.load(|path| path.starts_with("/etc/caddy/"));
+        }
+        if call == "/usr/bin/systemctl daemon-reload" {
+            self.load(|path| path.ends_with("-sokmo-restart.conf"));
+        }
+        let starts = ["try-reload-or-restart", "try-restart", "restart"];
+        if program == SYSTEMCTL && starts.contains(&args[0]) && args.contains(&"app-1-web.service") {
+            self.load(|path| path == POOL);
+        }
+        if program == SYSTEMCTL
+            && let Some(unit) = args.last().filter(|name| name.starts_with("sokmo-"))
+        {
+            let (mut disabled, mut stopped) = (self.disabled.borrow_mut(), self.stopped.borrow_mut());
+            match args[0] {
+                "is-enabled" if disabled.contains(*unit) => return Ok("disabled\n".into()),
+                "is-active" if stopped.contains(*unit) => return Ok("inactive\n".into()),
+                "enable" | "reenable" | "restart" => {
+                    if args[0] != "restart" {
+                        disabled.remove(*unit);
+                    }
+                    let waits = *unit == "sokmo-php-extensions.timer" && !self.exists(EXTENSIONS)?;
+                    if (args[0] == "restart" || args.contains(&"--now")) && !waits {
+                        stopped.remove(*unit);
+                    }
+                    if args[0] == "enable" && *unit != "sokmo-guard.service" {
+                        return Ok(String::new());
+                    }
+                }
+                _ => {}
+            }
         }
         let output = match (program, args[0]) {
             ("/usr/sbin/nft", "-c") => {
@@ -144,7 +251,6 @@ impl Host for Machine {
                 assert_eq!(args, ["-n", "list", "table", "inet", "sokmo_guard"]);
                 return Ok(self.live_rules.borrow().clone());
             }
-            (SYSTEMCTL, "enable") if args[1] == "sokmo-php-repair.service" => "",
             (SYSTEMCTL, "enable" | "disable") if args[1] == "sokmo-guard.service" => {
                 self.guard_enabled.set(args[0] == "enable");
                 ""
@@ -224,7 +330,11 @@ impl Host for Machine {
             ("/usr/bin/dpkg-query", _) => "",
             ("/usr/bin/cat", _) => "MemTotal: 4194304 kB",
             ("/usr/bin/install", _) => {
-                assert_eq!(args, ["-d", "-m", "0755", sokmo_engine::php::jobs::FOLDER]);
+                assert_eq!(args[..3], ["-d", "-m", "0755"]);
+                assert!(
+                    [sokmo_engine::php::jobs::FOLDER, "/etc/caddy/sites"].contains(&args[3])
+                        || args[3].ends_with(".service.d")
+                );
                 ""
             }
             ("/usr/bin/df", _) => "Size\n60000000000",
@@ -277,7 +387,17 @@ impl Host for Machine {
                 self.calls.borrow_mut().push(sql.into());
                 match sql {
                     "SHOW listen_addresses;" => self.listen.get(),
-                    "SHOW ssl; SHOW ssl_cert_file; SHOW ssl_key_file;" => "on",
+
+                    // The certificate of now, and files that come after Sokmo's.
+                    _ if sql.contains("boot_val") => "ssl = 'on'",
+                    _ if sql.contains("max(seqno)") => "",
+                    _ if sql.contains("pg_file_settings") => {
+                        if self.other_tls.get() {
+                            "2"
+                        } else {
+                            "0"
+                        }
+                    }
                     _ if sql.starts_with("SELECT datname,pg_database_size") => "shop|123",
                     _ if sql.contains("pg_hba_file_rules") => {
                         let rules = self.config(HBA)?.unwrap_or_default();
@@ -302,6 +422,7 @@ impl Host for Machine {
                     "conf.d/50-sokmo.conf" => PG,
                     "pg_ident.conf" => IDENT,
                     "pg_hba.conf" => HBA,
+                    "conf.d/90-sokmo-tls.conf" => TLS,
                     "pg-server.key" | "pg-server.pem" => args[9],
                     other => panic!("unexpected file {other}"),
                 };
@@ -324,6 +445,15 @@ impl Host for Machine {
                     }
                     _ => panic!(),
                 };
+            }
+            ("/usr/sbin/runuser", _) if args.contains(&"pg-pair") => {
+                if self.mixed_tls.get() {
+                    "differ"
+                } else if self.locked_key.get() {
+                    "locked"
+                } else {
+                    "ok"
+                }
             }
             ("/usr/sbin/runuser", _) if args.contains(&"-C") => {
                 if !self.override_preload.get()
@@ -445,6 +575,8 @@ impl Host for Machine {
 const HBA: &str = "/etc/postgresql/18/main/pg_hba.conf";
 const IDENT: &str = "/etc/postgresql/18/main/pg_ident.conf";
 const PG: &str = "/etc/postgresql/18/main/conf.d/50-sokmo.conf";
+const TLS: &str = "/etc/postgresql/18/main/conf.d/90-sokmo-tls.conf";
+const EXTENSIONS: &str = "/var/lib/sokmo/php-extensions.json";
 const CADDY: &str = "/etc/caddy/Caddyfile";
 const OLD_CADDY: &str =
     "{\n\tadmin unix//run/caddy/admin.sock\n\temail ops@example.com\n}\n\nimport /etc/caddy/sites/*.caddy\n";
@@ -459,7 +591,9 @@ fn upgrade() -> (Machine, registry::Record) {
         host.install(&f.path, Some(&f.contents)).unwrap();
     }
     host.install(CADDY, Some(OLD_CADDY)).unwrap();
-    let record = serde_json::from_value(serde_json::json!({"site":spec,"user":"site_1","uid":1234})).unwrap();
+    let record: registry::Record =
+        serde_json::from_value(serde_json::json!({"site":spec,"user":"site_1","uid":1234})).unwrap();
+    record.save(&host).unwrap();
     (host, record)
 }
 
@@ -502,7 +636,179 @@ fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice()
         && !line.contains("daemon-reload")
         && !line.contains("systemctl restart")));
     restart(&host)?;
+    let calls = host.calls.take();
+    let at = |text: &str| calls.iter().position(|call| call.contains(text));
+    assert!(at("reset-failed postgresql@18-main.service").unwrap() < at("18 main restart").unwrap());
     assert!(restart(&host).is_err());
+    Ok(())
+}
+
+/// As an installation leaves it that is cut off after the files.
+#[test]
+fn services_that_crash_start_again_on_existing_servers_too() -> Result<()> {
+    const POSTGRESQL: &str = "/etc/systemd/system/postgresql@.service.d/50-sokmo-restart.conf";
+    const CADDY_RULE: &str = "/etc/systemd/system/caddy.service.d/50-sokmo-restart.conf";
+    const NGINX_RULE: &str = "/etc/systemd/system/nginx.service.d/50-sokmo-restart.conf";
+    for (role, web_server, expected) in [
+        (
+            ProvisionRole::AppDatabase,
+            WebServer::Caddy,
+            vec![CADDY_RULE, POSTGRESQL],
+        ),
+        (ProvisionRole::App, WebServer::Nginx, vec![NGINX_RULE]),
+        (ProvisionRole::Database, WebServer::Caddy, vec![POSTGRESQL]),
+    ] {
+        let host = if web_server == WebServer::Nginx {
+            nginx_server()?
+        } else {
+            Machine::default()
+        };
+        host.install("/var/lib/sokmo/role.json", Some(&format!("\"{}\"", role.as_str())))?;
+        if web_server == WebServer::Caddy {
+            host.install(CADDY, Some(OLD_CADDY))?;
+        }
+        configure_server(&host, role, Ok((vec![], None)));
+        host.files
+            .borrow_mut()
+            .retain(|path, _| !expected.contains(&path.as_str()));
+        host.calls.take();
+        configure_server(&host, role, Ok((vec![], None)));
+        assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+        let mut rules: Vec<String> = host.files.borrow().keys().cloned().collect();
+        rules.retain(|path| path.ends_with("-restart.conf"));
+        rules.sort();
+        assert_eq!(rules, expected);
+        let calls = host.calls.take();
+        for rule in expected {
+            let written = calls.iter().position(|call| *call == format!("write {rule}")).unwrap();
+            assert_eq!(calls[written + 1], format!("{SYSTEMCTL} daemon-reload"));
+        }
+        for verb in [" restart", " start ", " enable ", " reload "] {
+            let theirs = calls.iter().filter(|call| !call.contains(" sokmo-"));
+            assert_eq!(
+                theirs.filter(|call| call.contains(verb)).count(),
+                0,
+                "{verb}: {calls:?}"
+            );
+        }
+        configure_server(&host, role, Ok((vec![], None)));
+        assert!(!host.calls.take().iter().any(|call| call.contains("restart.conf")));
+    }
+
+    // systemd refused it, so the next `configure` tries again.
+    let host = Machine::default();
+    host.reject.set("daemon-reload");
+    assert!(start_again::postgresql(&host).is_err());
+    assert!(!host.exists(POSTGRESQL)?);
+    Ok(())
+}
+
+/// PostgreSQL's unit ignores how the program ended (`ExecStart=-`), and its stop command gives 2 after a
+/// crash and after a stop by the user postgres.
+#[test]
+fn a_crash_of_postgresql_is_told_from_a_stop() -> Result<()> {
+    let text = start_again::postgresql_text();
+    assert!(text.contains("\nSuccessExitStatus=2\n"));
+    let command = text
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStopPost=+/bin/sh -c '"));
+    let command = command.and_then(|line| line.strip_suffix('\'')).context("no command")?;
+    let command = format!("systemctl() {{ echo \"$*\"; false; }}; {}", command.replace("$$", "$"));
+    for (result, code, status, crashed, clears) in [
+        ("success", "exited", "0", false, true),
+        ("success", "killed", "KILL", true, false),
+        ("success", "dumped", "SEGV", true, false),
+        ("success", "exited", "1", true, false),
+        // Stopped before it had a main process.
+        ("success", "", "", false, false),
+        // systemd knows already that it failed.
+        ("protocol", "", "", false, false),
+        ("oom-kill", "killed", "KILL", false, false),
+    ] {
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &command])
+            .env("SERVICE_RESULT", result)
+            .env("EXIT_CODE", code)
+            .env("EXIT_STATUS", status)
+            .output()?;
+        let expected = if crashed { Some(1) } else { Some(0) };
+        assert_eq!(output.status.code(), expected, "{result} {code} {status}");
+        let said = String::from_utf8(output.stdout)?;
+        assert_eq!(
+            said.trim(),
+            if clears { "reset-failed %n" } else { "" },
+            "{result} {code} {status}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn only_a_database_program_ends_its_tries() {
+    let database = start_again::postgresql_text();
+    for text in [&database, start_again::WEB_SERVER] {
+        // `always` would undo a stop by `pg_ctlcluster` or by the program itself.
+        assert!(text.contains("\nRestart=on-failure\n") && !text.contains("Restart=always"));
+        assert!(
+            text.lines()
+                .next()
+                .is_some_and(|line| line.starts_with("# Managed by Sokmo."))
+        );
+    }
+    assert!(start_again::WEB_SERVER.contains("[Unit]\nStartLimitIntervalSec=0\n"));
+    // A start that works begins the pauses again. For a database that would be new tries without an end.
+    assert!(start_again::WEB_SERVER.contains("\nExecStartPost=-+/usr/bin/systemctl reset-failed %n\n"));
+    assert!(!database.contains("ExecStartPost"));
+    assert!(database.contains("[Unit]\nStartLimitIntervalSec=10min\nStartLimitBurst=5\n"));
+}
+
+#[test]
+fn a_unit_whose_files_are_there_is_turned_on_all_the_same() -> Result<()> {
+    const TIMERS: [&str; 4] = [
+        "sokmo-updates.timer",
+        "sokmo-changes.timer",
+        "sokmo-php-usage.timer",
+        "sokmo-php-extensions.timer",
+    ];
+    const REPAIR: &str = "sokmo-php-repair.service";
+    let host = Machine::default();
+    host.install(CADDY, Some(OLD_CADDY))?;
+    let configure = || {
+        host.calls.take();
+        configure_server(&host, ProvisionRole::App, Ok((vec![], None)));
+        assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+        let calls = host.calls.take().into_iter();
+        // The first look for updates has not happened here.
+        let of_units = calls.filter(|call| call.contains("systemctl") && !call.contains("--no-block start"));
+        of_units.collect::<Vec<_>>()
+    };
+    let only_questions = |calls: &[String]| calls.iter().all(|call| call.contains("systemctl is-"));
+    configure();
+    let calls = configure();
+    assert!(only_questions(&calls), "{calls:?}");
+
+    // Without its file systemd does not start the timer for extensions, which is no fault.
+    for waits in [true, false] {
+        host.install(EXTENSIONS, (!waits).then_some("{}"))?;
+        for unit in TIMERS.into_iter().chain([REPAIR]) {
+            host.disabled.borrow_mut().insert(unit.into());
+            host.stopped.borrow_mut().insert(unit.into());
+        }
+        let calls = configure();
+        assert!(host.disabled.borrow().is_empty(), "{:?}", host.disabled.borrow());
+        let mut stopped = vec![REPAIR];
+        if waits {
+            stopped.insert(0, TIMERS[3]);
+        }
+        assert!(host.stopped.borrow().iter().eq(stopped), "{:?}", host.stopped.borrow());
+        assert!(!calls.iter().any(|call| call.contains("restart")), "{calls:?}");
+        let calls = configure();
+        assert!(only_questions(&calls), "{calls:?}");
+    }
+    // Enabled is not enough: somebody or something can have stopped it.
+    host.stopped.borrow_mut().insert(TIMERS[0].into());
+    configure();
+    assert!(!host.stopped.borrow().contains(TIMERS[0]));
     Ok(())
 }
 
@@ -568,6 +874,7 @@ fn edited_files_and_failed_caddy_reloads_leave_the_previous_site_in_place() -> R
             previous.site.contents.push_str("# Earlier version\n");
             host.install(&previous.site.path, Some(&previous.site.contents))?;
             record.remember(&previous);
+            record.save(&host)?;
             host.reject.set("reload caddy");
         } else {
             host.install(path, Some("local changes"))?;
@@ -630,7 +937,14 @@ fn provision_and_configure_agree() {
     assert!(packages.contains(NEEDRESTART));
     assert!(packages.contains(JOURNAL.trim_end()));
     assert!(include_str!("../../../../ops/provision/04-ssh-keys-only.sh").contains(SSH_POLICY.trim_end()));
+    for step in [
+        include_str!("../../../../ops/provision/07-caddy.sh"),
+        include_str!("../../../../ops/provision/07-nginx.sh"),
+    ] {
+        assert!(step.contains(&format!("\n{}EOF\n", start_again::WEB_SERVER)));
+    }
     let step = include_str!("../../../../ops/provision/05-postgresql.sh");
+    assert!(step.contains(&format!("\n{}EOF\n", start_again::postgresql_text())));
     assert!(step.contains("pg_version =~ ^1[5-9]$"));
     assert_eq!(sokmo_engine::database::POSTGRES_VERSIONS, [19, 18, 17, 16, 15]);
     for v in ["15", "16", "17", "18", "19"] {
@@ -740,6 +1054,7 @@ fn failures_are_isolated_and_cleared_on_retry() -> Result<()> {
         user: "site_2".into(),
         uid: 1235,
         installed: Default::default(),
+        coming: Default::default(),
     };
     let site = second.site.target()?;
     let old = registry::previous(&site)?;
@@ -1447,6 +1762,7 @@ fn metadata_guard_rebuilds_the_uid_set_and_repairs_lost_rules() -> Result<()> {
         user: "site_2".into(),
         uid: 1235,
         installed: Default::default(),
+        coming: Default::default(),
     };
     host.save(CONFIGURED_STAMP, b"0.7.0\n")?;
     guard(&host, [&second, &first, &first])?;
@@ -1868,10 +2184,39 @@ fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
             .iter()
             .any(|s| s.ends_with("pg-tls /var/lib/sokmo pg-server 2001:db8::9 10.8.2.8"))
     );
-    assert!(host.calls.borrow().iter().any(
-        |s| s.contains("ssl_cert_file = '/etc/postgresql/18/main/pg-server.pem'")
-            && s.contains("ssl_key_file = '/etc/postgresql/18/main/pg-server.key'")
-    ));
+    // PostgreSQL saves each `ALTER SYSTEM` by itself, and does not start with half of them.
+    let settings = host.config(TLS)?.unwrap();
+    for line in [
+        "ssl = on\n",
+        "ssl_cert_file = '/etc/postgresql/18/main/pg-server.pem'\n",
+        "ssl_key_file = '/etc/postgresql/18/main/pg-server.key'\n",
+    ] {
+        assert!(settings.contains(line), "{settings}");
+    }
+    let saves = |host: &Machine| -> Vec<String> {
+        let of_tls =
+            |call: &String| call.contains("ALTER SYSTEM") && call.contains("ssl") || call.ends_with("tls.conf");
+        let calls = host.calls.take().into_iter();
+        calls.filter(|call| of_tls(call) && !call.contains("runuser")).collect()
+    };
+    // The certificate of now first, then Sokmo's.
+    assert_eq!(saves(&host), [format!("write {TLS}"), format!("write {TLS}")]);
+    crate::remote_db::configure(&host)?;
+    assert!(saves(&host).is_empty());
+    // The certificate of now goes into the file before anything takes its place.
+    host.other_tls.set(true);
+    host.install(TLS, None)?;
+    host.calls.take();
+    crate::remote_db::configure(&host)?;
+    assert_eq!(
+        saves(&host),
+        [
+            &format!("write {TLS}"),
+            "ALTER SYSTEM RESET ssl_cert_file;\nALTER SYSTEM RESET ssl_key_file;\nALTER SYSTEM RESET ssl;",
+            &format!("write {TLS}"),
+        ]
+    );
+    host.other_tls.set(false);
     let check = serde_json::json!({"operation":"certificate","site":body["site"]});
     remote(&host, check.clone())?;
     let before = host.calls.borrow().len();
@@ -1895,6 +2240,24 @@ fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
     );
     assert!(!host.calls.borrow().iter().any(|s| s.contains("main restart")));
     Ok(())
+}
+
+#[test]
+fn postgresql_is_not_restarted_with_the_key_of_another_certificate() -> Result<()> {
+    let host = Machine::default();
+    host.preload.set("pg_stat_statements");
+    host.pending.set(true);
+    host.mixed_tls.set(true);
+    let error = restart(&host).unwrap_err().to_string();
+    assert!(error.contains("do not belong together"), "{error}");
+    assert!(!host.calls.take().iter().any(|call| call.contains("main restart")));
+    host.mixed_tls.set(false);
+    host.locked_key.set(true);
+    let error = restart(&host).unwrap_err().to_string();
+    assert!(error.contains("has a password"), "{error}");
+    assert!(!host.calls.take().iter().any(|call| call.contains("main restart")));
+    host.locked_key.set(false);
+    restart(&host)
 }
 
 #[test]
@@ -2125,11 +2488,11 @@ fn an_upgrade_gives_php_sites_the_new_pool_with_a_reload() -> Result<()> {
 
     // What cannot be saved goes back, also in the running PHP-FPM.
     host.calls.take();
-    host.reject.set("/var/lib/sokmo/sites/1.json");
+    host.full.set(true);
     assert!(reconcile(&host, &record, std::slice::from_ref(&record), None).is_err());
     assert_eq!((host.config(pool)?, reloads(&host)), (Some(old), 2));
 
-    host.reject.set("");
+    host.full.set(false);
     reconcile(&host, &record, std::slice::from_ref(&record), None)?;
     assert_eq!((host.config(pool)?, reloads(&host)), (Some(new), 1));
     let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
@@ -2186,6 +2549,255 @@ fn a_new_main_domain_reaches_caddy_right_before_the_app_restarts() -> Result<()>
         .collect();
     assert_eq!(order, steps);
     Ok(())
+}
+
+fn at(domain: &str) -> sokmo_engine::agent::SiteSpec {
+    sokmo_engine::agent::SiteSpec {
+        user: Some("shop".into()),
+        database: Some("shop".into()),
+        domain: domain.into(),
+        ..crate::tests::spec(1)
+    }
+}
+
+fn saved(host: &Machine) -> Result<registry::Record> {
+    registry::Record::decode(&host.config(&registry::path(1))?.unwrap())
+}
+
+#[test]
+fn a_site_goes_back_to_its_old_domain_when_the_last_note_could_not_be_saved() -> Result<()> {
+    for configured in [false, true] {
+        let host = Machine::default();
+        host.install(CADDY, Some(OLD_CADDY))?;
+        crate::apply(&host, at("old.example.com"), &[])?;
+        let front = "/etc/caddy/sites/app-1.caddy";
+        let old = host.config(front)?;
+        host.calls.take();
+
+        host.full.set(true);
+        assert!(crate::apply(&host, at("shop.example.com"), &[saved(&host)?]).is_err());
+        assert_eq!(host.config(front)?, old);
+        let calls = host.calls.take();
+        let reloads = calls.iter().filter(|call| call.contains("reload caddy")).count();
+        assert_eq!(reloads, 2, "Caddy has the old domain again");
+
+        host.full.set(false);
+        let record = saved(&host)?;
+        host.install(front, Some("local changes"))?;
+        let error = crate::apply(&host, at("old.example.com"), std::slice::from_ref(&record)).unwrap_err();
+        assert!(error.to_string().contains("modified file"), "{error}");
+        host.install(front, old.as_deref())?;
+        if configured {
+            configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record], None)));
+            assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+        } else {
+            crate::apply(&host, at("old.example.com"), &[record])?;
+        }
+        assert_eq!(host.config(front)?, old);
+        assert!(!host.config(&registry::path(1))?.unwrap().contains("coming"));
+    }
+    Ok(())
+}
+
+/// Then the old files cannot go back either.
+#[test]
+fn a_site_takes_any_domain_once_a_full_disk_has_room_again() -> Result<()> {
+    let host = Machine::default();
+    host.install(CADDY, Some(OLD_CADDY))?;
+    crate::apply(&host, at("old.example.com"), &[])?;
+    let files = host.files.borrow().clone();
+    let mut stuck = 0;
+    for room in 0.. {
+        host.files.replace(files.clone());
+        host.load(|_| true);
+        host.room.set(Some(room));
+        let done = crate::apply(&host, at("shop.example.com"), &[saved(&host)?]);
+        host.room.set(None);
+        if done.is_ok() {
+            assert!(stuck > 0, "the old files went back every time");
+            return Ok(());
+        }
+        let left = host.files.borrow().clone();
+        stuck += usize::from(left != files);
+        for domain in ["old.example.com", "shop.example.com", "store.example.com"] {
+            host.files.replace(left.clone());
+            crate::apply(&host, at(domain), &[saved(&host)?]).with_context(|| format!("{room} {domain}"))?;
+            assert!(host.not_loaded().is_empty(), "{room} {domain} {:?}", host.not_loaded());
+            assert!(!host.config(&registry::path(1))?.unwrap().contains("coming"));
+        }
+    }
+    Ok(())
+}
+
+/// Without power, nothing goes back by itself. The site can have files of three domains then.
+#[test]
+fn a_site_that_was_cut_off_anywhere_takes_any_domain_and_no_edits() -> Result<()> {
+    let front = "/etc/caddy/sites/app-1.caddy";
+    let host = Machine::default();
+    host.install(CADDY, Some(OLD_CADDY))?;
+    crate::apply(&host, at("old.example.com"), &[])?;
+    let files = host.files.borrow().clone();
+    host.calls.take();
+    crate::apply(&host, at("shop.example.com"), &[saved(&host)?])?;
+    let writes = host
+        .calls
+        .take()
+        .iter()
+        .filter(|call| call.starts_with("write "))
+        .count();
+    assert!(writes > 1);
+
+    for (first, second) in (0..=writes).flat_map(|first| (0..=writes).map(move |second| (first, second))) {
+        host.files.replace(files.clone());
+        for (writes, domain) in [(first, "shop.example.com"), (second, "store.example.com")] {
+            host.power.set(Some(writes));
+            assert!(crate::apply(&host, at(domain), &[saved(&host)?]).is_err());
+            host.power.set(None);
+        }
+        let left = host.files.borrow().clone();
+
+        configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![saved(&host)?], None)));
+        assert!(
+            tuning_errors(&host).is_empty(),
+            "{first} {second} {:?}",
+            tuning_errors(&host)
+        );
+
+        host.files.replace(left.clone());
+        host.install(front, Some("local changes"))?;
+        assert!(crate::apply(&host, at("old.example.com"), &[saved(&host)?]).is_err());
+
+        host.files.replace(left);
+        crate::apply(&host, at("old.example.com"), &[saved(&host)?])?;
+        for (path, text) in &files {
+            assert_eq!(host.config(path)?.as_ref(), Some(text), "{first} {second} {path}");
+        }
+    }
+    Ok(())
+}
+
+/// Ends `change` after each of its steps. Then either the same again or a new agent must bring the
+/// programs to what is on the disk. Only a repeat completes a new account.
+fn cut_off_and_repeat(name: &str, host: &Machine, change: impl Fn(&Machine) -> Result<()>) -> Result<()> {
+    let records = |host: &Machine| -> Result<Vec<registry::Record>> {
+        let record = host.config(&registry::path(1))?;
+        record.iter().map(|text| registry::Record::decode(text)).collect()
+    };
+    let before = host.files.borrow().clone();
+    let loaded = host.loaded.borrow().clone();
+    let user = (host.shop.get(), host.joined.get());
+    host.steps.set(Some(usize::MAX));
+    change(host)?;
+    let steps = usize::MAX - host.steps.take().unwrap();
+    assert_eq!(host.not_loaded(), [""; 0], "{name}");
+    for cut in 0..=steps {
+        for configured in [false, true] {
+            host.files.replace(before.clone());
+            host.loaded.replace(loaded.clone());
+            host.shop.set(user.0);
+            host.joined.set(user.1);
+            host.steps.set(Some(cut));
+            let _ = change(host);
+            host.steps.set(None);
+            if configured {
+                configure_server(host, ProvisionRole::AppDatabase, Ok((records(host)?, None)));
+            } else {
+                change(host)?;
+            }
+            assert_eq!(
+                host.not_loaded(),
+                [""; 0],
+                "{name}, cut off after {cut} of {steps}, {configured}"
+            );
+
+            // Nothing is loaded for a second time.
+            host.calls.take();
+            configure_server(host, ProvisionRole::AppDatabase, Ok((records(host)?, None)));
+            let calls = host.calls.take();
+            let loads = [
+                "systemctl reload caddy",
+                "try-reload-or-restart app-1-web",
+                "daemon-reload",
+            ];
+            let again = calls.iter().find(|call| loads.iter().any(|load| call.contains(load)));
+            assert_eq!(again, None, "{name} {cut}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn what_was_written_before_a_cut_off_is_loaded_by_the_next_run() -> Result<()> {
+    let saved = |host: &Machine| {
+        host.exists(&registry::path(1))
+            .and_then(|there| there.then(|| saved(host)).transpose())
+    };
+    let server = || -> Result<Machine> {
+        let host = Machine::default();
+        host.php.set(true);
+        host.install(CADDY, Some(OLD_CADDY))?;
+        Ok(host)
+    };
+    let configure = |host: &Machine| {
+        let records = saved(host)?.into_iter().collect();
+        configure_server(host, ProvisionRole::AppDatabase, Ok((records, None)));
+        Ok(())
+    };
+    cut_off_and_repeat("the main file", &server()?, configure)?;
+
+    let host = server()?;
+    configure(&host)?;
+    let other = |path: &String| !path.ends_with("-sokmo-restart.conf");
+    host.files.borrow_mut().retain(|path, _| other(path));
+    host.loaded.borrow_mut().retain(|path, _| other(path));
+    cut_off_and_repeat("only the rules after a crash", &host, configure)?;
+
+    let host = server()?;
+    configure(&host)?;
+    let to = |domain: &'static str| {
+        move |host: &Machine| crate::apply(host, at(domain), &saved(host)?.into_iter().collect::<Vec<_>>())
+    };
+    cut_off_and_repeat("a new site", &host, to("shop.example.com"))?;
+    cut_off_and_repeat("another domain", &host, to("store.example.com"))?;
+
+    let visitors = sokmo_engine::visitors::Visitors {
+        address: Some(sokmo_engine::visitors::Answer::Send {
+            to: "https://shop.example.com/".into(),
+        }),
+        domain: None,
+    };
+    cut_off_and_repeat("visitors without a site", &host, |host| {
+        let records = saved(host)?.into_iter().collect::<Vec<_>>();
+        crate::visitors::apply(host, &visitors, &records, None)
+    })?;
+
+    // An older agent wrote the pool, and PHP-FPM runs with it.
+    let host = server()?;
+    configure(&host)?;
+    let php = |host: &Machine| crate::apply(host, php_spec(1), &saved(host)?.into_iter().collect::<Vec<_>>());
+    php(&host)?;
+    let mut record = saved(&host)?.context("missing record")?;
+    let old = host
+        .config(POOL)?
+        .unwrap()
+        .replace("[opcache.validate_timestamps]", "[opcache.old]");
+    host.install(POOL, Some(&old))?;
+    record.installed.insert(POOL.into(), old.clone());
+    record.save(&host)?;
+    host.load(|path| path == POOL);
+    host.known.set(true);
+    let start = (host.files.borrow().clone(), host.loaded.borrow().clone());
+    let again = || {
+        host.files.replace(start.0.clone());
+        host.loaded.replace(start.1.clone());
+    };
+    cut_off_and_repeat("a pool by a new agent", &host, configure)?;
+    again();
+    cut_off_and_repeat("a pool by an apply", &host, php)?;
+    again();
+    cut_off_and_repeat("a pool by its share of the memory", &host, |host| {
+        crate::change::share_memory(host)
+    })
 }
 
 #[test]
@@ -2325,7 +2937,7 @@ fn the_start_of_a_server_repairs_a_change_but_costs_other_servers_nothing() -> R
     );
     host.calls.borrow_mut().clear();
     crate::change::configure(&host)?;
-    assert!(host.calls.borrow().is_empty());
+    assert!(host.calls.borrow().iter().all(|call| call.contains(" is-enabled ")));
     let postrm = include_str!("../../debian/postrm");
     assert!(postrm.contains(path));
     Ok(())

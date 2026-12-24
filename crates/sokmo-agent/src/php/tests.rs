@@ -492,6 +492,7 @@ fn a_status_names_the_sites_whose_units_run_a_version() {
         user: format!("site_{id}"),
         uid: 1000,
         installed: Default::default(),
+        coming: Default::default(),
     });
     fixture
         .server

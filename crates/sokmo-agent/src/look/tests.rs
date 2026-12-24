@@ -135,6 +135,7 @@ fn record(site: SiteSpec) -> Record {
         user: "site_1".into(),
         uid: 1234,
         installed: Default::default(),
+        coming: Default::default(),
     }
 }
 

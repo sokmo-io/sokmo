@@ -1,4 +1,4 @@
-use super::Tuning;
+use super::{Tuning, start_again::clear_tries};
 use crate::{host::Host, registry};
 use anyhow::{Context, Result, ensure};
 use sokmo_engine::database::{DatabaseKind, POSTGRES_VERSIONS};
@@ -211,6 +211,47 @@ fn ask(host: &impl Host, sql: &str) -> Result<bool> {
     }
 }
 
+/// PostgreSQL does not start with a certificate and the key of another one. It says nothing before that:
+/// while it runs, it goes on with the pair it has.
+pub(crate) fn check_pair(host: &impl Host, v: &str) -> Result<()> {
+    let script = r#"value() { "$1" -D "$2" -C "$3"; }
+test "$(value "$1" "$2" ssl)" = on || { echo ok; exit; }
+cert=$(value "$1" "$2" ssl_cert_file)
+key=$(value "$1" "$2" ssl_key_file)
+cd "$(value "$1" "$2" data_directory)"
+# Only PostgreSQL knows the password of such a key.
+if grep -q ENCRYPTED "$key"; then echo locked; exit; fi
+cert=$(openssl x509 -in "$cert" -noout -pubkey)
+key=$(openssl pkey -in "$key" -pubout)
+if test -n "$cert" && test "$cert" = "$key"; then echo ok; else echo differ; fi"#;
+    let said = host.exec(
+        "/usr/sbin/runuser",
+        &[
+            "-u",
+            "postgres",
+            "--",
+            "/usr/bin/dash",
+            "-c",
+            script,
+            "pg-pair",
+            &format!("/usr/lib/postgresql/{v}/bin/postgres"),
+            &format!("/etc/postgresql/{v}/main"),
+        ],
+    )?;
+    ensure!(
+        said.trim() != "locked",
+        "The key of PostgreSQL has a password, so Sokmo cannot check that it belongs to the certificate. With \
+         another one, PostgreSQL would not start again. It was not restarted. If the two belong together, run this \
+         on the server: pg_ctlcluster {v} main restart"
+    );
+    ensure!(
+        said.trim() == "ok",
+        "The certificate and the key of PostgreSQL do not belong together, so it would not start again. \
+         It was not restarted"
+    );
+    Ok(())
+}
+
 pub fn restart(host: &impl Host) -> Result<()> {
     let v = version(host)?;
     let old = crate::updates::database_is_old(host, DatabaseKind::Postgresql).unwrap_or(false);
@@ -218,6 +259,8 @@ pub fn restart(host: &impl Host) -> Result<()> {
     // PostgreSQL would not start again with a mistake in its files, so this is always read.
     let loaded = check(host, &v)?;
     ensure!(loaded || old, OVERRIDDEN);
+    check_pair(host, &v)?;
+    clear_tries(host, &format!("postgresql@{v}-main.service"))?;
     host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "restart"])?;
     ensure!(!pending(host)?, "PostgreSQL still requires a restart");
     Ok(())

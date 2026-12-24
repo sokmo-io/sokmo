@@ -21,7 +21,7 @@ use crate::database::MYSQL_UNIT;
 use crate::host::{self, Host};
 use crate::php::{dpkg_is_busy, while_dpkg_works};
 use crate::registry::{self, Record};
-use crate::system::{self, change};
+use crate::system::{self, timer};
 use crate::updates::{DAILY_LOCK, DPKG_LOCK, LOOK_LOCK, now, template};
 use crate::{change as php_change, look};
 
@@ -120,13 +120,8 @@ pub struct Changes<'a, H> {
 }
 
 pub fn configure(host: &impl Host) -> Result<()> {
-    change(host, [(SERVICE_PATH, Some(SERVICE)), (TIMER_PATH, Some(TIMER))], || {
-        host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        // A timer that already waits would keep its old times.
-        host.exec(SYSTEMCTL, &["reenable", TIMER_NAME])?;
-        host.exec(SYSTEMCTL, &["restart", TIMER_NAME])?;
-        Ok(())
-    })
+    let files = [(SERVICE_PATH, Some(SERVICE)), (TIMER_PATH, Some(TIMER))];
+    timer(host, TIMER_NAME, files, None)
 }
 
 impl<'a, H: Host> Changes<'a, H> {

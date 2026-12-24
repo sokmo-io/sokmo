@@ -16,7 +16,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 use sokmo_engine::database::DatabaseKind;
-use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep};
+use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep, SWITCH_NOT_KNOWN};
 use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name};
 
 use super::databases::{no_backups, not_yet};
@@ -871,10 +871,18 @@ async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> laravel::Res
                 Box::pin(settle(&restore, End::Failed(reason.into()))).await?;
                 return Ok(false);
             }
-            let note = format!(
-                "Sokmo cannot reach {} right now. The work goes on there, and Sokmo keeps asking.",
-                server.name
-            );
+            let note = if error.to_string().contains(SWITCH_NOT_KNOWN) {
+                format!(
+                    "PostgreSQL on {} has not said yet whether the switch happened, so Sokmo does not know yet which \
+                     database the site uses. Sokmo keeps asking.",
+                    server.name
+                )
+            } else {
+                format!(
+                    "Sokmo cannot reach {} right now. The work goes on there, and Sokmo keeps asking.",
+                    server.name
+                )
+            };
             if restore.error.as_ref() != Some(&note) {
                 update!(still(&restore) { error: Some(note) }).await?;
             }

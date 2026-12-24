@@ -4,6 +4,8 @@
 //! install or upgrade, and the agent bootstrap runs it too, so a new agent version always brings
 //! the settings it needs, on every server, without anyone running a script by hand.
 
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::process::Command;
@@ -12,13 +14,14 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::host::{Host, System, metadata, read, remove, replace};
 use crate::{SYSTEMCTL, account, enable_site, postgres, registry};
-use sokmo_engine::WebServer;
 use sokmo_engine::database::ownership_sql;
 use sokmo_engine::provision::ProvisionRole;
+use sokmo_engine::{SiteFile, SiteFiles, WebServer};
 
 mod guard;
 pub(crate) mod mysql_config;
 pub(crate) mod postgres_config;
+pub(crate) mod start_again;
 mod tuning;
 pub use guard::guard;
 pub use postgres_config::{peer, pending, restart};
@@ -372,6 +375,175 @@ pub(crate) fn install_files<'a>(
     Ok(())
 }
 
+/// There while the web server may not have loaded its files that belong to no site. For a site, the record
+/// says it: see [`stale`].
+const LOADING: &str = "/var/lib/sokmo/web-server-loading";
+
+/// The same for systemd and its files that belong to no site.
+const UNITS_LOADING: &str = "/var/lib/sokmo/systemd-loading";
+
+/// Changes files of the web server that belong to no site. `visit` runs after the load.
+pub(crate) fn change_web_server<'a>(
+    host: &impl Host,
+    web_server: WebServer,
+    files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    visit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let load = || crate::reload_web_server(host, web_server);
+    change_and_load(host, LOADING, files, load, visit)
+}
+
+/// Changes a file of a unit that belongs to no site. systemd follows it from the reload on, also for a
+/// program that runs.
+pub(crate) fn change_unit(host: &impl Host, path: &str, text: &str) -> Result<()> {
+    let load = || host.exec(SYSTEMCTL, &["daemon-reload"]).map(drop);
+    change_and_load(host, UNITS_LOADING, [(path, Some(text))], load, || Ok(()))
+}
+
+/// Changes files and lets their program load them. After a cut-off, the next call loads them also when no
+/// file differs: `mark` is there until then. `visit` runs after the load, and an error brings the old files
+/// back.
+fn change_and_load<'a>(
+    host: &impl Host,
+    mark: &str,
+    files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    load: impl Fn() -> Result<()>,
+    visit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let files: Vec<_> = files.into_iter().collect();
+    let on_disk = || -> Result<Vec<_>> { files.iter().map(|(path, _)| host.config(path)).collect() };
+    let before = on_disk()?;
+    let cut_off = host.exists(mark)?;
+    if !cut_off {
+        if before
+            .iter()
+            .zip(&files)
+            .all(|(old, (_, next))| old.as_deref() == *next)
+        {
+            return Ok(());
+        }
+        host.save(mark, b"")?;
+    }
+    let mut loaded = cut_off;
+    let result = install_files(host, files.iter().copied(), |_| {
+        load()?;
+        loaded = true;
+        visit()
+    });
+    if result.is_err() {
+        if loaded {
+            load().context("Could not load the files of before")?;
+        }
+        if on_disk()? != before {
+            return result;
+        }
+    }
+    let ended = host.install(mark, None);
+    result.and(ended)
+}
+
+/// Whether the program that reads this file of a site may have another text loaded. When a change was cut
+/// off, the text on the disk does not say it.
+pub(crate) fn stale(host: &impl Host, record: &registry::Record, file: &SiteFile) -> Result<bool> {
+    Ok(!record.coming.is_empty() || host.config(&file.path)?.as_ref() != Some(&file.contents))
+}
+
+pub(crate) fn enabled(host: &impl Host, unit: &str) -> Result<bool> {
+    Ok(host.run(SYSTEMCTL, &["is-enabled", unit], &[], &[0, 1, 4])?.trim() == "enabled")
+}
+
+/// Now, and at every start of the server.
+pub(crate) fn turn_on(host: &impl Host, unit: &str) -> Result<()> {
+    if !enabled(host, unit)? || host.run(SYSTEMCTL, &["is-active", unit], &[], &[0, 3, 4])?.trim() != "active" {
+        host.exec(SYSTEMCTL, &["enable", "--now", unit])?;
+    }
+    Ok(())
+}
+
+/// Installs a timer of the agent. It asks each time whether the timer is on: the run that wrote the files
+/// can have been cut off right after them. Without the file `waits_for`, systemd does not start it.
+pub(crate) fn timer<'a>(
+    host: &impl Host,
+    name: &str,
+    files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    waits_for: Option<&str>,
+) -> Result<()> {
+    install_files(host, files, |changed| {
+        if changed {
+            host.exec(SYSTEMCTL, &["daemon-reload"])?;
+            // A timer that already waits would keep its old times.
+            host.exec(SYSTEMCTL, &["reenable", name])?;
+            host.exec(SYSTEMCTL, &["restart", name])?;
+            return Ok(());
+        }
+        match waits_for {
+            Some(path) if !host.exists(path)? => {
+                if !enabled(host, name)? {
+                    host.exec(SYSTEMCTL, &["enable", name])?;
+                }
+                Ok(())
+            }
+            _ => turn_on(host, name),
+        }
+    })
+}
+
+/// Installs a site's files, and then its record. Before the first file changes, the record has the new
+/// ones beside those that are there. After a cut-off the agent still knows them all as its own, and that
+/// they may not be loaded. `undo` loads the old files after an error.
+pub(crate) fn install_site(
+    host: &impl Host,
+    before: &registry::Record,
+    record: &mut registry::Record,
+    files: &SiteFiles,
+    cron: Option<&str>,
+    apply: impl FnOnce(bool) -> Result<()>,
+    undo: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    record.remember(files);
+    record.coming.clear();
+    let on_disk = || -> Result<BTreeMap<String, String>> {
+        let mut found = BTreeMap::new();
+        for file in registry::all(files) {
+            if let Some(text) = host.config(&file.path)? {
+                found.insert(file.path.clone(), text);
+            }
+        }
+        Ok(found)
+    };
+    let old = on_disk()?;
+    let changes = old != record.installed;
+    if changes {
+        let mut begun = before.clone();
+        begun.installed.extend(old.clone());
+        begun.coming.clone_from(&record.installed);
+        begun.save(host)?;
+    }
+    let managed = registry::all(files);
+    let managed = managed.iter().map(|f| (f.path.as_str(), Some(f.contents.as_str())));
+    let result = install_files(host, managed.chain(cron.map(|path| (path, None))), |changed| {
+        let done = apply(changed).and_then(|()| {
+            if changes || serde_json::to_vec(record)? != serde_json::to_vec(before)? {
+                record.save(host)?;
+            }
+            Ok(())
+        });
+        // An unsuccessful enable --now may already have installed the boot symlink.
+        if done.is_err() && cron.is_some() {
+            host.exec(
+                SYSTEMCTL,
+                &["disable", "--now", &record.site.target()?.scheduler_timer()],
+            )?;
+        }
+        done
+    });
+    // Until this is saved, the next run takes any of these files and loads its own.
+    if result.is_err() && undo().is_ok() && changes && on_disk().is_ok_and(|now| now == old) {
+        let _ = before.save(host);
+    }
+    result
+}
+
 // sshd -T prints mixed-case option names on newer OpenSSH releases.
 pub fn ssh_setting<'a>(config: &'a str, key: &str) -> Option<&'a str> {
     config.lines().find_map(|line| {
@@ -479,6 +651,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
             "PostgreSQL",
             tune_postgres(host, empty, role == ProvisionRole::Database),
         );
+        report.step("PostgreSQL after a crash", start_again::postgresql(host));
     }
     if role == ProvisionRole::Database {
         report.step("PostgreSQL TLS", crate::remote_db::configure(host));
@@ -515,7 +688,11 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
         report.step("PHP usage", crate::usage::configure(host));
         report.step("PHP extensions", crate::php::extensions::configure(host));
         match web_server(host) {
-            Ok(web_server) => report.step(web_server.name(), tune_web_server(host, web_server)),
+            Ok(web_server) => {
+                report.step(web_server.name(), tune_web_server(host, web_server));
+                let step = format!("{} after a crash", web_server.name());
+                report.step(&step, start_again::web_server(host, web_server));
+            }
             Err(error) => report.step("web server", Err(error)),
         }
         report.step("slice", limit_sites(host));
@@ -588,9 +765,7 @@ fn tune_web_server(host: &impl Host, web_server: WebServer) -> Result<()> {
         .config(path)?
         .with_context(|| format!("Missing {}", path.rsplit('/').next().unwrap_or(path)))?;
     let next = web_server.tune(&current).map_err(anyhow::Error::msg)?;
-    change(host, [(path, Some(next.config.as_str()))], || {
-        crate::reload_web_server(host, web_server)
-    })?;
+    change_web_server(host, web_server, [(path, Some(next.config.as_str()))], || Ok(()))?;
     next.warning.map_or(Ok(()), |warning| bail!(warning))
 }
 
@@ -622,53 +797,38 @@ fn reconcile(
     crate::change::offer_job_memory(host, &files)?;
 
     let mut updated = record.clone();
-    updated.remember(&files);
-    let mut reloaded = false;
-    let mut front_reloaded = false;
-    let front_changed = host.config(&files.site.path)?.as_ref() != Some(&files.site.contents);
+    let front_changed = stale(host, record, &files.site)?;
     let pool_changed = match &files.php {
-        Some(php) => host.config(&php.pool.path)?.as_ref() != Some(&php.pool.contents),
+        Some(php) => stale(host, record, &php.pool)?,
         None => false,
     };
-    let mut pool_reloaded = false;
-    let managed = registry::all(&files);
-    let managed = managed.iter().map(|f| (f.path.as_str(), Some(f.contents.as_str())));
-    let cron = legacy.as_deref().map(|path| (path, None));
-    let result = install_files(host, managed.chain(cron), |changed| {
-        if changed {
+    let (reloaded, front_reloaded, pool_reloaded) = (Cell::new(false), Cell::new(false), Cell::new(false));
+    let apply = |changed: bool| {
+        if changed || !record.coming.is_empty() {
             host.exec(SYSTEMCTL, &["daemon-reload"])?;
-            reloaded = true;
+            reloaded.set(true);
             if front_changed {
                 crate::reload_web_server(host, files.web_server)?;
-                front_reloaded = true;
+                front_reloaded.set(true);
             }
             if pool_changed {
                 crate::change::reload(host, &site)?;
-                pool_reloaded = true;
+                pool_reloaded.set(true);
             }
         }
-        let result = enable_site(host, &site, &files, None).and_then(|()| {
-            if updated.installed != record.installed {
-                updated.save(host)?;
-            }
-            Ok(())
-        });
-        // An unsuccessful enable --now may already have installed the boot symlink.
-        if result.is_err() && legacy.is_some() {
-            host.exec(SYSTEMCTL, &["disable", "--now", &site.scheduler_timer()])?;
-        }
-        result
-    });
-    if result.is_err() {
-        if reloaded {
+        enable_site(host, &site, &files)
+    };
+    let undo = || {
+        if reloaded.get() {
             host.exec(SYSTEMCTL, &["daemon-reload"])?;
         }
-        if front_reloaded {
+        if front_reloaded.get() {
             crate::reload_web_server(host, files.web_server)?;
         }
-        if pool_reloaded {
+        if pool_reloaded.get() {
             crate::change::reload(host, &site)?;
         }
-    }
-    result
+        Ok(())
+    };
+    install_site(host, record, &mut updated, &files, legacy.as_deref(), apply, undo)
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs the tests that need a real PostgreSQL with each version that Sokmo offers: logins for people, and
-# backups that are restored, also those of another version. It installs all versions and makes and removes clusters on port 5432, so run
+# Runs the tests that need a real PostgreSQL with each version that Sokmo offers: logins for people,
+# backups that are restored, also those of another version, and a certificate setup that is cut off after
+# each step. It installs all versions and makes and removes clusters on port 5432, so run
 # it only on a throwaway Ubuntu server or in CI, as a user who may use sudo.
 #
 #   scripts/test-postgresql-versions.sh [version...]
@@ -47,6 +48,9 @@ for version in "${versions[@]}"; do
         cargo test --locked -p sokmo-engine --test database_logins || failed+=("$version logins")
     SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
         cargo test --locked -p sokmo-agent restore -- --ignored --nocapture || failed+=("$version restore")
+    # On a cluster of its own, with another certificate in its settings, as Ubuntu has one.
+    SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
+        cargo test --locked -p sokmo-agent certificate_setup -- --ignored || failed+=("$version certificate")
     sudo pg_dropcluster --stop "$version" main
 done
 

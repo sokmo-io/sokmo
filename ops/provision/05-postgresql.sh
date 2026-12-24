@@ -176,6 +176,42 @@ if ! pg_lsclusters --no-header | awk -v v="$pg_version" '$1 == v && $2 == "main"
     pg_createcluster "$pg_version" main
 fi
 
+# The package leaves a cluster down after a crash. The agent writes the same file on servers from before.
+rule=/etc/systemd/system/postgresql@.service.d/50-sokmo-restart.conf
+rule_wanted=$(
+    cat <<'EOF'
+# Managed by Sokmo. It starts again by itself after a crash, never after a stop by a person.
+[Unit]
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Restart=on-failure
+RestartSec=2
+RestartSteps=4
+RestartMaxDelaySec=30
+# The package's unit ignores how PostgreSQL itself ended, so this line says it: only 0 is a stop in order.
+# After one the count begins again.
+ExecStopPost=+/bin/sh -c 'case "$$SERVICE_RESULT $$EXIT_CODE $$EXIT_STATUS" in "success exited 0") systemctl reset-failed %n || true;; "success  ") ;; success*) exit 1;; esac'
+# pg_ctlcluster ends with 2 after a crash, and also after a stop by the user postgres.
+SuccessExitStatus=2
+# When the memory is full, PostgreSQL repairs the loss of one connection itself. A stop by systemd in the
+# middle of that never ends (PostgreSQL 18, seen on both versions of Ubuntu).
+OOMPolicy=continue
+EOF
+)
+if [[ ! -f $rule || $(<"$rule") != "$rule_wanted" ]]; then
+    install -d -m 755 "${rule%/*}"
+    printf '%s\n' "$rule_wanted" >"$rule"
+    chmod 644 "$rule"
+    info "Wrote $rule"
+fi
+# Always: a run that was cut off can have written it without this.
+systemctl daemon-reload
+
+# systemd counts a start by this script as one more try. Exit 1: it does not know the cluster yet.
+clear_tries() { systemctl reset-failed "postgresql@$pg_version-main.service" 2>/dev/null || true; }
+clear_tries
 systemctl enable --now postgresql.service >/dev/null
 cluster=$(pg_lsclusters --no-header | awk -v v="$pg_version" '$1 == v && $2 == "main"')
 read -r _ _ port status _ <<<"$cluster"
@@ -281,6 +317,7 @@ if [[ $role == database && $listen != "$desired" ]]; then
     runuser -u postgres -- psql -p 5432 -X -v ON_ERROR_STOP=1 -v addresses="$desired" <<'SQL'
 ALTER SYSTEM SET listen_addresses = :'addresses';
 SQL
+    clear_tries
     pg_ctlcluster "$pg_version" main restart
     listen=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW listen_addresses')
     [[ $listen == "$desired" ]] || fail 3 "PostgreSQL did not apply the requested listen addresses."

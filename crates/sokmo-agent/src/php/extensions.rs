@@ -66,12 +66,8 @@ WantedBy=timers.target
 ";
 
 pub fn configure(host: &impl Host) -> Result<()> {
-    crate::system::change(host, [(SERVICE_PATH, Some(SERVICE)), (TIMER_PATH, Some(TIMER))], || {
-        host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        host.exec(SYSTEMCTL, &["reenable", TIMER_NAME])?;
-        host.exec(SYSTEMCTL, &["restart", TIMER_NAME])?;
-        Ok(())
-    })
+    let files = [(SERVICE_PATH, Some(SERVICE)), (TIMER_PATH, Some(TIMER))];
+    crate::system::timer(host, TIMER_NAME, files, Some(STATE))
 }
 
 /// Held by every job that works with PHP, from the packages to the end of the change. Otherwise a new
