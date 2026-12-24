@@ -200,7 +200,7 @@ export function SiteDomainsCard({
                 ? []
                 : [
                       {
-                          label: checking ? 'Checking…' : 'Check again',
+                          label: checking ? 'Checking' : 'Check again',
                           icon: 'refresh' as const,
                           disabled: checking,
                           onSelect: again,
@@ -405,7 +405,7 @@ export function SiteDomainsCard({
                     <Button
                         variant="destructive"
                         loading={busy}
-                        loadingText="Removing…"
+                        loadingText="Removing"
                         onClick={() => send('delete', `domains/${removing}`)}
                     >
                         Remove domain
@@ -647,7 +647,7 @@ function AddDomain({
                     ]}
                 />
                 <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" loading={form.processing} loadingText="Adding…">
+                    <Button type="submit" loading={form.processing} loadingText="Adding">
                         Add domain
                     </Button>
                 </ActionBar>
@@ -743,7 +743,7 @@ function MakeMain({
                         type="submit"
                         disabled={domains.needs_agent}
                         loading={form.processing}
-                        loadingText="Checking…"
+                        loadingText="Checking"
                     >
                         Make main
                     </Button>

@@ -197,7 +197,7 @@ export function DropletProgress({
                                 <Button
                                     variant={changes || droplet.scopes ? 'default' : 'primary'}
                                     loading={busy}
-                                    loadingText="Trying…"
+                                    loadingText="Trying"
                                     onClick={retry}
                                 >
                                     Try again

@@ -153,7 +153,7 @@ function Outcome({ pair, look, manage }: { pair: MakingPair; look: MakingLook; m
                     <Button
                         variant={look === 'broken' ? 'primary' : 'default'}
                         loading={busy}
-                        loadingText="Trying…"
+                        loadingText="Trying"
                         onClick={again}
                     >
                         {look === 'broken' ? 'Try again' : 'Test again'}

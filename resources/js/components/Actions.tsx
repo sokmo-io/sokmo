@@ -21,7 +21,7 @@ interface ConfirmButtonProps {
     /** What happens, in a sentence or two. */
     description?: ReactNode;
     confirmLabel: string;
-    /** The confirm button's label while the request runs, e.g. "Rolling back…". */
+    /** The confirm button's label while the request runs, e.g. "Rolling back". */
     busyLabel?: string;
     onConfirm: () => void;
     /** `primary` for an action that destroys nothing. */
@@ -133,7 +133,7 @@ export function ConfirmButton({
                         variant={confirmVariant}
                         onClick={confirm}
                         loading={Boolean(busy)}
-                        loadingText={busyLabel ?? `${confirmLabel}…`}
+                        loadingText={busyLabel ?? confirmLabel}
                     >
                         {confirmLabel}
                     </Button>
@@ -163,7 +163,7 @@ export function RestartDatabaseButton({
             question={`Restart ${name} on ${serverName}?`}
             description={`All sites using this database server will lose their connections for a few seconds. This interrupts active transactions.${retry ? ' Sokmo will retry setup after the restart.' : ''}`}
             confirmLabel={label}
-            busyLabel="Restarting…"
+            busyLabel="Restarting"
             busy={busy}
             variant={retry ? 'primary' : 'default'}
             onConfirm={onConfirm}

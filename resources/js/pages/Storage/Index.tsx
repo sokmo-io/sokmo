@@ -182,7 +182,7 @@ function ConnectionRow({
             variant={roomy ? 'default' : 'primary'}
             onClick={() => router.post(`${BASE}/${connection.id}/test`, {}, options('test'))}
             loading={busy === 'test'}
-            loadingText="Testing…"
+            loadingText="Testing"
             disabled={busy === 'remove'}
         >
             Test connection
@@ -209,7 +209,7 @@ function ConnectionRow({
                     <Button
                         variant="destructive"
                         loading={busy === 'remove'}
-                        loadingText="Removing…"
+                        loadingText="Removing"
                         onClick={() => router.delete(`${BASE}/${connection.id}`, options('remove'))}
                     >
                         Remove connection
@@ -546,7 +546,7 @@ function ConnectionForm({
                         variant="default"
                         onClick={() => submit(true)}
                         loading={form.processing && anyway}
-                        loadingText="Saving…"
+                        loadingText="Saving"
                         disabled={form.processing && !anyway}
                     >
                         Save anyway
@@ -556,7 +556,7 @@ function ConnectionForm({
                     type="submit"
                     variant="primary"
                     loading={form.processing && !anyway}
-                    loadingText="Testing…"
+                    loadingText="Testing"
                     disabled={form.processing && anyway}
                 >
                     {testFailed ? 'Test again' : connection ? 'Test and save' : 'Connect and test'}

@@ -76,7 +76,7 @@ export function LongerTime({
                         disabled={times.length === 0}
                         data-autofocus=""
                         loading={sending}
-                        loadingText="Saving…"
+                        loadingText="Saving"
                     >
                         Keep on
                     </Button>

@@ -138,7 +138,7 @@ export function NewPage({ slug, options, chosen: start }: NewPageProps) {
 
                     <FormAlert messages={[errors.slug]} />
                     <ActionBar cancel="/status-pages" busy={form.processing}>
-                        <Button type="submit" variant="primary" loading={form.processing} loadingText="Creating…">
+                        <Button type="submit" variant="primary" loading={form.processing} loadingText="Creating">
                             Create page
                         </Button>
                     </ActionBar>

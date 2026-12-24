@@ -168,7 +168,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                         <Button
                             variant="destructive"
                             loading={busy}
-                            loadingText="Removing…"
+                            loadingText="Removing"
                             onClick={() => removing && remove(removing)}
                         >
                             Remove key

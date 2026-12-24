@@ -124,7 +124,7 @@ export function SignOfLife({ heartbeat }: { heartbeat: Heartbeat }) {
                                 Cancel
                             </Button>
                         )}
-                        <Button type="submit" loading={form.processing} loadingText="Calling it…">
+                        <Button type="submit" loading={form.processing} loadingText="Calling it">
                             Save and call it
                         </Button>
                     </div>
@@ -141,7 +141,7 @@ export function SignOfLife({ heartbeat }: { heartbeat: Heartbeat }) {
             description={`Sokmo stops calling ${heartbeat.host ?? 'the address'}. Turn off the check at that service too, or it warns you.`}
         >
             <ActionBar cancel={() => setAsking(false)} busy={busy} focusCancel>
-                <Button variant="destructive" loading={busy} loadingText="Turning off…" onClick={turnOff}>
+                <Button variant="destructive" loading={busy} loadingText="Turning off" onClick={turnOff}>
                     Turn off
                 </Button>
             </ActionBar>

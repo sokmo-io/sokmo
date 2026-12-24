@@ -91,7 +91,7 @@ function PanelAccess({ server, canManage }: { server: ServerDetail; canManage: b
                             <ActionBar>
                                 <Button
                                     loading={server.switching_agent || busy}
-                                    loadingText="Switching…"
+                                    loadingText="Switching"
                                     onClick={() =>
                                         router.post(
                                             `/servers/${server.id}/agent`,

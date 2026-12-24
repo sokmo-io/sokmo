@@ -244,7 +244,7 @@ function ConfirmForm({ id, methods, reason }: { id: number; methods: string[]; r
                 type="submit"
                 size="lg"
                 loading={busy}
-                loadingText={method === 'passkey' ? 'Waiting for your device…' : 'Checking…'}
+                loadingText={method === 'passkey' ? 'Waiting for your device' : 'Checking'}
                 data-autofocus={method === 'passkey' || undefined}
             >
                 {method === 'passkey' ? 'Continue with passkey' : 'Confirm'}

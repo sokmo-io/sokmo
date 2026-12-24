@@ -94,7 +94,7 @@ function AddSitesForm({ project, close }: { project: Project; close: () => void 
             )}
             <FormAlert messages={[errors.sites, errors.project_id]} />
             <ActionBar cancel={close} busy={form.processing}>
-                <Button type="submit" disabled={chosen.size === 0} loading={form.processing} loadingText="Adding…">
+                <Button type="submit" disabled={chosen.size === 0} loading={form.processing} loadingText="Adding">
                     {chosen.size > 0 ? `Add ${plural(chosen.size, 'site')}` : 'Add sites'}
                 </Button>
             </ActionBar>

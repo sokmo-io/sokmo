@@ -117,7 +117,7 @@ export default function Login({ errors }: LoginPageProps) {
                         Stay signed in for 30 days
                     </label>
                     <ActionBar>
-                        <Button type="submit" loading={form.processing} loadingText="Signing in…">
+                        <Button type="submit" loading={form.processing} loadingText="Signing in">
                             Sign in
                         </Button>
                     </ActionBar>

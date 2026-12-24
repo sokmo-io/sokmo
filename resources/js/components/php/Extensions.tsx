@@ -298,7 +298,7 @@ function Problem({
                             icon="refresh"
                             aria-label={`Try ${one.called} again`}
                             loading={sending}
-                            loadingText="Starting…"
+                            loadingText="Starting"
                             onClick={retry}
                         >
                             Try again

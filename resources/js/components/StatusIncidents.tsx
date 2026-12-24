@@ -168,31 +168,31 @@ function wordsFor(task: Task): { title: string; description: string; submit: str
                 description:
                     'Every status page with this site shows it. The site is marked as degraded until you resolve it.',
                 submit: 'Open incident',
-                busy: 'Opening…',
+                busy: 'Opening',
             };
         case 'note':
             return {
                 title: 'Add a note',
                 description: task.incident.title,
                 submit: 'Add note',
-                busy: 'Adding…',
+                busy: 'Adding',
             };
         case 'edit-note':
             return {
                 title: 'Edit the note',
                 description: 'Its state and time stay as they are.',
                 submit: 'Save',
-                busy: 'Saving…',
+                busy: 'Saving',
             };
         case 'rename':
-            return { title: 'Rename the incident', description: '', submit: 'Save', busy: 'Saving…' };
+            return { title: 'Rename the incident', description: '', submit: 'Save', busy: 'Saving' };
         case 'delete':
             return {
                 title: `Delete “${task.incident.title}”?`,
                 description:
                     'It goes from every status page, with its notes. To say it is over, add a Resolved note instead.',
                 submit: 'Delete incident',
-                busy: 'Deleting…',
+                busy: 'Deleting',
             };
     }
 }

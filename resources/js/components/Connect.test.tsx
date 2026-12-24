@@ -709,8 +709,9 @@ it('shows when SSH failed and links to removal on an unreachable server', () => 
     expect(card).not.toContain('Ready');
     expect(page).not.toContain('Ready for your first site');
     // Removing it is no answer to a server that is quiet for a while: that stays in the settings.
-    expect(page).not.toContain('Remove server…');
-    expect(page).toContain('id="remove-server"');
+    const [before, settings] = page.split('id="remove-server"');
+    expect(before).not.toContain('Remove server');
+    expect(settings).toContain('Remove server');
 });
 
 it.each([390, 1440])('shows open alerts without fresh readings and lets only managers set limits at %i px', (width) => {

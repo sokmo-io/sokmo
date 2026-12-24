@@ -243,7 +243,7 @@ function CreateTeamDialog({ open, onClose }: { open: boolean; onClose: () => voi
                     )}
                 </Field>
                 <ActionBar cancel={onClose} busy={form.processing}>
-                    <Button type="submit" loading={form.processing} loadingText="Creating…">
+                    <Button type="submit" loading={form.processing} loadingText="Creating">
                         Create workspace
                     </Button>
                 </ActionBar>

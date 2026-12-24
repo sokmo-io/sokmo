@@ -236,7 +236,7 @@ export function SshAccessCard({
                     <Button
                         variant="destructive"
                         loading={busy}
-                        loadingText="Removing…"
+                        loadingText="Removing"
                         onClick={() => revoking && revoke(revoking)}
                     >
                         {revoking?.via.length ? 'Remove grant' : 'Remove access'}

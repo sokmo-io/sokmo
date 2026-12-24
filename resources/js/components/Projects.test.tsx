@@ -201,11 +201,11 @@ it('selects sites and moves them together', async () => {
     click('Select');
     const boxes = () => Array.from(document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
     expect(boxes()).toHaveLength(12);
-    expect(button('Move…')?.disabled).toBe(true);
+    expect(button('Move')?.disabled).toBe(true);
     act(() => boxes()[0].click());
     act(() => boxes()[1].click());
     expect(document.querySelector('.action-bar.sticky')?.textContent).toContain('2 selected');
-    click('Move…');
+    click('Move');
     expect(document.querySelector('dialog')?.textContent).toContain('Move 2 sites');
     expect(button('Move 2 sites')?.disabled).toBe(true);
     pick('Project', 'Shop');
@@ -231,7 +231,7 @@ it('adds the linked servers a refused move names, for a second press', async () 
             <MoveToProject open onClose={() => {}} kind="server" items={[{ id: 'w1', name: 'web-1' }]} from="1" />,
         ),
     );
-    expect(choices('Project')).toEqual(['Blog', 'New project…']);
+    expect(choices('Project')).toEqual(['Blog', 'New project']);
     click('Move server');
     expect(put.mock.lastCall?.[1]).toEqual({ servers: ['w1'], project_id: '2' });
     const answer = put.mock.lastCall?.[2];

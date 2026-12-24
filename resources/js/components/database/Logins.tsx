@@ -352,7 +352,7 @@ function AddLogin({
                         })}
                     />
                     <ActionBar cancel={onClose} busy={busy}>
-                        <Button type="submit" loading={busy} loadingText="Adding…">
+                        <Button type="submit" loading={busy} loadingText="Adding">
                             Add login
                         </Button>
                     </ActionBar>
@@ -481,7 +481,7 @@ function RemoveLogin({ siteId, login, onClose }: { siteId: string; login: Databa
                 </Side>
             </div>
             <ActionBar cancel={onClose} busy={busy} focusCancel>
-                <Button variant="destructive" loading={busy} loadingText="Removing…" onClick={remove}>
+                <Button variant="destructive" loading={busy} loadingText="Removing" onClick={remove}>
                     Remove login
                 </Button>
             </ActionBar>

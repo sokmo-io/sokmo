@@ -272,7 +272,7 @@ function InviteDialog({
                     error={form.errors.role}
                 />
                 <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" loading={form.processing} loadingText="Inviting…">
+                    <Button type="submit" loading={form.processing} loadingText="Inviting">
                         Invite
                     </Button>
                 </ActionBar>
@@ -305,7 +305,7 @@ function MemberRow({
             question={`Remove ${member.name} from ${team}?`}
             description={<Removal member={member} />}
             confirmLabel="Remove"
-            busyLabel="Removing…"
+            busyLabel="Removing"
             busy={removing}
             onConfirm={() =>
                 router.delete(`/settings/team/members/${member.id}`, {
@@ -473,7 +473,7 @@ function RoleDialog({
                 )}
                 <FormAlert messages={[form.errors.member]} />
                 <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" loading={form.processing} loadingText="Changing…">
+                    <Button type="submit" loading={form.processing} loadingText="Changing">
                         Change role
                     </Button>
                 </ActionBar>
@@ -600,7 +600,7 @@ function Leave({ team, lastOwner }: { team: string; lastOwner: boolean }) {
             question={`Leave ${team}?`}
             description="Your access tokens, connected apps, SSH keys on this team’s sites and the invitations you sent go too."
             confirmLabel="Leave team"
-            busyLabel="Leaving…"
+            busyLabel="Leaving"
             busy={busy}
             onConfirm={() =>
                 router.delete('/settings/team/membership', {

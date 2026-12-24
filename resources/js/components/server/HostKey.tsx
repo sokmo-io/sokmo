@@ -217,7 +217,7 @@ function RetrustButton({ server, mismatch }: { server: ServerDetail; mismatch: b
                     </>
                 }
                 confirmLabel="Forget the old key"
-                busyLabel="Forgetting…"
+                busyLabel="Forgetting"
                 onConfirm={retrust}
                 busy={busy}
             >

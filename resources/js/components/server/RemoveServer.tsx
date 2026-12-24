@@ -149,7 +149,7 @@ export function RemoveServerButton({
                             variant={last ? 'destructive' : 'danger'}
                             disabled={(last && !ready) || form.processing}
                             loading={form.processing}
-                            loadingText="Removing…"
+                            loadingText="Removing"
                         >
                             {last ? 'Remove server' : 'Continue'}
                         </Button>

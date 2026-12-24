@@ -89,7 +89,7 @@ export function Updates({
                             onFix &&
                             !silent &&
                             (waiting && waiting.reason !== 'agent' ? waiting.waiting.length : updates) ? (
-                                <FixButton onClick={() => onFix('updates')}>Get the install command…</FixButton>
+                                <FixButton onClick={() => onFix('updates')}>Get the install command</FixButton>
                             ) : undefined
                         }
                     >

@@ -448,7 +448,7 @@ function PlanCard({ siteId, siteName, backups }: { siteId: string; siteName: str
                                 size="sm"
                                 variant="primary"
                                 loading={form.processing}
-                                loadingText="Turning on…"
+                                loadingText="Turning on"
                                 onClick={turnOn}
                             >
                                 Turn on daily backups

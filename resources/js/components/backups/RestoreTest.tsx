@@ -178,7 +178,7 @@ export function RestoreTest({
                                 size="sm"
                                 variant="default"
                                 loading={form.processing}
-                                loadingText="Stopping…"
+                                loadingText="Stopping"
                                 aria-label="Stop the restore test"
                                 onClick={() => form.delete(`/restores/${running.id}/run`, visit)}
                             >
@@ -189,7 +189,7 @@ export function RestoreTest({
                                 size="sm"
                                 variant="default"
                                 loading={form.processing}
-                                loadingText="Starting…"
+                                loadingText="Starting"
                                 disabled={blocked !== undefined}
                                 title={blocked}
                                 onClick={() => form.post(`/sites/${siteId}/restore-tests`, visit)}

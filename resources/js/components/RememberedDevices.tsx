@@ -95,7 +95,7 @@ export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) 
                         question="Sign out everywhere?"
                         description="Every browser is signed out, this one too, and no device is remembered any more. Access tokens and connected apps keep working."
                         confirmLabel="Sign out everywhere"
-                        busyLabel="Signing out…"
+                        busyLabel="Signing out"
                         busy={busy === EVERYWHERE}
                         disabled={busy !== undefined && busy !== EVERYWHERE}
                         onConfirm={() => signOut(EVERYWHERE, '/settings/security/sessions')}

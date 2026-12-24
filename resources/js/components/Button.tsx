@@ -43,7 +43,7 @@ interface CommonProps {
     /** Marks the button busy and blocks double submits; a spinner shows if it takes more than a moment. */
     loading?: boolean;
     /**
-     * The label while loading, e.g. "Deploying…". Both labels share one grid
+     * The label while loading, e.g. "Deploying". Both labels share one grid
      * cell, so the button keeps its width when the label changes.
      */
     loadingText?: ReactNode;

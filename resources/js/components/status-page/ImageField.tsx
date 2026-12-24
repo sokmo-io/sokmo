@@ -98,7 +98,7 @@ export function ImageField({ kind, label, hint, image, error, onChoose, onRemove
                 <Button
                     variant="default"
                     loading={busy}
-                    loadingText="Checking…"
+                    loadingText="Checking"
                     aria-invalid={Boolean(problem)}
                     aria-describedby={cn(`${id}-hint`, problem && `${id}-error`)}
                     onClick={() => input.current?.click()}

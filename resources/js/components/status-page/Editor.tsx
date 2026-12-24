@@ -277,7 +277,7 @@ export function Editor({
                             type="submit"
                             variant={published ? 'primary' : 'default'}
                             loading={form.processing && !publishing}
-                            loadingText="Saving…"
+                            loadingText="Saving"
                             disabled={form.processing}
                         >
                             Save
@@ -286,7 +286,7 @@ export function Editor({
                             <Button
                                 variant="primary"
                                 loading={form.processing && publishing}
-                                loadingText="Publishing…"
+                                loadingText="Publishing"
                                 disabled={form.processing}
                                 onClick={() => save(true)}
                             >

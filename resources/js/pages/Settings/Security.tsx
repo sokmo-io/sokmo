@@ -165,7 +165,7 @@ function Off({ onStart }: { onStart: () => void }) {
                 </p>
                 <FormAlert title="Couldn’t start the setup" messages={[error, errors.code]} className="w-full" />
                 <ActionBar>
-                    <Button icon="firewall" onClick={start} loading={busy} loadingText="Starting…">
+                    <Button icon="firewall" onClick={start} loading={busy} loadingText="Starting">
                         Set up an authenticator app
                     </Button>
                 </ActionBar>
@@ -331,7 +331,7 @@ function Pending({ state, takesFocus }: { state: TwoFactorState; takesFocus: boo
                             )}
                         </Field>
                         <ActionBar>
-                            <Button type="submit" icon="firewall" loading={form.processing} loadingText="Checking…">
+                            <Button type="submit" icon="firewall" loading={form.processing} loadingText="Checking">
                                 Confirm and turn on
                             </Button>
                         </ActionBar>
@@ -449,7 +449,7 @@ function DisableDialog({ open, onClose, hasPasskey }: { hasPasskey: boolean; ope
                     )}
                 </Field>
                 <ActionBar cancel={close} busy={form.processing} focusCancel>
-                    <Button type="submit" variant="destructive" loading={form.processing} loadingText="Turning off…">
+                    <Button type="submit" variant="destructive" loading={form.processing} loadingText="Turning off">
                         Turn it off
                     </Button>
                 </ActionBar>

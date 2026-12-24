@@ -210,7 +210,7 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
                     </div>
                 )}
                 <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" disabled={!changed} loading={form.processing} loadingText="Saving…">
+                    <Button type="submit" disabled={!changed} loading={form.processing} loadingText="Saving">
                         Change branch
                     </Button>
                 </ActionBar>
@@ -356,7 +356,7 @@ function ChangeHealthPath({ site, close }: { site: SiteDetail; close: () => void
                         type="submit"
                         disabled={form.data.health_path.trim() === site.health_path}
                         loading={form.processing}
-                        loadingText={live ? 'Trying…' : 'Saving…'}
+                        loadingText={live ? 'Trying' : 'Saving'}
                     >
                         {errors.unanswered ? 'Retry' : live ? 'Try and save' : 'Save'}
                     </Button>

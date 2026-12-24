@@ -97,7 +97,7 @@ function MoveForm({ kind, items, from, onClose, onMoved }: Omit<MoveToProjectPro
                         value={form.data.target}
                         placeholder="Choose a project"
                         searchPlaceholder="Find a project"
-                        options={[...named(places), { value: NEW, label: 'New project…' }]}
+                        options={[...named(places), { value: NEW, label: 'New project' }]}
                         onChange={(target) => change('target', target)}
                     />
                 )}
@@ -163,7 +163,7 @@ export function SelectionBar({ selection, kind, shown, items }: SelectionBarProp
         <>
             <ChosenBar selection={selection} shown={shown}>
                 <Button className="shrink-0" disabled={selection.chosen.size === 0} onClick={() => setMoving(true)}>
-                    Move…
+                    Move
                 </Button>
             </ChosenBar>
             <MoveToProject

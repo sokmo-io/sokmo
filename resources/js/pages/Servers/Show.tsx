@@ -448,7 +448,7 @@ export default function ServersShow(page: ServerShowPageProps) {
         ...(available && canManage && !hasSecondProgram(server.programs)
             ? [
                   {
-                      label: 'Add MySQL…',
+                      label: 'Add MySQL',
                       icon: 'database' as const,
                       detail: 'Beside what this server has',
                       onSelect: () =>
@@ -459,7 +459,7 @@ export default function ServersShow(page: ServerShowPageProps) {
         ...(available && canManage
             ? [
                   {
-                      label: 'Get the restart command…',
+                      label: 'Get the restart command',
                       icon: 'restart' as const,
                       detail: sites.length > 0 ? `${plural(sites.length, 'site')} down for about 40\u00a0s` : undefined,
                       onSelect: () => setFix('restart'),
@@ -469,7 +469,7 @@ export default function ServersShow(page: ServerShowPageProps) {
         ...(canRetrust
             ? [
                   {
-                      label: 'Re-trust host key…',
+                      label: 'Re-trust host key',
                       icon: 'ssh-key' as const,
                       detail: 'Only after a rebuild; goes to the host key',
                       danger: true,
@@ -693,7 +693,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                                                     onClick={provision}
                                                     disabled={!pinned}
                                                     loading={starting}
-                                                    loadingText="Starting…"
+                                                    loadingText="Starting"
                                                 >
                                                     Start provisioning
                                                 </Button>
@@ -774,7 +774,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                                             onClick={provision}
                                             disabled={!pinned}
                                             loading={starting}
-                                            loadingText="Retrying…"
+                                            loadingText="Retrying"
                                         >
                                             Retry
                                         </Button>
