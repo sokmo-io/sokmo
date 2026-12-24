@@ -45,25 +45,27 @@ const fills: Record<SiteGroup, string> = {
     first: 'bg-cell-neutral',
 };
 
-function sentence(sites: number, safe: number, other: number): string {
+/** On the first day there was no night yet: then it only says what there is. */
+function sentence(sites: number, safe: number, other: number, today: boolean): string {
+    const copy = today ? 'copy' : 'copy from last night';
     if (sites === 1 && other === 1) return 'Your site uses a database that has no backup.';
-    if (sites === 1) return safe ? 'Your site has a copy from last night.' : 'Your site has no copy from last night.';
-    if (safe === sites) return `All ${formatNumber(sites)} sites have a copy from last night.`;
-    if (safe === 0) return `None of ${formatNumber(sites)} sites has a copy from last night.`;
-    return `${formatNumber(safe)} of ${formatNumber(sites)} sites have a copy from last night.`;
+    if (sites === 1) return safe ? `Your site has a ${copy}.` : `Your site has no ${copy}${today ? ' yet' : ''}.`;
+    if (safe === sites) return `All ${formatNumber(sites)} sites have a ${copy}.`;
+    if (safe === 0) return `None of ${formatNumber(sites)} sites has a ${copy}${today ? ' yet' : ''}.`;
+    return `${formatNumber(safe)} of ${formatNumber(sites)} sites have a ${copy}.`;
 }
 
 const nameOf = (sites: BackupSite[]) => (sites.length === 1 ? sites[0].name : plural(sites.length, 'site'));
 
-function causeWords({ kind, sites }: Cause): string {
+function causeWords({ kind, sites }: Cause, today: boolean): string {
     const one = sites.length === 1;
     switch (kind) {
         case 'other':
             return one ? 'uses a database that Sokmo does not back up' : 'use a database that Sokmo does not back up';
         case 'failed':
-            return 'failed last night';
+            return today ? 'failed' : 'failed last night';
         case 'missed':
-            return 'missed last night';
+            return today ? 'missed' : 'missed last night';
         case 'test':
             return one ? 'has a copy that does not restore' : 'have a copy that does not restore';
         case 'unplanned':
@@ -80,12 +82,15 @@ export function TeamSafety({
     sites,
     nights,
     summary,
+    today = false,
     planAction,
     planWhy,
 }: {
     sites: BackupSite[];
     nights: TeamNights;
     summary: BackupSummary | null;
+    /** Every copy is from today. */
+    today?: boolean;
     /** Turns on the schedule of the sites without one. */
     planAction: ReactNode;
     planWhy: ReactNode;
@@ -102,7 +107,7 @@ export function TeamSafety({
         <Card as="section" aria-labelledby="safe-title" className="flex flex-col gap-3 pt-3">
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 px-4">
                 <h2 id="safe-title" role="status" className="text-[14px] leading-5 font-medium text-pretty text-fg">
-                    {sentence(sites.length, counts.covered, counts.other)}
+                    {sentence(sites.length, counts.covered, counts.other, today)}
                 </h2>
                 {summary && (
                     <p className="nums text-[12.5px] text-fg-muted">
@@ -138,7 +143,7 @@ export function TeamSafety({
                             <div className="flex min-w-0 flex-[1_1_220px] flex-col gap-0.5 text-[12.5px] leading-relaxed">
                                 <p className="[overflow-wrap:anywhere] text-fg-2">
                                     <span className="font-medium text-fg">{nameOf(cause.sites)}</span>{' '}
-                                    {causeWords(cause)}
+                                    {causeWords(cause, today)}
                                 </p>
                                 {cause.kind === 'unplanned'
                                     ? planWhy && <p className="text-[12px] text-fg-muted">{planWhy}</p>
@@ -178,7 +183,7 @@ export function TeamSafety({
                 onClose={() => setCause(null)}
                 closeButton
                 className="w-[min(560px,calc(100vw-2rem))]"
-                title={shown && `${nameOf(shown.sites)} ${causeWords(shown)}`}
+                title={shown && `${nameOf(shown.sites)} ${causeWords(shown, today)}`}
                 description={shown?.reason}
             >
                 {shown && (

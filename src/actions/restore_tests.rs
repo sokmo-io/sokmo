@@ -16,6 +16,7 @@ use super::databases::no_backups;
 use super::restores::{End, Fault, Why, seconds};
 use super::status_report::array;
 use super::{backup_plans, backups};
+use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, RestorePurpose, RestoreStatus,
     Server, ServerDatabase, SetupStatus, Site, User,
@@ -88,6 +89,137 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
     .await
 }
 
+/// Puts the test of a first copy in line as soon as that copy is good: a copy that nobody opened may be
+/// worth nothing. Call it with the site and the backup locked. When the server cannot read it, the weekly
+/// one stays as it is. While another copy of the site is tested, it follows with [`first_is_next`].
+pub(super) async fn after_first(site: &Site, backup: &Backup) -> laravel::Result<()> {
+    if no_backups(site, "tests").is_some() {
+        return Ok(());
+    }
+    let Some(mut plan) = plan_of(site.id).await?.filter(|plan| plan.every != BackupEvery::Off) else {
+        return Ok(());
+    };
+    // It was on its way when the schedule went elsewhere. The first one there follows.
+    if !backup_plans::counts_for(backup, site, plan.storage_connection_id) {
+        return Ok(());
+    }
+    let server = Box::pin(Server::find_or_fail(backups::database_server(site))).await?;
+    if open(site).await? || refused(&server, backup).await?.is_some() {
+        return Ok(());
+    }
+    let now = laravel::now().timestamp();
+    enqueue(site, backup, "The schedule", RestorePurpose::WeeklyTest, Some(now)).await?;
+    let next = next_week(&plan, site)?;
+    update!(plan {
+        next_test_at: Some(next)
+    })
+    .await
+}
+
+/// The first copy was made while an older one was tested, and a site has one test at a time. Now it has its
+/// turn, once. Call it with the plan of the site locked: the end of that copy locks it too, so one of the
+/// two sees the other.
+async fn first_is_next(test: &BackupRestore) -> laravel::Result<()> {
+    let first = Backup::query()
+        .filter(Backup::site_id.eq(test.site_id.unwrap_or_default()) & Backup::first.eq(true))
+        .filter(Backup::status.eq(BackupStatus::Succeeded) & Backup::restore_tested_at.is_null())
+        .order_by(Backup::id.desc())
+        .lock_for_update()
+        .first()
+        .await?;
+    let Some(first) = first else {
+        return Ok(());
+    };
+    let had_its_turn = BackupRestore::query()
+        .filter(BackupRestore::backup_id.eq(first.id) & BackupRestore::purpose.ne(RestorePurpose::Keep))
+        .exists()
+        .await?;
+    if !had_its_turn
+        && let Some(site) = Site::query().find(test.site_id.unwrap_or_default()).await?
+        && !site.removing()
+    {
+        Box::pin(after_first(&site, &first)).await?;
+    }
+    Ok(())
+}
+
+/// Whether this is a test of a first copy.
+pub(super) async fn of_first(test: &BackupRestore) -> laravel::Result<bool> {
+    Backup::query()
+        .filter(Backup::id.eq(test.backup_id.unwrap_or_default()) & Backup::first.eq(true))
+        .exists()
+        .await
+}
+
+/// The tests that are not over and that a first copy needs, oldest first, and whether their server has them:
+/// its own, or that of an older copy of the same site, which has one test at a time. See [`first_is_next`].
+async fn for_first_copies(server_id: Option<u64>, id: Option<u64>) -> laravel::Result<Vec<(i64, bool)>> {
+    let server = server_id.map(i64::try_from).transpose()?;
+    let id = id.map(i64::try_from).transpose()?;
+    db::query!(
+        "SELECT test.id, test.job_id IS NOT NULL FROM backup_restores test
+         WHERE test.finished_at IS NULL AND test.purpose <> 'keep'
+            AND ({server}::bigint IS NULL OR test.server_id = {server}) AND ({id}::bigint IS NULL OR test.id = {id})
+            AND (test.purpose = 'weekly_test' AND EXISTS (SELECT FROM backups WHERE id = test.backup_id AND first)
+                OR EXISTS (
+                    SELECT FROM backups copy JOIN backup_plans plans ON plans.site_id = copy.site_id AND plans.every <> 'off'
+                    WHERE copy.site_id = test.site_id AND copy.first AND copy.status = 'succeeded'
+                        AND copy.restore_tested_at IS NULL AND NOT EXISTS (
+                            SELECT FROM backup_restores own WHERE own.backup_id = copy.id AND own.purpose <> 'keep'
+                        )
+                ))
+         ORDER BY test.id"
+    )
+    .select_as()
+    .await
+}
+
+/// Starts the oldest test that a first copy on this server needs. Returns whether there is one, also when
+/// it runs already.
+pub(super) async fn go_on(server_id: u64) -> laravel::Result<bool> {
+    let tests = for_first_copies(Some(server_id), None).await?;
+    let Some((id, sent)) = tests.first() else {
+        return Ok(false);
+    };
+    if !sent {
+        let restore_id = u64::try_from(*id)?;
+        MoveRestore { restore_id }.dispatch().await?;
+    }
+    Ok(true)
+}
+
+/// Whether a test that a first copy needs waits or runs on this server.
+pub(super) async fn first_waits(server_id: u64) -> laravel::Result<bool> {
+    Ok(!for_first_copies(Some(server_id), None).await?.is_empty())
+}
+
+/// How many tests that first copies need run now.
+pub(super) async fn first_at_work() -> laravel::Result<u64> {
+    let tests = for_first_copies(None, None).await?;
+    Ok(tests.iter().filter(|(_, sent)| *sent).count() as u64)
+}
+
+/// Whether somebody may be looking at this test: they pressed the button, or a first copy needs it.
+pub(super) async fn watched(test: &BackupRestore) -> laravel::Result<bool> {
+    if test.purpose != RestorePurpose::WeeklyTest {
+        return Ok(true);
+    }
+    let first = !for_first_copies(None, Some(test.id)).await?.is_empty();
+    Ok(first && backups::few_at_work().await?)
+}
+
+/// Lets the server go on with the next first copy when a test is over.
+pub async fn after_job(id: u64) -> laravel::Result<()> {
+    let test = BackupRestore::query()
+        .find(id)
+        .await?
+        .filter(|test| test.purpose.is_test() && test.finished_at.is_some());
+    match test.and_then(|test| test.server_id) {
+        Some(server_id) => Box::pin(backups::go_on(server_id)).await,
+        None => Ok(()),
+    }
+}
+
 /// Tests the site's newest backup now, also when the site has no schedule.
 pub async fn start_now(user: &User, site: &Site) -> laravel::Result<()> {
     let restore = db::transaction(async |_| {
@@ -130,11 +262,7 @@ pub async fn start_now(user: &User, site: &Site) -> laravel::Result<()> {
 }
 
 async fn locked(site_id: u64) -> laravel::Result<Option<Site>> {
-    let site = Site::query()
-        .filter(Site::id.eq(site_id))
-        .lock_for_update()
-        .first()
-        .await?;
+    let site = backups::lock_sites(&[site_id]).await?.pop();
     Ok(site.filter(|site| !site.removing()))
 }
 
@@ -235,8 +363,11 @@ pub(super) fn never_started() -> Why {
 
 /// Whether something on this server goes before a test: a restore that a person asked for, a backup
 /// whose time has come, a deploy, a change or removal of a PHP version, or a site that is being set up.
-pub(super) async fn in_the_way(server_id: u64) -> laravel::Result<bool> {
+///
+/// First copies of other sites do not go before a test that one needs: each is opened soon after it was sent.
+pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel::Result<bool> {
     let server = i64::try_from(server_id)?;
+    let needed = !for_first_copies(None, Some(test.id)).await?.is_empty();
     let now = laravel::now().timestamp();
     let (found,): (bool,) = db::query!(
         "SELECT EXISTS (
@@ -245,6 +376,7 @@ pub(super) async fn in_the_way(server_id: u64) -> laravel::Result<bool> {
             ) OR EXISTS (
                 SELECT FROM backups WHERE server_id = {server} AND status = 'queued'
                     AND (start_after IS NULL OR start_after <= {now})
+                    AND NOT (first AND {needed})
             ) OR EXISTS (
                 SELECT FROM sites WHERE (server_id = {server} OR database_server_id = {server})
                     AND (setup_status = 'running' OR EXISTS (
@@ -360,6 +492,7 @@ pub(super) async fn ended(mut test: BackupRestore, end: &End) -> laravel::Result
     } else {
         did_not_pass(&test).await?;
     }
+    Box::pin(first_is_next(&test)).await?;
     record(&test).await
 }
 
@@ -367,7 +500,7 @@ pub(super) async fn ended(mut test: BackupRestore, end: &End) -> laravel::Result
 /// this week's test.
 pub(super) async fn restored(restore: &BackupRestore) -> laravel::Result<()> {
     if let Some(site_id) = restore.site_id
-        && (restore.purpose.is_test() || was_newest(restore, site_id).await?)
+        && opens(site_id, Some(restore.id), None).await?
         && let Some(site) = Site::query().find(site_id).await?
         && let Some(mut plan) = plan_of(site_id).await?
     {
@@ -390,13 +523,43 @@ pub(super) async fn restored(restore: &BackupRestore) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn was_newest(restore: &BackupRestore, site_id: u64) -> laravel::Result<bool> {
-    let newer = Backup::query()
-        .filter(Backup::site_id.eq(site_id) & Backup::status.eq(BackupStatus::Succeeded))
-        .filter(Backup::started_at.gt(restore.backup_at) & Backup::finished_at.lt(restore.created_at))
-        .exists()
-        .await?;
-    Ok(!newer)
+/// Whether a restore says that the copies of a site open: this `one`, or any that was ready `since` then. A
+/// test does, and so does a person's restore of what was the newest copy. An older copy that opens says
+/// nothing about a newer one that did not. The plan and the page both go by this.
+async fn opens(site_id: u64, one: Option<u64>, since: Option<Timestamp>) -> laravel::Result<bool> {
+    let site = i64::try_from(site_id)?;
+    let one = one.map(i64::try_from).transpose()?;
+    let found = db::query!(
+        "SELECT EXISTS (
+            SELECT FROM backup_restores restore WHERE site_id = {site} AND ready_at IS NOT NULL
+                AND ({one}::bigint IS NULL OR id = {one}) AND ({since}::timestamptz IS NULL OR ready_at >= {since})
+                AND (purpose <> 'keep' OR NOT EXISTS (
+                    SELECT FROM backups newer WHERE newer.site_id = restore.site_id AND newer.status = 'succeeded'
+                        AND newer.started_at > restore.backup_at AND newer.finished_at < restore.created_at
+                ))
+        )"
+    )
+    .scalar::<bool>()
+    .await?;
+    Ok(found.unwrap_or_default())
+}
+
+/// Whether the copies open again after this test did not pass. While the schedule is on, its plan says so.
+/// One that was turned off and on has forgotten, and the copy is not better for that. `passed` is the
+/// newest restore of the site that had every table: only one by a person needs a closer look.
+pub async fn settled(
+    failed: &BackupRestore,
+    plan: Option<&BackupPlan>,
+    passed: Option<&BackupRestore>,
+) -> laravel::Result<bool> {
+    if plan.is_some_and(|plan| plan.every != BackupEvery::Off && plan.test_failing_since.is_some()) {
+        return Ok(false);
+    }
+    match passed.filter(|restore| restore.ready_at >= failed.finished_at) {
+        None => Ok(false),
+        Some(restore) if restore.purpose.is_test() => Ok(true),
+        Some(_) => opens(failed.site_id.unwrap_or_default(), None, failed.finished_at).await,
+    }
 }
 
 /// The next night tells whether one backup was bad or all are, and whether a server is back. After

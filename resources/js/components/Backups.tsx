@@ -20,6 +20,7 @@ import { FoldedCard } from '@/components/Phone';
 import { RestoreStartDialog, useShown } from '@/components/Restore';
 import { StepIcon } from '@/components/Steps';
 import { Time } from '@/components/Time';
+import { notify } from '@/components/Toast';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useRoomy } from '@/hooks/useWide';
 import { byHand, carriesTime, covered, nightWords, olderCopy, readBy, sizesUpTo } from '@/lib/backups';
@@ -63,7 +64,7 @@ function saveFile(name: string, content: string) {
 }
 
 /** Saves the team's key as a file, then reloads what the page says about it. */
-function KeyButton({ first, reload }: { first: boolean; reload: string[] }) {
+export function KeyButton({ first, reload }: { first: boolean; reload: string[] }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -97,10 +98,10 @@ function KeyButton({ first, reload }: { first: boolean; reload: string[] }) {
     );
 }
 
-interface KeyProps {
+export interface KeyProps {
     backupKey: BackupKey | null;
     canDownload: boolean;
-    /** The props that change once the key is saved. */
+    /** The props that change once the key is downloaded. */
     reload: string[];
 }
 
@@ -160,9 +161,44 @@ export function KeyCard({ backupKey, canDownload, reload }: KeyProps) {
 }
 
 /** Says that a server cannot make backups yet, with the way to change that. */
+export function ServerLinks({ servers }: { servers: OldServer[] }) {
+    return servers.map(({ id, name }, index) => (
+        <Fragment key={id}>
+            {index > 0 && ', '}
+            <Link href={`/servers/${id}`} className="tap-compact text-accent-fg hover:underline">
+                {name}
+            </Link>
+        </Fragment>
+    ));
+}
+
+/** Moves a server from root to the agent, which backups need. */
+export function AgentButton({ server }: { server: OldServer }) {
+    const [starting, setStarting] = useState(false);
+    return (
+        <Button
+            size="sm"
+            variant="primary"
+            loading={server.switching || starting}
+            loadingText="Switching"
+            onClick={() =>
+                router.post(
+                    `/servers/${server.id}/agent`,
+                    {},
+                    { onStart: () => setStarting(true), onFinish: () => setStarting(false) },
+                )
+            }
+        >
+            Switch to the agent
+        </Button>
+    );
+}
+
+export const agentWhy =
+    'Sokmo connects there as root. Switching replaces its root key with a restricted one, and SSH then accepts keys only.';
+
 export function AgentNotice({ servers }: { servers: OldServer[] }) {
     const { manage } = usePermissions();
-    const [starting, setStarting] = useState(false);
     if (servers.length === 0) return null;
     const [server] = servers;
     const one = servers.length === 1;
@@ -176,43 +212,15 @@ export function AgentNotice({ servers }: { servers: OldServer[] }) {
                     ? `Backups need the Sokmo agent on ${server.name}.`
                     : `Backups need the Sokmo agent on ${plural(servers.length, 'server')}.`
             }
-            actions={
-                one &&
-                manage && (
-                    <Button
-                        size="sm"
-                        variant="primary"
-                        loading={server.switching || starting}
-                        loadingText="Switching"
-                        onClick={() =>
-                            router.post(
-                                `/servers/${server.id}/agent`,
-                                {},
-                                { onStart: () => setStarting(true), onFinish: () => setStarting(false) },
-                            )
-                        }
-                    >
-                        Switch to the agent
-                    </Button>
-                )
-            }
+            actions={one && manage && <AgentButton server={server} />}
         >
             {!manage ? (
                 'Ask an owner or admin to switch.'
             ) : one ? (
-                'Sokmo connects there as root. Switching replaces its root key with a restricted one, and SSH then accepts keys only.'
+                agentWhy
             ) : (
                 <>
-                    Switch them on their pages:{' '}
-                    {servers.map(({ id, name }, index) => (
-                        <Fragment key={id}>
-                            {index > 0 && ', '}
-                            <Link href={`/servers/${id}`} className="tap-compact text-accent-fg hover:underline">
-                                {name}
-                            </Link>
-                        </Fragment>
-                    ))}
-                    .
+                    Switch them on their pages: <ServerLinks servers={servers} />.
                 </>
             )}
         </Banner>
@@ -229,7 +237,7 @@ export function backedUpWords({ sites, fresh }: BackupSummary): string {
 }
 
 /** Why a backup has not started yet. */
-function waitingFor(backup: Backup) {
+export function waitingFor(backup: Backup) {
     if (backup.deploy_stops >= 2) {
         return 'Deploys stopped it twice. It waits until the site had no deploy for 30 minutes.';
     }
@@ -273,19 +281,41 @@ export function useBackupDialogs({
     starting,
 }: DialogOptions) {
     const [startFor, setStartFor] = useState<string | null>(null);
+    const [sending, setSending] = useState(false);
     const [asked, setAsked] = useState<Asked | null>(null);
     const fresh = asked && (backups.find(({ id }) => id === asked.backup.id) ?? asked.backup);
     const of = (what: Asked['what']) => (asked?.what === what ? fresh : null);
     const ask = (what: Asked['what'], backup: Backup) => setAsked({ what, backup });
     const close = () => setAsked(null);
     const restoring = of('restore');
+    const storage = starting?.storage ?? [];
     function start(siteId: string) {
         close();
-        setStartFor(siteId);
+        if (storage.length !== 1) {
+            setStartFor(siteId);
+            return;
+        }
+        // With one place to send it to, there is nothing to ask.
+        router.post(
+            `/sites/${siteId}/backups`,
+            { storage: storage[0].id },
+            {
+                preserveScroll: true,
+                preserveState: true,
+                onStart: () => setSending(true),
+                onError: (errors) =>
+                    notify('error', Object.values(errors)[0] ?? 'Couldn’t start the backup. Try again.'),
+                onFinish: () => setSending(false),
+            },
+        );
     }
     return {
         ask,
         start,
+        /** A backup that needed no question is on its way to the panel. */
+        sending,
+        /** Whether `start` opens a question first. */
+        asks: storage.length > 1,
         dialogs: (
             <>
                 <DetailsDialog
@@ -453,7 +483,11 @@ function BackupRow({
                         />
                     </span>
                     <span
-                        className="nums text-right whitespace-nowrap text-fg-muted"
+                        className={cn(
+                            'nums text-right whitespace-nowrap text-fg-muted',
+                            // Beside the button there is no room for it, and the card above says it.
+                            active && !showSite && 'max-sm:hidden',
+                        )}
                         title={backup.bytes !== null ? exactBytes(backup.bytes) : undefined}
                     >
                         {backup.bytes !== null &&

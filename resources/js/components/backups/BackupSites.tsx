@@ -1,8 +1,18 @@
 import { Link } from '@inertiajs/react';
-import { memo, useDeferredValue, useMemo, useState } from 'react';
+import { memo, useDeferredValue, useMemo, useState, type ReactNode } from 'react';
 
 import { PlanDialog, planWords, suggestedWhy } from '@/components/BackupPlan';
-import { AgentNotice } from '@/components/Backups';
+import {
+    AgentButton,
+    AgentNotice,
+    agentWhy,
+    KeyButton,
+    KeyNotice,
+    ServerLinks,
+    type KeyProps,
+} from '@/components/Backups';
+import { FirstCopies } from '@/components/backups/FirstCopies';
+import { NoCopies, type NextStep } from '@/components/backups/NoCopies';
 import { NightLegend, NightMark, NightRow } from '@/components/backups/NightMark';
 import { ServerNights, TeamSafety } from '@/components/backups/TeamNights';
 import { Banner } from '@/components/Banner';
@@ -26,6 +36,7 @@ import { useRoomy } from '@/hooks/useWide';
 import { countGroups, covered, groupMark, groupOf, nightsOf, siteGroups, type SiteGroup } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { compareText, formatBytes, formatNumber, plural } from '@/lib/format';
+import { firstDay, firstUnfinished } from '@/lib/safety';
 import { searchSites } from '@/lib/siteSearch';
 import { sortRows, timeValue, UNSORTED } from '@/lib/sort';
 import type {
@@ -81,8 +92,8 @@ interface SitesViewProps {
     newSites?: NewSitesPlan | null;
     withoutDatabase: number;
     storage: StorageOption[];
-    /** The owner has the key, so backups can start. */
-    ready: boolean;
+    /** The team's key. Backups can start once the owner has it. */
+    keyProps: KeyProps;
     canPlan: boolean;
     canManage: boolean;
 }
@@ -96,10 +107,11 @@ export function SitesView({
     newSites = null,
     withoutDatabase,
     storage,
-    ready,
+    keyProps,
     canPlan,
     canManage,
 }: SitesViewProps) {
+    const ready = Boolean(keyProps.backupKey?.downloaded_at);
     const [query, setQuery] = useUrlState('q', '');
     const [state, setState] = useUrlState('state', 'all');
     const [project, setProject] = useUrlState('project', '');
@@ -154,6 +166,12 @@ export function SitesView({
         return [...found.values()];
     }, [sites]);
     const canSet = canPlan && ready && storage.length > 0;
+    const nothing = useMemo(
+        () => sites.every((site) => site.last_good_at === null && site.every === 'off' && !site.active && !site.first),
+        [sites],
+    );
+    const making = useMemo(() => sites.some(firstUnfinished), [sites]);
+    const today = useMemo(() => firstDay(sites.map(nightsOf)), [sites]);
     // Everyone at once is the moment to ask about the sites still to come.
     const everyone = useMemo(() => {
         if (!planning?.length || ofServer) return false;
@@ -178,6 +196,17 @@ export function SitesView({
         );
     }
 
+    const turnOn = canSet && unplanned.length > 0 && (
+        <Button
+            size="sm"
+            variant="primary"
+            aria-haspopup="dialog"
+            disabled={selection.on}
+            onClick={() => setPlanning(unplanned.map((site) => site.id))}
+        >
+            {unplanned.length === 1 ? 'Turn on backups' : `Turn on for all ${formatNumber(unplanned.length)}`}
+        </Button>
+    );
     const many = sites.length >= SEARCH_FROM;
     // A link can open a short list with a filter: it says so, and how to get out of it.
     const filtered = deferredQuery.trim() !== '' || inPlace.length < sites.length || chosenState !== 'all';
@@ -185,8 +214,26 @@ export function SitesView({
     const shownColumns = manyServers ? columns : columns.filter(({ key }) => key !== 'server');
     return (
         <>
-            <AgentNotice servers={oldServers} />
-            {storage.length === 0 && (
+            {nothing ? (
+                <NoCopies
+                    from={servers.length === 1 ? servers[0] : plural(servers.length, 'server')}
+                    what={sites.length === 1 ? sites[0].domain : plural(sites.length, 'site')}
+                    to={storage[0]?.name ?? null}
+                    toNote={storage[0]?.bucket ?? 'not connected yet'}
+                    lost={
+                        servers.length === 1
+                            ? 'If this server is lost today, its data is lost with it.'
+                            : 'If a server is lost today, its data is lost with it.'
+                    }
+                    step={nextStep({ storage, ready, keyProps, unplanned, oldServers, canPlan, canManage, turnOn })}
+                />
+            ) : (
+                <>
+                    <KeyNotice {...keyProps} />
+                    <AgentNotice servers={oldServers} />
+                </>
+            )}
+            {!nothing && storage.length === 0 && (
                 <Banner
                     folded
                     tone="warn"
@@ -205,34 +252,25 @@ export function SitesView({
                         : 'Backups go there. Ask an owner or admin of this team.'}
                 </Banner>
             )}
-            <TeamSafety
-                sites={sites}
-                nights={nights}
-                summary={summary}
-                planAction={
-                    canSet &&
-                    unplanned.length > 0 && (
-                        <Button
-                            size="sm"
-                            variant="primary"
-                            aria-haspopup="dialog"
-                            disabled={selection.on}
-                            onClick={() => setPlanning(unplanned.map((site) => site.id))}
-                        >
-                            {unplanned.length === 1
-                                ? 'Turn on backups'
-                                : `Turn on for all ${formatNumber(unplanned.length)}`}
-                        </Button>
-                    )
-                }
-                planWhy={
-                    canPlan
-                        ? // The dialog of the button says it too.
-                          roomy && `We suggest every day, kept for 14 days. ${suggestedWhy}`
-                        : 'Ask a deployer or admin of this team to turn it on.'
-                }
-            />
-            {!ofServer && <ServerNights sites={sites} nights={nights} />}
+            {making && <FirstCopies sites={sites} />}
+            {/* While every site is on its way, the card above has the whole answer. */}
+            {!nothing && !(making && today && sites.every((site) => site.every !== 'off')) && (
+                <TeamSafety
+                    sites={sites}
+                    nights={nights}
+                    summary={summary}
+                    today={today}
+                    planAction={turnOn}
+                    planWhy={
+                        canPlan
+                            ? // The dialog of the button says it too.
+                              roomy && `We suggest every day, kept for 14 days. ${suggestedWhy}`
+                            : 'Ask a deployer or admin of this team to turn it on.'
+                    }
+                />
+            )}
+            {/* On the first day there are no nights to compare. */}
+            {!ofServer && !today && <ServerNights sites={sites} nights={nights} />}
             <Card as="section" aria-label="Sites">
                 {(many || filtered) && (
                     <div role="search" className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
@@ -468,6 +506,83 @@ export function SitesView({
             />
         </>
     );
+}
+
+/** The one thing between these sites and their first copy. */
+function nextStep({
+    storage,
+    ready,
+    keyProps,
+    unplanned,
+    oldServers,
+    canPlan,
+    canManage,
+    turnOn,
+}: {
+    storage: StorageOption[];
+    ready: boolean;
+    keyProps: KeyProps;
+    unplanned: BackupSite[];
+    oldServers: OldServer[];
+    canPlan: boolean;
+    canManage: boolean;
+    turnOn: ReactNode;
+}): NextStep {
+    if (storage.length === 0) {
+        return canManage
+            ? {
+                  words: 'First connect a bucket: storage of your own, outside your servers.',
+                  action: (
+                      <Button size="sm" variant="primary" href="/storage">
+                          Open Storage
+                      </Button>
+                  ),
+              }
+            : { words: 'An owner or admin of this team connects a bucket first. Copies go there.' };
+    }
+    if (!ready) {
+        return keyProps.canDownload
+            ? {
+                  words: 'First save your backup key. Copies are encrypted, and only this key opens them. Keep it outside your servers, such as in a password manager.',
+                  action: <KeyButton first reload={keyProps.reload} />,
+              }
+            : { words: 'The owner of this team must save the backup key first. Ask them to open this page.' };
+    }
+    if (unplanned.length === 0) {
+        const [server] = oldServers;
+        if (!canManage)
+            return { words: 'The servers need the Sokmo agent first. Ask an owner or admin to switch them.' };
+        return oldServers.length === 1
+            ? {
+                  words: `${server.name} needs one change first: Sokmo must reach it through its agent. ${agentWhy}`,
+                  action: <AgentButton server={server} />,
+              }
+            : {
+                  words: (
+                      <>
+                          These servers need the Sokmo agent first. Switch them on their pages:{' '}
+                          <ServerLinks servers={oldServers} />.
+                      </>
+                  ),
+              };
+    }
+    if (!canPlan) return { words: 'Ask a deployer or admin of this team to turn on backups.' };
+    return {
+        words: (
+            <>
+                {unplanned.length === 1
+                    ? 'Sokmo makes the first copy at once and opens it to see that it works. After that one every night.'
+                    : 'Sokmo makes the first copies at once, one site at a time on each server, and opens each to see that it works. After that one every night.'}
+                {oldServers.length > 0 && (
+                    <>
+                        {' '}
+                        Not yet on <ServerLinks servers={oldServers} />: the Sokmo agent is missing there.
+                    </>
+                )}
+            </>
+        ),
+        action: turnOn,
+    };
 }
 
 const DAY = 86_400_000;
@@ -707,8 +822,10 @@ function rowWords(states: NightState[]): string {
 function LastWords({ site }: { site: BackupSite }) {
     if (site.active === 'running') return <span className="text-info-fg">Backing up</span>;
     const group = groupOf(site);
-    if (group === 'failed') return <span className="text-danger-fg">Failed last night</span>;
-    if (group === 'missed') return <span className="text-attention-fg">Missed last night</span>;
+    // On the first day there was no night yet.
+    const when = site.first ? '' : ' last night';
+    if (group === 'failed') return <span className="text-danger-fg">Failed{when}</span>;
+    if (group === 'missed') return <span className="text-attention-fg">Missed{when}</span>;
     if (site.active === 'queued') return <span className="text-fg-muted">Waiting to start</span>;
     if (group === 'first' && site.next_run_at) {
         const which = site.last_good_at === null ? 'First ' : 'Next ';

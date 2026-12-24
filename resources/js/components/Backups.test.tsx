@@ -41,6 +41,8 @@ const saved: Backup = {
     object_key: 'sokmo/backups/shop.example.com/2026.dump.age',
     file_name: 'shop.example.com-2026.dump.age',
     trigger: 'manual',
+    first: false,
+    sent: false,
     attempt: 1,
     deploy_stops: 0,
     start_after: null,
@@ -81,12 +83,22 @@ const tab: SiteBackups = {
     rows: [],
     total: 0,
     nights: [],
-    tests: { passed: null, last: null, running: null, next_at: null, weeks: [], overdue: false, refused: null },
+    tests: {
+        passed: null,
+        last: null,
+        failed: null,
+        running: null,
+        next_at: null,
+        weeks: [],
+        overdue: false,
+        refused: null,
+    },
     disk: null,
     restore: null,
     last_good: null,
     backup_key: key,
     can_download_key: true,
+    code: 'acme/shop',
     app_key: 'saved',
     storage: buckets,
     can_start: true,
@@ -240,7 +252,8 @@ it('offers people who only read nothing that changes a backup', () => {
 
 it('starts one backup at a time, in the bucket that was chosen', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
-    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={tab} />));
+    const some = { ...tab, rows: [saved], last_good: saved };
+    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={some} />));
     act(() => button('Back up now')!.click());
     expect(text()).toContain('Bucket acme-files');
     pick('Storage connection', tab.storage[1].name);
@@ -248,22 +261,182 @@ it('starts one backup at a time, in the bucket that was chosen', () => {
     act(() => document.querySelector('form')!.requestSubmit());
     expect(post.mock.calls[0]?.slice(0, 2)).toEqual(['/sites/site-1/backups', { storage: 'two' }]);
 
-    const waiting: Backup = { ...saved, status: 'queued', bytes: null, finished_at: null };
+    const waiting: Backup = { ...saved, id: 'backup-2', status: 'queued', bytes: null, finished_at: null };
     act(() =>
-        root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, rows: [waiting] }} />),
+        root.render(
+            <BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...some, rows: [waiting, saved] }} />,
+        ),
     );
     expect(button('Back up now')!.disabled).toBe(true);
     expect(text()).toContain('A deploy or another backup on the same server goes first.');
+});
+
+it('asks nothing when there is one place to send a copy to', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const one = { ...tab, rows: [saved], last_good: saved, storage: tab.storage.slice(0, 1) };
+    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={one} />));
+    act(() => button('Back up now')!.click());
+    expect(dialog()).toBeNull();
+    expect(post.mock.calls[0]?.slice(0, 2)).toEqual(['/sites/site-1/backups', { storage: 'one' }]);
+});
+
+const planOn: BackupPlan = {
+    every: 'daily',
+    keep_days: 14,
+    storage: 'one',
+    storage_name: 'Offsite',
+    time_zone: 'Asia/Kuala_Lumpur',
+    next_run_at: '2026-12-25T18:00:00Z',
+    turned_on_by: 'Ada',
+    state: 'pending',
+    failing: false,
+    keeps_old: null,
+};
+const steps = () =>
+    Array.from(document.querySelectorAll('ol[aria-label="The steps of the first copy"] li')).map((step) =>
+        step.textContent!.replace(/\s/g, ' '),
+    );
+const showTab = (more: Partial<SiteBackups>) =>
+    act(() =>
+        root.render(
+            <BackupsPanel
+                siteId="site-1"
+                siteName="Shop"
+                domain="shop.example.com"
+                serverName="web-1"
+                ready
+                backups={{ ...tab, ...more }}
+            />,
+        ),
+    );
+
+it('has one card with one next step while there is no copy, in the place of a notice for each thing', () => {
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    const needs_agent = { id: 'server-1', name: 'web-1', switching: false };
+    const missing = { storage: [], backup_key: null, needs_agent, app_key: 'server' } as const;
+    const card = () => document.querySelector('[aria-labelledby="no-copies-title"]')!;
+    const primary = () => Array.from(card().querySelectorAll('a, button')).map((item) => item.textContent);
+
+    showTab({ ...missing, storage: [] });
+    expect(card().textContent).toContain('No copies yet');
+    expect(card().textContent).toContain('If this server is lost today, its data is lost with it.');
+    expect(primary()).toEqual(['Open Storage']);
+    // Nothing else shouts beside it, and nothing is red.
+    expect(document.querySelector('[role="status"]')).toBeNull();
+    expect(document.querySelector('.text-danger-fg')).toBeNull();
+
+    showTab({ ...missing, storage: tab.storage });
+    expect(card().textContent).toContain('web-1 needs one change first');
+    showTab({ ...missing, storage: tab.storage, needs_agent: null });
+    expect(primary()).toEqual(['Download the keyPreparing']);
+    showTab({});
+    expect(card().textContent).toContain('makes the first copy at once');
+    act(() => button('Turn on daily backups')!.click());
+    expect(put.mock.calls[0]?.slice(0, 2)).toEqual([
+        '/backup-plans',
+        { sites: ['site-1'], every: 'daily', keep_days: 14, storage: 'one' },
+    ]);
+    showTab({ can_start: false, can_manage: false });
+    expect(primary()).toEqual([]);
+    expect(card().textContent).toContain('Ask a deployer or admin of this team');
+});
+
+it('shows each step of the first copy while it happens', () => {
+    const first: Backup = { ...saved, first: true, trigger: 'schedule', finished_at: null };
+    const plan = planOn;
+    const tests = tab.tests;
+    showTab({ plan, rows: [{ ...first, status: 'queued', bytes: null, started_at: null }] });
+    expect(text()).toContain('shop.example.com keeps running. You can close this page');
+    expect(steps().map((step) => step.includes('to come'))).toEqual([true, true, true, true]);
+    showTab({ plan, rows: [{ ...first, status: 'running', bytes: 2_000_000 }], disk: null });
+    expect(steps()[0]).toContain('Reading the database, working on it');
+    expect(steps()[1]).toContain('2 MB so far');
+
+    const sent: Backup = { ...first, status: 'succeeded', sent: true };
+    const test = { id: 'test-1', waiting: false, step: 'read', bytes: 40, backup_bytes: 100, note: null } as const;
+    const now = (running: SiteBackups['tests']['running']) =>
+        showTab({ plan, rows: [sent], last_good: sent, tests: { ...tests, running } });
+    now({ ...test, waiting: true });
+    expect(steps()[1]).toContain('Packed, locked and sent, done');
+    expect(text()).toContain('Sokmo opens it as soon as the server is free.');
+    now(test);
+    expect(steps()[2]).toContain('Opening the copy, working on it');
+    expect(document.querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('40');
+    now({ ...test, step: 'count' });
+    expect(steps()[3]).toContain('Counting every table, working on it');
+    expect(text()).not.toContain('Your database is safe');
+
+    // And it ends with the answer, and with what the copy does not hold.
+    const done: Backup = { ...sent, tested_at: '2026-12-25T04:00:00Z', tested_tables: 34, tested_rows: 81_204 };
+    const passed = { at: '2026-12-25T04:00:00Z', backup_at: sent.created_at, seconds: 9, tables: 34, rows: 81_204 };
+    showTab({ plan: { ...plan, state: 'good' }, rows: [done], last_good: done, tests: { ...tests, passed } });
+    expect(document.querySelector('#safety-title')!.textContent).toBe('Your database is safe');
+    const parts = document.querySelector('[aria-labelledby="in-the-copy-title"]')!.textContent;
+    expect(parts).toContain('34 tables with 81,204 rowsIn the copy');
+    expect(parts).toContain('Uploaded filesPictures and documentsNot in it');
+    expect(parts).toContain('.envPasswords and keys of the appNot in it');
+    expect(parts).toContain('acme/shopOn GitHub');
+});
+
+it('says that the database is on another server', () => {
+    const disk = { server: 'db-1', total: 9, free: 5, read_at: saved.created_at, old: false };
+    showTab({ plan: planOn, disk, rows: [{ ...saved, first: true, status: 'running' }] });
+    expect(text()).toContain('The database is on db-1: the copy is made there.');
+});
+
+it('says what went wrong with the first copy, and lets a person try again at once', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const failed: Backup = {
+        ...saved,
+        first: true,
+        status: 'failed',
+        error: 'The bucket refused the key.',
+        stopped_at: 'bucket',
+    };
+    const retry: Backup = {
+        ...saved,
+        id: 'retry',
+        first: true,
+        status: 'queued',
+        attempt: 2,
+        start_after: '2026-12-25T18:00:00Z',
+    };
+    showTab({ plan: planOn, rows: [retry, failed], storage: tab.storage.slice(0, 1) });
+    const card = document.querySelector('[aria-labelledby="first-failed-title"]')!;
+    expect(card.textContent).toContain('The bucket refused the key.');
+    expect(card.textContent).toContain('Your site and its database are untouched, but there is no copy yet.');
+    expect(card.textContent).toContain('Test the connection in Storage');
+    expect(card.textContent).toContain('Sokmo tries again by itself');
+    act(() => button('Try again')!.click());
+    expect(post.mock.calls[0]?.slice(0, 2)).toEqual(['/sites/site-1/backups', { storage: 'one' }]);
+    showTab({ plan: planOn, rows: [failed], can_start: false });
+    expect(button('Try again')).toBeUndefined();
+});
+
+it('never calls a copy safe that nobody opened, and says that MySQL comes back by hand', () => {
+    const mysql: Backup = { ...saved, program: 'mysql', restore_off: 'Sokmo cannot restore a backup of MySQL yet.' };
+    const skipped = { status: 'skipped', at: saved.created_at, backup_at: saved.created_at } as const;
+    const reason = 'The disk of the server has no room for it.';
+    showTab({ plan: planOn, rows: [mysql], last_good: mysql, tests: { ...tab.tests, last: { ...skipped, reason } } });
+    expect(document.querySelector('#safety-title')!.textContent).toBe('Copied, not opened yet');
+    expect(text()).toContain(reason);
+    const passed = { at: saved.created_at, backup_at: saved.created_at, seconds: 9, tables: 3, rows: 5 };
+    showTab({ plan: planOn, rows: [mysql], last_good: mysql, tests: { ...tab.tests, passed } });
+    expect(document.querySelector('#safety-title')!.textContent).toBe('Your database is safe');
+    expect(text()).toContain('you restore it by hand for now');
+    act(() => button('See how')!.click());
+    expect(dialog()!.textContent).toContain('Restore by hand');
 });
 
 it('does not offer a backup before there is a key and a bucket', () => {
     act(() =>
         root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, backup_key: null }} />),
     );
-    expect(button('Back up now')).toMatchObject({ disabled: true, title: 'The backup key must be saved first' });
+    expect(button('Back up now')).toBeUndefined();
+    expect(text()).toContain('First save your backup key');
     act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, storage: [] }} />));
     expect(button('Back up now')).toBeUndefined();
-    expect(text()).toContain('Connect a bucket first');
+    expect(text()).toContain('First connect a bucket');
     act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={null} />));
     expect(text()).toContain('Reading the backups…');
     expect(text()).not.toContain('No database');
@@ -360,16 +533,17 @@ it('offers a shorter time only to people who may delete backups', () => {
         failing: true,
         keeps_old: 'backup',
     };
+    const some = { ...tab, rows: [saved], last_good: saved };
     const open = (can_manage: boolean) => {
         act(() =>
-            root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, plan, can_manage }} />),
+            root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...some, plan, can_manage }} />),
         );
         act(() => button('Change')!.click());
         return choices('Keep each backup for', 'disabled');
     };
     expect(open(false)).toEqual(['7 days', '14 days']);
     expect(text()).toContain('Only an admin can choose a shorter time');
-    expect(text()).toContain('Until a new backup works, Sokmo deletes no old ones.');
+    expect(text()).toContain('Until a new copy works, Sokmo deletes no old ones.');
     act(() => root.unmount());
     root = createRoot(document.body.appendChild(document.createElement('div')));
     expect(open(true)).toEqual([]);
@@ -378,9 +552,9 @@ it('offers a shorter time only to people who may delete backups', () => {
     const tested: BackupPlan = { ...plan, state: 'good', failing: false, keeps_old: 'restore_test' };
     act(() => root.unmount());
     root = createRoot(document.body.appendChild(document.createElement('div')));
-    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, plan: tested }} />));
+    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...some, plan: tested }} />));
     expect(text()).toContain('Until a restore test works, Sokmo deletes no old copies.');
-    expect(text()).not.toContain('Until a new backup works');
+    expect(text()).not.toContain('Until a new copy works');
 });
 
 it('turns on daily backups for one site with one press', () => {
@@ -498,6 +672,7 @@ const passed = {
 const noTests: RestoreTests = {
     passed: null,
     last: null,
+    failed: null,
     running: null,
     next_at: null,
     weeks: [],
@@ -516,7 +691,7 @@ it('says what the last restore test found, and mixes up no two ends of it', () =
     expect(good.textContent).toMatch(/12 tables and 3,400 rows in 48\ss\./);
     expect(good.querySelector('.text-danger-fg')).toBeNull();
 
-    const ended = { at: passed.at, backup_at: passed.backup_at, reason: 'The reason.' };
+    const ended = { at: passed.at, backup_at: passed.backup_at, of_last_good: true, reason: 'The reason.' };
     for (const [status, words] of [
         ['skipped', 'The last test was skipped'],
         ['not_run', 'The last test could not run'],
@@ -526,10 +701,20 @@ it('says what the last restore test found, and mixes up no two ends of it', () =
         expect(quiet.textContent).toContain('The reason.');
         expect(quiet.querySelector('.text-danger-fg')).toBeNull();
     }
-    const bad = showTests({ passed, last: { ...ended, status: 'failed' } })!;
+    const failed = { ...ended, status: 'failed' } as const;
+    const bad = showTests({ passed, last: failed, failed })!;
+    expect(bad.textContent!.match(/The reason\./g)).toHaveLength(1);
     expect(bad.querySelector('.text-danger-fg')!.textContent).toContain('did not restore. The reason.');
     expect(bad.textContent).toContain('The last test that passed was');
-    expect(document.querySelector('#safety-title')!.textContent).toMatch(/^A copy did not restore\. Last copy: /);
+    expect(document.querySelector('#safety-title')!.textContent).toBe('The copy does not open');
+    expect(text()).toContain('Do not rely on it yet.');
+    const facts = document.querySelector('[aria-label="What makes a copy safe"]')!.textContent;
+    expect(facts).toContain('Does not open');
+    expect(facts).not.toContain('Opened and counted');
+    const parts = () => document.querySelector('[aria-labelledby="in-the-copy-title"]')!.textContent;
+    expect(parts()).toContain('DatabaseNot countedDoes not open');
+    showTests({});
+    expect(parts()).toContain('DatabaseNot counted yetIn the copy');
     expect(showTests({ passed, overdue: true })!.textContent).toContain('No copy was tested for more than 3 weeks.');
     // Without any copy there is nothing to test.
     expect(showTests({}, { rows: [], total: 0, last_good: null })).toBeNull();
@@ -652,7 +837,8 @@ it('says in one sentence whether a site is safe, and reads its nights with the k
         );
     const good = [19, 20, 21].map((day) => night(day, 'saved'));
     show({ nights: [...good, night(22, 'saved', { backup_id: 'backup-1' })] });
-    expect(document.querySelector('#safety-title')!.textContent).toMatch(/^Last copy: .*, 5\sMB\.$/);
+    expect(document.querySelector('#safety-title')!.textContent).toBe('Copied, not opened yet');
+    expect(document.querySelector('[aria-label="What makes a copy safe"]')!.textContent).toMatch(/acme-files, 5\sMB/);
     expect(text()).toContain('No copy was tested yet.');
     const strip = document.querySelector('[role="slider"]')!;
     const key = (key: string) =>
@@ -666,42 +852,87 @@ it('says in one sentence whether a site is safe, and reads its nights with the k
     expect(dialog()!.textContent).toContain('Started by');
 
     show({ nights: [...good, night(22, 'failed', { reason: 'The disk is full.' }), night(23, 'missed')] });
-    expect(document.querySelector('#safety-title')!.textContent).toContain('No copy for 2 nights.');
+    expect(document.querySelector('#safety-title')!.textContent).toBe('No copy for 2 nights');
     const safety = () => document.querySelector('[aria-labelledby="safety-title"]')!.textContent;
     // The last night was missed, and the reason is the one of that night.
-    expect(document.querySelector('#safety-title .text-attention-fg')).not.toBeNull();
+    expect(document.querySelector('[aria-labelledby="safety-title"] .text-attention-fg')).not.toBeNull();
     expect(safety()).toContain('The schedule was on, but no copy was made.');
-    expect(safety()).toContain('Press Back up now to make one.');
+    expect(button('Back up now')!.disabled).toBe(false);
     act(() => button('Table')!.click());
     expect(document.querySelector('table')!.textContent).toContain('The disk is full.');
 
     show({ nights: [...good, night(22, 'missed'), night(23, 'failed', { failed: 2, reason: 'The disk is full.' })] });
-    expect(document.querySelector('#safety-title .text-danger-fg')).not.toBeNull();
+    expect(document.querySelector('[aria-labelledby="safety-title"] .text-danger-fg')).not.toBeNull();
     expect(safety()).toContain('2 tries. The disk is full.');
     show({ nights: [...good, night(22, 'missed')], can_start: false });
-    expect(safety()).toContain('The copy of last night was missed.');
+    expect(safety()).toContain('The copy of last night was missed');
     expect(safety()).toContain('Ask a deployer or admin of this team to make one now.');
 
-    // Under three nights there is no picture of nights, but the way of the copy.
+    // Under three nights there is no picture of nights.
     show({ nights: [night(22, 'unknown'), night(23, 'saved')] });
     expect(document.querySelector('[role="slider"]')).toBeNull();
-    expect(document.querySelector('[aria-label="The way of this copy"]')).not.toBeNull();
 });
 
 it('says which server needs the agent, and offers no backup there', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     const needs_agent = { id: 'server-1', name: 'web-1', switching: false };
-    const sites = [site(1, { needs_agent }), site(2)];
+    const sites = [site(1, { needs_agent }), site(2), site(3, { last_good_at: '2026-12-22T01:00:00Z' })];
     act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} />));
     expect(text()).toContain('Backups need the Sokmo agent on web-1.');
-    expect(text()).toContain('Site 2 has no schedule');
+    expect(text()).toContain('2 sites have no schedule');
     expect(document.querySelector('[aria-label="Turn on the backups of Site 1"]')).toBeNull();
     act(() => button('Switch to the agent')!.click());
     expect(post.mock.calls[0][0]).toBe('/servers/server-1/agent');
 
     act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, needs_agent }} />));
-    expect(button('Back up now')).toMatchObject({ disabled: true, title: 'web-1 needs the Sokmo agent first' });
+    expect(button('Back up now')).toBeUndefined();
     expect(button('Turn on daily backups')).toBeUndefined();
+    expect(button('Switch to the agent')).toBeDefined();
+    const some = { ...tab, needs_agent, rows: [saved], last_good: saved };
+    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={some} />));
+    expect(button('Back up now')).toMatchObject({ disabled: true, title: 'web-1 needs the Sokmo agent first' });
+});
+
+it('starts a team with one card, and shows the first copies by server while they are made', () => {
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={[site(1), site(2)]} backup_key={null} />));
+    expect(document.querySelector('[aria-labelledby="no-copies-title"]')!.textContent).toContain('2 sites');
+    expect(button('Download the key')).toBeDefined();
+    expect(text()).not.toContain('None of 2 sites');
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={[site(1), site(2)]} />));
+    expect(button('Turn on for all 2')).toBeDefined();
+
+    const first_since = '2026-12-25T01:00:00Z';
+    const first_on = { id: 'db', name: 'db-1', provider: 'hetzner' };
+    const on = { every: 'daily', keep_days: 14, nights: 'uuur', first_since, first_on } as const;
+    const good = { last_good_at: '2026-12-25T01:02:00Z', nights: 'uuus' };
+    const sites = [
+        site(1, { ...on, ...good, first: 'opened' }),
+        site(2, { ...on, first: 'copying', active: 'running' }),
+        site(3, { ...on, first: 'waiting', active: 'queued' }),
+    ];
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} />));
+    const card = document.querySelector('[aria-labelledby="first-copies-title"]')!.textContent;
+    expect(card).toContain('1 of 3 copies made and opened');
+    expect(card).toContain('db-11 of 3 done');
+    expect(card).toContain('site-2.example.comcopying, 1 waits');
+    expect(card).toContain('One site at a time on each server');
+    expect(text()).not.toContain('last night');
+
+    // One that failed did so today: there was no night yet.
+    const broken = site(5, { ...on, nights: 'uuuf', first: 'failed', reason: 'The disk is full.' });
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={[...sites, broken]} />));
+    expect(text()).toContain('Failed');
+    expect(text()).not.toContain('last night');
+
+    // A site without a schedule is not on its way: the page still says so.
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={[...sites, site(4)]} />));
+    expect(document.querySelector('[aria-labelledby="first-copies-title"]')).not.toBeNull();
+    expect(text()).toContain('Site 4 has no schedule');
+
+    const done = sites.map((one) => ({ ...one, ...good, active: null, first: 'opened' as const }));
+    act(() => root.render(<BackupsIndex {...props} view="sites" sites={done} />));
+    expect(document.querySelector('[aria-labelledby="first-copies-title"]')).toBeNull();
+    expect(text()).toContain('All 3 sites have a copy.');
 });
 
 it('changes the schedule of new sites on its own, and says what it needs and leaves out', () => {
@@ -726,7 +957,16 @@ it('changes the schedule of new sites on its own, and says what it needs and lea
 it('says where the app key is, and saves it with one press', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     const show = (change: Partial<SiteBackups>) =>
-        act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, ...change }} />));
+        act(() =>
+            root.render(
+                <BackupsPanel
+                    siteId="site-1"
+                    siteName="Shop"
+                    ready
+                    backups={{ ...tab, rows: [saved], last_good: saved, ...change }}
+                />,
+            ),
+        );
     show({ app_key: 'server' });
     expect(text()).toContain('The app key is only on the server');
     act(() => button('Save it in Sokmo')!.click());
@@ -746,4 +986,134 @@ it('says where the app key is, and saves it with one press', () => {
 
     show({ app_key: null });
     expect(text()).not.toContain('App key');
+});
+
+it('says only that the key was downloaded, because nobody can see whether the file was kept', () => {
+    const facts = () => document.querySelector('[aria-label="What makes a copy safe"]')!.textContent;
+    showTests({ passed });
+    expect(facts()).toMatch(/Key downloaded.*\d/);
+    expect(text()).not.toMatch(/backup key (is |was |not )?saved/i);
+    showTests({ passed }, { backup_key: null });
+    expect(facts()).toContain('Key not downloaded');
+    expect(document.querySelector('#safety-title')!.textContent).toBe('Almost safe: download your backup key');
+});
+
+it('makes one copy without a schedule, such as before a big change', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    showTab({ storage: tab.storage.slice(0, 1) });
+    const card = document.querySelector('[aria-labelledby="no-copies-title"]')!;
+    const labels = Array.from(card.querySelectorAll('button'), (item) => item.textContent);
+    expect(labels.map((label) => label!.replace(/(Starting|Turning on)$/, ''))).toEqual([
+        'Back up now',
+        'Choose',
+        'Turn on daily backups',
+    ]);
+    act(() => button('Back up now')!.click());
+    expect(post.mock.calls[0]?.slice(0, 2)).toEqual(['/sites/site-1/backups', { storage: 'one' }]);
+});
+
+it('keeps saying that a copy did not open when a later test could not run', () => {
+    const ended = { at: passed.at, backup_at: passed.backup_at, of_last_good: true };
+    const failed = { ...ended, status: 'failed', reason: 'The reason.' } as const;
+    const later = { ...ended, status: 'not_run', reason: 'The server did not answer.' } as const;
+    const open = showTests({ passed, last: later, failed })!;
+    expect(open.querySelector('.text-danger-fg')!.textContent).toContain('did not restore. The reason.');
+    expect(open.textContent).toContain('The server did not answer.');
+    expect(document.querySelector('#safety-title')!.textContent).toBe('The copy does not open');
+});
+
+const didNotOpen = {
+    at: passed.at,
+    backup_at: passed.backup_at,
+    status: 'failed',
+    reason: 'The reason.',
+} as const;
+
+it('does not say of a newer copy that it does not open', () => {
+    const failed = { ...didNotOpen, of_last_good: false };
+    showTests({ last: failed, failed });
+    const parts = document.querySelector('[aria-labelledby="in-the-copy-title"]')!.textContent;
+    expect(parts).toContain('DatabaseNot counted yetIn the copy');
+    expect(document.querySelector('[aria-label="What makes a copy safe"]')!.textContent).toContain(
+        'The last test failed',
+    );
+    const words = () => document.querySelector('#safety-title')!.parentElement!.textContent;
+    expect(words()).toMatch(/^The last copy that was tested does not open/);
+    expect(words()).toContain('did not restore, and nobody opened the newest one yet.');
+
+    showTests({ last: failed, failed, next_at: '2026-12-31T04:09:00Z' }, { plan: planOn });
+    expect(words()).toMatch(/Sokmo opens the newest copy (?!again).*31 Dec/);
+
+    // What did not open can be deleted by now, and the one that is left did open.
+    showTests({ last: failed, failed }, { last_good: { ...saved, tested_at: passed.at } });
+    expect(words()).not.toContain('nobody opened the newest one yet');
+});
+
+it('says which copy a person restored after the newest one did not open', () => {
+    const failed = { ...didNotOpen, backup_at: '2026-12-22T02:00:00Z', of_last_good: true };
+    const later = { ...passed, at: '2026-12-22T05:00:00Z' };
+    const card = showTests({ passed: later, failed })!;
+    expect(card.textContent).toMatch(/The copy from .* was restored and checked .*12 tables/);
+    expect(card.textContent).not.toContain('The last test that passed was');
+    expect(document.querySelector('#safety-title')!.textContent).toBe('The copy does not open');
+});
+
+it('says that the restore test is what comes again, and not the copy', () => {
+    const failed = { ...didNotOpen, of_last_good: true };
+    const words = () => document.querySelector('#safety-title')!.parentElement!.textContent;
+    showTests({ last: failed, failed, next_at: '2026-12-31T04:09:00Z' }, { plan: planOn });
+    expect(words()).toMatch(/Sokmo opens the newest copy again .*31 Dec/);
+    expect(words()).not.toContain('tries again');
+    showTests({ last: failed, failed }, { plan: planOn });
+    expect(words()).toContain('Sokmo opens the next copy by itself.');
+});
+
+it('offers a schedule also after a copy without one failed', () => {
+    const failed: Backup = { ...saved, status: 'failed', error: 'The bucket did not answer.', first: false };
+    const show = (more: Partial<SiteBackups>) => showTab({ rows: [failed], total: 1, last_good: null, ...more });
+    show({});
+    expect(document.querySelector('#first-failed-title')).not.toBeNull();
+    expect(button('Try again')).toBeDefined();
+    expect(document.querySelector('#site-plan-title')).not.toBeNull();
+    expect(button('Choose')).toBeDefined();
+    expect(button('Turn on daily backups')).toBeDefined();
+    show({ plan: planOn });
+    expect(document.querySelector('#site-plan-title')).toBeNull();
+});
+
+it('names the copy that did not open before a night without one', () => {
+    const failed = { ...didNotOpen, of_last_good: true };
+    const title = () => document.querySelector('#safety-title')!.textContent;
+    const words = () => document.querySelector('#safety-title')!.parentElement!.textContent;
+    const good = [19, 20, 21].map((day) => night(day, 'saved'));
+    showTests({ last: failed, failed }, { nights: [...good, night(22, 'missed')] });
+    expect(title()).toBe('The copy does not open');
+    expect(words()).toContain('The copy of last night was missed too, so perhaps no copy works.');
+    expect(document.querySelector('[aria-labelledby="safety-title"] .text-danger-fg')).not.toBeNull();
+
+    showTests(
+        { last: failed, failed },
+        { nights: [...good, night(22, 'missed'), night(23, 'failed', { reason: 'The disk is full.' })] },
+    );
+    expect(title()).toBe('The copy does not open');
+    expect(words()).toContain('There is no copy for 2 nights either, so perhaps no copy works. The disk is full.');
+
+    // An older one opened, so there is one that works.
+    showTests(
+        { passed, last: failed, failed },
+        { nights: [...good, night(22, 'failed', { reason: 'The disk is full.' })], can_start: false },
+    );
+    expect(words()).toContain('The copy of last night failed too. The disk is full.');
+    expect(words()).not.toContain('perhaps no copy works');
+    expect(words()).toContain('Ask a deployer or admin of this team to make one now.');
+    showTests({ passed }, { nights: [...good, night(22, 'missed')] });
+    expect(title()).toBe('The copy of last night was missed');
+});
+
+it('counts only what is in the copy that it shows', () => {
+    const parts = () => document.querySelector('[aria-labelledby="in-the-copy-title"]')!.textContent;
+    showTests({ passed });
+    expect(parts()).toContain('DatabaseThis copy was not countedIn the copy');
+    showTests({ passed }, { last_good: { ...saved, tested_at: passed.at, tested_tables: 14, tested_rows: 23_400 } });
+    expect(parts()).toContain('14 tables with 23,400 rows');
 });

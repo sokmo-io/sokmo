@@ -826,6 +826,8 @@ async fn backups_do_not_begin_in_storage_whose_key_a_site_has(app: Application) 
     })
     .await?;
     schedule(30).await.assert_redirect();
+    // The first copy of the schedule is on its way since it was turned on.
+    update!(Backup::query() { status: BackupStatus::Failed }).await?;
     now().await.assert_redirect();
     storage()
         .await

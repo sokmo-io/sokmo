@@ -3,7 +3,7 @@
 use crate::support;
 
 use crate::support::backups::*;
-use crate::support::s3::{Mode, local_storage};
+use crate::support::s3::{self, Mode, local_storage};
 use app::actions::backup_coverage::{Of, SiteCoverage};
 use app::actions::{backup_plans, backups};
 use app::jobs::StartBackup;
@@ -124,6 +124,12 @@ async fn set(world: &World, user: &User, sites: &[Uuid], every: &str, keep: i16)
         .await
 }
 
+/// These tests are about the nights. The copy that comes at once has its own: `first_copies`.
+async fn without_first_copies() -> laravel::Result<()> {
+    Backup::query().filter(Backup::first.eq(true)).delete().await?;
+    Ok(())
+}
+
 /// A world on 22 December 2026 at noon UTC with a daily schedule.
 async fn planned(app: Application) -> laravel::Result<World> {
     app.travel_to(at("2026-12-22T12:00:00Z"));
@@ -131,6 +137,7 @@ async fn planned(app: Application) -> laravel::Result<World> {
     set(&world, &world.owner, &[world.site.public_id], "daily", 14)
         .await
         .assert_redirect();
+    without_first_copies().await?;
     Ok(world)
 }
 
@@ -221,7 +228,8 @@ async fn one_click_plans_a_backup_for_tonight(app: Application) -> laravel::Resu
         (BackupStatus::Queued, BackupTrigger::Schedule)
     );
     assert_eq!(backup.actor, "The schedule");
-    world.queue.assert_pushed_times::<StartBackup>(1);
+    // One was for the first copy.
+    world.queue.assert_pushed_times::<StartBackup>(2);
     let after = self::plan(&world.site).await?.next_run_at.unwrap();
     assert_eq!(after, next.plus(24.hours()));
 
@@ -663,9 +671,18 @@ async fn a_backup_that_a_gone_worker_took_goes_with_the_schedule(app: Applicatio
         (stopped.status, stopped.error.as_deref()),
         (BackupStatus::Stopped, Some("The schedule was turned off."))
     );
-    assert_eq!(count().await?, 1, "there is no second try");
+    assert_eq!(
+        count().await?,
+        2,
+        "there is no second try, only the first copy of the new schedule"
+    );
+    let first = world.latest().await?;
+    assert_eq!((first.status, first.first), (BackupStatus::Queued, true));
 
     // A person needs no schedule.
+    set(&world, &world.owner, &[world.site.public_id], "off", 14)
+        .await
+        .assert_redirect();
     let own = world.request().await?;
     assert!(world.start(&own).await?.1);
     Ok(())
@@ -701,21 +718,29 @@ async fn a_backup_that_a_worker_prepares_goes_with_the_schedule(app: Application
 
 #[laravel::test(app = local_storage)]
 async fn a_second_try_belongs_to_the_schedule_of_the_first(app: Application) -> laravel::Result<()> {
-    let world = planned(app).await?;
+    let mut world = planned(app).await?;
     let first = next_night(&world).await?;
     world.start(&first).await?;
     world.app.travel(1.minute());
-    for every in ["off", "daily"] {
-        set(&world, &world.owner, &[world.site.public_id], every, 14)
-            .await
-            .assert_redirect();
-    }
+    set(&world, &world.owner, &[world.site.public_id], "off", 14)
+        .await
+        .assert_redirect();
+    // The new schedule goes elsewhere, so it does not take this one over.
+    world.connection = s3::connection(&world.team, &world.s3.endpoint).await?;
+    set(&world, &world.owner, &[world.site.public_id], "daily", 14)
+        .await
+        .assert_redirect();
     let first = Backup::find_or_fail(first.id).await?;
     let (failed, _) = world
         .follow(&first, job(&first, "failed", 1, "\"dump_failed\""))
         .await?;
     assert_eq!(failed.status, BackupStatus::Failed);
-    assert_eq!(count().await?, 1);
+    assert_eq!(count().await?, 2, "there is no second try");
+    let next = world.latest().await?;
+    assert_eq!(
+        (next.first, next.attempt, next.storage_connection_id),
+        (true, 1, Some(world.connection.id))
+    );
     Ok(())
 }
 
@@ -904,7 +929,8 @@ async fn many_sites_are_planned_at_once(app: Application) -> laravel::Result<()>
         .await;
     page.assert_inertia().flash(
         "success",
-        "Backing up 4 sites every day. Backups stay for 14 days. Skipped 1 site without a database.",
+        "Backing up 4 sites every day. Backups stay for 14 days. The first copies start now, one site at a time on \
+         each server. Skipped 1 site without a database.",
     );
     assert_eq!(BackupPlan::query().count().await?, 4);
     assert_eq!(diary().await?.last().unwrap(), "backup.plan succeeded");
@@ -1051,16 +1077,18 @@ async fn a_busy_server_takes_its_backups_one_by_one(app: Application) -> laravel
     set(&world, &world.owner, &[neighbour.public_id], "daily", 14)
         .await
         .assert_redirect();
+    // One for the first copy of each, and tonight one more.
+    world.queue.assert_pushed_times::<StartBackup>(2);
     world.app.travel(1.day());
     backups::move_along(&Resolver::default()).await?;
-    world.queue.assert_pushed_times::<StartBackup>(2);
+    world.queue.assert_pushed_times::<StartBackup>(4);
     let both = Backup::query().order_by(Backup::id).get().await?;
     assert_eq!(both.len(), 2);
     assert!(world.start(&both[0]).await?.1);
     assert!(!world.start(&both[1]).await?.1);
     // While one runs, the other does not even ask.
     backups::move_along(&Resolver::default()).await?;
-    world.queue.assert_pushed_times::<StartBackup>(2);
+    world.queue.assert_pushed_times::<StartBackup>(4);
     assert_eq!(Server::query().count().await?, 2);
 
     // It has no day to start in: a server can be away for longer, and the alert covers that.
@@ -1178,8 +1206,8 @@ async fn a_server_without_the_agent_is_named_before_anything_starts(app: Applica
     page.assert_inertia().flash(
         "success",
         format!(
-            "Backing up {} every day. Backups stay for 14 days. Skipped 1 site. Backups need the Sokmo agent on {}. \
-             Switch it on its server page first.",
+            "Backing up {} every day. Backups stay for 14 days. The first copy starts now. Skipped 1 site. Backups \
+             need the Sokmo agent on {}. Switch it on its server page first.",
             other.domain, server.name
         ),
     );

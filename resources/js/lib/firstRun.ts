@@ -114,7 +114,10 @@ export function stepCopy({ key, state, started, name = '' }: FirstRunStep, run: 
                     ? { detail: 'A bucket is connected.' }
                     : state === 'failed'
                       ? { detail: 'The last test of your bucket failed.', action: LOOK }
-                      : { detail: 'A bucket keeps your sites’ files off the server.', action: 'Connect a bucket' }),
+                      : {
+                            detail: 'Copies of your databases go to a bucket, off the server.',
+                            action: 'Connect a bucket',
+                        }),
             };
     }
 }

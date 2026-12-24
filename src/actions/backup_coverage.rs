@@ -12,7 +12,7 @@ use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::backup_plans::MISSING_AFTER_DAYS;
 use crate::actions::database_logins::OwnDatabase;
-use crate::models::{BackupEvery, BackupStatus, Runtime, Server, ServerRole};
+use crate::models::{BackupEvery, BackupStatus, Provider, RestoreStatus, Runtime, Server, ServerRole};
 
 /// How a site's backups are doing, worst first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -101,6 +101,15 @@ pub struct SiteCoverage {
     /// Why the last restore test failed, until one passes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_failed: Option<String>,
+    /// On the day its schedule was turned on: how far its first copy is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first: Option<FirstCopy>,
+    /// When that was. The sites of one choice have the same moment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_since: Option<Timestamp>,
+    /// The server that makes it: the one of the database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_on: Option<CopyServer>,
     /// One letter for each of the last nights, only on the Backups page.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub nights: String,
@@ -112,6 +121,47 @@ pub struct SiteCoverage {
     #[serde(skip)]
     pub turned_on_at: Option<Timestamp>,
 }
+
+#[derive(Clone, Serialize)]
+pub struct CopyServer {
+    pub id: Uuid,
+    pub name: String,
+    pub provider: Provider,
+}
+
+/// How far the first copy of a site is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirstCopy {
+    Waiting,
+    Copying,
+    /// It is in storage, and its test comes, perhaps after that of an older one.
+    Sent,
+    Opening,
+    /// It was restored, and every table was there.
+    Opened,
+    /// It could not be made, or somebody stopped it.
+    Failed,
+    /// It is in storage, but its test did not pass, or there will be none.
+    Unopened,
+}
+
+impl FirstCopy {
+    fn of(copy: BackupStatus, tested: bool, test: Option<RestoreStatus>, sent: bool) -> Self {
+        match (copy, test) {
+            (BackupStatus::Queued, _) => Self::Waiting,
+            (BackupStatus::Running, _) => Self::Copying,
+            (BackupStatus::Failed | BackupStatus::Stopped, _) => Self::Failed,
+            _ if tested => Self::Opened,
+            (_, Some(RestoreStatus::Queued | RestoreStatus::Restoring)) if sent => Self::Opening,
+            (_, Some(RestoreStatus::Queued | RestoreStatus::Restoring)) => Self::Sent,
+            _ => Self::Unopened,
+        }
+    }
+}
+
+/// For so long after it was turned on, a page shows the first copies.
+const FIRST_HOURS: i64 = 24;
 
 #[derive(Default, db::FromRow)]
 pub struct TeamCount {
@@ -147,6 +197,13 @@ struct CoverageRow {
     old_server_switching: bool,
     reason: Option<String>,
     test_failed: Option<String>,
+    first_status: Option<BackupStatus>,
+    first_tested: Option<bool>,
+    first_test: Option<RestoreStatus>,
+    first_test_sent: Option<bool>,
+    keeper_id: Uuid,
+    keeper: String,
+    keeper_provider: Provider,
     environment: Option<Encrypted<String>>,
     runtime: Runtime,
     database_kind: String,
@@ -197,6 +254,7 @@ impl SiteCoverage {
             Of::Site(id) => site = Some(i64::try_from(id)?),
         }
         let agent = sokmo_engine::agent::USER;
+        let first_day = laravel::now().minus(FIRST_HOURS.hours()).timestamp();
         // Sokmo does not back up MariaDB, so there is nothing to plan for it.
         let not_backed_up = DatabaseKind::Mariadb.key();
         let rows: Vec<CoverageRow> = db::query!(
@@ -213,6 +271,9 @@ impl SiteCoverage {
                     SELECT error FROM backup_restores WHERE site_id = sites.id AND purpose <> 'keep' AND status = 'failed'
                     ORDER BY id DESC LIMIT 1
                 ) END AS test_failed,
+                made.status AS first_status, made.tested AS first_tested, opened.status AS first_test,
+                opened.sent AS first_test_sent, keeper.public_id AS keeper_id, keeper.name AS keeper,
+                keeper.provider AS keeper_provider,
                 sites.environment, sites.runtime, sites.database_kind,
                 (SELECT name FROM site_databases WHERE site_id = sites.id ORDER BY id LIMIT 1) AS database_name,
                 sites.database_server_id IS NULL AS database_here, keeper.ip_address AS database_ip,
@@ -229,6 +290,16 @@ impl SiteCoverage {
                 SELECT started_at, bytes FROM backups WHERE site_id = sites.id AND status = 'succeeded'
                 ORDER BY started_at DESC, id DESC LIMIT 1
              ) good ON true
+             LEFT JOIN LATERAL (
+                SELECT id, status, restore_tested_at IS NOT NULL AS tested FROM backups
+                WHERE site_id = sites.id AND first ORDER BY id DESC LIMIT 1
+             ) made ON plans.every <> 'off' AND plans.turned_on_at > {first_day}
+             LEFT JOIN LATERAL (
+                -- A site has one test at a time, so its own can wait for that of an older copy.
+                SELECT status, job_id IS NOT NULL AND backup_id = made.id AS sent, updated_at FROM backup_restores
+                WHERE site_id = sites.id AND purpose <> 'keep' AND (backup_id = made.id OR finished_at IS NULL)
+                ORDER BY backup_id = made.id DESC NULLS LAST, id DESC LIMIT 1
+             ) opened ON made.id IS NOT NULL
              WHERE sites.removing_at IS NULL AND (sites.team_id = {team} OR sites.project_id = {project} OR sites.id = {site}
                     OR sites.server_id = {server} OR (sites.database_server_id = {keeper} AND sites.database_network IS NOT NULL))
                 AND ({changed_since}::timestamptz IS NULL
@@ -236,7 +307,8 @@ impl SiteCoverage {
                     OR sites.public_id = ANY({also}::uuid[])
                     OR sites.id IN (
                         SELECT site_id FROM backups WHERE team_id = {team} AND updated_at >= {changed_since}::timestamptz
-                    ))
+                    )
+                    OR opened.updated_at >= {changed_since}::timestamptz)
                 AND EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id)
                 AND sites.database_kind <> {not_backed_up}
              ORDER BY sites.name, sites.id"
@@ -310,6 +382,20 @@ impl From<CoverageRow> for SiteCoverage {
             },
             other_database,
             test_failed: row.test_failed,
+            first: row.first_status.map(|copy| {
+                FirstCopy::of(
+                    copy,
+                    row.first_tested.unwrap_or_default(),
+                    row.first_test,
+                    row.first_test_sent.unwrap_or_default(),
+                )
+            }),
+            first_since: row.turned_on_at.filter(|_| row.first_status.is_some()),
+            first_on: row.first_status.is_some().then_some(CopyServer {
+                id: row.keeper_id,
+                name: row.keeper,
+                provider: row.keeper_provider,
+            }),
             nights: String::new(),
             night_reasons: Vec::new(),
             time_zone: row.time_zone,

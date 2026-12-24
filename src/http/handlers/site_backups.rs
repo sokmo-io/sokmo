@@ -87,6 +87,8 @@ pub struct SiteBackups {
     last_good: Option<BackupRow>,
     backup_key: Option<KeyState>,
     can_download_key: bool,
+    /// The repository of the code, which no backup has to hold.
+    code: String,
     /// Who has the `APP_KEY`, or `None` before there is one.
     app_key: Option<&'static str>,
     /// The connections to choose from. The first one is what the site used last.
@@ -173,14 +175,11 @@ impl SiteBackups {
             None => None,
         };
         // The database may have grown since an old backup, and only a restore has measured it.
-        let live_bytes = BackupRestore::query()
-            .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::live_bytes.is_not_null())
-            .order_by(BackupRestore::id.desc())
-            .first()
-            .await?
-            .and_then(|restore| restore.live_bytes);
-        let mut rows = BackupRow::list(&recent).await?;
-        let mut last_good = BackupRow::list(good.as_slice()).await?.pop();
+        let live_bytes = tests.live.max(restores::live(&asked_for)).map(|(_, bytes)| bytes);
+        // The last good one comes at the end, so that both are one question.
+        let listed: Vec<Backup> = recent.iter().chain(&good).cloned().collect();
+        let mut rows = BackupRow::list(&listed).await?;
+        let mut last_good = good.as_ref().and_then(|_| rows.pop());
         for row in rows.iter_mut().chain(&mut last_good) {
             row.room_needed = row
                 .bytes
@@ -198,6 +197,7 @@ impl SiteBackups {
             last_good,
             backup_key: KeyState::of(site.team_id).await?,
             can_download_key: role == TeamRole::Owner,
+            code: site.repository.clone(),
             app_key: if site.current_release_id.is_some() && environments::app_key_changing(site) {
                 Some("changing")
             } else if environments::app_key_saved(site) {
