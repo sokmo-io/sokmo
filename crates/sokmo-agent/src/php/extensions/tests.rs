@@ -102,6 +102,7 @@ impl Server {
             user: "site_1".into(),
             uid: 1234,
             installed: BTreeMap::new(),
+            coming: BTreeMap::new(),
         }]);
         site
     }

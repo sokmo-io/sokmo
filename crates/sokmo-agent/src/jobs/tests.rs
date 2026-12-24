@@ -82,7 +82,8 @@ impl Host for Server {
                 ensure!(!self.damaged.get(), "PostgreSQL is not up yet");
                 let sql = String::from_utf8_lossy(input).into_owned();
                 self.calls.borrow_mut().push(sql);
-                String::new()
+                // Nothing works on it any more.
+                "0\n".into()
             }
             ("/usr/bin/timeout", _) if args[2] == "/usr/bin/mysql" => {
                 let sql = String::from_utf8_lossy(input).into_owned();
@@ -99,6 +100,7 @@ impl Host for Server {
                 answer
             }
             ("/usr/sbin/runuser", _) => {
+                ensure!(!self.damaged.get(), "PostgreSQL is not up yet");
                 assert!(input.starts_with(b"SELECT count(*)"));
                 format!("{}\n", u8::from(self.owned.get()))
             }
@@ -341,21 +343,90 @@ fn a_restore_that_was_cut_off_is_removed_before_it_has_a_result() {
     assert!(clean == 1 && calls.iter().any(|call| call.contains(&name)));
 }
 
+fn switch(id: &str) -> Vec<u8> {
+    let request = JobRequest {
+        id: id.into(),
+        work: JobWork::SwitchDatabase {
+            database: database(),
+            copy: "planted_name_restored_20261223_040506".into(),
+            keep_as: "planted_name_before_20261223_040507".into(),
+        },
+        limits: JobLimits::DATABASE,
+    };
+    serde_json::to_vec(&request).unwrap()
+}
+
+/// See `jobs/restore/tests.rs` for the switch itself.
+#[test]
+fn a_switch_has_no_result_before_postgresql_says_whether_it_happened() {
+    for (happened, state) in [(true, JobState::Succeeded), (false, JobState::Failed)] {
+        let fixture = Fixture::new();
+        let (jobs, id) = (fixture.jobs(), id(NEW, 1));
+        jobs.start(&switch(&id)).unwrap();
+        let cgroup = format!("0::/system.slice/{}\n", unit(&id));
+        fixture.server.cgroup.replace(cgroup);
+        fs::write(fixture.server.pipes.join(&id), switch(&id)).unwrap();
+
+        fixture.server.damaged.set(true);
+        assert!(jobs.finish(&id, "exit-code").is_err());
+        fixture.server.state.set("inactive");
+        let error = format!("{:#}", jobs.status(&id).unwrap_err());
+        assert_eq!(error, "PostgreSQL has not said yet whether the switch happened");
+        assert_eq!(jobs.read(&id).unwrap().unwrap().state, JobState::Running);
+
+        fixture.server.damaged.set(false);
+        fixture.server.owned.set(happened);
+        assert_eq!(job(jobs.status(&id).unwrap()).state, state);
+    }
+}
+
+/// PostgreSQL can be away for longer than old results are kept.
+#[test]
+fn a_result_that_comes_late_is_kept_for_the_panel() {
+    let fixture = Fixture::new();
+    let old = id(NEW, 1);
+    fixture.jobs().start(&switch(&old)).unwrap();
+    fixture.server.state.set("inactive");
+    fixture.server.owned.set(true);
+    // The same job, begun 8 days ago.
+    let long_ago = id(DAY * 8, 2);
+    let folder = fixture.dir.path().join("jobs");
+    let status = fs::read_to_string(folder.join(format!("{old}.json"))).unwrap();
+    fs::remove_file(folder.join(format!("{old}.json"))).unwrap();
+    fs::write(folder.join(format!("{long_ago}.json")), status.replace(&old, &long_ago)).unwrap();
+
+    fixture.start(&id(NEW, 3)).unwrap();
+    assert_eq!(
+        job(fixture.jobs().status(&long_ago).unwrap()).state,
+        JobState::Succeeded
+    );
+}
+
+/// Other jobs of the server do not wait for PostgreSQL then.
+#[test]
+fn a_switch_that_never_began_is_a_failure_at_once() {
+    let fixture = Fixture::new();
+    let (jobs, id) = (fixture.jobs(), id(NEW, 1));
+    jobs.start(&switch(&id)).unwrap();
+    let cgroup = format!("0::/system.slice/{}\n", unit(&id));
+    fixture.server.cgroup.replace(cgroup);
+    fs::write(fixture.server.pipes.join(&id), switch(&id)).unwrap();
+    // No cluster is online, and nothing else answers either.
+    fixture.server.damaged.set(true);
+    jobs.run(&id).unwrap();
+    let status = jobs.read(&id).unwrap().unwrap();
+    assert_eq!(
+        (status.state, status.problem),
+        (JobState::Failed, Some(JobProblem::SwitchFailed))
+    );
+}
+
 #[test]
 fn a_switch_that_happened_is_a_success_although_its_job_was_cut_off() {
     for (happened, state) in [(true, JobState::Succeeded), (false, JobState::Failed)] {
         let fixture = Fixture::new();
         let id = id(NEW, 1);
-        let request = JobRequest {
-            id: id.clone(),
-            work: JobWork::SwitchDatabase {
-                database: database(),
-                copy: "planted_name_restored_20261223_040506".into(),
-                keep_as: "planted_name_before_20261223_040507".into(),
-            },
-            limits: JobLimits::DATABASE,
-        };
-        fixture.jobs().start(&serde_json::to_vec(&request).unwrap()).unwrap();
+        fixture.jobs().start(&switch(&id)).unwrap();
         fixture.server.state.set("inactive");
         fixture.server.owned.set(happened);
         assert_eq!(job(fixture.jobs().status(&id).unwrap()).state, state);

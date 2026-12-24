@@ -146,10 +146,10 @@ check_key() {
 }
 
 write() { # <file> <mode>: the new contents come on standard input. True when the file changed.
-    cat >"$work/new"
+    # Where the answer is asked for, `set -e` does not end this function.
+    cat >"$work/new" || fail 1 "Could not write $work/new"
     if cmp -s "$work/new" "$1" && [[ $(stat -c %a "$1") == "$2" ]]; then return 1; fi
-    install -m "$2" "$work/new" "$1.sokmo-new"
-    mv -f "$1.sokmo-new" "$1"
+    { install -m "$2" "$work/new" "$1.sokmo-new" && mv -f "$1.sokmo-new" "$1"; } || fail 1 "Could not write $1"
     info "Wrote $1"
 }
 
@@ -371,15 +371,31 @@ if ! check=$(nginx -t 2>&1); then
     fail 3 "Nginx rejects the config. Check $sites_dir. $(grep -m1 emerg <<<"$check" || true)"
 fi
 
-# `systemctl reload` must end only when the new configuration serves, and fail when it does not.
 install -d -m 755 /etc/systemd/system/nginx.service.d
-write /etc/systemd/system/nginx.service.d/10-sokmo.conf 644 <<'EOF' && systemctl daemon-reload
-# Managed by Sokmo.
+# The package leaves Nginx down after a crash. The agent writes the same file on servers from before.
+# Before the other file, which had the first `Restart=` until now.
+write /etc/systemd/system/nginx.service.d/50-sokmo-restart.conf 644 <<'EOF' || true
+# Managed by Sokmo. It starts again by itself after a crash, never after a stop by a person.
+[Unit]
+StartLimitIntervalSec=0
+
 [Service]
 Restart=on-failure
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=60
+# systemd keeps the longer pause for as long as it runs. Once it has started, the next crash waits 2 seconds.
+ExecStartPost=-+/usr/bin/systemctl reset-failed %n
+EOF
+# `systemctl reload` must end only when the new configuration serves, and fail when it does not.
+write /etc/systemd/system/nginx.service.d/10-sokmo.conf 644 <<'EOF' || true
+# Managed by Sokmo.
+[Service]
 ExecReload=
 ExecReload=/usr/bin/bash -c 'last=$$(pgrep -n -P $$MAINPID); kill -HUP $$MAINPID; for i in {1..300}; do [[ $$(pgrep -n -P $$MAINPID) != "$$last" ]] && exit; sleep 0.1; done; exit 1'
 EOF
+# Always: a run that was cut off can have written them without this.
+systemctl daemon-reload
 # After an update of a library such as OpenSSL, needrestart would close every connection.
 if [[ -d /etc/needrestart/restart.d ]]; then
     write /etc/needrestart/restart.d/nginx.service 755 <<'EOF' || true
@@ -391,7 +407,9 @@ fi
 
 systemctl enable --quiet nginx.service
 if ! systemctl is-active --quiet nginx.service; then
-    systemctl start nginx.service
+    # Exit 1: systemd does not know it yet. And between two tries, a start would wait for the next one.
+    systemctl reset-failed nginx.service 2>/dev/null || true
+    systemctl restart nginx.service
 elif [[ -n $changed ]]; then
     systemctl reload nginx.service || fail 3 "Nginx did not load the config. See: journalctl -u nginx -n 50"
 fi

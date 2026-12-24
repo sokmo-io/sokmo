@@ -126,6 +126,7 @@ fn binds_identity_and_reserves_all_hostnames() {
         user: "site_1".into(),
         uid: 1234,
         installed: Default::default(),
+        coming: Default::default(),
     }];
     assert!(validate(&spec(2), &records, None).is_ok());
     assert!(validate(&SiteSpec { workers: 3, ..spec(1) }, &records, None).is_ok());
@@ -297,6 +298,7 @@ fn postgres_receives_only_checked_sql_over_stdin() {
         user: "site_1".into(),
         uid: 1234,
         installed: Default::default(),
+        coming: Default::default(),
     };
     create_database(&Postgres, &record, br#"{"password":"secret"}"#).unwrap();
     assert!(create_database(&Postgres, &record, br#"{"password":"secret","user":"postgres"}"#).is_err());
@@ -347,6 +349,7 @@ fn only_a_site_without_a_database_takes_another_name_for_it() {
             user: format!("site_{id}"),
             uid: 1234 + id as u32,
             installed: Default::default(),
+            coming: Default::default(),
         })
         .into();
     let asked = SiteSpec {
@@ -431,6 +434,7 @@ fn a_role_with_the_name_of_a_registered_user_asks_for_a_person() {
         user: "site_1".into(),
         uid: 1235,
         installed: Default::default(),
+        coming: Default::default(),
     };
     let told = |records: &[Record]| {
         let error = register(&Taken(None, false), asked.clone(), records, false)
@@ -447,6 +451,7 @@ fn a_role_with_the_name_of_a_registered_user_asks_for_a_person() {
         user: "site_1".into(),
         uid: 1235,
         installed: Default::default(),
+        coming: Default::default(),
     };
     let error = register(&Taken(None, false), spec(1), &[same], false).err().unwrap();
     assert!(error.to_string().contains("Rename that role"));
@@ -631,6 +636,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
             user: site.user.clone(),
             uid: 1001,
             installed: Default::default(),
+            coming: Default::default(),
         },
         &[],
     )

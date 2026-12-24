@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result};
 use sokmo_engine::database::DatabaseKind;
 
-use super::{CONFIGURED_STAMP, SYSTEMCTL, install_files};
+use super::{CONFIGURED_STAMP, SYSTEMCTL, enabled, install_files};
 use crate::{host::Host, registry::Record};
 
 const NFT: &str = "/usr/sbin/nft";
@@ -25,15 +25,11 @@ ExecStart=/usr/sbin/nft -f /etc/sokmo-guard.nft
 WantedBy=sysinit.target
 ";
 
-fn enabled(host: &impl Host) -> Result<bool> {
-    Ok(host.run(SYSTEMCTL, &["is-enabled", SERVICE], &[], &[0, 1, 4])?.trim() == "enabled")
-}
-
 pub(super) fn installed(host: &impl Host) -> Result<bool> {
     let Some(saved) = host.config(RULES)? else {
         return Ok(false);
     };
-    if host.config(UNIT)?.as_deref() != Some(BOOT) || !enabled(host)? {
+    if host.config(UNIT)?.as_deref() != Some(BOOT) || !enabled(host, SERVICE)? {
         return Ok(false);
     }
     let table = host.exec(NFT, &["-n", "list", "table", "inet", "sokmo_guard"])?;
@@ -132,7 +128,7 @@ fn apply(host: &impl Host, rules: &str) -> Result<()> {
             reloaded = true;
             host.exec(SYSTEMCTL, &["daemon-reload"])?;
         }
-        let was_enabled = enabled(host)?;
+        let was_enabled = enabled(host, SERVICE)?;
         // Commit last, in one atomic batch, even on a rerun after a reboot or manual flush.
         let commit = || host.exec(NFT, &["-f", RULES]).map(|_| ());
         if was_enabled {

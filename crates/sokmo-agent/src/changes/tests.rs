@@ -53,6 +53,7 @@ impl Host for Server {
                 user: format!("site_{id}"),
                 uid: 1000 + u32::try_from(id).unwrap(),
                 installed: BTreeMap::new(),
+                coming: BTreeMap::new(),
             })
             .collect())
     }

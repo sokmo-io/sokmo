@@ -216,9 +216,14 @@ type Tell<'a> = &'a mut dyn FnMut(Told) -> Result<()>;
 
 /// After a server restart in the middle of a change, no job is there to put the site back.
 pub fn configure(host: &impl Host) -> Result<()> {
-    crate::system::change(host, [(REPAIR_PATH, Some(REPAIR))], || {
-        host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        host.exec(SYSTEMCTL, &["enable", REPAIR_NAME])?;
+    crate::system::install_files(host, [(REPAIR_PATH, Some(REPAIR))], |changed| {
+        if changed {
+            host.exec(SYSTEMCTL, &["daemon-reload"])?;
+        }
+        // Only for the next start of the server. Right now a change can be going on.
+        if changed || !crate::system::enabled(host, REPAIR_NAME)? {
+            host.exec(SYSTEMCTL, &["enable", REPAIR_NAME])?;
+        }
         Ok(())
     })
 }
@@ -430,19 +435,24 @@ pub fn share_memory(host: &impl Host) -> Result<()> {
 fn share_with(host: &impl Host, record: &Record) -> Result<()> {
     let site = record.site.target()?;
     let pool = registry::render(host, &site)?.php.context("Not a PHP site")?.pool;
-    let live = host.config(&pool.path)?;
-    if live.as_ref() == Some(&pool.contents) {
+    let live = host.config(&pool.path)?.unwrap_or_default();
+    if live == pool.contents && !record.coming.contains_key(&pool.path) {
         return Ok(());
     }
     ensure!(
-        live.is_some() && live.as_ref() == record.installed.get(&pool.path),
+        record.wrote(&pool.path, &live),
         "Unmanaged or modified file {}",
         pool.path
     );
-    crate::system::change(host, [(pool.path.as_str(), Some(pool.contents.as_str()))], || {
+    // As with a whole site: until the pool is loaded, the record knows both.
+    let mut updated = record.clone();
+    updated.installed.insert(pool.path.clone(), live);
+    updated.coming.insert(pool.path.clone(), pool.contents.clone());
+    updated.save(host)?;
+    crate::system::install_files(host, [(pool.path.as_str(), Some(pool.contents.as_str()))], |_| {
         reload(host, &site)
     })?;
-    let mut updated = record.clone();
+    updated.coming.remove(&pool.path);
     updated.installed.insert(pool.path, pool.contents);
     updated.save(host)
 }

@@ -408,8 +408,14 @@ impl Host for Server {
                 String::new()
             }
             (SYSTEMCTL, "enable") if args[1..] == ["--now", "sokmo-openings.timer"] => String::new(),
+            (SYSTEMCTL, "reset-failed") => String::new(),
             (SYSTEMCTL, "restart" | "start") => {
                 assert_eq!(args[1], MYSQL_UNIT);
+                // One that starts already is only waited for.
+                let waits = args[0] == "start" && !self.runs.get() && self.down.get() == "activating\n";
+                let before = self.calls.borrow().iter().rev().nth(1).cloned();
+                let cleared = before.as_deref() == Some("/usr/bin/systemctl reset-failed mysql.service");
+                assert!(cleared || waits, "{before:?}");
                 self.restarts.set(self.restarts.get() + 1);
                 self.start();
                 String::new()
@@ -502,7 +508,13 @@ fn a_new_installation_never_starts_without_its_settings() -> Result<()> {
         let unit = server
             .file("/etc/systemd/system/mysql.service.d/50-sokmo.conf")
             .unwrap();
-        assert!(unit.ends_with("[Service]\nOOMScoreAdjust=-900\nEnvironment=MALLOC_ARENA_MAX=2\n"));
+        assert!(unit.contains(DATABASE_LIMIT));
+        assert!(unit.ends_with(&format!(
+            "[Service]\n{DATABASE_PAUSES}{STOP_CLEARS_TRIES}OOMScoreAdjust=-900\nEnvironment=MALLOC_ARENA_MAX=2\n"
+        )));
+        // The package's own rule has no try after a mistake in the files.
+        assert!(!unit.contains("\nRestart=") && !unit.contains("RestartPreventExitStatus"));
+        assert!(server.position("reset-failed mysql.service") < server.position("enable --now mysql.service"));
         assert!(!Program::drop_in_text(7937, false).contains("ARENA"));
         assert!(
             !unit.contains("network-online")
@@ -812,9 +824,48 @@ fn refused_settings_are_taken_back() {
     server.runs.set(false);
     server.files.borrow_mut().insert(LISTEN.into(), "[mysqld]\n".into());
     assert!(configure(&server).is_err(), "somebody stopped it");
-    server.down.set("activating\n");
+    server.files.borrow_mut().insert(LISTEN.into(), "[mysqld]\n".into());
+    server.down.set("failed\n");
     configure(&server).unwrap();
     assert!(server.runs.get());
+}
+
+/// Each start can repair data, and `configure` runs by itself, for example before a deploy.
+#[test]
+fn configure_gives_no_new_tries_to_mysql_that_ended_them() {
+    let server = Server::installed();
+    server.runs.set(false);
+    server.calls.take();
+    server.down.set("failed\n");
+    assert!(configure(&server).is_err());
+    let calls = server.calls.take();
+    for verb in ["reset-failed", " start ", " restart "] {
+        assert!(!calls.iter().any(|call| call.contains(verb)), "{verb}: {calls:?}");
+    }
+
+    // One that starts slowly is waited for, and the try counts.
+    server.down.set("activating\n");
+    configure(&server).unwrap();
+    assert!(!server.calls.take().iter().any(|call| call.contains("reset-failed")));
+}
+
+#[test]
+fn a_drop_in_that_systemd_never_loaded_is_loaded_by_the_next_run() -> Result<()> {
+    let server = Server::installed();
+    configure(&server)?;
+    let reloads = |server: &Server| {
+        let calls = server.calls.take();
+        calls.iter().filter(|call| call.contains("daemon-reload")).count()
+    };
+    server.calls.take();
+    configure(&server)?;
+    assert_eq!(reloads(&server), 0);
+    let mark = "/var/lib/sokmo/systemd-loading";
+    server.files.borrow_mut().insert(mark.into(), String::new());
+    configure(&server)?;
+    assert_eq!(reloads(&server), 1);
+    assert!(server.file(mark).is_none());
+    Ok(())
 }
 
 #[test]
@@ -1228,6 +1279,7 @@ fn a_site_gets_its_database_on_its_own_server_and_takes_it_along() -> Result<()>
         user: "site_1".into(),
         uid: 1234,
         installed: Default::default(),
+        coming: Default::default(),
     };
     let request = serde_json::json!({ "password": PASSWORD, "kind": "mysql" }).to_string();
 

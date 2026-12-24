@@ -15,6 +15,7 @@ use sokmo_engine::look::{UnitLook, UnitState};
 use super::{Program, ready};
 use crate::host::{self, Host};
 use crate::php::dpkg_is_busy;
+use crate::system::start_again::clear_tries;
 use crate::updates::{self, DPKG_LOCK};
 use crate::{JOURNALCTL, SYSTEMCTL, logs, look, system};
 
@@ -96,16 +97,20 @@ impl Asked {
         Ok(host.outcome(TIMEOUT, &args)?.0)
     }
 
-    fn unit(&self, host: &impl Host) -> Result<Option<UnitLook>> {
+    fn shown(&self, host: &impl Host) -> Result<String> {
         let args = [
             "show",
             "--timestamp=unix",
             "-p",
-            "ActiveState,StateChangeTimestamp",
+            "ActiveState,SubState,StateChangeTimestamp",
             "--",
             &self.unit,
         ];
-        Ok(look::unit(&host.exec(SYSTEMCTL, &args)?))
+        host.exec(SYSTEMCTL, &args)
+    }
+
+    fn unit(&self, host: &impl Host) -> Result<Option<UnitLook>> {
+        Ok(look::unit(&self.shown(host)?))
     }
 }
 
@@ -168,6 +173,11 @@ fn at_work(host: &impl Host) -> bool {
     held("sokmo-agent.lock") || held("sokmo-configure.lock") || dpkg_is_busy(DPKG_LOCK).unwrap_or(false)
 }
 
+/// Whether the last start failed, and systemd waits before the next one.
+fn between_tries(shown: &str) -> bool {
+    shown.lines().any(|line| line == "SubState=auto-restart")
+}
+
 /// Starts a program that does not take connections, and waits until it does. One that runs and is
 /// silent all the same gets a restart: a start would do nothing.
 pub fn start(host: &impl Host, kind: DatabaseKind) -> Result<DatabaseStart> {
@@ -187,28 +197,36 @@ pub(super) fn start_within(host: &impl Host, kind: DatabaseKind, patience: Durat
         return Ok(started);
     }
     let since = updates::now()?;
-    let runs = asked.unit(host)?.is_some_and(|unit| unit.state == UnitState::Running);
-    let verb = if runs { "restart" } else { "start" };
-    // After a few failures in a row systemd refuses the next start. It fails when there was none.
-    let _ = host.outcome(SYSTEMCTL, &["reset-failed", &asked.unit]);
+    // First, because systemd can begin its next try at any moment, and a restart would end that one.
+    clear_tries(host, &asked.unit)?;
+    let shown = asked.shown(host)?;
+    let runs = look::unit(&shown).is_some_and(|unit| unit.state == UnitState::Running);
+    // Between two tries a start would wait for the next one: systemd 255 of Ubuntu 24.04 does that.
+    let verb = if runs || between_tries(&shown) {
+        "restart"
+    } else {
+        "start"
+    };
     host.exec(SYSTEMCTL, &["--no-block", verb, &asked.unit])?;
 
     let give_up = Instant::now() + patience;
-    let mut state;
+    let (mut state, mut failed);
     loop {
         std::thread::sleep(host.session_poll_interval());
         if asked.answers(host)? {
             return Ok(started);
         }
-        state = asked.unit(host)?.map(|unit| unit.state);
-        let over = matches!(state, Some(UnitState::Failed | UnitState::Stopped)) && !queued(host, &asked.unit)?;
+        let shown = asked.shown(host)?;
+        state = look::unit(&shown).map(|unit| unit.state);
+        failed = matches!(state, Some(UnitState::Failed | UnitState::Stopped)) || between_tries(&shown);
+        let over = failed && !queued(host, &asked.unit)?;
         if over || Instant::now() >= give_up {
             break;
         }
     }
     Ok(DatabaseStart {
         answers: false,
-        starting: matches!(state, Some(UnitState::Running | UnitState::Restarting)),
+        starting: !failed && matches!(state, Some(UnitState::Running | UnitState::Restarting)),
         log: last_words(host, kind, since).unwrap_or_default(),
     })
 }

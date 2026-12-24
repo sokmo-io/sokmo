@@ -23,7 +23,7 @@ use crate::changes::Changes;
 use crate::host::{self, Host, System};
 use crate::php::{self, Php};
 use crate::registry::{self, Record};
-use crate::system::change;
+use crate::system::timer;
 
 mod waiting;
 
@@ -157,21 +157,12 @@ fn answer(updates: &Updates<'_, System>) -> Result<UpdatesStatus> {
 /// On every server, whatever its role. The package's postinst comes here while dpkg runs, so this
 /// never calls apt.
 pub fn configure(host: &impl Host) -> Result<()> {
-    change(
-        host,
-        [
-            (SERVICE_PATH, Some(SERVICE)),
-            (TIMER_PATH, Some(TIMER)),
-            (HOOK_PATH, Some(HOOK)),
-        ],
-        || {
-            host.exec(SYSTEMCTL, &["daemon-reload"])?;
-            // A timer that already waits would keep its old times.
-            host.exec(SYSTEMCTL, &["reenable", "sokmo-updates.timer"])?;
-            host.exec(SYSTEMCTL, &["restart", "sokmo-updates.timer"])?;
-            Ok(())
-        },
-    )?;
+    let files = [
+        (SERVICE_PATH, Some(SERVICE)),
+        (TIMER_PATH, Some(TIMER)),
+        (HOOK_PATH, Some(HOOK)),
+    ];
+    timer(host, "sokmo-updates.timer", files, None)?;
     if host.config(STATE)?.is_none() {
         host.exec(SYSTEMCTL, &["--no-block", "start", "sokmo-updates.service"])?;
     }

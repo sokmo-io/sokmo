@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use flate2::{Compression, write::GzEncoder};
 use mysql::Mysql;
 use restore::{Programs, Restore};
@@ -23,8 +23,8 @@ use script::Script;
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{
-    JOB_ID_VALID, JobAnswer, JobKind, JobOutput, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, Upload,
-    job_id_time,
+    JOB_ID_VALID, JobAnswer, JobKind, JobOutput, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork,
+    SWITCH_NOT_KNOWN, Upload, job_id_time,
 };
 use upload::{Parts, Sent};
 
@@ -236,7 +236,7 @@ impl<H: Host> Jobs<'_, H> {
                 }
             }
             work @ (JobWork::RestoreDatabase { .. } | JobWork::SwitchDatabase { .. } | JobWork::RemoveCopy { .. }) => {
-                self.restore(&mut status, work)
+                self.restore(&mut status, work)?
             }
         };
         let problem = self.cause(&status, problem)?;
@@ -361,12 +361,14 @@ impl<H: Host> Jobs<'_, H> {
         sent.problem.get().map_or(result, |problem| Ok(Some(problem)))
     }
 
-    fn restore(&self, status: &mut JobStatus, work: &JobWork) -> Option<JobProblem> {
+    /// An error means that a switch may have happened. [`Jobs::cut_off`] finds out, as soon as
+    /// PostgreSQL answers.
+    fn restore(&self, status: &mut JobStatus, work: &JobWork) -> Result<Option<JobProblem>> {
         let (database, otherwise) = match work {
             JobWork::RestoreDatabase { database, .. } => (database, JobProblem::RestoreFailed),
             JobWork::SwitchDatabase { database, .. } => (database, JobProblem::SwitchFailed),
             JobWork::RemoveCopy { database, .. } => (database, JobProblem::RemoveFailed),
-            _ => return Some(JobProblem::Unknown),
+            _ => return Ok(Some(JobProblem::Unknown)),
         };
         let id = status.id.clone();
         let tested = match work {
@@ -382,31 +384,37 @@ impl<H: Host> Jobs<'_, H> {
             _ => None,
         };
         let result = tested.unwrap_or_else(|| {
-            version(self.host).and_then(|version| {
-                let restore = Restore {
-                    host: self.host,
-                    programs: Programs::of(&version),
-                    version: version.parse()?,
-                    id: &id,
-                    database,
-                };
-                match work {
-                    JobWork::RestoreDatabase { download, keep_as, .. } => {
-                        restore.run(status, download, keep_as.as_deref(), &mut |status| self.write(status))
-                    }
-                    JobWork::SwitchDatabase { copy, keep_as, .. } => restore.switch(copy, keep_as),
-                    JobWork::RemoveCopy { copy, .. } => restore.remove(copy),
-                    _ => Ok(None),
+            // Without a cluster that is online, nothing begins.
+            let Ok(version) = version(self.host) else {
+                return Ok(Some(otherwise));
+            };
+            let restore = Restore {
+                host: self.host,
+                programs: Programs::of(&version),
+                version: version.parse()?,
+                id: &id,
+                database,
+            };
+            match work {
+                JobWork::RestoreDatabase { download, keep_as, .. } => {
+                    restore.run(status, download, keep_as.as_deref(), &mut |status| self.write(status))
                 }
-            })
+                JobWork::SwitchDatabase { copy, keep_as, .. } => restore.switch(copy, keep_as),
+                JobWork::RemoveCopy { copy, .. } => restore.remove(copy),
+                _ => Ok(None),
+            }
         });
-        let problem = result.unwrap_or(Some(otherwise));
+        let problem = match result {
+            Ok(problem) => problem,
+            Err(_) if status.kind == JobKind::SwitchDatabase && restore::switch_happened(self.host, &id)? => None,
+            Err(_) => Some(otherwise),
+        };
         if problem.is_some() {
             // A stop ends every process of the unit at once. If that is why a program failed, this
             // one is gone before it can call that a problem.
             std::thread::sleep(Duration::from_secs(1));
         }
-        problem
+        Ok(problem)
     }
 
     /// systemd calls this after the unit ended for any reason, with its own word for it.
@@ -505,10 +513,13 @@ impl<H: Host> Jobs<'_, H> {
                 .and_then(|id| Some((id, Duration::from_millis(job_id_time(id)?))));
             if let Some((id, made)) = id {
                 // One damaged file must not block every later job.
-                if self.read(id).is_ok() && self.settled(id)?.is_some_and(|s| s.state == JobState::Running) {
+                let status = if self.read(id).is_ok() { self.settled(id)? } else { None };
+                if status.as_ref().is_some_and(|s| s.state == JobState::Running) {
                     return Ok(Some(id.into()));
                 }
-                if now.saturating_sub(made) <= KEEP {
+                // The end of a switch can come days later, and the panel has not heard of it then.
+                let ended = Duration::from_secs(status.and_then(|s| s.finished_at).unwrap_or(0));
+                if now.saturating_sub(made.max(ended)) <= KEEP {
                     continue;
                 }
             }
@@ -600,10 +611,8 @@ impl<H: Host> Jobs<'_, H> {
 
     fn cut_off(&self, status: &mut JobStatus, problem: JobProblem) -> Result<()> {
         // The databases can have changed names just before the end.
-        let switched = status.kind == JobKind::SwitchDatabase && {
-            restore::end_work(self.host, &status.id)?;
-            restore::switched(self.host, &status.id)?
-        };
+        let switched = status.kind == JobKind::SwitchDatabase
+            && restore::switch_happened(self.host, &status.id).map_err(|_| anyhow!(SWITCH_NOT_KNOWN))?;
         if switched {
             self.end(status, JobState::Succeeded, None)
         } else if self.stopping(&status.id).exists() {

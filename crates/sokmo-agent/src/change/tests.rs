@@ -100,6 +100,7 @@ impl Server {
             user: "site_1".into(),
             uid: 1234,
             installed: BTreeMap::new(),
+            coming: BTreeMap::new(),
             site,
         };
         let mut files = registry::render(&server, &record.site.target().unwrap()).unwrap();
@@ -1291,6 +1292,7 @@ fn with_sites(count: u64) -> Server {
             user: format!("site_{id}"),
             uid: 1234 + id as u32,
             installed: BTreeMap::new(),
+            coming: BTreeMap::new(),
             site,
         };
         // Written while the server had fewer sites.

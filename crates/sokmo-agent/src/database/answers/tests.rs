@@ -5,7 +5,8 @@ use super::*;
 
 const RUNNING: &str = "ActiveState=active\nStateChangeTimestamp=@1798000000\n";
 const FAILED: &str = "ActiveState=failed\nStateChangeTimestamp=@1798000000\n";
-const ACTIVATING: &str = "ActiveState=activating\nStateChangeTimestamp=@1798000000\n";
+const ACTIVATING: &str = "ActiveState=activating\nSubState=start\nStateChangeTimestamp=@1798000000\n";
+const BETWEEN_TRIES: &str = "ActiveState=activating\nSubState=auto-restart\nStateChangeTimestamp=@1798000000\n";
 
 /// Stands in for the two programs, systemd and the journal.
 struct Server {
@@ -218,6 +219,27 @@ fn a_start_that_fails_shows_the_lines_that_say_why() {
 
     let slow = Server::new("app", true).silent(u32::MAX, ACTIVATING);
     assert!(slow.start(DatabaseKind::Mysql).starting);
+}
+
+#[test]
+fn a_start_does_not_wait_for_the_next_try_of_systemd() {
+    let server = Server::new("app_database", false).silent(1, BETWEEN_TRIES);
+    assert!(server.start(DatabaseKind::Postgresql).answers);
+    assert_eq!(server.called("--no-block restart postgresql@18-main.service"), 1);
+    let calls = server.calls.borrow();
+    let restart = calls
+        .iter()
+        .position(|call| call.contains("--no-block restart"))
+        .unwrap();
+    assert!(calls[restart - 1].contains(" show "), "{calls:?}");
+
+    // It failed again, though systemd goes on: the person sees why.
+    let mut server = Server::new("app_database", false).silent(u32::MAX, BETWEEN_TRIES);
+    server.journal =
+        r#"{"MESSAGE":"FATAL: could not write lock file: No space left on device","SYSLOG_IDENTIFIER":"postgres"}"#;
+    let said = start_within(&server, DatabaseKind::Postgresql, Duration::from_secs(60)).unwrap();
+    assert!(!said.answers && !said.starting);
+    assert_eq!(said.log.len(), 1);
 }
 
 #[test]

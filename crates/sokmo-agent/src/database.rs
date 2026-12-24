@@ -18,7 +18,8 @@ use crate::SYSTEMCTL;
 use crate::host::{self, Host, System};
 use crate::php::{self, Php};
 use crate::remote_db::{self, query};
-use crate::system::{self, Tuning, change, install_files, mysql_config, role};
+use crate::system::start_again::{DATABASE_LIMIT, DATABASE_PAUSES, STOP_CLEARS_TRIES, clear_tries};
+use crate::system::{self, Tuning, change_unit, install_files, mysql_config, role};
 
 pub mod answers;
 pub mod listen;
@@ -122,6 +123,8 @@ Unattended-Upgrade::Origins-Pattern {{ \"origin={},codename=${{distro_codename}}
     }
 
     /// The kernel ends any other program first when the memory is full, as with PostgreSQL's own unit.
+    /// The package has the rule that starts it again, which gives up in seconds. It makes no try after
+    /// exit 1, a mistake in the files or on the disk, and that stays.
     fn drop_in_text(memory: u64, network: bool) -> String {
         // Measured on 2 GB with 40 busy clients: MySQL keeps 347 MB afterwards instead of 520, and is as
         // fast. With many processors the threads would wait for each other.
@@ -145,9 +148,9 @@ ExecStartPre=-+/usr/sbin/sokmo-agent database listen\n",
 ConditionPathExists=!{UNFINISHED}
 # At the end of the server the sites stop first.
 Before=sokmo-sites.slice
-{network}
+{DATABASE_LIMIT}{network}
 [Service]
-OOMScoreAdjust=-900
+{DATABASE_PAUSES}{STOP_CLEARS_TRIES}OOMScoreAdjust=-900
 {arenas}{addresses}"
         )
     }
@@ -356,6 +359,7 @@ fn add(host: &impl Host, php: &Php<'_, impl Host>, program: &Program, wanted: &I
         }
         host.install(UNFINISHED, None)?;
     }
+    clear_tries(host, program.unit)?;
     host.exec(SYSTEMCTL, &["enable", "--now", program.unit])?;
     ensure!(is_active(host, program)?, JobProblem::PackagesFailed);
     if version != "8.4" && ask(host, COMPONENT)?.trim() == "0" {
@@ -405,11 +409,7 @@ fn drop_in(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<
     // Also while the server misses an address: it can be back at the next start.
     let network = addresses.len() > 1 || !remote_db::addresses(host, program.kind)?.is_empty();
     let text = Program::drop_in_text(Tuning::memory(host)?, network);
-    let path = program.drop_in_path();
-    change(host, [(path.as_str(), Some(text.as_str()))], || {
-        host.exec(SYSTEMCTL, &["daemon-reload"])?;
-        Ok(())
-    })
+    change_unit(host, &program.drop_in_path(), &text)
 }
 
 fn settings(host: &impl Host) -> Result<mysql_config::Settings> {
@@ -444,17 +444,30 @@ pub fn configure(host: &impl Host) -> Result<()> {
     let files = files.iter().map(|(path, content)| (*path, Some(content.as_str())));
     install_files(host, files, |_| Ok(()))?;
     let addresses = listen::addresses(host)?;
+    let own = [
+        program.drop_in_path(),
+        mysql_config::LISTEN.into(),
+        mysql_config::SETTINGS.into(),
+    ];
+    let on_disk = || -> Result<Vec<_>> { own.iter().map(|path| host.config(path)).collect() };
+    let before = on_disk()?;
     drop_in(host, program, &addresses)?;
     let settings = settings(host)?;
     mysql_config::write(host, &settings, &addresses)?;
-    if matches!(unit_state(host, program)?.as_str(), "failed" | "activating") {
-        // Broken files can be the reason, and they are right again. One that starts slowly is waited for.
+    let (state, repaired) = (unit_state(host, program)?, on_disk()? != before);
+    // Broken files can be the reason, and they are right again. Without that, only a person gives it new
+    // tries: this runs by itself, also before a deploy. One that starts slowly is waited for.
+    if repaired && matches!(state.as_str(), "failed" | "activating") {
+        clear_tries(host, program.unit)?;
+    }
+    if state == "activating" || (repaired && state == "failed") {
         host.exec(SYSTEMCTL, &["start", program.unit])?;
     }
     ensure!(is_active(host, program)?, "{} is not running", program.kind.name());
     settings.apply(host)?;
     if mysql_config::pending(host)? {
         if mysql_config::unused(host).unwrap_or(false) {
+            clear_tries(host, program.unit)?;
             host.exec(SYSTEMCTL, &["restart", program.unit])?;
             println!("{} restarted with the new settings", program.kind.name());
         } else {
@@ -489,6 +502,7 @@ fn restart(host: &impl Host, kind: DatabaseKind) -> Result<()> {
     );
     // It would not start again with a mistake in its files.
     mysql_config::check(host)?;
+    clear_tries(host, program.unit)?;
     host.exec(SYSTEMCTL, &["restart", program.unit])?;
     ensure!(
         !mysql_config::pending(host)?,

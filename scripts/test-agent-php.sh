@@ -249,7 +249,7 @@ EOF
         check "$other would still come from Ubuntu" \
             lacks "$(apt-cache policy "$other" | sed -n 's/.*Candidate: //p')" debsury
     done
-    answer=$("$agent" php status)
+    answer=$("$agent" php status | tr -d '\n')
     echo "       $answer"
     check "the status has both versions" grep -qE '"version":"8\.4".*"version":"8\.5"' <<<"$answer"
     check "neither is in use" lacks "$answer" '"in_use":true'

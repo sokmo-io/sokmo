@@ -430,6 +430,7 @@ pub(crate) fn listens(host: &impl Host, address: IpAddr) -> Result<bool> {
 }
 
 const ISSUE: &str = include_str!("postgres-tls.sh");
+const TLS: &str = "conf.d/90-sokmo-tls.conf";
 
 pub(crate) fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
     let listen = query(host, "postgres", "SHOW listen_addresses;")?;
@@ -509,17 +510,65 @@ fn install_tls(host: &impl Host, v: &str, names: &[String]) -> Result<(String, b
         }
     }
     let dir = format!("/etc/postgresql/{v}/main");
-    let current = query(host, "postgres", "SHOW ssl; SHOW ssl_cert_file; SHOW ssl_key_file;")?;
-    if current.trim() != format!("on\n{dir}/pg-server.pem\n{dir}/pg-server.key") {
-        postgres(
-            host,
-            &format!(
-                "ALTER SYSTEM SET ssl_cert_file = '{dir}/pg-server.pem';\nALTER SYSTEM SET ssl_key_file = '{dir}/pg-server.key';\nALTER SYSTEM SET ssl = on;"
-            ),
-        )?;
-        changed = true;
+    let (cert, key) = (format!("{dir}/pg-server.pem"), format!("{dir}/pg-server.key"));
+    // One file, because PostgreSQL does not start with a certificate and the key of another one.
+    let settings = format!("# Managed by Sokmo.\nssl = on\nssl_cert_file = '{cert}'\nssl_key_file = '{key}'\n");
+    let written = file(host, v, TLS, "read", "")?.strip_prefix('+') == Some(settings.as_str());
+    // What `ALTER SYSTEM` saved wins over every file. Older agents saved these same values there.
+    let others = query(
+        host,
+        "postgres",
+        &format!(
+            "SELECT count(*) FROM pg_file_settings WHERE sourcefile LIKE '%/postgresql.auto.conf'
+             AND name IN ('ssl', 'ssl_cert_file', 'ssl_key_file') AND setting NOT IN ('on', '{cert}', '{key}');"
+        ),
+    )?;
+    let others = others.trim() != "0";
+    if others || !written {
+        // The values of now first, in this file. Then each `RESET`, which is saved by itself, still leaves a
+        // certificate with its key, and the last step changes both at once.
+        let now = query(host, "postgres", NOW)?;
+        file(host, v, TLS, "write", &format!("# Managed by Sokmo.\n{now}"))?;
+        let later = query(host, "postgres", &later_sql(&cert, &key))?;
+        if !later.trim().is_empty() {
+            if written {
+                file(host, v, TLS, "write", &settings)?;
+            } else {
+                file(host, v, TLS, "remove", "")?;
+            }
+            bail!(
+                "Another file decides which certificate PostgreSQL uses: {}. Take ssl, ssl_cert_file and \
+                 ssl_key_file out of it, then try again. Nothing was changed.",
+                later.trim().replace('\n', ", ")
+            );
+        }
+        if others {
+            postgres(
+                host,
+                "ALTER SYSTEM RESET ssl_cert_file;\nALTER SYSTEM RESET ssl_key_file;\nALTER SYSTEM RESET ssl;",
+            )?;
+        }
+        file(host, v, TLS, "write", &settings)?;
     }
-    Ok((ca, changed))
+    Ok((ca, changed || others || !written))
+}
+
+/// The lines for the certificate that PostgreSQL would start with now.
+const NOW: &str = r"SELECT format('%s = ''%s''', s.name, replace(replace(coalesce(
+    (SELECT f.setting FROM pg_file_settings f WHERE lower(f.name) = s.name ORDER BY f.seqno DESC LIMIT 1),
+    s.boot_val), '\', '\\'), '''', ''''''))
+ FROM pg_settings s WHERE s.name IN ('ssl', 'ssl_cert_file', 'ssl_key_file') ORDER BY 1;";
+
+/// The files that PostgreSQL reads after Sokmo's and that want another certificate.
+fn later_sql(cert: &str, key: &str) -> String {
+    format!(
+        "SELECT DISTINCT sourcefile FROM pg_file_settings
+         WHERE seqno > coalesce((SELECT max(seqno) FROM pg_file_settings WHERE sourcefile LIKE '%/{TLS}'), 0)
+         AND sourcefile NOT LIKE '%/postgresql.auto.conf'
+         AND CASE lower(name) WHEN 'ssl' THEN NOT setting::boolean
+             WHEN 'ssl_cert_file' THEN setting <> '{cert}' WHEN 'ssl_key_file' THEN setting <> '{key}'
+             ELSE false END ORDER BY 1;"
+    )
 }
 
 fn remove_listener(host: &impl Host, address: IpAddr) -> Result<()> {
@@ -645,6 +694,281 @@ mod tests {
             eprintln!("skipped: needs OpenSSL 3 on PATH, as on Ubuntu");
         }
         found
+    }
+
+    /// A PostgreSQL of its own, with its files where Ubuntu has them as far as the agent can tell. Of
+    /// what it saves, each statement and each file by itself, only the first ones happen.
+    struct Cluster {
+        dir: tempfile::TempDir,
+        bin: String,
+        port: String,
+        left: std::cell::Cell<usize>,
+    }
+
+    const CONFIG: &str = "/etc/postgresql/18/main";
+
+    impl Cluster {
+        fn new() -> Result<Self> {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+            let cluster = Self {
+                dir: tempfile::tempdir()?,
+                bin: std::env::var("SOKMO_TEST_PG_BIN")?,
+                port: port.to_string(),
+                left: Default::default(),
+            };
+            let data = cluster.at("data");
+            cluster.program("initdb", &["-A", "trust", "-U", "postgres", "-N", "-D", &data])?;
+            for folder in ["etc/conf.d", "sokmo"] {
+                fs::create_dir_all(cluster.at(folder))?;
+            }
+            // As on Ubuntu: a certificate of the server's own, and the folder after it.
+            for name in ["own", "other"] {
+                let status = Command::new("openssl")
+                    .args(["req", "-new", "-x509", "-nodes", "-days", "9", "-newkey", "rsa:2048"])
+                    .args(["-subj", "/CN=own.example.com", "-keyout"])
+                    .arg(cluster.at(&format!("etc/{name}.key")))
+                    .arg("-out")
+                    .arg(cluster.at(&format!("etc/{name}.pem")))
+                    .stderr(std::process::Stdio::null())
+                    .status()?;
+                ensure!(status.success());
+                fs::set_permissions(
+                    cluster.at(&format!("etc/{name}.key")),
+                    fs::Permissions::from_mode(0o600),
+                )?;
+            }
+            let etc = cluster.at("etc");
+            fs::write(
+                cluster.at("etc/postgresql.conf"),
+                format!(
+                    "data_directory = '{data}'\nhba_file = '{data}/pg_hba.conf'\nident_file = '{data}/pg_ident.conf'
+port = {port}\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = ''\nfsync = off
+ssl = on\nssl_cert_file = '{etc}/own.pem'\nssl_key_file = '{etc}/own.key'\ninclude_dir = 'conf.d'\n"
+                ),
+            )?;
+            Ok(cluster)
+        }
+
+        fn at(&self, name: &str) -> String {
+            format!("{}/{name}", self.dir.path().display())
+        }
+
+        fn program(&self, name: &str, args: &[&str]) -> Result<bool> {
+            let null = std::process::Stdio::null;
+            let mut command = Command::new(format!("{}/{name}", self.bin));
+            Ok(command.args(args).stdout(null()).stderr(null()).status()?.success())
+        }
+
+        fn restart(&self) -> Result<bool> {
+            let etc = self.at("etc");
+            self.program("pg_ctl", &["stop", "-w", "-m", "fast", "-D", &etc])?;
+            self.program("pg_ctl", &["start", "-w", "-D", &etc])
+        }
+
+        fn sql(&self, sql: &str) -> Result<String> {
+            let output = Command::new(format!("{}/psql", self.bin))
+                .args([
+                    "-XAtq",
+                    "-U",
+                    "postgres",
+                    "-p",
+                    &self.port,
+                    "-d",
+                    "postgres",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                ])
+                .args(["-c", &sql.replace(CONFIG, &self.at("etc"))])
+                .env("PGHOST", "127.0.0.1")
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "{sql}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(String::from_utf8(output.stdout)?.replace(&self.at("etc"), CONFIG))
+        }
+
+        fn save(&self) -> Result<()> {
+            self.left.set(self.left.get().checked_sub(1).context("no power")?);
+            Ok(())
+        }
+    }
+
+    impl Drop for Cluster {
+        fn drop(&mut self) {
+            let _ = self.program("pg_ctl", &["stop", "-m", "immediate", "-D", &self.at("etc")]);
+        }
+    }
+
+    impl Host for Cluster {
+        fn config(&self, path: &str) -> Result<Option<String>> {
+            Ok(fs::read_to_string(path.replace("/var/lib/sokmo", &self.at("sokmo"))).ok())
+        }
+
+        fn run(&self, _: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+            let input = std::str::from_utf8(input)?;
+            if args.contains(&"pg-tls") {
+                let args: Vec<_> = args
+                    .iter()
+                    .map(|arg| arg.replace("/var/lib/sokmo", &self.at("sokmo")))
+                    .collect();
+                ensure!(Command::new("/bin/sh").args(args).status()?.success());
+            } else if args.contains(&"pg-pair") {
+                let args = args[4..].iter().map(|arg| {
+                    arg.replace(CONFIG, &self.at("etc"))
+                        .replace("/usr/lib/postgresql/18/bin", &self.bin)
+                });
+                let output = Command::new("/bin/sh").args(args).output()?;
+                return Ok(String::from_utf8(output.stdout)?);
+            } else if args.contains(&"pg-config") {
+                let path = self.at(&format!("etc/{}", args[9]));
+                if args[8] == "read" {
+                    let text = fs::read_to_string(&path).map(|text| text.replace(&self.at("etc"), CONFIG));
+                    return Ok(text.map_or(String::new(), |text| format!("+{text}")));
+                }
+                self.save()?;
+                if args[8] == "remove" {
+                    crate::host::remove(&path)?;
+                    return Ok(String::new());
+                }
+                crate::host::replace(&path, input.replace(CONFIG, &self.at("etc")).as_bytes(), 0o600)?;
+            } else {
+                let mut said = String::new();
+                for sql in input.split_inclusive(';').filter(|sql| !sql.trim().is_empty()) {
+                    if sql.contains("ALTER SYSTEM") {
+                        self.save()?;
+                    }
+                    said += &self.sql(sql)?;
+                }
+                return Ok(said);
+            }
+            Ok(String::new())
+        }
+    }
+
+    /// The power can go after each file and each setting that is saved.
+    #[test]
+    #[ignore = "needs the programs of a PostgreSQL"]
+    fn a_certificate_setup_that_is_cut_off_leaves_a_postgresql_that_starts() -> Result<()> {
+        use crate::system::postgres_config::check_pair;
+        ensure!(openssl_3());
+        let cluster = Cluster::new()?;
+        let auto = cluster.at("data/postgresql.auto.conf");
+        let ours = format!("on\n{CONFIG}/pg-server.pem\n{CONFIG}/pg-server.key\n");
+        let set = |name: &str, value: &str| format!("ssl_{name}_file = '{value}'\n");
+        let names = ["203.0.113.9".to_owned()];
+        let before = [
+            String::new(),
+            // From an older agent: all of it, and only the start.
+            set("cert", &cluster.at("etc/pg-server.pem"))
+                + &set("key", &cluster.at("etc/pg-server.key"))
+                + "ssl = 'on'\n",
+            set("cert", &cluster.at("etc/pg-server.pem")),
+            // From somebody else.
+            set("cert", &cluster.at("etc/other.pem")) + &set("key", &cluster.at("etc/other.key")),
+            "ssl = 'off'\n".into(),
+        ];
+        for (case, settings) in before.iter().enumerate() {
+            for steps in 0.. {
+                for name in ["pg-server.key", "pg-server.pem", TLS] {
+                    crate::host::remove(&cluster.at(&format!("etc/{name}")))?;
+                }
+                fs::write(&auto, "")?;
+                ensure!(cluster.restart()?, "PostgreSQL does not start by itself");
+                fs::write(&auto, settings)?;
+                if matches!(case, 1 | 2) {
+                    cluster.left.set(2);
+                    let _ = install_tls(&cluster, "18", &names);
+                    crate::host::remove(&cluster.at(&format!("etc/{TLS}")))?;
+                }
+
+                cluster.left.set(steps);
+                let done = install_tls(&cluster, "18", &names).is_ok();
+                let started = cluster.restart()?;
+                // What an older agent left halfway is repaired by the file, not before.
+                ensure!(
+                    started || (case == 2 && steps <= 1),
+                    "case {case}, cut off after {steps}"
+                );
+                // Apps that ask for TLS come in at every moment, unless somebody had turned it off.
+                ensure!(
+                    !started || case == 4 || cluster.sql("SHOW ssl")? == "on\n",
+                    "case {case}, cut off after {steps}: no TLS"
+                );
+                ensure!(
+                    check_pair(&cluster, "18").is_ok() == started,
+                    "case {case}, {steps}: the check is wrong"
+                );
+                if !started {
+                    continue;
+                }
+                cluster.left.set(usize::MAX);
+                install_tls(&cluster, "18", &names)?;
+                check_pair(&cluster, "18")?;
+                ensure!(
+                    !install_tls(&cluster, "18", &names)?.1,
+                    "it changes something each time"
+                );
+                if done {
+                    let settings = "SHOW ssl; SHOW ssl_cert_file; SHOW ssl_key_file";
+                    ensure!(cluster.restart()? && cluster.sql(settings)? == ours);
+                    println!("case {case}: {steps} steps");
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// PostgreSQL reads the files of `conf.d` by their names, and the last one wins.
+    #[test]
+    #[ignore = "needs the programs of a PostgreSQL"]
+    fn a_later_file_with_another_certificate_stops_the_setup_before_it_changes_anything() -> Result<()> {
+        ensure!(openssl_3());
+        let cluster = Cluster::new()?;
+        let names = ["203.0.113.9".to_owned()];
+        let (later, tls) = (
+            cluster.at("etc/conf.d/99-local.conf"),
+            cluster.at(&format!("etc/{TLS}")),
+        );
+        fs::write(&later, format!("ssl_cert_file = '{}'\n", cluster.at("etc/own.pem")))?;
+        ensure!(cluster.restart()?);
+        cluster.left.set(usize::MAX);
+        let error = install_tls(&cluster, "18", &names).err().context("it went on")?;
+        assert!(error.to_string().contains("conf.d/99-local.conf"), "{error}");
+        assert!(!fs::exists(&tls)? && cluster.restart()?);
+        assert_eq!(cluster.sql("SHOW ssl")?, "on\n");
+
+        // A key with a password, which only PostgreSQL knows: nobody else can tell whether it is the right one.
+        let (key, locked) = (cluster.at("etc/own.key"), cluster.at("etc/locked.key"));
+        let status = Command::new("openssl")
+            .args([
+                "pkcs8",
+                "-topk8",
+                "-passout",
+                "pass:planted",
+                "-in",
+                &key,
+                "-out",
+                &locked,
+            ])
+            .status()?;
+        ensure!(status.success());
+        fs::write(&later, format!("ssl_key_file = '{locked}'\n"))?;
+        let error = crate::system::postgres_config::check_pair(&cluster, "18").err();
+        assert!(
+            error
+                .context("it was let through")?
+                .to_string()
+                .contains("has a password")
+        );
+
+        // One that wants the same is none of our business.
+        fs::write(&later, "ssl = yes\n")?;
+        install_tls(&cluster, "18", &names)?;
+        assert!(fs::exists(&tls)? && cluster.restart()?);
+        Ok(())
     }
 
     #[test]

@@ -474,6 +474,7 @@ fn record(id: u64) -> Record {
         uid: 1000 + u32::try_from(id).unwrap(),
         site,
         installed: BTreeMap::new(),
+        coming: BTreeMap::new(),
     }
 }
 

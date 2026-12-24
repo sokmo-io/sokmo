@@ -525,6 +525,29 @@ async fn a_switch_waits_for_nothing(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test(app = local_storage)]
+async fn a_server_that_waits_for_its_postgresql_is_not_called_unreachable(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    for (said, words) in [
+        ("Connection timed out", "Sokmo cannot reach "),
+        (
+            "Error: PostgreSQL has not said yet whether the switch happened",
+            "so Sokmo does not know yet which database the site uses.",
+        ),
+    ] {
+        let (waits, more) = Box::pin(it.told(FakeResponse::exit(1).stderr(said))).await?;
+        assert!(more && waits.status == RestoreStatus::Switching);
+        assert!(waits.error.as_ref().unwrap().contains(words), "{:?}", waits.error);
+    }
+    let done = answer("succeeded", "switching_database", r#","problem":null"#);
+    let (live, _) = Box::pin(it.told(done)).await?;
+    assert_eq!((live.status, live.error), (RestoreStatus::Live, None));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn trouble_in_the_panel_does_not_end_what_the_server_does(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
