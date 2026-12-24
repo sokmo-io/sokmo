@@ -34,6 +34,7 @@ use crate::http::resources::{
 use crate::http::server_contents::{ServerContents, ServerLists};
 use crate::http::server_logs::ServerLogs;
 use crate::http::server_programs::ServerPrograms;
+use crate::http::server_security::{self, SecurityReport};
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, PROVISION_STEPS, PostgresChoice,
     PostgresVersion, Project, Provider, Server, ServerDatabase, ServerPolicy, ServerProgram, ServerRole, ServerStatus,
@@ -470,6 +471,7 @@ pub enum ServerTab {
     Databases,
     Backups,
     Access,
+    Security,
     Updates,
     Logs,
     Settings,
@@ -685,6 +687,16 @@ pub async fn show(
     } else {
         None
     };
+    let security = if tab == Some(ServerTab::Security) {
+        Some(Box::pin(SecurityReport::of(&server, can_manage)).await?)
+    } else {
+        None
+    };
+    let security_count = match &security {
+        Some(report) => report.known_count(),
+        None if settled => server_security::count_of(&server).await?,
+        None => None,
+    };
     let logs = if tab == Some(ServerTab::Logs) {
         Some(ServerLogs::of(&server, &programs).await?)
     } else {
@@ -728,6 +740,7 @@ pub async fn show(
         Some(ServerTab::Databases) => format!("Databases on {}", server.name),
         Some(ServerTab::Backups) => format!("Backups of {}", server.name),
         Some(ServerTab::Access) => format!("Access to {}", server.name),
+        Some(ServerTab::Security) => format!("Security of {}", server.name),
         Some(ServerTab::Updates) => format!("Updates of {}", server.name),
         Some(ServerTab::Logs) => format!("Logs of {}", server.name),
         Some(ServerTab::Settings) => format!("Settings of {}", server.name),
@@ -770,6 +783,10 @@ pub async fn show(
             }
             if let Some(logs) = logs {
                 logs,
+            }
+            security_count,
+            if let Some(security) = security {
+                security,
             }
             if let Some(host) = database_server {
                 database_sizes => inertia::optional(async move || {

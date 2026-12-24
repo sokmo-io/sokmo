@@ -1,11 +1,12 @@
 import { useMemo } from 'react';
-import { usePage } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { SegBar } from '@/components/charts';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { useFirstRun } from '@/components/FirstRun';
+import { Menu } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
 import { byUrgency, FEW_SERVERS, ServerGroups, useRack, useServerGroups } from '@/components/ServerRack';
 import { ServerWide } from '@/components/ServerWide';
@@ -32,6 +33,7 @@ export default function ServersIndex({ servers, sites, site_counts: counts, proj
     const { projects = [] } = usePage().props;
     const run = useFirstRun();
     const roomy = useRoomy();
+    const ready = servers.some((server) => server.status === 'ready');
     const settingUp = servers.some((server) => server.status === 'provisioning');
 
     useSitesPoll(settingUp, 4000, ['servers', 'site_counts', 'fleet']);
@@ -55,18 +57,40 @@ export default function ServersIndex({ servers, sites, site_counts: counts, proj
                         : undefined
                 }
                 actionsClassName="max-sm:w-auto"
+                menu={
+                    ready &&
+                    !roomy && (
+                        <Menu
+                            size="md"
+                            label="More about the servers"
+                            items={[
+                                {
+                                    label: 'Security of all servers',
+                                    icon: 'security',
+                                    onSelect: () => router.visit('/servers/security'),
+                                },
+                            ]}
+                        />
+                    )
+                }
                 actions={
-                    manage &&
                     servers.length > 0 && (
                         <>
+                            {ready && roomy && (
+                                <Button href="/servers/security" icon="security" variant="default">
+                                    Security
+                                </Button>
+                            )}
                             {canMove && roomy && <SelectButton selection={selection} />}
-                            <Button
-                                href={'/servers/create' + (project ? `?project=${project.id}` : '')}
-                                icon="server"
-                                variant="primary"
-                            >
-                                Add a server
-                            </Button>
+                            {manage && (
+                                <Button
+                                    href={'/servers/create' + (project ? `?project=${project.id}` : '')}
+                                    icon="server"
+                                    variant="primary"
+                                >
+                                    Add a server
+                                </Button>
+                            )}
                         </>
                     )
                 }

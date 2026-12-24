@@ -14,6 +14,7 @@ import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
 import { projectStates } from './projectStates.mjs';
 import { ownPairPages } from './ownPairStates.mjs';
+import { allSecurityPages, securityPages } from './securityPages.mjs';
 import { pairPages } from './serverPairs.mjs';
 import { visitorPages } from './visitors.mjs';
 
@@ -1658,6 +1659,9 @@ export function pages({
             },
         },
         { name: 'server-access', path: `/servers/${longServer}/access` },
+        { name: 'server-security', path: `/servers/${longServer}/security` },
+        ...securityPages(longServer),
+        ...allSecurityPages,
         { name: 'server-updates', path: `/servers/${longServer}/updates` },
         {
             name: 'server-logs',
@@ -2594,8 +2598,9 @@ export function fleetPages({ server, project, site }) {
         { name: 'backups-filters', path: '/backups', press: ['Filter'] },
         { name: 'diary-filters', path: '/audit', press: ['Filter'] },
         { name: 'servers', path: '/servers' },
+        { name: 'servers-security', path: '/servers/security' },
         { name: 'server', path: `/servers/${server}` },
-        ...['sites', 'databases', 'backups', 'access', 'updates', 'settings'].map((tab) => ({
+        ...['sites', 'databases', 'backups', 'access', 'security', 'updates', 'settings'].map((tab) => ({
             name: `server-${tab}`,
             path: `/servers/${server}/${tab}`,
         })),

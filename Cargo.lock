@@ -5582,6 +5582,7 @@ dependencies = [
  "md-5",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sokmo-engine",
  "tempfile",
 ]

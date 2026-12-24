@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::IpAddr;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -35,6 +35,21 @@ pub trait Host {
 
     fn config(&self, path: &str) -> Result<Option<String>> {
         read(path)
+    }
+
+    /// Whose a file is, and since when it is there. Never through a link.
+    fn owner(&self, path: &str) -> Result<Option<Owner>> {
+        Ok(metadata(path)?.map(|m| Owner {
+            uid: m.uid(),
+            gid: m.gid(),
+            mode: m.mode() & 0o7777,
+            changed: m.mtime(),
+        }))
+    }
+
+    /// The start of a file in a home, which its user can swap for anything at any time.
+    fn read_from_home(&self, path: &str, uid: u32, most: u64) -> Result<Option<String>> {
+        read_from_home(path, uid, most)
     }
 
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
@@ -271,6 +286,33 @@ pub fn metadata(path: &str) -> Result<Option<fs::Metadata>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// What [`Host::owner`] says.
+#[derive(Clone, Copy, Debug)]
+pub struct Owner {
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
+    pub changed: i64,
+}
+
+/// The check and the reading use one open file, so a link that appears in between leads nowhere. A pipe
+/// does not stop it, and a file of anybody else is refused.
+fn read_from_home(path: &str, uid: u32, most: u64) -> Result<Option<String>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    let file = match file {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let m = file.metadata()?;
+    ensure!(m.is_file() && (m.uid() == uid || m.uid() == 0), "Unsafe file {path}");
+    let mut data = Vec::new();
+    file.take(most).read_to_end(&mut data)?;
+    Ok(Some(String::from_utf8_lossy(&data).into_owned()))
 }
 
 pub fn read(path: &str) -> Result<Option<String>> {

@@ -436,6 +436,22 @@ export function formatNear(value: string, now: Date = new Date()): string {
     return formatDateTime(value, now);
 }
 
+/** "today", "yesterday", "Sunday" in the last week, else "8 Dec": the day alone, in as few words as it takes. */
+export function formatDayName(value: string, now: Date = new Date()): string {
+    const date = toDate(value);
+    if (!date) {
+        return value;
+    }
+    const days = daysBetween(date, now);
+    if (days === 0) {
+        return 'today';
+    }
+    if (days === 1) {
+        return 'yesterday';
+    }
+    return days > 1 && days < 7 ? date.toLocaleDateString('en-GB', { weekday: 'long' }) : formatDate(value, now);
+}
+
 /** "1 day 4 h", "3 h 20 min": how much time lies between two moments, in words. */
 export function formatSpan(ms: number): string {
     const minutes = Math.max(1, Math.round(ms / 60_000));

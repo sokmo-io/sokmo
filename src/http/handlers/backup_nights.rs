@@ -9,7 +9,7 @@ use laravel::time::tz::{TimeZone, TimeZoneDatabase};
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
 
-use super::backups::SiteCoverage;
+use crate::actions::backup_coverage::SiteCoverage;
 use crate::models::{BackupDefault, BackupEvery, BackupPlan, BackupStatus, Server, Site};
 
 const NIGHTS: usize = 14;

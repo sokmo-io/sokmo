@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::actions::panel_updates;
 use crate::http::resources::ProjectRef;
-use crate::models::{PanelUpdate, Project, Team, TeamRole, User};
+use crate::models::{PanelUpdate, Project, TeamOption, User, shown_teams};
 use crate::support::first_run::FirstRun;
 use crate::support::status::{FleetCounts, Overall};
 
@@ -61,16 +61,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 id: team.model.public_id,
                 name: team.model.name.clone(),
             },
-            teams => inertia::lazy(async move || {
-                let memberships = user.teams().joined()
-                    .query(|teams| teams.order_by(Team::name).order_by(Team::id))
-                    .get().await?;
-                Ok::<_, laravel::Error>(memberships.into_iter().map(|membership| TeamOption {
-                    id: membership.model.public_id,
-                    name: membership.model.name,
-                    role: membership.join.role,
-                }).collect::<Vec<_>>())
-            }),
+            teams => inertia::lazy(async move || shown_teams(user.id).await),
             fleet => inertia::lazy(async move || {
                 let counts = FleetCounts::for_team(team_id).await?;
                 let overall = counts.overall(team_id).await?;
@@ -105,14 +96,6 @@ struct UserSummary {
 struct TeamSummary {
     id: Uuid,
     name: String,
-}
-
-/// A team the user belongs to, for the team switcher.
-#[derive(Serialize)]
-struct TeamOption {
-    id: Uuid,
-    name: String,
-    role: TeamRole,
 }
 
 /// The fleet at a glance, for the header dot, the sidebar and the overview headline. `overall`

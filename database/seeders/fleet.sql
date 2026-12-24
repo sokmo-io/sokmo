@@ -174,6 +174,40 @@ FROM plan p JOIN my_servers s ON s.name = p.name, t0, generate_series(0, 1 + p.p
   LATERAL (SELECT n - (g * 4 + 1 || ' days')::interval AS at) time,
   LATERAL (SELECT count(*)::int AS sites, coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name)) FILTER (WHERE runtime = 'php'), '[]') AS stopped FROM my_sites WHERE server_id = s.id) hosted;
 
+-- What each server says about its security. A few have something to look at, and one risk is accepted.
+INSERT INTO server_securities(server_id, facts, memory, asked_at, looked_at, certificates_at, created_at, updated_at)
+SELECT s.id, jsonb_build_object('now', clock.now,
+  'sign_in', jsonb_build_object('ports', '[22]'::jsonb, 'penalties', s.os_version = '26.04', 'users', jsonb_build_array(
+    jsonb_build_object('user', 'root', 'root', CASE WHEN p.pos IN (9, 15) THEN 'yes' ELSE 'without-password' END, 'password', p.pos IN (9, 15)),
+    jsonb_build_object('user', 'sokmo'))),
+  'keys', (SELECT jsonb_agg(jsonb_build_object('user', 'root', 'fingerprint', 'SHA256:example' || i, 'kind', 'ssh-ed25519',
+    'comment', name, 'file', '/root/.ssh/authorized_keys')) FROM people WHERE i <= 1 + p.pos % 5),
+  'key_uses', (SELECT jsonb_agg(jsonb_build_object('fingerprint', 'SHA256:example' || i, 'at', clock.now - i * i * 90000)) FROM people),
+  'full_rights', '[{"user":"root","through":["user_id"]}]'::jsonb,
+  'listeners', jsonb_build_array('{"address":"0.0.0.0","port":22,"program":"sshd","user":"root"}'::jsonb)
+    || CASE WHEN p.role <> 'database' THEN '[{"address":"*","port":80,"program":"caddy","user":"caddy"},{"address":"*","port":443,"program":"caddy","user":"caddy"}]' ELSE '[]' END::jsonb
+    || CASE WHEN p.role <> 'app' THEN '[{"address":"127.0.0.1","port":5432,"program":"postgres","user":"postgres"}]' ELSE '[]' END::jsonb
+    || CASE WHEN p.pos IN (3, 8, 20) THEN '[{"address":"*","port":8080,"program":"node","user":"root"}]' ELSE '[]' END::jsonb,
+  'firewall', jsonb_build_object('active', true, 'closed', true, 'rules',
+    (SELECT jsonb_agg(jsonb_build_object('allow', true, 'ports', jsonb_build_array(port, port), 'protocol', 'tcp'))
+     FROM unnest(ARRAY[22, 80, 443] || CASE WHEN p.pos IN (3, 8, 20) THEN ARRAY[8080] ELSE ARRAY[]::int[] END) port)),
+  'blocking', '{"running":true,"banned":2,"tries":5,"seconds":3600}'::jsonb,
+  'automatic_updates', true, 'restart', '{"waits":false}'::jsonb,
+  'sites', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', x.id, 'user', 'site_' || x.id, 'groups', '[]'::jsonb, 'debug', p.pos = 16 AND x.first = 1,
+      'home', jsonb_build_object('path', '/home/site_' || x.id, 'user', 'site_' || x.id, 'group', 'site_' || x.id, 'mode', 488),
+      'folder', jsonb_build_object('path', '/home/site_' || x.id || '/' || x.slug, 'user', 'site_' || x.id, 'group', 'site_' || x.id, 'mode', 493),
+      'env', jsonb_build_object('path', '/home/site_' || x.id || '/' || x.slug || '/shared/.env', 'user', 'site_' || x.id, 'group', 'site_' || x.id, 'mode', 384))), '[]')
+    FROM (SELECT id, slug, row_number() OVER (ORDER BY id) AS first FROM my_sites WHERE server_id = s.id) x),
+  'certificates', (SELECT coalesce(jsonb_agg(jsonb_build_object('site', id, 'name', domain, 'from', clock.now - 2592000, 'until', clock.now + 5184000,
+      'issuer', 'Let''s Encrypt', 'trusted', true)), '[]') FROM my_sites WHERE server_id = s.id)),
+  '{}', at, at, at, at, at
+FROM plan p JOIN my_servers s ON s.name = p.name, t0, LATERAL (SELECT extract(epoch FROM now())::bigint AS now) clock,
+  LATERAL (SELECT n - (p.pos * 2 || ' minutes')::interval AS at) time;
+INSERT INTO security_acceptances(server_id, user_id, user_name, kind, subjects, title, reason, until, created_at, updated_at)
+SELECT s.id, owner, u.name, 'open_port', '["8080/tcp"]', 'Port 8080 is open to everyone', 'The preview for one client. It goes when the shop is live.',
+  n + interval '90 days', n - interval '5 days', n - interval '5 days'
+FROM my_servers s JOIN t0 ON true JOIN users u ON u.id = owner WHERE s.name = 'sandbox-1';
+
 INSERT INTO daemons(site_id, kind, unit_name, status, created_at, updated_at, last_run_at, last_run_failed, checked_at)
 SELECT s.id, k, s.slug || CASE k WHEN 'web' THEN '-web.service' WHEN 'worker' THEN '-worker@.service' ELSE '-scheduler.timer' END, CASE WHEN s.status = 'down' AND k = 'web' THEN 'failed' WHEN s.status = 'waiting' THEN 'inactive' ELSE 'active' END, n, n,
   CASE WHEN k = 'scheduler' AND s.status <> 'waiting' THEN n - interval '40 seconds' END, CASE WHEN k = 'scheduler' THEN false END, n FROM my_sites s, t0, unnest(ARRAY['web','worker','scheduler']) k;

@@ -65,6 +65,7 @@ pub mod php;
 pub mod provision;
 pub mod restore;
 pub mod runner;
+pub mod security;
 pub mod shell;
 pub mod site;
 pub mod step;

@@ -294,6 +294,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
             "rollback_site",
             "run_command",
             "server_metrics",
+            "server_security",
             "set_env",
             "set_visitors",
             "site_status",
@@ -302,6 +303,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
 
     for (name, read_only) in [
         ("server_metrics", true),
+        ("server_security", true),
         ("run_command", false),
         ("create_database", false),
     ] {
@@ -994,6 +996,10 @@ async fn metric_windows_and_app_commands_are_closed_sets() {
     assert_eq!(data["status"], "missing");
     assert_eq!(data["history"], json!([]));
     let (_, hidden) = send(OTHER_TEAM_TOKEN, "server_metrics", json!({"server_id":1})).await;
+    assert_eq!(hidden["result"]["isError"], true);
+    let (_, security) = send(READ_TOKEN, "server_security", json!({"server_id":1})).await;
+    assert_eq!(security["result"]["structuredContent"]["things"], json!(null));
+    let (_, hidden) = send(OTHER_TEAM_TOKEN, "server_security", json!({"server_id":1})).await;
     assert_eq!(hidden["result"]["isError"], true);
     let (_, invalid) = send(READ_TOKEN, "server_metrics", json!({"server_id":1, "window":"7d"})).await;
     assert_eq!(invalid["result"]["isError"], true);

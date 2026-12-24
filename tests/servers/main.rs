@@ -21,6 +21,7 @@ mod server_logs;
 mod server_metrics;
 mod server_pairs;
 mod server_removal;
+mod server_security;
 mod server_tabs;
 mod server_updates;
 mod server_visitors;

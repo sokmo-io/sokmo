@@ -164,6 +164,15 @@ Agent 0.13.0 says which updates wait and what still runs replaced files ([decisi
 - **Panel.** `ServerUpkeep` asks `updates status` every 5 minutes and keeps the answer in `server_updates` as it came. The pages say "up to date" only if every source was read in the last 48 hours; without an answer, that time goes on. Entries a panel does not know are skipped and counted, and the server is then "unknown".
 - **Older agents.** They are not asked. The page then shows Ubuntu's own count from the health script and says that PHP and PostgreSQL are not in it.
 
+## Security of a server
+
+Agent 0.15.0 answers `security look <since> [certificates]` with facts and no judgement: what sshd accepts, keys as fingerprints, who has full rights, what listens, the firewall, fail2ban, the setting for updates, and owner and mode of each site's folder and `.env`. The code is in `crates/sokmo-agent/src/security.rs`; what never leaves the server is in [The security checks](security-checks.md#what-the-server-is-asked).
+
+- **Rules.** `crates/sokmo-engine/src/security` holds the 14 checks as plain functions. A rule can change without a new agent. A part that is missing in the answer gives "could not be read".
+- **Panel.** `ServerUpkeep` asks once an hour, at a minute that differs from server to server, and with `certificates` once a day. `LookAtSecurity` asks at once, for a person who pressed **Check now**. `server_securities` keeps the newest answer, what the rules said, since when each finding is there, and when a key was last used, because the journal of a server forgets. The page reads only that row and judges again on each visit, so a new backup or a changed site counts at once. A look that a person asked for has a limit.
+- **Accepted.** `security_acceptances` keeps the kind and the subjects, such as `8080/tcp`, with a reason and an end of at most a year. What is not in the list is new.
+- **Proof.** `scripts/test-agent-security.sh` makes each weak spot on a server you can throw away, looks, and puts it right again.
+
 ## Server layout
 
 Sites set up before per-site users were introduced must be set up again.

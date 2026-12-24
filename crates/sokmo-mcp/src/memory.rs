@@ -40,6 +40,24 @@ impl State {
         find_site(&mut self.sites, caller, site_id)
     }
 
+    fn server(&self, caller: &Caller, server_id: i64) -> Result<(), PanelError> {
+        let there = self
+            .servers
+            .iter()
+            .any(|(team, server)| *team == caller.team_id && server.id == server_id);
+        let reached = caller.sites.is_none()
+            || self.sites.iter().any(|entry| {
+                entry.team_id == caller.team_id
+                    && entry.status.site.server_id == server_id
+                    && caller.may_reach(entry.status.site.id)
+            });
+        if there && reached {
+            Ok(())
+        } else {
+            Err(PanelError::NotFound("Server not found in this team.".into()))
+        }
+    }
+
     fn queue(&mut self, caller: &Caller, site_id: i64, sha: Option<String>) -> Result<DeploymentStarted, PanelError> {
         let entry = find_site(&mut self.sites, caller, site_id)?;
         let busy = entry.deployments.last().is_some_and(|log| {
@@ -169,20 +187,7 @@ impl PanelApi for InMemoryPanel {
         server_id: i64,
         window: crate::MetricsWindow,
     ) -> Result<crate::ServerMetrics, PanelError> {
-        let state = lock(&self.state);
-        if !state
-            .servers
-            .iter()
-            .any(|(team, server)| *team == caller.team_id && server.id == server_id)
-            || (caller.sites.is_some()
-                && !state.sites.iter().any(|entry| {
-                    entry.team_id == caller.team_id
-                        && entry.status.site.server_id == server_id
-                        && caller.may_reach(entry.status.site.id)
-                }))
-        {
-            return Err(PanelError::NotFound("Server not found in this team.".into()));
-        }
+        lock(&self.state).server(caller, server_id)?;
         Ok(crate::ServerMetrics {
             server_id,
             window,
@@ -190,6 +195,21 @@ impl PanelApi for InMemoryPanel {
             latest: None,
             history: vec![],
             installed: vec![],
+        })
+    }
+
+    async fn server_security(&self, caller: &Caller, server_id: i64) -> Result<crate::ServerSecurity, PanelError> {
+        lock(&self.state).server(caller, server_id)?;
+        Ok(crate::ServerSecurity {
+            server_id,
+            looked_at: None,
+            old: false,
+            agent_needed: None,
+            to_look_at: 0,
+            not_read: 0,
+            things: None,
+            accepted: None,
+            fine: None,
         })
     }
 

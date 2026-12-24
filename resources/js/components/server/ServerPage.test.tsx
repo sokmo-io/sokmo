@@ -9,6 +9,7 @@ import Show from '@/pages/Servers/Show';
 import { serverParts } from '@/lib/serverParts';
 import type { ServerDetail, SiteUnit } from '@/types/models';
 import type { ServerBackups, ServerShowPageProps, ServerTab } from '@/types/pages';
+import type { SecurityReport } from '@/types/security';
 
 import { FixDialog } from './FixDialog';
 import { ServerPlace } from './ServerPlace';
@@ -96,6 +97,37 @@ const database = {
     app_server: 'web',
     app_server_id: 'one',
 };
+const looked: SecurityReport = {
+    agent_needed: null,
+    looked_at: at,
+    watched_since: at,
+    looking: false,
+    failed_at: null,
+    old: false,
+    count: 0,
+    unread: 0,
+    detail: {
+        checks: [],
+        things: [],
+        accepted: [],
+        picture: {
+            web: true,
+            ssh_port: 22,
+            groups: { sign_in: 'fine', network: 'fine', updates: 'fine', sites: 'fine', data: 'fine' },
+            ports: [],
+            more_ports: 0,
+            sites: [],
+            sites_total: 0,
+            people: [],
+            people_total: 0,
+            programs: [],
+            updated_at: null,
+            backup_at: null,
+            tested_at: null,
+            backups: false,
+        },
+    },
+};
 const props = (tab: ServerTab, sites: number, more: Partial<ServerShowPageProps> = {}): ServerShowPageProps => ({
     server,
     sites: Array.from({ length: sites }, (_, i) => site(i)),
@@ -126,7 +158,7 @@ afterEach(() => {
 it('has a page for each list that has something in it, and no empty ones', () => {
     const of = (lists?: ServerShowPageProps['lists'], tab: ServerTab = 'overview') =>
         parts(tab, 1, { lists }).map((part) => part.tab);
-    const always = ['access', 'updates', 'logs', 'settings'];
+    const always = ['access', 'security', 'updates', 'logs', 'settings'];
     expect(of()).toEqual(['overview', ...always]);
     expect(of({ sites: true, databases: false, backups: false })).toEqual(['overview', 'sites', ...always]);
     expect(of({ sites: true, databases: true, backups: true })).toEqual([
@@ -235,13 +267,15 @@ it('says the same state on every tab and shows one part at a time', () => {
         databases: 'databases-title',
         backups: 'a',
         access: 'host-key',
+        security: 'layers-title',
         updates: 'system-title',
         logs: 'a',
         settings: 'remove-server',
     };
     const logs = { sources: ['system' as const], sites_live: true };
+    const security = looked;
     for (const tab of Object.keys(cards) as ServerTab[]) {
-        const box = page(tab, 8, { databases: [database], backups, logs });
+        const box = page(tab, 8, { databases: [database], backups, logs, security });
         expect(box.querySelector('header')?.textContent).toContain('1 site is down');
         for (const [other, id] of Object.entries(cards)) {
             const found = box.querySelector(
@@ -269,6 +303,7 @@ it('has the same parts in the menu beside the page, with settings last', () => {
         'Overview',
         'Sites1 down',
         'Access',
+        'Security',
         'Updates',
         'Logs',
         'Settings',

@@ -5,8 +5,9 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use super::backup_nights::{self, Night};
-use super::backups::{Coverage, KeyState, OldServer};
+use super::backups::KeyState;
 use super::restore_tests::RestoreTests;
+use crate::actions::backup_coverage::{Coverage, OldServer};
 use crate::actions::{backup_retention, backups, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
@@ -113,7 +114,6 @@ impl SiteBackups {
         };
         let plan = BackupPlan::query()
             .filter(BackupPlan::site_id.eq(site.id))
-            .with(BackupPlan::storage_connection)
             .first()
             .await?;
         let last_good_at = good.as_ref().and_then(|backup| backup.finished_at);
@@ -127,14 +127,16 @@ impl SiteBackups {
         let server = Server::find_or_fail(backups::database_server(site)).await?;
         let tests = RestoreTests::load(site, &server, good.as_ref(), plan.as_ref()).await?;
         let plan = plan.map(|plan| {
-            let connection = plan.storage_connection.as_ref();
+            let connection = storage
+                .iter()
+                .find(|option| Some(option.key) == plan.storage_connection_id);
             PlanState {
                 state: Coverage::of(plan.every, plan.failing_since, plan.turned_on_at, last_good_at),
                 failing: plan.failing_since.is_some(),
                 keeps_old: backup_retention::paused(plan.failing_since, last_good_at),
                 every: plan.every,
                 keep_days: plan.keep_days,
-                storage: connection.map(|connection| connection.public_id),
+                storage: connection.map(|connection| connection.id),
                 storage_name: connection.map(|connection| connection.name.clone()),
                 time_zone: plan.time_zone.clone(),
                 next_run_at: plan.next_run_at,

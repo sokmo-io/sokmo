@@ -48,6 +48,7 @@
 - Eight repeatable setup steps with live output: packages, a locked-down login account, key-only SSH, PostgreSQL 15 to 19 with automatic minor updates, a firewall with fail2ban, Caddy or Nginx with automatic HTTPS, and the Sokmo agent.
 - Server roles: **App + database** on one machine, or separate **App** and **Database** servers on a private network.
 - One place for everything on a server: how busy and how full it is over time, its sites, databases, backups, access and updates.
+- **Security** of a server: 14 checks once an hour, each with what was seen, why it matters and its source. A risk that is there on purpose can be accepted until a day. See [`docs/security-checks.md`](docs/security-checks.md).
 - Per-server alerts for sustained high CPU load, high memory use and low disk space, with a message on recovery.
 
 **Sites**
@@ -149,6 +150,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 | [Rust, Go and PHP versions](docs/build-versions.md) | Pinning and raising the version that builds an app |
 | [Connect servers](docs/connect-servers.md) | What a server needs, and what happens to programs that run there already |
 | [Backups](docs/backups.md) | Backing up databases on a schedule, what gets deleted, the key that opens a backup, and restoring by hand |
+| [The security checks of a server](docs/security-checks.md) | The 14 checks, who recommends them, and what is left out |
 | [What your panel sends out](docs/connections.md) | Every connection to the outside, why it is made and how to turn it off |
 | [What your panel keeps](docs/data.md) | How long each kind of data stays, and what is left after a site or a person is removed |
 | [Versions that get fixes](docs/supported-versions.md) | Which versions get fixes, and the list of parts in each release |

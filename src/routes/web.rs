@@ -10,11 +10,11 @@ use crate::http::handlers::{
     found_programs, github_settings, invitations, oauth, overview, owner_setup, panel_releases, panel_updates,
     passkey_sessions, passkeys, project_hints, projects, remembered_devices, search, server_agents, server_databases,
     server_host_keys, server_log_streams, server_logs, server_maintenance, server_metric_limits, server_pairs,
-    server_projects, server_provisions, server_root_keys, server_visitors, servers, sessions, settings, site_backups,
-    site_database_logins, site_database_passwords, site_database_people, site_deployments, site_environments,
-    site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts, site_rollbacks, site_setups,
-    site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections,
-    team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
+    server_projects, server_provisions, server_root_keys, server_security, server_visitors, servers, sessions,
+    settings, site_backups, site_database_logins, site_database_passwords, site_database_people, site_deployments,
+    site_environments, site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts,
+    site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests,
+    storage_connections, team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
@@ -169,7 +169,25 @@ pub fn routes(route: &mut Router) {
         route.post("/servers/{server}/found", found_programs::store);
         route.delete("/servers/{server}/found", found_programs::destroy);
         route.post("/servers", servers::store);
+        route.get("/servers/security", server_security::index);
         route.get("/servers/{server}/{tab?}", servers::show);
+        route
+            .post("/servers/{server}/security/looks", server_security::looks::store)
+            .middleware(Throttle::per_minute(4).bucket("server-security"));
+        route
+            .post(
+                "/servers/{server}/security/acceptances",
+                server_security::acceptances::store,
+            )
+            .middleware(Throttle::per_minute(30).bucket("server-security-acceptances"));
+        route.put(
+            "/servers/{server}/security/acceptances/{security_acceptance}",
+            server_security::acceptances::update,
+        );
+        route.delete(
+            "/servers/{server}/security/acceptances/{security_acceptance}",
+            server_security::acceptances::destroy,
+        );
         route
             .get("/servers/{server}/logs/lines", server_logs::index)
             .middleware(Throttle::per_minute(60).bucket("server-logs"));

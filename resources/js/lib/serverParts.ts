@@ -20,6 +20,12 @@ const names: Record<ServerTab, [label: string, icon: IconName, about: string, fi
     databases: ['Databases', 'database', 'Whose they are and how large', 'postgresql mysql size'],
     backups: ['Backups', 'history', 'Last nights, schedules and copies', 'restore storage'],
     access: ['Access', 'ssh-key', 'SSH keys and how Sokmo signs in', 'host fingerprint agent user'],
+    security: [
+        'Security',
+        'security',
+        'What is safe, and what to look at',
+        'firewall ports passwords checks hardening',
+    ],
     updates: ['Updates', 'refresh', 'Ubuntu, PHP and restarts', 'security packages reboot versions install'],
     logs: ['Logs', 'logs', 'Web server, system, agent and sites', 'errors journal caddy nginx postgresql mysql live'],
     settings: ['Settings', 'settings', 'Name, warnings and remove', 'limits address rename delete about'],
@@ -33,7 +39,10 @@ const order = Object.keys(names) as ServerTab[];
 export const hasTab = (tab: ServerTab, lists?: ServerLists) =>
     tab === 'sites' || tab === 'databases' || tab === 'backups' ? lists?.[tab] === true : true;
 
-type Facts = Pick<ServerShowPageProps, 'server' | 'sites' | 'tab' | 'lists' | 'updates' | 'reading' | 'can_manage'>;
+type Facts = Pick<
+    ServerShowPageProps,
+    'server' | 'sites' | 'tab' | 'lists' | 'updates' | 'reading' | 'can_manage' | 'security_count'
+>;
 
 /** The parts of a server's page, settings last. Each has an address of its own. */
 export function serverParts({
@@ -44,6 +53,7 @@ export function serverParts({
     updates,
     reading,
     can_manage,
+    security_count,
 }: Facts): PlacePart<ServerTab>[] {
     const counts: Partial<Record<ServerTab, PartCount>> = {
         sites: { value: sites.filter((site) => site.status === 'down').length, tone: 'bad', words: 'down' },
@@ -52,6 +62,7 @@ export function serverParts({
             tone: 'warn',
             words: 'to look at',
         },
+        security: { value: security_count ?? 0, tone: 'warn', words: 'to look at' },
         updates: {
             value: updatesToDo({ server, updates, reading }),
             tone: 'warn',

@@ -47,7 +47,7 @@ use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
     Runtime, Server, ServerMetric, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy, SiteStatus,
-    StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha,
+    StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -878,8 +878,11 @@ impl SitePage {
     async fn role(&self) -> laravel::Result<Option<TeamRole>> {
         self.role
             .get_or_try_init(async || {
-                let membership = self.user.teams().joined().find(self.site.team_id).await?;
-                Ok(membership.map(|membership| membership.join.role))
+                let teams = shown_teams(self.user.id).await?;
+                Ok(teams
+                    .iter()
+                    .find(|team| team.team_id == self.site.team_id)
+                    .map(|team| team.role))
             })
             .await
             .copied()

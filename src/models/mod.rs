@@ -30,6 +30,7 @@ mod server_database;
 mod server_metric;
 mod server_pair;
 mod server_php_report;
+mod server_security;
 mod server_update;
 mod site;
 mod site_app_reading;
@@ -86,6 +87,7 @@ pub(crate) use server_metric::MetricAlert;
 pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMetric};
 pub use server_pair::{Opening, PairNetwork, PairProblem, PairState, ServerPair, ServerPairPolicy};
 pub use server_php_report::{ExtensionReport, ServerPhpReport};
+pub use server_security::{SecurityAcceptance, ServerSecurity};
 pub use server_update::ServerUpdate;
 pub use site::{
     ChosenExtensions, PHP_PROGRAM, Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key,
@@ -105,7 +107,7 @@ pub use status_page::{
     StatusPagePolicy, StatusPageSite,
 };
 pub use storage_connection::{StorageConnection, StorageConnectionPolicy, StorageKeys, StorageOption};
-pub use team::{Membership, Team, TeamFactory, TeamPolicy, TeamRole, team_access};
+pub use team::{Membership, Team, TeamFactory, TeamOption, TeamPolicy, TeamRole, shown_teams, team_access};
 pub use team_invitation::TeamInvitation;
 pub use user::{User, UserFactory};
 pub use visitor_answer::{VisitorAnswer, VisitorChoice, VisitorQuestion};

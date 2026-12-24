@@ -144,6 +144,11 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         description: "Stored CPU, memory, disk, load and uptime over 1 or 24 hours",
     },
     Tool {
+        name: "server_security",
+        scope: TokenScope::Read,
+        description: "What to look at for the safety of a server. Details only for owners and admins",
+    },
+    Tool {
         name: "run_command",
         scope: TokenScope::Deploy,
         description: "Run migrate:status (Rust) or queue:restart (Rust and Go) in the current release",

@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use laravel::auth::{Access, policy};
+use laravel::db;
 use laravel::model::{BelongsToMany, Faker, IntoCreate, create, factory, join_row, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -109,6 +112,30 @@ impl Team {
             None => Err(laravel::abort_with(403, "You are not a member of this team.")),
         }
     }
+}
+
+/// A team of a person, for the switcher and for the buttons that a page shows.
+#[derive(Serialize, db::FromRow)]
+pub struct TeamOption {
+    #[serde(skip)]
+    pub team_id: u64,
+    pub id: Uuid,
+    pub name: String,
+    pub role: TeamRole,
+}
+
+/// The teams of a person by name, asked once for a page. A policy never uses it: it looks again, so that a
+/// role that was just taken away counts at once.
+#[laravel::once]
+pub async fn shown_teams(user_id: u64) -> laravel::Result<Arc<Vec<TeamOption>>> {
+    let teams = db::query!(
+        "SELECT teams.id AS team_id, teams.public_id AS id, teams.name, team_user.role
+         FROM teams JOIN team_user ON team_user.team_id = teams.id
+         WHERE team_user.user_id = {user_id} ORDER BY teams.name, teams.id"
+    )
+    .select_as::<TeamOption>()
+    .await?;
+    Ok(Arc::new(teams))
 }
 
 /// Decides a team-scoped ability. Records of other teams answer 404 so their existence stays hidden...
