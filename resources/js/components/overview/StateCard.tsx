@@ -67,9 +67,9 @@ export function StateCard({
     );
 
     return (
-        <Card as="section" aria-labelledby="state-title" className="flex flex-col gap-3.5 px-5 py-4 max-sm:px-4">
+        <Card as="section" aria-labelledby="state-title" className="flex flex-col gap-3 px-4 py-3">
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1.5">
-                <h2 id="state-title" role="status" className="display text-[21px] leading-7 text-balance text-fg">
+                <h2 id="state-title" role="status" className="text-[14px] leading-5 font-medium text-pretty text-fg">
                     {sentence}
                 </h2>
                 {silent ? (
