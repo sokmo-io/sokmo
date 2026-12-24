@@ -573,8 +573,16 @@ export function ServerFoot({ server, className }: { server: ServerSummary; class
                     'not measured yet'
                 )}
             </span>
-            {server.reboot_required && <span className="text-attention-fg">needs a restart</span>}
-            <ServerUpdatesNote note={server.updates} />
+            {server.reboot_required && (
+                <span
+                    className="text-attention-fg"
+                    title="Some updates work fully only after a restart. Open the server and press Updates."
+                >
+                    needs a restart
+                </span>
+            )}
+            {/* A restart of the server restarts its programs too. */}
+            {!(server.reboot_required && server.updates === 'old_files') && <ServerUpdatesNote note={server.updates} />}
             {server.agent_version && (
                 <span
                     className={cn(server.agent_needs_attention && 'text-attention-fg')}

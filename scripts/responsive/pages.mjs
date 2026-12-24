@@ -1716,6 +1716,30 @@ export function pages({
             path: `/servers/${longServer}/updates`,
             props: { server: { unreachable_since: before }, installs: { list: [], more: 0 } },
         },
+        ...['', '/updates'].map((tab) => ({
+            name: `server-old-programs${tab.replace('/', '-')}`,
+            path: `/servers/${longServer}${tab}`,
+            props: {
+                reading: { at: new Date().toISOString(), reboot_required: false, uptime_seconds: 7_776_000 },
+                sites: [],
+                updates: {
+                    state: 'behind',
+                    looked_at: new Date().toISOString(),
+                    sources: [],
+                    waiting: [],
+                    skipped: 0,
+                    agent_needed: '0.13.0',
+                    old_files: [
+                        {
+                            kind: 'service',
+                            name: 'acme-logistics-warehouse-label-printer-connection.service',
+                            php: false,
+                        },
+                        { kind: 'server', name: 'dbus.service', php: false },
+                    ],
+                },
+            },
+        })),
         { name: 'server-updates-one', path: `/servers/${longServer}/updates`, props: { installs: oneInstall } },
         {
             name: 'server-updates-older-agent',

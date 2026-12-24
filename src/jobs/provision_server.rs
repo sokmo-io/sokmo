@@ -90,6 +90,10 @@ impl ProvisionServer {
                             let keys = crate::actions::connect::owner_keys(&server).await?;
                             plan = plan.require_owner_key(keys, panel.as_deref());
                         }
+                        plan = plan.with_restart_wait(remote.restart_wait());
+                        if sink.step(2).is_some_and(|step| step.restarts) {
+                            plan = plan.after_restart();
+                        }
                         let (observer, events) = step_log::channel();
                         let engine = async {
                             let mut observer = observer;
@@ -208,6 +212,10 @@ fn plan(server: &Server, target: &ServerTarget, config: &Sokmo, kept_open: &[Str
     let agreed = server.agreed_programs();
     if !agreed.is_empty() {
         env.push(("SOKMO_AGREED_PROGRAMS".to_owned(), agreed.join(" ")));
+    }
+    if server.found.is_none() {
+        // Nothing ran here before. The server itself still checks that it is new.
+        env.push(("SOKMO_RESTART_NEW_SERVER".to_owned(), "1".to_owned()));
     }
     if let Some(email) = &config.acme_email {
         env.push(("SOKMO_ACME_EMAIL".to_owned(), email.clone()));
@@ -352,6 +360,14 @@ impl StepSink for ProvisionSteps {
     async fn output(&mut self, position: i16, output: &str) -> laravel::Result<()> {
         if let Some(step) = self.step(position) {
             update!(step { output }).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn restarting(&mut self, position: i16) -> laravel::Result<()> {
+        if let Some(step) = self.step(position) {
+            update!(step { restarts: true }).await?;
         }
 
         Ok(())

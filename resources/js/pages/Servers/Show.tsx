@@ -64,6 +64,13 @@ function connectionChecks(server: ServerDetail): ChecklistItem[] {
     return (server.connection?.checks ?? []).map(([label, state]) => ({ key: label, label, state, check: true }));
 }
 
+/** What a step that restarts the server says under its name. */
+const restartDetail: Partial<Record<ProvisionStep['status'], string>> = {
+    running: 'Restarts once to use the updates',
+    ok: 'Restarted once to use the updates',
+    failed: 'The restart did not finish',
+};
+
 function checklist(steps: ProvisionStep[], waiting: boolean): ChecklistItem[] {
     if (steps.length === 0) {
         return provisionLabels.map((label, index) => ({ key: index, label, state: 'pending' }));
@@ -73,7 +80,12 @@ function checklist(steps: ProvisionStep[], waiting: boolean): ChecklistItem[] {
         .map((step) => ({
             key: step.position,
             label: step.label,
-            detail: step.status === 'skipped' ? 'Skipped · not needed for this role' : undefined,
+            detail:
+                step.status === 'skipped'
+                    ? 'Skipped · not needed for this role'
+                    : step.restarts && !waiting
+                      ? restartDetail[step.status]
+                      : undefined,
             // Before the first run nothing is running yet, whatever the placeholder rows say.
             state: waiting && step.status === 'running' ? 'pending' : step.status,
             started_at: step.started_at,
@@ -445,6 +457,7 @@ export default function ServersShow(page: ServerShowPageProps) {
         /timed out|connection refused|no route to host|network is unreachable|connect to host|connection reset/i.test(
             server.provision_error ?? '',
         );
+    const stuckInRestart = failed && steps.some((step) => step.restarts && step.status === 'failed');
     const shared = hasOthers && (tab === 'sites' || tab === 'backups') ? tab : null;
     const menu: MenuItem[] = [
         ...(shared && !wide
@@ -777,7 +790,9 @@ export default function ServersShow(page: ServerShowPageProps) {
                                     : failed
                                       ? unreachable
                                           ? 'Couldn’t reach your server over SSH'
-                                          : 'Setup stopped'
+                                          : stuckInRestart
+                                            ? 'Setup stopped at the restart'
+                                            : 'Setup stopped'
                                       : 'Setting up the server'
                             }
                             actions={
@@ -793,7 +808,9 @@ export default function ServersShow(page: ServerShowPageProps) {
                                     : failed
                                       ? unreachable
                                           ? `Allow SSH from the panel through your provider’s firewall on port ${server.ssh_port ?? 22}. Check that SSH is running, then retry.`
-                                          : 'One step failed, so setup stopped there. Fix what it needs on the server, then retry: setup resumes at the step that failed.'
+                                          : stuckInRestart
+                                            ? 'A new server restarts once to use the updates of Ubuntu. Retry looks for it again and does not restart it a second time.'
+                                            : 'One step failed, so setup stopped there. Fix what it needs on the server, then retry: setup resumes at the step that failed.'
                                       : server.setup_waits
                                         ? 'Waiting to start. Sokmo sets up a few servers at a time. You can leave this page.'
                                         : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'}

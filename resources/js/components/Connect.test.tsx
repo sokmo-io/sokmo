@@ -263,6 +263,25 @@ it.each([
     if (role === 'app') expect(html).not.toContain('PostgreSQL 18');
 });
 
+it.each([
+    ['running', 'provisioning', 'Restarts once to use the updates', 'Setting up the server'],
+    ['ok', 'provisioning', 'Restarted once to use the updates', 'Setting up the server'],
+    ['failed', 'failed', 'The restart did not finish', 'Setup stopped at the restart'],
+] as const)('says inside step 2 that a new server restarts: %s', (step, status, words, title) => {
+    const show = (restarts?: boolean) =>
+        renderToStaticMarkup(
+            <Show
+                server={{ ...server, status, provision_step: 1, provision_error: 'It has not answered.' }}
+                sites={[]}
+                steps={[{ position: 2, label: 'Install base packages', status: step, restarts }]}
+                can_manage
+            />,
+        );
+    expect(show(true)).toContain(words);
+    expect(show(true)).toContain(title);
+    expect(show()).not.toMatch(/restart/i);
+});
+
 it('explains skipped provisioning steps', () => {
     const html = renderToStaticMarkup(
         <Show

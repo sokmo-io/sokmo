@@ -81,6 +81,11 @@ pub trait Remote: Send + Sync {
         self.health()
     }
 
+    /// How long a setup waits for a server that restarts.
+    fn restart_wait(&self) -> sokmo_engine::RestartWait {
+        sokmo_engine::RestartWait::default()
+    }
+
     /// Whether the panel's own network works, so a cut line at the panel is not blamed on its servers.
     async fn panel_online(&self) -> bool;
 

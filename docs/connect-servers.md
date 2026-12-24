@@ -18,6 +18,7 @@ A new, empty server is best. A server that is in use works too, but read the nex
    provider works too.
 3. The command first says the name and the kind of the server in Sokmo. Is it another server? Press Ctrl+C.
 4. It checks the server and adds Sokmo's SSH key. Nothing else changes. Then the setup starts, and the page shows each step.
+   A new server may restart once in step 2, to use the updates of Ubuntu. The setup goes on by itself.
 
 A command works for one hour and one server. When a check fails, fix it and run the same command again.
 

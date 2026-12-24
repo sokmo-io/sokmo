@@ -14,7 +14,7 @@ import { cn } from '@/lib/cn';
 import { formatBytes, formatLatency, formatList, formatNumber, formatPercent, plural, pluralWord } from '@/lib/format';
 import { tabHref } from '@/lib/serverParts';
 import { siteTabHref } from '@/lib/siteParts';
-import { restartsNeeded } from '@/lib/serverRestarts';
+import { partsAreOld, restartsNeeded } from '@/lib/serverRestarts';
 import type { ServerAnswer, ServerTrouble } from '@/lib/serverState';
 import { siteCellState } from '@/lib/siteState';
 import { tidyNote } from '@/lib/status';
@@ -311,6 +311,16 @@ export function Answer({
                     {waiting > 0 &&
                         `${plural(waiting, 'site')} ${pluralWord(waiting, 'waits for its', 'wait for their')} first deploy. `}
                     {restartLine('It needs a')}
+                    {restart.server && !restart.byItself && ' Until then its programs run the old versions.'}
+                    {!restart.server && partsAreOld(restart) && (
+                        <>
+                            Some programs still run the version from before an update.{' '}
+                            <Link href={tabHref(server.id, 'updates')} className={link}>
+                                See what to restart
+                            </Link>
+                            .
+                        </>
+                    )}
                     <Waiting updates={updates} serverId={server.id} />
                 </>
             );

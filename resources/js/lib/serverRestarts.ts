@@ -57,6 +57,10 @@ export const partsNeedRestart = (restarts: Restarts) =>
     restarts.databases.length > 0 ||
     restarts.phpSites.length + restarts.sites.length + restarts.services.length + restarts.serviceCount > 0;
 
+/** Whether something still runs the version from before an update. New settings are not one. */
+export const partsAreOld = (restarts: Restarts) =>
+    partsNeedRestart({ ...restarts, databases: restarts.databases.filter(({ why }) => why === 'files') });
+
 /** Things a person must do about updates. What the server installs or restarts by itself is not one. */
 export function updatesToDo(facts: Facts): number {
     const { server, updates } = facts;

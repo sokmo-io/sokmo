@@ -241,6 +241,41 @@ export function connectStates(path) {
                 },
             },
         ),
+        ...[
+            ['setup-restarts', 'provisioning', 'running'],
+            ['setup-restart-failed', 'failed', 'failed'],
+        ].map(([name, status, packages]) =>
+            state(
+                name,
+                {
+                    ...pinned,
+                    status,
+                    provision_step: 1,
+                    connection: answered,
+                    provision_error:
+                        status === 'failed'
+                            ? 'The server restarted to use its updates and has not answered for 10 minutes. Open its console at your provider, and start the server there if it is off. Then press Retry: setup goes on with the next step and does not restart the server again.'
+                            : undefined,
+                },
+                {
+                    props: {
+                        steps: setup.map((one) =>
+                            one.position === 1
+                                ? one
+                                : one.position === 2
+                                  ? step(2, one.label, packages, {
+                                        restarts: true,
+                                        output: '[ok] Packages ready\n[info] This server is new, so it restarts once to use the updates.',
+                                        ...(packages === 'running'
+                                            ? { started_at: new Date(Date.now() - 96_000).toISOString() }
+                                            : { duration_ms: 655_000 }),
+                                    })
+                                  : step(one.position, one.label, 'pending'),
+                        ),
+                    },
+                },
+            ),
+        ),
         state(
             'setup-failed',
             {

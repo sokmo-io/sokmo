@@ -6,7 +6,7 @@ import { partName } from '@/components/icons/Chips';
 import { StatusMark } from '@/components/StatusLed';
 import { Unknown } from '@/components/Unknown';
 import { formatDuration, formatNumber, plural, pluralWord } from '@/lib/format';
-import { partsNeedRestart, restartsNeeded } from '@/lib/serverRestarts';
+import { partsAreOld, partsNeedRestart, restartsNeeded } from '@/lib/serverRestarts';
 import type { DatabaseKind, MetricsSnapshot } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
@@ -58,12 +58,17 @@ export function RestartRow({
     );
     const waits = restarts.server === true || partsNeedRestart(restarts);
     const then =
-        system > 0 && `${plural(system, 'system service')} ${pluralWord(system, 'loads', 'load')} new files then too.`;
+        system > 0 && `${plural(system, 'system service')} ${pluralWord(system, 'uses', 'use')} the updates then too.`;
 
     return (
         <div className="flex flex-col gap-1 px-4 py-2 sm:flex-row sm:gap-4 sm:py-1.5">
             <dt className="lbl shrink-0 pt-1.5 sm:w-28 sm:pt-2.5">Needs a restart</dt>
             <dd className="min-w-0 flex-1 text-[13px]">
+                {(restarts.server === true || partsAreOld(restarts)) && (
+                    <p className="prose-width pt-1.5 text-pretty text-fg-muted sm:pt-2">
+                        What was running during an update keeps the old version until it restarts.
+                    </p>
+                )}
                 <ul className="flex flex-col divide-y divide-line-muted">
                     {restarts.server === null ? (
                         <Line>{server.unreachable_since ? 'Not known' : <Unknown label="Not measured" />}</Line>
@@ -103,8 +108,8 @@ export function RestartRow({
                                 Nothing{running && ` · ${running.replace('R', 'r').replace(/\.$/, '')}`}
                                 {system > 0 && (
                                     <span className={quiet}>
-                                        {plural(system, 'system service')} {pluralWord(system, 'loads', 'load')} new
-                                        files at the next restart of the server.
+                                        {plural(system, 'system service')} {pluralWord(system, 'uses', 'use')} the last
+                                        updates after the next restart of the server.
                                     </span>
                                 )}
                             </Line>
@@ -125,19 +130,19 @@ export function RestartRow({
                             }
                         >
                             <span className="text-fg">{partName(kind)}</span>,{' '}
-                            {why === 'settings' ? 'to use its new settings' : 'to use the files of its last update'}
+                            {why === 'settings' ? 'to use its new settings' : 'to use its last update'}
                             <span className={quiet}>Its sites lose their connections for a few seconds.</span>
                         </Line>
                     ))}
                     {restarts.phpSites.length > 0 && (
                         <Line action={reload}>
                             PHP sites: <OldNames rows={restarts.phpSites} />,{' '}
-                            {olderPhp === restarts.phpSites.length ? 'to use the new PHP' : 'to use new system files'}
+                            {olderPhp === restarts.phpSites.length ? 'to use the new PHP' : 'to use the last updates'}
                         </Line>
                     )}
                     {services.length > 0 && (
                         <Line action={!both && reload}>
-                            Services: <OldNames rows={services} />, to use new system files
+                            Services: <OldNames rows={services} />, to use the last updates
                         </Line>
                     )}
                     {restarts.serviceCount > 0 && (
@@ -148,13 +153,13 @@ export function RestartRow({
                                 )
                             }
                         >
-                            <span className="text-fg">{plural(restarts.serviceCount, 'service')}</span>, to use new
-                            system files
+                            <span className="text-fg">{plural(restarts.serviceCount, 'service')}</span>, to use the last
+                            updates
                         </Line>
                     )}
                     {restarts.sites.length > 0 && (
                         <Line>
-                            Rust and Go sites: <OldNames rows={restarts.sites} />, to use new system files
+                            Rust and Go sites: <OldNames rows={restarts.sites} />, to use the last updates
                             <span className={quiet}>A deploy or a restart of the site does it.</span>
                         </Line>
                     )}

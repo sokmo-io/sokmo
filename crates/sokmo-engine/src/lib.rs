@@ -81,7 +81,7 @@ pub use diagnosis::{Cause, Diagnosis, Finding, classify};
 pub use error::{HealthError, PlanError, RunnerError, ScriptsError, ValidationError};
 pub use health::{FakeHealth, FakeHealthChecker, HealthChecker, HealthResponse, HttpHealthChecker};
 pub use provision::{
-    PROVISION_STEPS, ProvisionOutcome, ProvisionPlan, ProvisionScript, ProvisionScripts, run_provision,
+    PROVISION_STEPS, ProvisionOutcome, ProvisionPlan, ProvisionScript, ProvisionScripts, RestartWait, run_provision,
 };
 pub use runner::{
     CommandExit, FakeResponse, FakeRunner, LocalRunner, OutputLine, OutputStream, RemoteCommand, Runner,

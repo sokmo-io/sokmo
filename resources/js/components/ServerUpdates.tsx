@@ -230,8 +230,8 @@ export function RestartOldFiles({
 const notes: Record<UpdatesNote, { text: string; title: string; className?: string }> = {
     waiting: { text: 'updates wait', title: 'The server installs them by itself, within about a day.' },
     old_files: {
-        text: 'on old files',
-        title: 'Something still uses files from before an update: open the server to see what.',
+        text: 'programs need a restart',
+        title: 'An update is installed, but some programs still run the version from before it. Open the server and press Updates to restart them.',
         className: 'text-attention-fg',
     },
     unknown: { text: 'updates unknown', title: 'Open the server to see why.' },

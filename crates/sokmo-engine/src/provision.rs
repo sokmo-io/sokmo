@@ -17,14 +17,20 @@
 //! Each script runs with `bash -c`, as the SSH user (through `sudo -n` when that user is not
 //! root), with the plan's `SOKMO_*` variables set. Re-running provision skips the steps that
 //! finished in an earlier run.
+//!
+//! A new server can restart once at the end of step 2, to use the updates of Ubuntu before anything
+//! of Sokmo runs on it. The script decides and restarts. Here the step goes on until the server
+//! answers with another boot ID.
 
 use std::path::Path;
 use std::time::Duration;
 
-use crate::error::{PlanError, ScriptsError, ValidationError};
-use crate::runner::{RemoteCommand, Runner};
+use tokio::time::Instant;
+
+use crate::error::{PlanError, RunnerError, ScriptsError, ValidationError};
+use crate::runner::{OutputStream, RemoteCommand, Runner};
 use crate::shell::quote;
-use crate::step::{self, Observer, PlannedStep};
+use crate::step::{self, Observer, PlannedStep, StepEvent};
 use crate::target::ServerTarget;
 use crate::web_server::WebServer;
 
@@ -211,6 +217,27 @@ pub enum ProvisionOutcome {
     },
 }
 
+/// The place of the step that installs the updates of Ubuntu.
+const PACKAGES: u8 = 2;
+
+/// How long a server that restarts may stay away.
+#[derive(Debug, Clone, Copy)]
+pub struct RestartWait {
+    /// A machine of its own checks its memory and disks first, which can take minutes.
+    pub limit: Duration,
+    /// The pause between two questions.
+    pub pause: Duration,
+}
+
+impl Default for RestartWait {
+    fn default() -> Self {
+        Self {
+            limit: Duration::from_secs(10 * 60),
+            pause: Duration::from_secs(5),
+        }
+    }
+}
+
 /// The 7 steps that prepare a fresh server.
 #[derive(Debug, Clone)]
 pub struct ProvisionPlan {
@@ -218,6 +245,8 @@ pub struct ProvisionPlan {
     steps: Vec<PlannedStep>,
     commands: Vec<RemoteCommand>,
     owner_keys: Option<Vec<String>>,
+    restart: RestartWait,
+    restarted_before: bool,
 }
 
 impl ProvisionPlan {
@@ -281,6 +310,8 @@ impl ProvisionPlan {
             steps,
             commands,
             owner_keys: None,
+            restart: RestartWait::default(),
+            restarted_before: false,
         })
     }
 
@@ -291,6 +322,19 @@ impl ProvisionPlan {
                 .filter(|key| panel.is_some_and(|own| own != key))
                 .collect(),
         );
+        self
+    }
+
+    /// Waits this long for a server that restarts, instead of the default.
+    pub fn with_restart_wait(mut self, wait: RestartWait) -> Self {
+        self.restart = wait;
+        self
+    }
+
+    /// An earlier run restarted the server and did not see it again. Its packages are installed, so
+    /// step 2 only waits until it answers.
+    pub fn after_restart(mut self) -> Self {
+        self.restarted_before = true;
         self
     }
 
@@ -348,6 +392,27 @@ where
     O: Observer + ?Sized,
 {
     let mut offset = 0;
+    let mut completed_steps = completed_steps;
+    if plan.restarted_before && completed_steps + 1 == PACKAGES {
+        let packages = &plan.steps[usize::from(completed_steps)];
+        let started = step::start(observer, packages);
+        match wait_for_restart(runner, observer, packages, plan.restart, None).await {
+            // Another machine by now, rebuilt since then: its packages are still to come.
+            Ok(Seen::NeverRestarted) => {}
+            Ok(Seen::Ready) => {
+                step::finish(observer, packages, started, &Ok(()));
+                completed_steps = PACKAGES;
+            }
+            Err(reason) => {
+                step::finish(observer, packages, started, &Err(reason.clone()));
+                return ProvisionOutcome::Failed {
+                    position: PACKAGES,
+                    step: packages.key,
+                    reason,
+                };
+            }
+        }
+    }
     if completed_steps < 4
         && let Some(keys) = &plan.owner_keys
     {
@@ -371,26 +436,161 @@ where
         }
         offset = 1;
     }
-    match step::run_sequence(
-        runner,
-        observer,
-        &plan.steps[offset..],
-        &plan.commands[offset..],
-        |step| {
-            if !plan.role.needs(step.key) {
-                Some("Not needed for this role.")
-            } else if step.position <= completed_steps {
-                Some("Done in an earlier run.")
-            } else {
-                None
-            }
-        },
-    )
-    .await
-    {
-        None => ProvisionOutcome::Succeeded,
-        Some((position, step, reason)) => ProvisionOutcome::Failed { position, step, reason },
+    let mut outcome = ProvisionOutcome::Succeeded;
+    for (planned, command) in plan.steps.iter().zip(&plan.commands).skip(offset) {
+        if !plan.role.needs(planned.key) {
+            step::skip(observer, planned, "Not needed for this role.");
+        } else if planned.position <= completed_steps {
+            step::skip(observer, planned, "Done in an earlier run.");
+        } else if outcome != ProvisionOutcome::Succeeded {
+            step::skip(observer, planned, "An earlier step failed.");
+        } else if let Err(reason) = run_step(plan, runner, observer, planned, command).await {
+            outcome = ProvisionOutcome::Failed {
+                position: planned.position,
+                step: planned.key,
+                reason,
+            };
+        }
     }
+    outcome
+}
+
+async fn run_step(
+    plan: &ProvisionPlan,
+    runner: &(impl Runner + ?Sized),
+    observer: &mut (impl Observer + ?Sized),
+    step: &PlannedStep,
+    command: &RemoteCommand,
+) -> Result<(), String> {
+    let started = step::start(observer, step);
+    let run = step::run_command(runner, observer, step, command).await;
+    let boot = run.control.iter().find_map(|line| line.strip_prefix("restarting "));
+    let result = match boot {
+        // The connection can end with the server, so how the script ended says nothing.
+        Some(boot) if step.position == PACKAGES => {
+            observer.on_event(StepEvent::Restarting { position: PACKAGES });
+            wait_for_restart(runner, observer, step, plan.restart, Some(boot))
+                .await
+                .map(|_| ())
+        }
+        _ => run.result,
+    };
+    step::finish(observer, step, started, &result);
+    result
+}
+
+/// What a server says about its last start.
+struct Boot {
+    now: String,
+    /// The one that step 2 ended. `-` on a server that it did not restart.
+    before: String,
+    state: String,
+}
+
+/// Prints `sokmo:boot <boot ID> <boot ID that step 2 ended> <state>`, once everything has started.
+const ASK_BOOT: &str = r#"now=$(cat /proc/sys/kernel/random/boot_id) || exit 1
+before=$(cat /var/lib/sokmo-setup-restart 2>/dev/null || :)
+state=$(systemctl is-system-running 2>/dev/null || :)
+case $state in
+    initializing | starting) state=$(timeout 60 systemctl is-system-running --wait 2>/dev/null || :) ;;
+esac
+printf 'sokmo:boot %s %s %s\n' "$now" "${before:--}" "${state:-unknown}"
+"#;
+
+/// `None` while the server does not answer. Only a wrong host key is an error: waiting does not help there.
+async fn ask_boot(runner: &(impl Runner + ?Sized)) -> Result<Option<Boot>, RunnerError> {
+    let command = RemoteCommand {
+        key: "provision.boot".into(),
+        script: ASK_BOOT.into(),
+        display: "Ask whether the server is back".into(),
+        stdin: None,
+        timeout: Duration::from_secs(75),
+    };
+    let Ok(mut running) = runner.run(&command).await else {
+        return Ok(None);
+    };
+    let mut boot = None;
+    while let Some(line) = running.next_line().await {
+        if line.stream == OutputStream::Stdout
+            && let Some(answer) = line.text.strip_prefix("sokmo:boot ")
+        {
+            let mut words = answer.split_whitespace().map(str::to_owned);
+            boot = words
+                .next()
+                .zip(words.next())
+                .zip(words.next())
+                .map(|((now, before), state)| Boot { now, before, state });
+        }
+    }
+    match running.wait().await {
+        Err(error @ RunnerError::HostKeyMismatch { .. }) => Err(error),
+        Ok(exit) if exit.success() => Ok(boot),
+        _ => Ok(None),
+    }
+}
+
+enum Seen {
+    Ready,
+    /// It answers, and step 2 has never restarted it.
+    NeverRestarted,
+}
+
+/// Waits until the server answers with another boot ID than `ended`. Without `ended` an earlier run
+/// asked for the restart, and a server that runs is enough, also when the restart did not happen.
+async fn wait_for_restart(
+    runner: &(impl Runner + ?Sized),
+    observer: &mut (impl Observer + ?Sized),
+    step: &PlannedStep,
+    wait: RestartWait,
+    ended: Option<&str>,
+) -> Result<Seen, String> {
+    let started = Instant::now();
+    let mut answers = false;
+    let back = async {
+        loop {
+            let boot = ask_boot(runner).await.map_err(|error| error.to_string())?;
+            answers = boot.is_some();
+            if let Some(boot) = boot {
+                if ended.is_none() && boot.before == "-" {
+                    return Ok(None);
+                }
+                if boot.now != ended.unwrap_or(&boot.before) {
+                    let after = match ended {
+                        Some(_) => format!(" after {} seconds", started.elapsed().as_secs()),
+                        None => String::new(),
+                    };
+                    return Ok(Some(format!("[ok] The server is back{after}")));
+                }
+                if ended.is_none() && boot.state != "stopping" {
+                    return Ok(Some(
+                        "[warn] The server did not restart. Setup goes on without it.".to_owned(),
+                    ));
+                }
+            }
+            tokio::time::sleep(wait.pause).await;
+        }
+    };
+    let result: Result<Result<Option<String>, String>, _> = tokio::time::timeout(wait.limit, back).await;
+    if let Ok(result) = result {
+        let Some(line) = result? else {
+            return Ok(Seen::NeverRestarted);
+        };
+        step::say(observer, step, line);
+        return Ok(Seen::Ready);
+    }
+    let minutes = wait.limit.as_secs().div_ceil(60);
+    Err(if answers {
+        format!(
+            "The server should restart once to use its updates, but it still runs as before after {minutes} minutes. \
+             Press Retry: setup goes on without the restart."
+        )
+    } else {
+        format!(
+            "The server restarted to use its updates and has not answered for {minutes} minutes. Open its console at \
+             your provider, and start the server there if it is off. Then press Retry: setup goes on with the next \
+             step and does not restart the server again."
+        )
+    })
 }
 
 #[cfg(test)]
@@ -870,5 +1070,268 @@ echo "$desired""#
         let mut empty = scripts().scripts().to_vec();
         empty[3].contents = "  \n".into();
         assert!(matches!(ProvisionScripts::new(empty), Err(ScriptsError::Content(_))));
+    }
+
+    fn boot(now: &str, before: &str, state: &str) -> FakeResponse {
+        FakeResponse::ok().stdout(format!("sokmo:boot {now} {before} {state}"))
+    }
+
+    /// A plan whose step 2 restarts the server, and what it answers from then on.
+    fn restarting() -> (ProvisionPlan, FakeRunner) {
+        let runner = FakeRunner::new();
+        // The connection ended with the server.
+        runner.on_key(
+            "provision.packages",
+            FakeResponse::exit(255)
+                .stdout("[ok] Packages ready")
+                .stdout("sokmo:restarting old"),
+        );
+        (ProvisionPlan::new(&server("root"), scripts(), &[]).unwrap(), runner)
+    }
+
+    fn output(events: &[StepEvent]) -> String {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                StepEvent::Output { line, .. } => Some(format!("{}\n", line.text)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_server_restarts_once_inside_step_two() {
+        let (plan, runner) = restarting();
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        runner.on(
+            move |command| {
+                command.key == "provision.boot" && asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2
+            },
+            FakeResponse::exit(255).stderr("Connection refused"),
+        );
+        runner.on_key("provision.boot", boot("new", "old", "running"));
+        let mut events = Vec::new();
+        let outcome = run_provision(&plan, &runner, &mut |event| events.push(event), 0).await;
+        assert_eq!(outcome, ProvisionOutcome::Succeeded);
+        assert_eq!(
+            runner.keys()[..6],
+            [
+                "provision.connect",
+                "provision.packages",
+                "provision.boot",
+                "provision.boot",
+                "provision.boot",
+                "provision.sokmo_user",
+            ]
+        );
+        assert_eq!(statuses(&events), [StepStatus::Ok; 7]);
+        let restarts = events
+            .iter()
+            .filter(|event| matches!(event, StepEvent::Restarting { position: 2 }));
+        assert_eq!(restarts.count(), 1);
+        let shown = output(&events);
+        assert!(shown.contains("[ok] The server is back after 10 seconds"), "{shown}");
+        assert!(!shown.contains("refused") && !shown.contains("sokmo:"), "{shown}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_stays_away_stops_the_setup_after_ten_minutes() {
+        for (answer, says) in [
+            (FakeResponse::exit(255), "has not answered for 10 minutes"),
+            (boot("old", "old", "running"), "still runs as before after 10 minutes"),
+        ] {
+            let (plan, runner) = restarting();
+            runner.on_key("provision.boot", answer);
+            let mut events = Vec::new();
+            let started = Instant::now();
+            let outcome = run_provision(&plan, &runner, &mut |event| events.push(event), 0).await;
+            assert_eq!(started.elapsed().as_secs(), 600);
+            let ProvisionOutcome::Failed { position, step, reason } = outcome else {
+                panic!("{outcome:?}");
+            };
+            assert_eq!((position, step), (2, "packages"));
+            assert!(reason.contains(says) && reason.contains("Retry"), "{reason}");
+            assert_eq!(
+                statuses(&events)[..3],
+                [StepStatus::Ok, StepStatus::Failed, StepStatus::Skipped]
+            );
+            assert!(!runner.keys().contains(&"provision.sokmo_user".to_owned()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_after_the_restart_only_waits() {
+        for (now, before, state, says) in [
+            ("new", "old", "running", "[ok] The server is back"),
+            ("old", "old", "running", "[warn] The server did not restart."),
+        ] {
+            let (plan, runner) = restarting();
+            runner.on_key("provision.boot", boot(now, before, state));
+            let mut events = Vec::new();
+            let plan = plan.after_restart();
+            let outcome = run_provision(&plan, &runner, &mut |event| events.push(event), 1).await;
+            assert_eq!(outcome, ProvisionOutcome::Succeeded);
+            assert_eq!(runner.keys()[..2], ["provision.boot", "provision.sokmo_user"]);
+            let shown = output(&events);
+            assert!(shown.contains(says), "{shown}");
+        }
+
+        // A machine that is about to go down is not back yet.
+        let (plan, runner) = restarting();
+        runner.on_key("provision.boot", boot("old", "old", "stopping"));
+        let outcome = run_provision(&plan.after_restart(), &runner, &mut |_| {}, 1).await;
+        assert!(matches!(outcome, ProvisionOutcome::Failed { position: 2, .. }));
+
+        // Step 2 is done, so nothing waits.
+        let (plan, runner) = restarting();
+        run_provision(&plan.after_restart(), &runner, &mut |_| {}, 2).await;
+        assert_eq!(runner.keys()[0], "provision.sokmo_user");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_never_restarted_gets_its_packages() {
+        let runner = FakeRunner::new();
+        runner.on_key("provision.boot", boot("other", "-", "running"));
+        let plan = ProvisionPlan::new(&server("root"), scripts(), &[])
+            .unwrap()
+            .after_restart();
+        let outcome = run_provision(&plan, &runner, &mut |_| {}, 1).await;
+        assert_eq!(outcome, ProvisionOutcome::Succeeded);
+        assert_eq!(
+            runner.keys()[..3],
+            ["provision.boot", "provision.packages", "provision.sokmo_user"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_step_two_without_a_restart_stays_a_failure() {
+        let runner = FakeRunner::new();
+        runner.on_key("provision.packages", FakeResponse::exit(1).stderr("no space left"));
+        let plan = ProvisionPlan::new(&server("root"), scripts(), &[]).unwrap();
+        let outcome = run_provision(&plan, &runner, &mut |_| {}, 0).await;
+        assert!(matches!(outcome, ProvisionOutcome::Failed { position: 2, .. }));
+        assert!(!runner.keys().contains(&"provision.boot".to_owned()));
+    }
+
+    /// The end of the real step 2, on a machine made of files in a folder.
+    #[test]
+    fn step_two_restarts_only_a_machine_that_nobody_used() {
+        const SCRIPT: &str = include_str!("../../../ops/provision/02-packages.sh");
+        let rest = SCRIPT.split("# BEGIN NEW SERVER").nth(1).unwrap();
+        let root = std::env::temp_dir().join(format!("sokmo-engine-new-server-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let run = |name: &str, before: &str| {
+            let dir = root.join(name);
+            let at = dir.to_str().unwrap();
+            let script = ["/var/", "/proc/"].iter().fold(rest.to_owned(), |script, from| {
+                script.replace(from, &format!("{at}{from}"))
+            });
+            let setup = format!(
+                r#"set -Eeuo pipefail
+info() {{ echo "[info] $*"; }}
+ok() {{ echo "[ok] $*"; }}
+warn() {{ echo "[warn] $*"; }}
+id() {{ return 1; }}
+dpkg-query() {{ printf 'not-installed\n'; return 1; }}
+wait_for_apt() {{ apt_busy=; }}
+sync() {{ :; }}
+systemd-run() {{ echo "ran $*"; }}
+mkdir -p {at}/var/run {at}/var/lib/cloud/instances/i-1/sem {at}/var/spool/cron/crontabs
+mkdir -p {at}/proc/self {at}/proc/sys/kernel/random {at}/proc/10 {at}/proc/20
+echo boot-1 >{at}/proc/sys/kernel/random/boot_id
+echo 0::/user.slice/user-0.slice/session-2.scope | tee {at}/proc/self/cgroup >{at}/proc/10/cgroup
+echo apt-get >{at}/proc/10/comm
+echo 0::/user.slice/user-0.slice/session-1.scope >{at}/proc/20/cgroup
+echo bash >{at}/proc/20/comm
+touch {at}/var/run/reboot-required {at}/var/lib/cloud/instances/i-1/sem/config_ssh
+touch -t 202601010000 {at}/var/lib/cloud/instances/i-1/sem/agent_of_the_provider
+SOKMO_RESTART_NEW_SERVER=1
+{before}
+"#
+            );
+            let result = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(setup.replace("{at}", at) + &script)
+                .env("AT", at)
+                .output()
+                .unwrap();
+            let shown = String::from_utf8(result.stdout).unwrap();
+            assert!(
+                result.status.success(),
+                "{name}: {shown}{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            shown
+        };
+
+        let first = run("new", "");
+        assert!(
+            first.contains("ran --quiet --collect --no-block /bin/sh -c sleep 3; systemctl reboot"),
+            "{first}"
+        );
+        assert!(first.ends_with("sokmo:restarting boot-1\n"), "{first}");
+        assert!(!first.contains("[warn]"), "{first}");
+        // The same machine again: once is enough.
+        let again = run("new", "");
+        assert!(!again.contains("ran ") && again.contains("[warn]"), "{again}");
+
+        for (name, before) in [
+            ("not asked", "SOKMO_RESTART_NEW_SERVER="),
+            ("in Sokmo before", "id() { echo 1001; }"),
+            ("a copy of a used server", "mkdir $AT/var/lib/cloud/instances/i-0"),
+            ("no cloud-init", "rm -r $AT/var/lib/cloud"),
+            (
+                "an empty first start",
+                "rm $AT/var/lib/cloud/instances/i-1/sem/config_ssh",
+            ),
+            (
+                "two days old",
+                "touch -t 202601010000 $AT/var/lib/cloud/instances/i-1/sem/config_apt",
+            ),
+            (
+                "a stopped database",
+                "dpkg-query() { printf 'not-installed\\ninstalled\\n'; return 1; }",
+            ),
+            ("a job in cron", "touch $AT/var/spool/cron/crontabs/root"),
+            ("an import in tmux", "echo mysql >$AT/proc/20/comm"),
+            ("apt still busy", "wait_for_apt() { apt_busy=apt-daily.service; }"),
+            ("no systemd-run", "systemd-run() { return 1; }"),
+        ] {
+            let folder = name.replace(' ', "-");
+            let shown = run(&folder, before);
+            assert!(!shown.contains("ran ") && !shown.contains("sokmo:"), "{name}: {shown}");
+            assert!(
+                shown.contains("[warn] The updates work fully after a restart"),
+                "{name}: {shown}"
+            );
+        }
+
+        let quiet = run("no-flag", "rm $AT/var/run/reboot-required");
+        assert_eq!(quiet, "[ok] Packages ready\n");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_server_tells_its_boot_and_the_one_that_ended() {
+        let root = std::env::temp_dir().join(format!("sokmo-engine-boot-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let ask = || {
+            let script = ASK_BOOT
+                .replace("/proc/sys/kernel/random/boot_id", "$AT/now")
+                .replace("/var/lib/sokmo-setup-restart", "$AT/before");
+            let result = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(format!("systemctl() {{ echo degraded; return 1; }}\n{script}"))
+                .env("AT", &root)
+                .output()
+                .unwrap();
+            (result.status.success(), String::from_utf8(result.stdout).unwrap())
+        };
+        assert!(!ask().0);
+        std::fs::write(root.join("now"), "b\n").unwrap();
+        assert_eq!(ask(), (true, "sokmo:boot b - degraded\n".to_owned()));
+        std::fs::write(root.join("before"), "a\n").unwrap();
+        assert_eq!(ask(), (true, "sokmo:boot b a degraded\n".to_owned()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
