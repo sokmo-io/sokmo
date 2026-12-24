@@ -772,7 +772,7 @@ impl<'a, H: Host> Change<'a, H> {
             }
             let _ = tell(Told::Step(JobStep::Restoring));
             let back = self.go_back(&begun, wanted, before);
-            return Err(error.context(back.map_or_else(|_| JobProblem::PhpNotRestored, |()| JobProblem::PhpUndone)));
+            return Err(error.context(back.map_or(JobProblem::PhpNotRestored, |()| JobProblem::PhpUndone)));
         }
         if old != wanted.version
             && let Ok(left) = Php::new(self.host, Duration::ZERO).left(old, &begun.site, begun.record.uid)
