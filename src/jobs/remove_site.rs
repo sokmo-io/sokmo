@@ -6,7 +6,7 @@ use laravel::str::Uuid;
 use serde_json::json;
 use sokmo_engine::{RemoteCommand, agent};
 
-use crate::actions::{agent_updates, backups, databases, restores, server_visitors};
+use crate::actions::{agent_updates, backups, databases, kept_databases, restores, server_visitors};
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
 use crate::services::{commands, public_http::Resolver, remote::Remote};
@@ -61,6 +61,17 @@ impl RemoveSite {
 }
 
 impl RemoveSite {
+    pub(crate) fn command(site_id: u64, drop_database: bool) -> RemoteCommand {
+        let flag = if drop_database { " --drop-database" } else { "" };
+        RemoteCommand {
+            key: "site.remove".into(),
+            display: "Remove site".into(),
+            script: format!("{} site remove {site_id}{flag}", agent::HELPER),
+            stdin: None,
+            timeout: std::time::Duration::from_secs(180),
+        }
+    }
+
     pub(crate) async fn dispatch_failed(&self, reason: &'static str) -> laravel::Result<()> {
         // The queue may have accepted the job even if the acknowledgement was lost.
         self.finish(Err(reason), false).await
@@ -68,6 +79,10 @@ impl RemoveSite {
 
     async fn finish(&self, result: Result<bool, &'static str>, claimed: bool) -> laravel::Result<()> {
         let failed = db::transaction(async |_| {
+            let Some(site) = Site::find(self.site_id).await? else {
+                return Ok(None);
+            };
+            let keeper = kept_databases::lock_server(&site).await?;
             let Some(mut site) = Site::query()
                 .filter(Site::id.eq(self.site_id) & Site::removal_id.eq(self.removal_id))
                 .filter(Site::removal_claimed.eq(claimed))
@@ -98,6 +113,13 @@ impl RemoveSite {
                 && let Some(restore) = restores::with_copy(&site).await?
             {
                 meta["names"] = json!([restore.database_name, restore.copy()]);
+            }
+            if site.uses_program() {
+                if database == "dropped" {
+                    kept_databases::forget(keeper, &site).await?;
+                } else if site.databases().exists().await? {
+                    kept_databases::remember(keeper, &site).await?;
+                }
             }
             create!(AuditLog {
                 team_id: site.team_id,
@@ -184,18 +206,7 @@ async fn remove(remote: &dyn Remote, site: &Site) -> Result<bool, &'static str> 
                 .map_err(|_| "Could not revoke database access. Check the database server and retry.")?;
         }
     }
-    let flag = if site.drop_database && site.database == "local" {
-        " --drop-database"
-    } else {
-        ""
-    };
-    let command = RemoteCommand {
-        key: "site.remove".into(),
-        display: "Remove site".into(),
-        script: format!("{} site remove {}{flag}", agent::HELPER, site.id),
-        stdin: None,
-        timeout: std::time::Duration::from_secs(180),
-    };
+    let command = RemoveSite::command(site.id, site.drop_database && site.database == "local");
     commands::require(&connection, &command)
         .await
         .map_err(|_| "Could not remove the site on its server. Check the agent and retry.")?;

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { RemoveSite } from '@/components/RemoveSite';
 import type { DatabaseCopy, ServerDetail, SiteDetail } from '@/types/models';
-import type { ServerVisitors, VisitorAnswer } from '@/types/pages';
+import type { ServerVisitors, SiteShowPageProps, VisitorAnswer } from '@/types/pages';
 
 import { VisitorsCard } from './VisitorsCard';
 
@@ -192,12 +192,13 @@ const removal = (over: Partial<SiteDetail>, databaseCopy: DatabaseCopy | null = 
     rerender(over, databaseCopy);
     press('Delete site');
 };
-const rerender = (over: Partial<SiteDetail>, databaseCopy: DatabaseCopy | null) =>
+type Host = Partial<NonNullable<SiteShowPageProps['database_host']>>;
+const rerender = (over: Partial<SiteDetail>, databaseCopy: DatabaseCopy | null, host?: Host) =>
     show(
         <RemoveSite
             site={{ ...site, ...over } as SiteDetail}
-            database={databaseCopy ? 'local' : (undefined as never)}
-            databaseHost={undefined as never}
+            database={host ? 'server' : databaseCopy ? 'local' : (undefined as never)}
+            databaseHost={host as never}
             databaseCopy={databaseCopy}
             access={undefined as never}
             insteadSites={[{ id: 'b', name: 'blog', domain: 'blog.example.com' }]}
@@ -215,7 +216,13 @@ it('asks what takes the place of the default site before it goes', () => {
     press('Delete site', dialog());
     const [url, data, sent] = remove.mock.calls[0];
     expect(url).toBe('/sites/x');
-    expect(data).toEqual({ confirmation: 'shop', drop_database: false, instead: { answer: 'nothing' } });
+    expect(data).toEqual({
+        confirmation: 'shop',
+        drop_database: false,
+        forget: false,
+        logins: [],
+        instead: { answer: 'nothing' },
+    });
 
     // What is wrong with the answer stands beside the answer.
     act(() => {
@@ -231,7 +238,7 @@ it('does not ask that for any other site', () => {
     press('Continue', dialog());
     type(dialog().querySelector('input') as HTMLInputElement, 'shop');
     press('Delete site', dialog());
-    expect(remove.mock.calls[0][1]).toEqual({ confirmation: 'shop', drop_database: false });
+    expect(remove.mock.calls[0][1]).toEqual({ confirmation: 'shop', drop_database: false, forget: false, logins: [] });
 });
 
 it('shows the second database that goes along, and names the one that was seen', () => {
@@ -254,7 +261,13 @@ it('shows the second database that goes along, and names the one that was seen',
     type(dialog().querySelector('input') as HTMLInputElement, 'shop');
     press('Delete site', dialog());
     const [, data, sent] = remove.mock.calls[0];
-    expect(data).toEqual({ confirmation: 'shop', drop_database: true, database_copy: 'shop_restored_1' });
+    expect(data).toEqual({
+        confirmation: 'shop',
+        drop_database: true,
+        forget: false,
+        logins: [],
+        database_copy: 'shop_restored_1',
+    });
 
     // The panel refuses, and the picture of now comes back.
     act(() => {
@@ -267,4 +280,100 @@ it('shows the second database that goes along, and names the one that was seen',
     press('Continue', dialog());
     press('Delete site', dialog());
     expect(remove.mock.calls[1][1]).toMatchObject({ database_copy: 'shop_before_1' });
+});
+
+it('sends what the picture said about the files, and begins again when that changed', () => {
+    removal({ server_unreachable: true });
+    expect(dialog().textContent).toContain('The site and its files, if the server still runs');
+    press('Continue', dialog());
+
+    // The server answers again meanwhile. The request still says what the person read.
+    rerender({ server_unreachable: false, default_for: ['address'] }, null);
+    expect(dialog().textContent).toContain('Step 2 of 2');
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    const [, data, sent] = remove.mock.calls[0];
+    expect(data).toEqual({ confirmation: 'shop', drop_database: false, forget: true, logins: [] });
+
+    act(() => {
+        sent.fail({ forget: 'web-1 answers again, so this would delete the files too.' });
+    });
+    expect(dialog().textContent).toContain('Step 1 of 3');
+    expect(dialog().textContent).toContain('web-1 answers again, so this would delete the files too.');
+    expect(dialog().textContent).toContain('Deleted for good');
+    press('Continue', dialog());
+    choose('nothing', 0, dialog());
+    press('Continue', dialog());
+    expect(dialog().querySelector('input')?.value).toBe('');
+});
+
+it('does not take the choice about the database along to a server that stopped answering', () => {
+    const copy: DatabaseCopy = {
+        name: 'shop_restored_1',
+        backup_at: '2026-12-20T02:00:00Z',
+        switched_at: null,
+        bytes: 1,
+    };
+    removal({}, copy);
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    press('Continue', dialog());
+    rerender({ server_unreachable: true }, copy);
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[0][1]).toMatchObject({ drop_database: true, forget: false });
+    act(() => {
+        remove.mock.calls[0][2].fail({ forget: 'web-1 does not answer now, so the files would stay there.' });
+    });
+    expect(dialog().textContent).toContain('Sokmo forgets');
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[1][1]).toEqual({ confirmation: 'shop', drop_database: false, forget: true, logins: [] });
+});
+
+it('sends the login that the picture named, and begins again when another one closes', () => {
+    const gone = { server_unreachable: true, domain: 'shop.example.com' };
+    rerender(gone, null, { name: 'db-1', unreachable: true });
+    press('Delete site');
+    expect(dialog().textContent).not.toContain('Its database login on db-1');
+    press('Continue', dialog());
+    rerender(gone, null, { name: 'db-1', unreachable: false });
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[0][1]).toEqual({ confirmation: 'shop', drop_database: false, forget: true, logins: [] });
+    act(() => {
+        remove.mock.calls[0][2].fail({ logins: 'db-1 answers, so this would close the database login there.' });
+    });
+    expect(dialog().textContent).toContain('db-1 answers, so this would close the database login there.');
+    expect(dialog().textContent).toContain('Its database login on db-1. If the site still runs, it stops working.');
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[1][1]).toMatchObject({
+        forget: true,
+        logins: [{ site: 'x', domain: 'shop.example.com', server: 'db-1' }],
+    });
+});
+
+it('says the same about the login when the server of the site answers', () => {
+    const site = { domain: 'shop.example.com' };
+    rerender(site, null, { name: 'db-1', unreachable: true });
+    press('Delete site');
+    expect(dialog().textContent).toContain('Its database on db-1, which does not answer now');
+    press('Continue', dialog());
+    rerender(site, null, { name: 'db-1', unreachable: false });
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[0][1]).toMatchObject({ forget: false, logins: [] });
+    act(() => {
+        remove.mock.calls[0][2].fail({ logins: 'db-1 answers, so this would close the database login there.' });
+    });
+    expect(dialog().textContent).toContain('Its database on db-1, with its login switched off');
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[1][1]).toMatchObject({
+        forget: false,
+        logins: [{ site: 'x', domain: 'shop.example.com', server: 'db-1' }],
+    });
 });

@@ -105,6 +105,11 @@ pub struct Site {
     /// Encrypted until managed access has been revoked. An empty replacement removes the key.
     #[serde(skip)]
     pub pending_database_url: Option<Encrypted<String>>,
+    /// Set before the app gets `pending_database_url`, and gone when the job knows how that ended. Until
+    /// then the app may save data there, so nothing but a person takes the old address back.
+    #[default]
+    #[serde(skip)]
+    pub database_switch_open: bool,
     /// Whether the units, web server file, timer and database are on the server yet...
     #[default]
     pub setup_status: SetupStatus,

@@ -29,7 +29,10 @@ pub fn tunnel_address(site: &Site) -> Option<IpAddr> {
     match site.database.as_str() {
         "local" => Some(std::net::Ipv4Addr::LOCALHOST.into()),
         "server" if site.database_server_id.is_some() && site.database_network.is_some() => {
-            remote_url(site.environment.as_deref()?, site.database_program()).map(|(ip, _)| ip)
+            remote_url(site.environment.as_deref()?, site.database_program())
+                // Already the address of somebody else's database, while the old login is still to close.
+                .filter(|(_, url)| site.pending_database_url.as_deref() != Some(url))
+                .map(|(ip, _)| ip)
         }
         _ => None,
     }
@@ -324,7 +327,9 @@ pub async fn create(
             Ok(output) if output.succeeded => output,
             failure => {
                 let wanted = format!("Restart {}", kind.name());
-                let pending = failure.is_ok_and(|out| out.last_line().contains(&wanted));
+                let said = failure.map(|out| out.last_line().to_owned()).unwrap_or_default();
+                let pending = said.contains(&wanted);
+                let refused = super::kept_databases::refused(&said);
                 if pending {
                     if kind == DatabaseKind::Postgresql {
                         update!(server {
@@ -341,6 +346,13 @@ pub async fn create(
                     return Err(laravel::Error::msg(restart_message(&server, kind)));
                 }
                 revoke(&db, site.database_identity(), false).await?;
+                if refused {
+                    return Err(laravel::Error::msg(format!(
+                        "{} already has a user {} that is not of this site.",
+                        server.name,
+                        site.database_name()
+                    )));
+                }
                 return Err(laravel::Error::msg(
                     "Could not create the remote database. Check the agent version, role ownership, TLS and ufw.",
                 ));
@@ -375,6 +387,7 @@ pub async fn create(
             database_network: Some(network)
         })
         .await?;
+        super::kept_databases::forget(server.id, site).await?;
         Box::pin(super::environments::set_database_url(site, &url)).await?;
         Box::pin(super::site_keys::placement_changed(site)).await
     })
@@ -430,6 +443,7 @@ pub(super) async fn begin_revoke(site: &mut Site) -> laravel::Result<Server> {
 }
 
 pub(super) async fn finish_revoke(site: &Site, succeeded: bool) -> laravel::Result<Site> {
+    let server_id = super::kept_databases::lock_server(site).await?;
     let mut latest = Site::query()
         .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
         .filter(Site::database_revoking_at.eq(site.database_revoking_at.ok_or_else(|| laravel::abort(409))?))
@@ -438,6 +452,7 @@ pub(super) async fn finish_revoke(site: &Site, succeeded: bool) -> laravel::Resu
         .await?;
     if succeeded {
         latest.databases().delete().await?;
+        super::kept_databases::remember(server_id, site).await?;
         // The server dropped them with the grant.
         SiteDatabaseLogin::query()
             .filter(SiteDatabaseLogin::site_id.eq(latest.id))

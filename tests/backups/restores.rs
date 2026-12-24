@@ -282,7 +282,7 @@ async fn a_site_takes_no_second_database_along_that_nobody_saw(app: Application)
     let it = Box::pin(Restores::new(app)).await?;
     let path = format!("/sites/{}", it.world.site.public_id);
     let delete = async |copy: Option<&str>| {
-        let mut body = json!({ "confirmation": it.world.site.name, "drop_database": true });
+        let mut body = json!({ "confirmation": it.world.site.name, "drop_database": true, "forget": false });
         if let Some(copy) = copy {
             body["database_copy"] = copy.into();
         }

@@ -7,13 +7,12 @@ import { CheckboxCard } from '@/components/Checkbox';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
-import { Icon } from '@/components/Icon';
-import { Cut, Line, Side, StepOf } from '@/components/RemovalPicture';
+import { Cut, Line, Note, Side, StepOf } from '@/components/RemovalPicture';
 import { Time } from '@/components/Time';
 import { formatBytes, formatList } from '@/lib/format';
 import { asDraft, asWish, errorsOf, isWhole, type AnswerDraft } from '@/lib/visitors';
 import type { SiteDetail } from '@/types/models';
-import type { SiteShowPageProps, VisitorSite } from '@/types/pages';
+import type { LoginElsewhere, SiteShowPageProps, VisitorSite } from '@/types/pages';
 
 import { AnswerFlow } from './visitors/AnswerFlow';
 import { whoSees } from './visitors/DefaultSite';
@@ -32,6 +31,14 @@ interface RemoveSiteProps {
 
 type Step = 'picture' | 'instead' | 'type';
 
+/** Sokmo closes the site's login on its database server. */
+function closesLogin(
+    database: RemoveSiteProps['database'],
+    host: RemoveSiteProps['databaseHost'],
+): host is NonNullable<RemoveSiteProps['databaseHost']> {
+    return Boolean(database === 'server' && host && !host.unreachable);
+}
+
 /**
  * Deletes a site in two steps: a picture of what goes and what stays, then its name typed. A site that
  * visitors without a site see has one more between them: what they see instead.
@@ -47,17 +54,20 @@ export function RemoveSite({
     const [open, setOpen] = useState(false);
     const [step, setStep] = useState<Step>('picture');
     const typing = step === 'type';
-    const answers = site.server_unreachable ? [] : (site.default_for ?? []);
+    /** What the picture showed: that Sokmo only forgets the site, and its second database. */
+    const [seen, setSeen] = useState<{ forget: boolean; copy: string | null }>({ forget: false, copy: null });
+    const forget = step === 'picture' ? Boolean(site.server_unreachable) : seen.forget;
+    /** The login on another server that the picture named. */
+    const [logins, setLogins] = useState<LoginElsewhere[]>([]);
+    const answers = forget ? [] : (site.default_for ?? []);
     const steps: Step[] = answers.length > 0 ? ['picture', 'instead', 'type'] : ['picture', 'type'];
     const at = steps.indexOf(step);
     const [instead, setInstead] = useState<AnswerDraft>(suggested);
-    /** The second database that the picture showed. */
-    const [seenCopy, setSeenCopy] = useState<string | null>(null);
     const form = useForm({ confirmation: '', drop_database: false });
     const confirmed = form.data.confirmation === site.name;
     const errors: Record<string, string> = form.errors;
     const asked = errorsOf(errors, 'instead');
-    const error = errors.confirmation ?? errors.drop_database ?? asked.answer;
+    const error = errors.confirmation ?? errors.drop_database ?? errors.forget ?? errors.logins ?? asked.answer;
 
     function close() {
         setOpen(false);
@@ -71,7 +81,12 @@ export function RemoveSite({
         if (form.processing) return;
         if (!typing) {
             if (step === 'picture') {
-                setSeenCopy(databaseCopy?.name ?? null);
+                setSeen({ forget, copy: databaseCopy?.name ?? null });
+                setLogins(
+                    closesLogin(database, databaseHost)
+                        ? [{ site: site.id, domain: site.domain, server: databaseHost.name }]
+                        : [],
+                );
                 form.clearErrors();
             }
             setStep(steps[at + 1]);
@@ -81,7 +96,9 @@ export function RemoveSite({
         form.clearErrors();
         form.transform((data) => ({
             ...data,
-            ...(data.drop_database && seenCopy && { database_copy: seenCopy }),
+            forget,
+            logins,
+            ...(data.drop_database && seen.copy && { database_copy: seen.copy }),
             ...(answers.length > 0 && { instead: asWish(instead) }),
         }));
         form.delete('/sites/' + site.id, {
@@ -90,6 +107,10 @@ export function RemoveSite({
                 if (Object.keys(errors).some((key) => key.startsWith('instead.'))) setStep('instead');
                 // What goes with the site is no longer what the picture showed.
                 else if (errors.drop_database) setStep('picture');
+                else if (errors.forget || errors.logins) {
+                    form.reset();
+                    setStep('picture');
+                }
             },
             onNetworkError: () => {
                 form.setError('confirmation', 'Connection lost. Check the site before retrying.');
@@ -120,7 +141,7 @@ export function RemoveSite({
                         <div key="type" className="grid gap-3 motion-safe:animate-fade-in">
                             <p className="text-pretty text-fg-muted">
                                 {form.data.drop_database
-                                    ? `The site, its files and its ${seenCopy ? 'two databases' : 'database'} are gone after this. `
+                                    ? `The site, its files and its ${seen.copy ? 'two databases' : 'database'} are gone after this. `
                                     : 'The site is gone after this. '}
                                 This cannot be undone.
                             </p>
@@ -175,7 +196,7 @@ export function RemoveSite({
                     )}
                     {form.processing ? (
                         <p role="status" className="text-fg-muted">
-                            Removing site…{!site.server_unreachable && ' This may take several minutes.'}
+                            Removing site…{!forget && ' This may take several minutes.'}
                         </p>
                     ) : (
                         <FormAlert messages={[error]} />
@@ -226,6 +247,8 @@ function WhatGoes({
     );
     const shared = access?.shared_sites ?? [];
     const databaseAt = databaseHost?.name ?? server;
+    /** The site itself may still run then. */
+    const cutOff = gone && closesLogin(database, databaseHost);
     const copy = hasDatabase && databaseCopy && (
         <Line icon="database">
             {databaseCopy.switched_at ? (
@@ -243,11 +266,19 @@ function WhatGoes({
     );
     return (
         <div className="grid gap-3 motion-safe:animate-fade-in">
+            {cutOff && site.status === 'up' && (
+                <Note icon="server">The site still answers. The server probably runs, and only SSH is blocked.</Note>
+            )}
             <div className="grid sm:grid-cols-[minmax(0,1fr)_2.75rem_minmax(0,1fr)]">
                 {gone ? (
                     <Side title="Sokmo forgets" icon="overview" going>
                         <Line icon="site">The site and its settings</Line>
                         <Line icon="history">Its deploys, checks and history</Line>
+                        {cutOff && (
+                            <Line icon="database">
+                                Its database login on {databaseAt}. If the site still runs, it stops working.
+                            </Line>
+                        )}
                     </Side>
                 ) : (
                     <Side title="Deleted for good" icon="site" going>
@@ -303,15 +334,12 @@ function WhatGoes({
                 />
             )}
             {!gone && (
-                <p className="flex items-start gap-2.5 rounded-md border border-attention-line bg-attention-muted px-3 py-2.5 text-[12.5px] leading-5 text-pretty text-fg">
-                    <Icon name="backup" size={16} className="mt-0.5 shrink-0 text-attention-fg" />
-                    <span>
-                        Sokmo makes no backup of this now. Copy what you want to keep first.
-                        {dropped &&
-                            databaseCopy?.switched_at &&
-                            ' What the app saved between the backup and the switch is only in the old database.'}
-                    </span>
-                </p>
+                <Note icon="backup">
+                    Sokmo makes no backup of this now. Copy what you want to keep first.
+                    {dropped &&
+                        databaseCopy?.switched_at &&
+                        ' What the app saved between the backup and the switch is only in the old database.'}
+                </Note>
             )}
         </div>
     );

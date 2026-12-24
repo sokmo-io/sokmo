@@ -1,5 +1,8 @@
 //! How the backups of each site are doing, for every page and check that asks.
 
+use std::net::{IpAddr, Ipv4Addr};
+
+use laravel::crypt::Encrypted;
 use laravel::db;
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -8,13 +11,14 @@ use serde::Serialize;
 use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::backup_plans::MISSING_AFTER_DAYS;
-use crate::models::{BackupEvery, BackupStatus, Server, ServerRole};
+use crate::actions::database_logins::OwnDatabase;
+use crate::models::{BackupEvery, BackupStatus, Runtime, Server, ServerRole};
 
 /// How a site's backups are doing, worst first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Coverage {
-    /// They fail, or there is no good one for two days.
+    /// They fail, there is no good one for two days, or the app uses another database.
     Problem,
     /// Nothing is planned.
     Unplanned,
@@ -74,8 +78,11 @@ pub struct SiteCoverage {
     pub active: Option<BackupStatus>,
     /// The database's server, when it is not on the Sokmo agent: then no backup can run.
     pub needs_agent: Option<OldServer>,
-    /// Why the last one failed, while there is a problem.
+    /// Why the last one failed, while there is a problem, or that the app uses another database.
     pub reason: Option<String>,
+    /// The app uses another database than the one in the backups.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub other_database: bool,
     /// Why the last restore test failed, until one passes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_failed: Option<String>,
@@ -115,6 +122,34 @@ struct CoverageRow {
     old_server_switching: bool,
     reason: Option<String>,
     test_failed: Option<String>,
+    environment: Option<Encrypted<String>>,
+    runtime: Runtime,
+    database_kind: String,
+    database_name: String,
+    database_here: bool,
+    database_ip: IpAddr,
+    database_private_ip: Option<IpAddr>,
+}
+
+impl CoverageRow {
+    /// Only what `.env` in the panel says: the code of an app can hold another address.
+    fn uses_another(&self) -> bool {
+        let Some(environment) = &self.environment else {
+            return false;
+        };
+        let own = OwnDatabase {
+            kind: DatabaseKind::from_key(&self.database_kind).unwrap_or_default(),
+            name: self.database_name.clone(),
+            addresses: self
+                .database_here
+                .then_some(Ipv4Addr::LOCALHOST.into())
+                .into_iter()
+                .chain([self.database_ip])
+                .chain(self.database_private_ip)
+                .collect(),
+        };
+        own.is_used(environment, self.runtime == Runtime::Php) == Some(false)
+    }
 }
 
 impl SiteCoverage {
@@ -145,11 +180,16 @@ impl SiteCoverage {
                 CASE WHEN plans.test_failing_since IS NOT NULL AND plans.every <> 'off' THEN (
                     SELECT error FROM backup_restores WHERE site_id = sites.id AND purpose <> 'keep' AND status = 'failed'
                     ORDER BY id DESC LIMIT 1
-                ) END AS test_failed
+                ) END AS test_failed,
+                sites.environment, sites.runtime, sites.database_kind,
+                (SELECT name FROM site_databases WHERE site_id = sites.id ORDER BY id LIMIT 1) AS database_name,
+                sites.database_server_id IS NULL AS database_here, keeper.ip_address AS database_ip,
+                keeper.private_ip_address AS database_private_ip
              FROM sites
              JOIN servers ON servers.id = sites.server_id
              JOIN projects ON projects.id = sites.project_id
-             LEFT JOIN servers old ON old.id = COALESCE(sites.database_server_id, sites.server_id) AND old.ssh_user <> {agent}
+             JOIN servers keeper ON keeper.id = COALESCE(sites.database_server_id, sites.server_id)
+             LEFT JOIN servers old ON old.id = keeper.id AND old.ssh_user <> {agent}
              LEFT JOIN backup_plans plans ON plans.site_id = sites.id
              LEFT JOIN storage_connections storage ON storage.id = plans.storage_connection_id
              LEFT JOIN backups active ON active.site_id = sites.id AND active.status IN ('queued', 'running')
@@ -172,8 +212,13 @@ impl SiteCoverage {
 impl From<CoverageRow> for SiteCoverage {
     fn from(row: CoverageRow) -> Self {
         let every = row.every.unwrap_or(BackupEvery::Off);
+        let other_database = row.uses_another();
         Self {
-            state: Coverage::of(every, row.failing_since, row.turned_on_at, row.last_good_at),
+            state: if other_database {
+                Coverage::Problem
+            } else {
+                Coverage::of(every, row.failing_since, row.turned_on_at, row.last_good_at)
+            },
             id: row.id,
             name: row.name,
             domain: row.domain,
@@ -193,7 +238,12 @@ impl From<CoverageRow> for SiteCoverage {
                 switching: row.old_server_switching,
             }),
             active: row.active,
-            reason: row.reason,
+            reason: if other_database {
+                Some(another_database(&row.database_name))
+            } else {
+                row.reason
+            },
+            other_database,
             test_failed: row.test_failed,
             nights: String::new(),
             night_reasons: Vec::new(),
@@ -201,6 +251,10 @@ impl From<CoverageRow> for SiteCoverage {
             turned_on_at: row.turned_on_at,
         }
     }
+}
+
+fn another_database(own: &str) -> String {
+    format!("The app uses another database. Sokmo backs up {own}, not that one.")
 }
 
 impl Coverage {

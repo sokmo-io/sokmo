@@ -197,6 +197,17 @@ it('lists the databases with their sites, and adds one where it belongs', () => 
     const keeps = page('databases', 0, { databases: [database], server: { ...server, role: 'database' } });
     expect(keeps.querySelector('header a[href="/sites/create?database_server=one"]')).not.toBeNull();
     expect(keeps.textContent).toContain('Loading sizes');
+    expect(keeps.textContent).not.toContain('Kept without a site');
+    const kept = {
+        name: 'shop_2',
+        kind: 'postgresql',
+        domain: 'old.example.com',
+        kept_at: '2026-12-20T10:00:00Z',
+    } as const;
+    const left = page('databases', 1, { databases: [], kept_databases: [kept] });
+    expect(left.querySelector('[aria-labelledby="kept-title"]')?.textContent).toContain(
+        'shop_2From old.example.com, kept',
+    );
 });
 
 it('shows the first databases of a database server on its overview, and leads to the rest', () => {

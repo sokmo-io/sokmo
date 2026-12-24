@@ -94,7 +94,7 @@ pub async fn destroy(
         own_pairs::wait_for_another(&user, &current).await
     })
     .await?;
-    Box::pin(server_removal::remove(&user, &current, None)).await?;
+    Box::pin(server_removal::remove(&user, &current, None, None)).await?;
     let name = &current.name;
     if clean {
         inertia::flash("success", format!("{name} is as it was, and no longer in Sokmo."))?;

@@ -7,20 +7,22 @@ import { Card } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
-import { Icon } from '@/components/Icon';
 import { ProviderMark } from '@/components/icons/Chips';
-import { Cut, Line, Side, StepOf } from '@/components/RemovalPicture';
-import { plural } from '@/lib/format';
+import { Cut, Line, Note, Side, StepOf } from '@/components/RemovalPicture';
+import { formatList, plural } from '@/lib/format';
 import type { ServerDetail, SiteUnit } from '@/types/models';
+import type { LoginElsewhere } from '@/types/pages';
 
 /** The last card of the settings: takes the server off the panel, or says what must go first. */
 export function RemoveServer({
     server,
     sites,
     databases,
+    logins,
 }: {
     server: ServerDetail;
     sites: SiteUnit[];
+    logins?: LoginElsewhere[];
     /** Hosted for sites on other servers. */
     databases: number;
 }) {
@@ -48,6 +50,7 @@ export function RemoveServer({
                     <RemoveServerButton
                         server={server}
                         sites={gone ? sites : []}
+                        logins={gone ? logins : []}
                         disabled={databases > 0 || (!gone && sites.length > 0)}
                     />
                 </div>
@@ -63,16 +66,21 @@ export function RemoveServer({
 export function RemoveServerButton({
     server,
     sites = [],
+    logins = [],
     disabled,
 }: {
     server: ServerDetail;
     /** Those that go with a server that stopped answering. */
     sites?: SiteUnit[];
+    /** Those of its sites on other servers, which Sokmo closes. */
+    logins?: LoginElsewhere[];
     disabled: boolean;
 }) {
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [open, setOpen] = useState(false);
     const [typing, setTyping] = useState(false);
+    /** Those that the picture named. */
+    const [seen, setSeen] = useState<LoginElsewhere[]>([]);
     const form = useForm({ confirmation: '' });
     const errors = form.errors as Record<string, string | undefined>;
     const draft = server.status === 'waiting' && !server.droplet?.may_still_run;
@@ -88,8 +96,21 @@ export function RemoveServerButton({
     function submit(event: FormEvent) {
         event.preventDefault();
         if (form.processing) return;
-        if (!last) setTyping(true);
-        else if (ready) form.delete(`/servers/${server.id}`);
+        if (!last) {
+            setSeen(logins);
+            form.clearErrors();
+            setTyping(true);
+            return;
+        }
+        if (!ready) return;
+        form.transform((data) => ({ ...data, logins: seen }));
+        form.delete(`/servers/${server.id}`, {
+            onError: (errors) => {
+                if (!('logins' in errors)) return;
+                form.reset();
+                setTyping(false);
+            },
+        });
     }
 
     return (
@@ -132,9 +153,9 @@ export function RemoveServerButton({
                             </Field>
                         </div>
                     ) : (
-                        <WhatGoes key="picture" server={server} sites={sites} draft={draft} />
+                        <WhatGoes key="picture" server={server} sites={sites} logins={logins} draft={draft} />
                     )}
-                    <FormAlert messages={[errors.confirmation, errors.server]} />
+                    <FormAlert messages={[errors.confirmation, errors.server, errors.logins]} />
                     <ActionBar>
                         <Button
                             variant="default"
@@ -163,13 +184,32 @@ export function RemoveServerButton({
 const NAMED_SITES = 3;
 
 /** Two boxes with a cut line between them: what Sokmo forgets, and the machine that stays as it is. */
-function WhatGoes({ server, sites, draft }: { server: ServerDetail; sites: SiteUnit[]; draft: boolean }) {
+function WhatGoes({
+    server,
+    sites,
+    logins,
+    draft,
+}: {
+    server: ServerDetail;
+    sites: SiteUnit[];
+    logins: LoginElsewhere[];
+    draft: boolean;
+}) {
     const gone = Boolean(server.unreachable_since);
     const droplet = server.droplet;
     const nowhere = Boolean(droplet) && !droplet?.may_still_run;
     const others = sites.length - NAMED_SITES;
+    const answering = logins.length > 0 ? sites.filter((site) => site.status === 'up').length : 0;
     return (
         <div className="grid gap-3 motion-safe:animate-fade-in">
+            {answering > 0 && (
+                <Note icon="server">
+                    {sites.length === 1
+                        ? 'Its site still answers.'
+                        : `${answering} of its sites still ${answering === 1 ? 'answers' : 'answer'}.`}{' '}
+                    The server probably runs, and only SSH is blocked.
+                </Note>
+            )}
             <div className="grid sm:grid-cols-[minmax(0,1fr)_2.75rem_minmax(0,1fr)]">
                 <Side title="Sokmo forgets" icon="overview" going>
                     <Line icon="history">{draft ? 'The install command' : 'Setup record, metrics and alerts'}</Line>
@@ -186,6 +226,7 @@ function WhatGoes({ server, sites, draft }: { server: ServerDetail; sites: SiteU
                             </span>
                         </Line>
                     )}
+                    {logins.length > 0 && <Logins logins={logins} />}
                 </Side>
                 <Cut />
                 {draft || nowhere ? (
@@ -200,29 +241,46 @@ function WhatGoes({ server, sites, draft }: { server: ServerDetail; sites: SiteU
                         icon="server"
                         mark={<ProviderMark provider={server.provider} size={16} />}
                     >
-                        <Line icon="disk">Everything on it stays{gone && ', also its sites and databases'}</Line>
+                        <Line icon="disk">
+                            {logins.length > 0
+                                ? 'All files and databases on it stay'
+                                : `Everything on it stays${gone ? ', also its sites and databases' : ''}`}
+                        </Line>
                         <Line icon="ssh-key">It still accepts Sokmo’s key</Line>
                     </Side>
                 )}
             </div>
             {!draft && !nowhere && (
-                <p className="flex items-start gap-2.5 rounded-md border border-attention-line bg-attention-muted px-3 py-2.5 text-[12.5px] leading-5 text-pretty text-fg">
-                    <Icon name="price" size={16} className="mt-0.5 shrink-0 text-attention-fg" />
-                    <span>
-                        {droplet?.may_still_run ? (
-                            <>
-                                This does not delete the droplet. DigitalOcean bills you until you{' '}
-                                <a href={droplet.url} target="_blank" rel="noreferrer" className="underline">
-                                    delete it there
-                                </a>
-                                .
-                            </>
-                        ) : (
-                            'Done with it? Delete it at its provider too, or you may keep paying for it. To keep it, take Sokmo’s key off it.'
-                        )}
-                    </span>
-                </p>
+                <Note icon="price">
+                    {droplet?.may_still_run ? (
+                        <>
+                            This does not delete the droplet. DigitalOcean bills you until you{' '}
+                            <a href={droplet.url} target="_blank" rel="noreferrer" className="underline">
+                                delete it there
+                            </a>
+                            .
+                        </>
+                    ) : (
+                        'Done with it? Delete it at its provider too, or you may keep paying for it. To keep it, take Sokmo’s key off it.'
+                    )}
+                </Note>
             )}
         </div>
+    );
+}
+
+/** The sites that lose their database, because it is on another server that Sokmo still reaches. */
+function Logins({ logins }: { logins: LoginElsewhere[] }) {
+    const domains = logins.map((login) => login.domain);
+    const others = domains.length - NAMED_SITES;
+    const names =
+        others > 0 ? `${domains.slice(0, NAMED_SITES).join(', ')} and ${plural(others, 'other')}` : formatList(domains);
+    const servers = formatList([...new Set(logins.map((login) => login.server))]);
+    return (
+        <Line icon="database">
+            {logins.length === 1
+                ? `The database login of ${names} on ${servers}. If the site still runs, it stops working.`
+                : `The database logins of ${names} on ${servers}. If the sites still run, they stop working.`}
+        </Line>
     );
 }

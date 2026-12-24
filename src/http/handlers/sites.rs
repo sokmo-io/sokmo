@@ -19,6 +19,7 @@ use crate::actions::environments::PlainSettings;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
 use crate::actions::php_usage::PhpLimit;
+use crate::actions::server_removal::{self, LoginElsewhere};
 use crate::actions::server_visitors::{self, Wish};
 use crate::actions::site_domains::refuse_busy;
 use crate::actions::site_look::WhereItStops;
@@ -46,9 +47,9 @@ use crate::http::resources::{DatabaseCopy, METRICS_FRESH_SECONDS, ProjectRef, Pu
 use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
-    Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus,
-    StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
+    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, KeptDatabase, PULSE_LENGTH,
+    Project, Release, Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SitePolicy,
+    SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -492,6 +493,10 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .into_iter()
         .map(|pair| (pair.app_server_id, pair.database_server_id))
         .collect();
+    let kept = KeptDatabase::query()
+        .filter(KeptDatabase::server_id.is_in(public_ids.keys().copied().collect::<Vec<_>>()))
+        .get()
+        .await?;
     for server in team_servers {
         let databases = databases.remove(&server.id).unwrap_or_default();
         if !server.role.can_create_site() {
@@ -554,7 +559,15 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             database_server_id: database_server.and_then(|id| public_ids.get(&id).copied()),
             site_users,
             taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
-            taken_names: crate::actions::sites::reserved_on_server(sites),
+            taken_names: {
+                let mut names = crate::actions::sites::reserved_on_server(sites);
+                names.extend(
+                    kept.iter()
+                        .filter(|kept| kept.server_id == server.id)
+                        .map(|kept| kept.name.clone()),
+                );
+                names
+            },
             ip_address: server.ip_address,
             id: server.public_id,
             name: server.name,
@@ -1149,6 +1162,11 @@ pub struct DeleteSite {
     pub database_copy: Option<String>,
     /// What visitors without a site get instead, when this site is what they see now.
     pub instead: Option<Wish>,
+    /// Whether the dialog said that the files stay, because the server does not answer. A page from
+    /// before an update leaves it out.
+    pub forget: Option<bool>,
+    /// The logins on database servers that this dialog named. A page from before an update leaves it out.
+    pub logins: Option<Vec<LoginElsewhere>>,
 }
 
 pub async fn destroy(
@@ -1157,6 +1175,9 @@ pub async fn destroy(
     session: Session,
     Valid(input): Valid<DeleteSite>,
 ) -> laravel::Result<Redirect> {
+    let Some(forget) = input.forget else {
+        invalid!(confirmation => server_removal::OLD_PAGE);
+    };
     let removal = Box::pin(sites::remove(
         &user,
         &site,
@@ -1164,6 +1185,10 @@ pub async fn destroy(
         input.drop_database,
         input.database_copy.as_deref(),
         input.instead,
+        sites::Said {
+            forget,
+            logins: input.logins.as_deref(),
+        },
     ))
     .await?;
     if matches!(removal, sites::Removal::Forgotten) {

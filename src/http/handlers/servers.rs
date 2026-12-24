@@ -16,8 +16,9 @@ use crate::actions::database_answers::StoppedDatabase;
 use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::found_programs::FoundRow;
 use crate::actions::server_changes::ServerInstalls;
+use crate::actions::server_removal::{self, LoginElsewhere};
 use crate::actions::updates::ServerUpdates;
-use crate::actions::{connect, server_pairs, server_removal};
+use crate::actions::{connect, server_pairs};
 use crate::config::sokmo::Sokmo;
 use crate::http::changes::Changes;
 use crate::http::checks::AnswerTimes;
@@ -36,9 +37,9 @@ use crate::http::server_logs::ServerLogs;
 use crate::http::server_programs::ServerPrograms;
 use crate::http::server_security::{self, SecurityReport};
 use crate::models::{
-    AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, PROVISION_STEPS, PostgresChoice,
-    PostgresVersion, Project, Provider, Server, ServerDatabase, ServerPolicy, ServerProgram, ServerRole, ServerStatus,
-    Site, SshKey, StepStatus, Team, User, WebServer,
+    AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, KeptDatabase, POSTGRES_DEFAULT, PROVISION_STEPS,
+    PostgresChoice, PostgresVersion, Project, Provider, Server, ServerDatabase, ServerPolicy, ServerProgram,
+    ServerRole, ServerStatus, Site, SshKey, StepStatus, Team, User, WebServer,
 };
 use crate::services::digitalocean::SCOPES;
 use crate::services::ssh_keys;
@@ -679,6 +680,22 @@ pub async fn show(
             hosted_names.insert(name);
         }
     }
+    let kept_databases = if on(&[ServerTab::Databases]) {
+        let kept = KeptDatabase::query()
+            .filter(KeptDatabase::server_id.eq(id))
+            .order_by(KeptDatabase::id.desc())
+            .get()
+            .await?;
+        kept.iter()
+            .map(|kept| {
+                serde_json::json!({
+                    "name": kept.name, "kind": kept.kind, "domain": kept.domain, "kept_at": kept.created_at,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let outage = if on(&[ServerTab::Overview]) {
         OutageRow::for_server(server.team_id, id).await?
     } else {
@@ -736,6 +753,11 @@ pub async fn show(
     } else {
         None
     };
+    let logins_elsewhere = if on(&[ServerTab::Settings]) {
+        server_removal::logins_elsewhere(&server).await?
+    } else {
+        Vec::new()
+    };
     let carrier = server.clone();
     let trends = tab == Some(ServerTab::Overview) && server.role != ServerRole::Database;
     let (team_id, now) = (server.team_id, daily::local_now(&request));
@@ -760,6 +782,7 @@ pub async fn show(
             if on(&[ServerTab::Settings]) {
                 steps,
                 visitors,
+                logins_elsewhere,
             }
             lists,
             if let Some((rows, total)) = rows {
@@ -779,6 +802,9 @@ pub async fn show(
                 contents => inertia::lazy(async move || ServerContents::of(&carrier).await),
             }
             databases,
+            if !kept_databases.is_empty() {
+                kept_databases,
+            }
             if let Some(database_programs) = database_programs {
                 database_programs,
             }
@@ -933,6 +959,8 @@ impl ServerDetail {
 #[validate(authorize(ServerPolicy::delete, route))]
 pub struct DeleteServer {
     pub confirmation: Option<String>,
+    /// The logins on other servers that the dialog named. A page from before an update leaves them out.
+    pub logins: Option<Vec<LoginElsewhere>>,
 }
 
 /// Takes the server off the panel: its provisioning record, metrics and SSH key go with it. The
@@ -945,7 +973,13 @@ pub async fn destroy(
     let droplet = Droplet::for_server(server.id)
         .await?
         .is_some_and(|droplet| droplet.may_still_run());
-    let removed = Box::pin(server_removal::remove(&user, &server, input.confirmation.as_deref())).await?;
+    let removed = Box::pin(server_removal::remove(
+        &user,
+        &server,
+        input.confirmation.as_deref(),
+        input.logins.as_deref(),
+    ))
+    .await?;
     let name = &server.name;
     let message = match removed {
         0 if droplet => format!(

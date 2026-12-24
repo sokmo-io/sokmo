@@ -184,6 +184,35 @@ it('defaults to Save and restart for a live release and allows saving only', () 
     expect(label()?.trim()).toBe('Save');
 });
 
+it('always restarts a live site for a new address of its database on another server', () => {
+    const url = { key: 'DATABASE_URL', type: 'secret' } as const;
+    function open(release_sha?: string) {
+        act(() => root.render(<Environment site={{ ...site, release_sha }} keys={[url]} can_manage remoteDatabase />));
+        act(() => document.querySelector<HTMLButtonElement>('[aria-label="Change DATABASE_URL"]')!.click());
+    }
+    open('abc123');
+    expect(document.querySelector('dialog input[type="checkbox"]')).toBeNull();
+    expect(document.querySelector('dialog button[type="submit"]')?.textContent).toContain('Save and restart');
+    expect(document.body.textContent).toContain('ends the access to the old database when /up answers');
+    open();
+    expect(document.querySelector('dialog button[type="submit"]')?.textContent).not.toContain('restart');
+    expect(document.body.textContent).toContain('The access to the old database ends when you save this.');
+});
+
+it('says which database the backups are of before another one is saved', () => {
+    const keys = ['DATABASE_URL', 'DB_HOST', 'APP_NAME'].map((key) => ({ key, type: 'secret' }) as const);
+    const says = (key: string, runtime: 'php' | 'rust', backedUp = true) => {
+        act(() => root.render(<Environment site={{ ...site, runtime }} keys={keys} can_manage backedUp={backedUp} />));
+        act(() => document.querySelector<HTMLButtonElement>(`[aria-label="Change ${key}"]`)!.click());
+        return document.body.textContent!.includes('Sokmo backs up only the database that it made for this site.');
+    };
+    expect(says('DATABASE_URL', 'rust')).toBe(true);
+    expect(says('DB_HOST', 'php')).toBe(true);
+    expect(says('DB_HOST', 'rust')).toBe(false);
+    expect(says('APP_NAME', 'php')).toBe(false);
+    expect(says('DATABASE_URL', 'rust', false)).toBe(false);
+});
+
 it('shows progress, the plain save prompt, health and a retry without any values', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     function status(environment_status: 'saved' | 'pending' | 'failed' | 'applied', claimed = false) {

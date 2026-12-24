@@ -490,6 +490,13 @@ fn each_problem_is_named_by_its_own_check_and_by_no_other() {
             "blog has no new backup",
         ),
         (
+            "another database",
+            |_, n| n.backups[1].state = BackupState::Elsewhere,
+            C::Backups,
+            K::OtherDatabase,
+            "blog uses a database that Sokmo does not back up",
+        ),
+        (
             "no test",
             |_, n| n.backups[1].test_overdue = true,
             C::RestoreTests,

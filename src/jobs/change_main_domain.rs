@@ -242,9 +242,9 @@ async fn prepare(remote: &dyn Remote, change: &SiteDomainChange, site: &Site) ->
     let mut domains = Domains::of(&before);
     domains.make_main(&change.to_domain, change.old_role);
     domains.apply(&mut after);
-    let environment = environments::contents(&before).to_owned();
+    let environment = environments::on_server(&before, environments::contents(&before));
     let changed = if change.app_url {
-        environments::with_app_url_host(&before, &change.to_domain)
+        environments::on_server(&before, &environments::with_app_url_host(&before, &change.to_domain))
     } else {
         environment.clone()
     };

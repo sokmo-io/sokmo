@@ -3,10 +3,10 @@ use crate::support;
 use crate::support::SignsIn as _;
 use app::jobs::{ProvisionServer, RemoveSite, RevokeDatabaseAccess, SwitchServerAgent};
 use app::models::{
-    AuditLog, Deployment, DeploymentStatus, ProvisionStep, Release, Server, ServerMetric, ServerRole, ServerStatus,
-    SetupStatus, Site, StepStatus, Team, TeamRole,
+    AuditLog, Deployment, DeploymentStatus, KeptDatabase, ProvisionStep, Release, Server, ServerMetric, ServerRole,
+    ServerStatus, SetupStatus, Site, SiteDatabase, StepStatus, Team, TeamRole,
 };
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use serde_json::json;
@@ -238,6 +238,15 @@ async fn use_database(site: &mut Site, host: &Server) -> laravel::Result<()> {
     Ok(())
 }
 
+async fn answer_again(server: &Server) -> laravel::Result<()> {
+    update!(Server::query().filter(Server::id.eq(server.id)) {
+        metrics_failures: 0,
+        metrics_failed_at: None::<laravel::time::Timestamp>,
+    })
+    .await?;
+    Ok(())
+}
+
 async fn diary(action: &str) -> laravel::Result<Vec<(String, String, Option<serde_json::Value>)>> {
     Ok(AuditLog::query()
         .filter(AuditLog::action.eq(action))
@@ -296,7 +305,7 @@ async fn an_unreachable_server_goes_with_its_sites_after_its_name_is_typed(app: 
 
     app.delete(&path)
         .signed_in_as(&admin)
-        .json(json!({"confirmation": gone.name}))
+        .json(json!({"confirmation": gone.name, "logins": [{"site": site.public_id, "domain": site.domain, "server": "db-1"}]}))
         .await
         .assert_redirect_to("/servers");
     app.assert_model_missing(&gone).await;
@@ -447,13 +456,13 @@ async fn one_site_leaves_a_dead_app_server_without_a_job(app: Application) -> la
         .equals("site.server_unreachable", true);
     app.delete(&path)
         .signed_in_as(&owner)
-        .json(json!({"confirmation": site.name, "drop_database": true}))
+        .json(json!({"confirmation": site.name, "drop_database": true, "forget": true}))
         .await
         .assert_status(422)
         .assert_invalid(&["drop_database"]);
     app.delete(&path)
         .signed_in_as(&owner)
-        .json(json!({"confirmation": site.name}))
+        .json(json!({"confirmation": site.name, "forget": true}))
         .await
         .assert_redirect_to("/sites");
     app.assert_model_missing(&site).await;
@@ -469,6 +478,379 @@ async fn one_site_leaves_a_dead_app_server_without_a_job(app: Application) -> la
             Some(json!({"panel_only": true}))
         )]
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_goes_only_the_way_that_the_dialog_said(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server { ssh_user: "sokmo" }).await?;
+    let path = format!("/sites/{}", site.public_id);
+    let refused = async |body: serde_json::Value, words: &str| -> laravel::Result<()> {
+        let response = app.delete(&path).signed_in_as(&owner).json(body).await;
+        response.assert_status(422).assert_invalid(&["forget"]);
+        assert!(response.text().contains(words), "{}", response.text());
+        assert!(!Site::find_or_fail(site.id).await?.removing());
+        queue.assert_not_pushed::<RemoveSite>();
+        Ok(())
+    };
+
+    // The dialog said that Sokmo only forgets the site, and the server answers again.
+    let words = format!("{} answers again, so this would delete the files too.", server.name);
+    refused(json!({"confirmation": site.name, "forget": true}), &words).await?;
+
+    // The dialog said that everything is deleted, and the server stopped answering.
+    stop_answering(&server).await?;
+    let words = format!("{} does not answer now, so the files would stay there.", server.name);
+    for body in [
+        json!({"confirmation": site.name, "forget": false}),
+        json!({"confirmation": site.name, "forget": false, "drop_database": true}),
+    ] {
+        refused(body, &words).await?;
+    }
+
+    // A page from before the update cannot say what its dialog said, whether the server answers or not. It
+    // shows only what is wrong with the name.
+    for answers in [false, true] {
+        if answers {
+            answer_again(&server).await?;
+        }
+        let response = app
+            .delete(&path)
+            .signed_in_as(&owner)
+            .json(json!({"confirmation": site.name}))
+            .await;
+        response.assert_status(422).assert_invalid(&["confirmation"]);
+        assert!(response.text().contains("Reload"), "{}", response.text());
+        assert!(!Site::find_or_fail(site.id).await?.removing());
+        queue.assert_not_pushed::<RemoveSite>();
+    }
+
+    app.delete(&path)
+        .signed_in_as(&owner)
+        .json(json!({"confirmation": site.name, "forget": false}))
+        .await
+        .assert_redirect_to(&path);
+    queue.assert_pushed_times::<RemoveSite>(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_lists_the_logins_that_a_removal_closes(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        host_key: "ssh-ed25519 AAAAexample",
+        host_key_fingerprint: "SHA256:example"
+    })
+    .await?;
+    let host = database_server(&team).await?;
+    let silent = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .name("db-2")
+        .await?;
+    stop_answering(&silent).await?;
+    use_database(&mut site, &host).await?;
+    // One more on the same database server, one on a silent one, and one with its database at home.
+    for (port, on) in [(9100, Some(&host)), (9101, Some(&silent)), (9102, None)] {
+        let mut other = Site::factory()
+            .recycle(&team)
+            .create()
+            .server_id(server.id)
+            .port(port)
+            .await?;
+        if let Some(on) = on {
+            use_database(&mut other, on).await?;
+        }
+    }
+    let path = format!("/servers/{}", server.public_id);
+    let listed = async || {
+        let page = app.get(format!("{path}/settings")).acting_as(&owner).await;
+        page.assert_ok();
+        page.assert_inertia().prop("logins_elsewhere").cloned()
+    };
+    // Its sites have to go first while it answers, so there is nothing to say.
+    assert_eq!(listed().await, Some(json!([])));
+
+    stop_answering(&server).await?;
+    let said = listed().await.unwrap();
+    app.delete(&path)
+        .signed_in_as(&owner)
+        .json(json!({"confirmation": server.name, "logins": said}))
+        .await
+        .assert_redirect_to("/servers");
+    queue.assert_pushed_times::<RevokeDatabaseAccess>(2);
+    let said = said.as_array().unwrap();
+    assert_eq!(said.len(), 2);
+    for login in said {
+        queue.assert_pushed_where::<RevokeDatabaseAccess>(|job| {
+            login["domain"] == json!(job.domain) && login["server"] == json!(job.server)
+        });
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_login_is_closed_only_when_the_dialog_named_it(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    let host = database_server(&team).await?;
+    use_database(&mut site, &host).await?;
+    let (site_path, server_path) = (
+        format!("/sites/{}", site.public_id),
+        format!("/servers/{}", server.public_id),
+    );
+    let ask = async |path: &str, body: serde_json::Value| app.delete(path).signed_in_as(&owner).json(body).await;
+
+    // Both are silent while the dialog opens, so it names no login. Then the database server answers again.
+    stop_answering(&server).await?;
+    stop_answering(&host).await?;
+    answer_again(&host).await?;
+    let words = format!("the database login of {} there", site.domain);
+    let named = json!([{"site": site.public_id, "domain": site.domain, "server": "db-1"}]);
+    let elsewhere = json!([{"site": site.public_id, "domain": site.domain, "server": "db-2"}]);
+    for (path, body, field) in [
+        (
+            &site_path,
+            json!({"confirmation": site.name, "forget": true, "logins": []}),
+            "logins",
+        ),
+        (
+            &site_path,
+            json!({"confirmation": site.name, "forget": true, "logins": elsewhere}),
+            "logins",
+        ),
+        (
+            &server_path,
+            json!({"confirmation": server.name, "logins": []}),
+            "logins",
+        ),
+        (
+            &server_path,
+            json!({"confirmation": server.name, "logins": elsewhere}),
+            "logins",
+        ),
+    ] {
+        let response = ask(path, body).await;
+        response.assert_status(422).assert_invalid(&[field]);
+        assert!(response.text().contains(&words), "{}", response.text());
+    }
+    // A page from before the update shows only what is wrong with the name.
+    for (path, body) in [
+        (&site_path, json!({"confirmation": site.name, "forget": true})),
+        (&server_path, json!({"confirmation": server.name})),
+    ] {
+        let response = ask(path, body).await;
+        response.assert_status(422).assert_invalid(&["confirmation"]);
+        assert!(response.text().contains("Reload"), "{}", response.text());
+    }
+    app.assert_model_exists(&site).await;
+    app.assert_model_exists(&server).await;
+    queue.assert_not_pushed::<RevokeDatabaseAccess>();
+
+    ask(
+        &site_path,
+        json!({"confirmation": site.name, "forget": true, "logins": named}),
+    )
+    .await
+    .assert_redirect_to("/sites");
+    queue.assert_pushed_times::<RevokeDatabaseAccess>(1);
+    Ok(())
+}
+
+/// The dialog of the server stayed open while somebody deleted a site and made it again.
+#[laravel::test]
+async fn a_new_site_with_the_old_domain_is_not_the_one_that_the_dialog_named(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        host_key: "ssh-ed25519 AAAAexample",
+        host_key_fingerprint: "SHA256:example"
+    })
+    .await?;
+    let host = database_server(&team).await?;
+    use_database(&mut site, &host).await?;
+    stop_answering(&server).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let listed = async || {
+        let page = app.get(format!("{path}/settings")).acting_as(&owner).await;
+        page.assert_ok();
+        page.assert_inertia().prop("logins_elsewhere").cloned()
+    };
+    let named = listed().await;
+
+    let domain = site.domain.clone();
+    site.delete().await?;
+    let mut again = Site::factory()
+        .recycle(&team)
+        .create()
+        .server_id(server.id)
+        .domain(&domain)
+        .await?;
+    use_database(&mut again, &host).await?;
+    let ask = async |logins: Option<serde_json::Value>| {
+        app.delete(&path)
+            .signed_in_as(&owner)
+            .json(json!({"confirmation": server.name, "logins": logins}))
+            .await
+    };
+    ask(named).await.assert_status(422).assert_invalid(&["logins"]);
+    app.assert_model_exists(&again).await;
+    queue.assert_not_pushed::<RevokeDatabaseAccess>();
+
+    ask(listed().await).await.assert_redirect_to("/servers");
+    queue.assert_pushed_times::<RevokeDatabaseAccess>(1);
+    Ok(())
+}
+
+/// The app server answers all the time. Its database server was silent while the dialog was open.
+#[laravel::test]
+async fn deleting_a_site_closes_only_a_login_that_the_dialog_named(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server { ssh_user: "sokmo" }).await?;
+    let host = database_server(&team).await?;
+    use_database(&mut site, &host).await?;
+    let path = format!("/sites/{}", site.public_id);
+    let ask = async |body: serde_json::Value| app.delete(&path).signed_in_as(&owner).json(body).await;
+
+    for (body, field) in [
+        (
+            json!({"confirmation": site.name, "forget": false, "logins": []}),
+            "logins",
+        ),
+        // A page from before the update shows only what is wrong with the name.
+        (json!({"confirmation": site.name, "forget": false}), "confirmation"),
+    ] {
+        ask(body).await.assert_status(422).assert_invalid(&[field]);
+        assert!(!Site::find_or_fail(site.id).await?.removing());
+    }
+    queue.assert_not_pushed::<RemoveSite>();
+
+    // Nothing is closed while it is still silent.
+    stop_answering(&host).await?;
+    ask(json!({"confirmation": site.name, "forget": false, "logins": []}))
+        .await
+        .assert_redirect_to(&path);
+    queue.assert_pushed_times::<RemoveSite>(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn fewer_logins_than_the_dialog_named_need_no_second_look(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    let host = database_server(&team).await?;
+    use_database(&mut site, &host).await?;
+    stop_answering(&server).await?;
+    stop_answering(&host).await?;
+    app.delete(format!("/servers/{}", server.public_id))
+        .signed_in_as(&owner)
+        .json(json!({"confirmation": server.name, "logins": [{"site": site.public_id, "domain": site.domain, "server": "db-1"}]}))
+        .await
+        .assert_redirect_to("/servers");
+    queue.assert_not_pushed::<RevokeDatabaseAccess>();
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_that_outlives_a_forgotten_site_is_remembered(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    // With its server or alone, while the database server answers or not, and with its database at home.
+    for (whole_server, elsewhere, host_answers) in [
+        (true, true, true),
+        (true, true, false),
+        (false, true, true),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let (mut site, _) = support::site_with_releases(&team, 0).await?;
+        let server = Server::find_or_fail(site.server_id).await?;
+        let mut host = database_server(&team).await?;
+        update!(host {
+            host_key: "ssh-ed25519 AAAAexample",
+            host_key_fingerprint: "SHA256:example"
+        })
+        .await?;
+        if elsewhere {
+            use_database(&mut site, &host).await?;
+        }
+        let name = site.database_name();
+        create!(SiteDatabase {
+            site: &site,
+            name: &name,
+            username: &name
+        })
+        .await?;
+        // One whose setup never made a database leaves none.
+        let mut empty = Site::factory()
+            .recycle(&team)
+            .create()
+            .server_id(server.id)
+            .port(9100)
+            .await?;
+        use_database(&mut empty, &host).await?;
+        stop_answering(&server).await?;
+        if !host_answers {
+            stop_answering(&host).await?;
+        }
+        let logins: Vec<_> = [&site, &empty]
+            .iter()
+            .map(|site| json!({"site": site.public_id, "domain": site.domain, "server": "db-1"}))
+            .collect();
+        let (path, name_typed) = if whole_server {
+            (format!("/servers/{}", server.public_id), &server.name)
+        } else {
+            (format!("/sites/{}", site.public_id), &site.name)
+        };
+        app.delete(path)
+            .signed_in_as(&owner)
+            .json(json!({"confirmation": name_typed, "forget": true, "logins": logins}))
+            .await
+            .assert_redirect();
+        app.assert_model_missing(&site).await;
+        let kept = KeptDatabase::query().get().await?;
+        let kept: Vec<_> = kept
+            .iter()
+            .map(|kept| (kept.server_id, kept.name.clone(), kept.domain.clone()))
+            .collect();
+        let keeper = if elsewhere { host.id } else { server.id };
+        assert_eq!(
+            kept,
+            [(keeper, name, site.domain.clone())],
+            "{whole_server} {elsewhere} {host_answers}"
+        );
+        if host_answers && elsewhere {
+            app.get(format!("/servers/{}/databases", host.public_id))
+                .acting_as(&owner)
+                .await
+                .assert_ok()
+                .assert_inertia()
+                .equals("kept_databases.0.domain", site.domain.clone());
+        }
+        KeptDatabase::query().delete().await?;
+        if !whole_server {
+            empty.delete().await?;
+            server.delete().await?;
+        }
+        host.delete().await?;
+    }
     Ok(())
 }
 
@@ -496,13 +878,13 @@ async fn one_site_is_removed_without_its_dead_database_server(app: Application) 
 
     app.delete(&path)
         .signed_in_as(&owner)
-        .json(json!({"confirmation": site.name, "drop_database": true}))
+        .json(json!({"confirmation": site.name, "drop_database": true, "forget": false}))
         .await
         .assert_status(422)
         .assert_invalid(&["drop_database"]);
     app.delete(&path)
         .signed_in_as(&owner)
-        .json(json!({"confirmation": site.name}))
+        .json(json!({"confirmation": site.name, "forget": false}))
         .await
         .assert_redirect_to(&path);
     let removal_id = Site::find_or_fail(site.id).await?.removal_id.unwrap();
@@ -566,7 +948,7 @@ async fn a_dead_queue_does_not_keep_the_server(app: Application) -> laravel::Res
     stop_answering(&server).await?;
     app.delete(format!("/servers/{}", server.public_id))
         .signed_in_as(&owner)
-        .json(json!({"confirmation": server.name}))
+        .json(json!({"confirmation": server.name, "logins": [{"site": site.public_id, "domain": site.domain, "server": "db-1"}]}))
         .await
         .assert_redirect_to("/servers");
     app.assert_model_missing(&site).await;

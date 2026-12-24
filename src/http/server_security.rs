@@ -767,7 +767,7 @@ impl Fleet {
                     // The backups of a site stand on its own server and on the one with its database.
                     let of_a_site = matches!(
                         finding.kind,
-                        Kind::NoSchedule | Kind::BackupLate | Kind::NotTested | Kind::TestFailed
+                        Kind::NoSchedule | Kind::BackupLate | Kind::OtherDatabase | Kind::NotTested | Kind::TestFailed
                     );
                     let place = (!of_a_site).then_some(server.id);
                     titles.insert((place, finding.subject.clone()), finding.title.clone());

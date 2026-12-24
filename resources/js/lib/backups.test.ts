@@ -93,13 +93,14 @@ it('puts every site into one group, so that all numbers of a night agree', () =>
         site('uud'),
         site('uuu', { needs_agent }),
         site('sst'),
+        site('sss', { other_database: true }),
     ];
     const counts = countGroups(sites);
-    expect(counts).toEqual({ failed: 2, missed: 3, agent: 1, unplanned: 1, first: 1, covered: 1 });
+    expect(counts).toEqual({ other: 1, failed: 2, missed: 3, agent: 1, unplanned: 1, first: 1, covered: 1 });
     const causes = causesOf(sites, { dates: [], reasons: [] });
     const inCauses = (kind: string) =>
         causes.filter((cause) => cause.kind === kind).reduce((sum, cause) => sum + cause.sites.length, 0);
-    for (const kind of ['failed', 'missed', 'agent', 'unplanned', 'first'] as const) {
+    for (const kind of ['other', 'failed', 'missed', 'agent', 'unplanned', 'first'] as const) {
         expect(inCauses(kind)).toBe(counts[kind]);
     }
     expect(troubled(all('sfmd'))).toBe(2);

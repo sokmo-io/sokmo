@@ -1243,13 +1243,26 @@ async fn set_env_defaults_to_save_and_can_request_a_restart(app: Application) ->
         }
         let result = mcp(&app, Some(&admin.plain_text), call("set_env", args.clone())).await;
         result.assert_ok();
-        assert_eq!(result.json()["result"]["structuredContent"]["key"], "API_TOKEN");
+        let answer = &result.json()["result"]["structuredContent"];
+        assert_eq!(
+            (&answer["key"], &answer["restarts"]),
+            (&json!("API_TOKEN"), &json!(restart))
+        );
         support::assert_no_secrets(&result.json());
         let saved = Site::find_or_fail(site.id).await?;
         assert_eq!(saved.environment_restart, restart);
         assert_eq!(saved.environment_status(), Some("pending"));
     }
     queue.assert_pushed_times::<app::jobs::PushEnvironment>(2);
+
+    // The app has to answer with the new address before the old login ends, so it restarts unasked.
+    let mut site = Site::find_or_fail(site.id).await?;
+    support::seed_secrets(&mut site).await?;
+    let url = "postgres://shop:other@db.example.com/shop";
+    let args = json!({"site_id": site.id, "key": "DATABASE_URL", "value": url});
+    let result = mcp(&app, Some(&admin.plain_text), call("set_env", args)).await;
+    assert_eq!(result.json()["result"]["structuredContent"]["restarts"], true);
+    assert!(Site::find_or_fail(site.id).await?.environment_restart);
     assert!(runner.keys().is_empty());
     Ok(())
 }

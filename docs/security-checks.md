@@ -51,7 +51,7 @@ Certificates are read once a day and with **Check now**.
 
 | Check | Something to look at when | Sources |
 |---|---|---|
-| A backup is somewhere else, and locked | A site with a database has no schedule, or no good backup for 2 days | [CISA](https://www.cisa.gov/stopransomware/ransomware-guide) |
+| A backup is somewhere else, and locked | A site with a database has no schedule, or no good backup for 2 days, or its app uses [another database](backups.md#is-everything-safe) than the one in the backups | [CISA](https://www.cisa.gov/stopransomware/ransomware-guide) |
 | A backup was put back as a test | The last [test of a backup](backups.md) failed, or none worked for 3 weeks | [CISA](https://www.cisa.gov/stopransomware/ransomware-guide) |
 
 Sokmo does not back up SQLite and MariaDB yet, so these two checks say nothing about sites that use them.

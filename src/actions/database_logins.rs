@@ -1,11 +1,14 @@
 //! The login that an app uses for its own database.
 
+use std::net::IpAddr;
+
 use laravel::rate_limit::{self, Limit};
 use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::database::DatabaseKind;
 use url::Url;
 
+use super::environments;
 use crate::models::{AuditLog, Site, User};
 use crate::support::redact::urlencoding_decode;
 
@@ -75,7 +78,7 @@ pub(super) fn read(site: &Site) -> Option<AppLogin> {
 
 /// `managed` is the address of the database that Sokmo made. Somebody may have put another one in the
 /// environment, and the tunnel does not lead there.
-fn parse(raw: &str, managed: Option<std::net::IpAddr>, encrypted: bool) -> Option<AppLogin> {
+fn parse(raw: &str, managed: Option<IpAddr>, encrypted: bool) -> Option<AppLogin> {
     let mut url = Url::parse(raw).ok()?;
     let kind = match url.scheme() {
         "postgres" | "postgresql" => DatabaseKind::Postgresql,
@@ -108,6 +111,92 @@ fn parse(raw: &str, managed: Option<std::net::IpAddr>, encrypted: bool) -> Optio
         url: url.into(),
         tunnel,
     })
+}
+
+/// The database that Sokmo made for a site, and backs up.
+pub(super) struct OwnDatabase {
+    pub kind: DatabaseKind,
+    pub name: String,
+    /// Where it answers.
+    pub addresses: Vec<IpAddr>,
+}
+
+impl OwnDatabase {
+    /// Whether an address leads to it. `None` when it cannot be told.
+    fn is_at(&self, raw: &str, php: bool) -> Option<bool> {
+        let url = Url::parse(raw).ok()?;
+        let kind = match url.scheme() {
+            "sqlite" => return Some(false),
+            scheme => program(scheme)?,
+        };
+        let mut host = url.host_str()?.trim_matches(['[', ']']).to_owned();
+        let mut port = url.port().unwrap_or(kind.port());
+        let mut name = urlencoding_decode(url.path().trim_start_matches('/')).ok()?;
+        // Laravel takes each option after the `?` for a setting of the connection. The driver of the others
+        // does so for PostgreSQL.
+        let options = php || kind == DatabaseKind::Postgresql;
+        for (key, value) in url.query_pairs() {
+            match &*key {
+                "host" if options && !value.is_empty() => host = value.into_owned(),
+                "port" if options => port = value.parse().ok()?,
+                "database" if php => name = value.into_owned(),
+                "dbname" if options && !php => name = value.into_owned(),
+                "socket" | "unix_socket" if kind != DatabaseKind::Postgresql => return None,
+                _ => {}
+            }
+        }
+        // The path of a socket.
+        if host.contains(['%', '/']) {
+            return None;
+        }
+        Some(self.is(kind, &host, port, &name))
+    }
+
+    /// Whether the address in one key leads to it. `None` when it cannot be told.
+    pub fn is_in(&self, environment: &str, key: &str, php: bool) -> Option<bool> {
+        self.is_at(&environments::last_value(environment, key)??, php)
+    }
+
+    /// Whether an app with this environment uses it. `None` when it cannot be told.
+    pub fn is_used(&self, environment: &str, php: bool) -> Option<bool> {
+        if !php {
+            return self.is_in(environment, "DATABASE_URL", php);
+        }
+        let value = |key| environments::last_value(environment, key).filter(|value| value.as_deref() != Some(""));
+        // Laravel reads the parts only without an address.
+        if let Some(url) = value("DB_URL") {
+            return self.is_at(&url?, php);
+        }
+        let kind = match value("DB_CONNECTION") {
+            Some(connection) => match connection?.as_str() {
+                "sqlite" => return Some(false),
+                connection => program(connection)?,
+            },
+            // The app's own files choose it, and it has a host.
+            None => value("DB_HOST").map(|_| self.kind)?,
+        };
+        let host = value("DB_HOST").unwrap_or_else(|| Some("localhost".to_owned()))?;
+        let port = value("DB_PORT").map_or(Some(kind.port()), |port| port?.parse().ok())?;
+        Some(self.is(kind, &host, port, &value("DB_DATABASE")??))
+    }
+
+    fn is(&self, kind: DatabaseKind, host: &str, port: u16, name: &str) -> bool {
+        let here = self.addresses.iter().any(IpAddr::is_loopback);
+        let reached = match host.parse::<IpAddr>() {
+            Ok(address) => self.addresses.contains(&address) || (address.is_loopback() && here),
+            Err(_) => host == "localhost" && here,
+        };
+        reached && kind.port() == self.kind.port() && port == kind.port() && name == self.name
+    }
+}
+
+/// The program behind the scheme of an address, or a connection of Laravel.
+fn program(scheme: &str) -> Option<DatabaseKind> {
+    match scheme {
+        "postgres" | "postgresql" | "pgsql" => Some(DatabaseKind::Postgresql),
+        "mysql" | "mariadb" => Some(DatabaseKind::Mysql),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -152,6 +241,57 @@ mod tests {
         let raw = "mysql://shop:secret@203.0.113.9/shop?ssl-ca=/etc/ca.pem";
         let login = parse(raw, Some("203.0.113.9".parse().unwrap()), true).unwrap();
         assert_eq!(login.url, "mysql://shop:secret@127.0.0.1:3307/shop?ssl-mode=REQUIRED");
+    }
+
+    #[test]
+    fn an_option_of_an_address_decides_over_its_host_port_and_name() {
+        let own = OwnDatabase {
+            kind: DatabaseKind::Postgresql,
+            name: "shop".into(),
+            addresses: vec!["127.0.0.1".parse().unwrap()],
+        };
+        let used = |options: &str, php| {
+            let key = if php { "DB_URL" } else { "DATABASE_URL" };
+            own.is_used(
+                &format!("{key}=postgres://shop:secret@127.0.0.1:5432/shop?{options}"),
+                php,
+            )
+        };
+        for (options, rust, php) in [
+            ("sslmode=disable", Some(true), Some(true)),
+            ("dbname=orders", Some(false), Some(true)),
+            ("database=orders", Some(true), Some(false)),
+            ("host=db.example.com", Some(false), Some(false)),
+            ("host=127.0.0.1&port=5432", Some(true), Some(true)),
+            ("port=6432", Some(false), Some(false)),
+            ("host=/run/postgresql", None, None),
+            ("port=x", None, None),
+        ] {
+            assert_eq!((used(options, false), used(options, true)), (rust, php), "{options}");
+        }
+        let elsewhere = "DATABASE_URL=postgres://shop:secret@db.example.com/other?host=localhost&dbname=shop";
+        assert_eq!(own.is_used(elsewhere, false), Some(true));
+
+        let own = OwnDatabase {
+            kind: DatabaseKind::Mysql,
+            ..own
+        };
+        let mysql = |options: &str| format!("mysql://shop:secret@127.0.0.1/shop?{options}");
+        // The driver for MySQL knows none of them.
+        let rust = format!("DATABASE_URL={}", mysql("host=db.example.com&dbname=orders"));
+        assert_eq!(own.is_used(&rust, false), Some(true));
+        assert_eq!(
+            own.is_used(&format!("DATABASE_URL={}", mysql("socket=/run/a.sock")), false),
+            None
+        );
+        assert_eq!(
+            own.is_used(&format!("DB_URL={}", mysql("host=db.example.com")), true),
+            Some(false)
+        );
+        assert_eq!(
+            own.is_used(&format!("DB_URL={}", mysql("unix_socket=/run/a.sock")), true),
+            None
+        );
     }
 
     #[test]

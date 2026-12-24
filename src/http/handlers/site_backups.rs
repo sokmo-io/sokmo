@@ -7,7 +7,7 @@ use serde::Serialize;
 use super::backup_nights::{self, Night};
 use super::backups::KeyState;
 use super::restore_tests::RestoreTests;
-use crate::actions::backup_coverage::{Coverage, OldServer};
+use crate::actions::backup_coverage::{Coverage, Of, OldServer, SiteCoverage};
 use crate::actions::backup_retention::WaitsFor;
 use crate::actions::{backup_retention, backups, environments, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
@@ -77,6 +77,8 @@ pub struct SiteBackups {
     disk: Option<Disk>,
     /// The restored database beside the site's, or why there is none.
     restore: Option<RestoreState>,
+    /// Says so when the app uses another database than the one in the backups.
+    other_database: Option<String>,
     /// `None` when it never had a schedule.
     plan: Option<PlanState>,
     /// The newest backup that is complete, also when it is too old to be in `rows`.
@@ -129,12 +131,21 @@ impl SiteBackups {
         let nights = backup_nights::of_site(site, plan.as_ref()).await?;
         let server = Server::find_or_fail(backups::database_server(site)).await?;
         let tests = RestoreTests::load(site, &server, good.as_ref(), plan.as_ref()).await?;
+        let other_database = SiteCoverage::load(Of::Site(site.id))
+            .await?
+            .pop()
+            .filter(|coverage| coverage.other_database)
+            .and_then(|coverage| coverage.reason);
         let plan = plan.map(|plan| {
             let connection = storage
                 .iter()
                 .find(|option| Some(option.key) == plan.storage_connection_id);
             PlanState {
-                state: Coverage::of(plan.every, plan.failing_since, plan.turned_on_at, last_good_at),
+                state: if other_database.is_some() {
+                    Coverage::Problem
+                } else {
+                    Coverage::of(plan.every, plan.failing_since, plan.turned_on_at, last_good_at)
+                },
                 failing: plan.failing_since.is_some(),
                 keeps_old: backup_retention::paused(&plan, last_good_at),
                 every: plan.every,
@@ -168,6 +179,7 @@ impl SiteBackups {
                 .map(|bytes| restores::room_needed(site.database_program(), bytes, live_bytes));
         }
         Ok(Some(Self {
+            other_database,
             plan,
             nights,
             tests,

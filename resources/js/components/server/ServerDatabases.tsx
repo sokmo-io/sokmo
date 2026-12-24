@@ -7,7 +7,9 @@ import { ChevronRight } from '@/components/icons';
 import { PartMark, partName } from '@/components/icons/Chips';
 import { ListToolbar } from '@/components/ListToolbar';
 import { AddProgram, ServerPrograms } from '@/components/server/ServerPrograms';
+import { ShortList } from '@/components/ShortList';
 import { StatusMark } from '@/components/StatusLed';
+import { Time } from '@/components/Time';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
 import { cn } from '@/lib/cn';
@@ -229,8 +231,56 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
                     <span className="nums">{[plural(rows.length, 'database'), words].filter(Boolean).join(' · ')}</span>
                 </p>
             </Card>
+            {page.kept_databases && <KeptDatabases kept={page.kept_databases} marked={list.marked} />}
             <AddProgram page={page} open={adding !== ''} onOpen={(open) => setAdding(open ? offered : '')} />
         </div>
+    );
+}
+
+/** Databases whose site was removed, or uses another one now. */
+function KeptDatabases({
+    kept,
+    marked,
+}: {
+    kept: NonNullable<ServerShowPageProps['kept_databases']>;
+    marked: boolean;
+}) {
+    return (
+        <Card as="section" aria-labelledby="kept-title">
+            <CardHeader
+                id="kept-title"
+                title="Kept without a site"
+                description="Their sites were removed or use another database now. The data is still here."
+            />
+            <ShortList
+                rows={kept}
+                noun="database"
+                label="Kept without a site"
+                placeholder="Search by database or domain"
+                textOf={({ name, domain }) => [name, domain]}
+                className="divide-y divide-line-muted border-t border-line"
+            >
+                {({ name, kind, domain, kept_at }) => (
+                    <li
+                        key={`${kind} ${name}`}
+                        className="flex flex-wrap items-baseline gap-x-4 gap-y-0.5 px-4 py-2.5 text-[12px]"
+                    >
+                        <span className="min-w-0 flex-[1_1_9rem] font-mono [overflow-wrap:anywhere] text-fg">
+                            {marked && (
+                                <span title={partName(kind)} className="mr-2 inline-block align-[-3px]">
+                                    <PartMark part={kind} size={14} />
+                                    <span className="sr-only">{partName(kind)}: </span>
+                                </span>
+                            )}
+                            {name}
+                        </span>
+                        <span className="min-w-0 flex-[2_1_14rem] [overflow-wrap:anywhere] text-fg-muted">
+                            From {domain}, kept <Time at={kept_at} mode="near" />
+                        </span>
+                    </li>
+                )}
+            </ShortList>
+        </Card>
     );
 }
 

@@ -743,7 +743,7 @@ async fn a_firewall_that_stays_open_is_closed_later(_app: Application) -> larave
     assert_eq!(open.state, PairState::Connected);
     assert!(open.opening.is_some());
     // Without the panel nobody would close it.
-    let refused = server_removal::remove(&world.user, &world.web, Some("app-1")).await;
+    let refused = server_removal::remove(&world.user, &world.web, Some("app-1"), None).await;
     assert!(
         refused
             .unwrap_err()
@@ -755,7 +755,7 @@ async fn a_firewall_that_stays_open_is_closed_later(_app: Application) -> larave
     let closed = world.step().await?;
     assert_eq!((closed.state, closed.opening.is_none()), (PairState::Connected, true));
     assert_eq!(world.asked(), [request("close", "postgresql", false)]);
-    server_removal::remove(&world.user, &world.web, Some("app-1")).await?;
+    server_removal::remove(&world.user, &world.web, Some("app-1"), None).await?;
     assert!(ServerPair::find(closed.id).await?.is_none());
     assert!(Server::find(world.data.id).await?.is_some());
     Ok(())

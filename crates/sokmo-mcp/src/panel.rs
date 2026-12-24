@@ -89,6 +89,15 @@ pub struct EnvKey {
     pub kind: EnvType,
 }
 
+/// A key that was changed, and what the site does with it.
+#[derive(Serialize, JsonSchema)]
+pub struct EnvSaved {
+    #[serde(flatten)]
+    pub key: EnvKey,
+    /// The site restarts, and then its health path is checked.
+    pub restarts: bool,
+}
+
 /// Environment inventory, without values.
 #[derive(Serialize, JsonSchema)]
 pub struct EnvList {
@@ -107,7 +116,8 @@ pub struct EnvValue {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetEnv {
-    /// Restart a deployed site's units and check health after writing. Defaults to false.
+    /// Restart a deployed site's units and check health after writing. Defaults to false. A new `DATABASE_URL`
+    /// always restarts a deployed site whose managed database is on another server.
     #[serde(default)]
     pub restart: bool,
     /// Site from list_sites.
@@ -396,7 +406,7 @@ pub trait PanelApi: Send + Sync + 'static {
         key: &str,
     ) -> impl Future<Output = Result<EnvValue, PanelError>> + Send;
     /// Store a key, returning only its metadata.
-    fn set_env(&self, caller: &Caller, input: SetEnv) -> impl Future<Output = Result<EnvKey, PanelError>> + Send;
+    fn set_env(&self, caller: &Caller, input: SetEnv) -> impl Future<Output = Result<EnvSaved, PanelError>> + Send;
 
     /// Search installation repositories.
     fn list_repositories(

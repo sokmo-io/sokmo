@@ -200,7 +200,7 @@ impl Summary {
             sites: sites.len(),
             fresh: sites
                 .iter()
-                .filter(|site| site.last_good_at.is_some_and(|at| at > day_ago))
+                .filter(|site| !site.other_database && site.last_good_at.is_some_and(|at| at > day_ago))
                 .count(),
             unplanned: sites.iter().filter(|site| site.state == Coverage::Unplanned).count(),
             next_run_at: sites.iter().filter_map(|site| site.next_run_at).min(),

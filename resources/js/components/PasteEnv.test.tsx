@@ -82,7 +82,7 @@ it('has no box for a group in which every key is held back', async () => {
 it('warns before the address of a database on another server is replaced', async () => {
     const address = { key: 'DATABASE_URL', state: 'changed', hold: 'Sokmo sets this.' };
     await compare([address], true);
-    expect(text()).not.toContain('disconnects the managed database');
+    expect(text()).not.toContain('ends the access to the old database');
     await tick('DATABASE_URL');
-    expect(text()).toContain('disconnects the managed database');
+    expect(text()).toContain('ends the access to the old database');
 });

@@ -364,7 +364,7 @@ async fn one_job_at_a_time_runs_on_a_server(app: Application) -> laravel::Result
     let (owner, team) = support::owner().await?;
     let server = server(&team, ServerRole::AppDatabase, 4 * GIB).await?;
     add(&app, &owner, &server, "9.7").await.assert_redirect();
-    let error = server_removal::remove(&owner, &server, None).await.unwrap_err();
+    let error = server_removal::remove(&owner, &server, None, None).await.unwrap_err();
     assert!(error.to_string().contains("installing a database"), "{error}");
 
     Ok(())

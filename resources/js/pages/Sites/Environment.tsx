@@ -1,6 +1,6 @@
 import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
-import { ManagedUrlNote, PasteEnv } from '@/components/PasteEnv';
+import { MovesDatabase, PasteEnv } from '@/components/PasteEnv';
 import { AttachStorage } from '@/components/AttachStorage';
 import { usePermissions } from '@/hooks/usePermissions';
 import { HttpCancelledError } from '@inertiajs/core';
@@ -250,6 +250,9 @@ function check(data: EnvForm, canKeep: boolean) {
     });
 }
 
+/** The keys that say which database an app uses. Only Laravel PHP reads the parts. */
+const DATABASE_KEYS = ['DB_URL', 'DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATABASE'];
+
 /** The Environment tab of a site: the keys, the editor sheet and a restart. */
 export function EnvironmentPanel({
     site,
@@ -257,6 +260,7 @@ export function EnvironmentPanel({
     plain,
     can_manage,
     remoteDatabase,
+    backedUp = false,
     storage = [],
 }: SiteEnvironmentPageProps) {
     const canManage = can_manage === true;
@@ -268,6 +272,8 @@ export function EnvironmentPanel({
     const existing = keys.find((entry) => entry.key === form.data.key);
     const exists = Boolean(existing);
     const managedUrl = remoteDatabase && form.data.key === 'DATABASE_URL';
+    const leadsToDatabase =
+        form.data.key === 'DATABASE_URL' || (site.runtime === 'php' && DATABASE_KEYS.includes(form.data.key));
     const type = managedUrl
         ? 'secret'
         : (form.data.type ?? existing?.type ?? defaultType(form.data.key, form.data.value));
@@ -287,6 +293,8 @@ export function EnvironmentPanel({
     const [restartError, setRestartError] = useState<string | null>(null);
     const live = (site.setup_status ?? 'ok') === 'ok' && Boolean(site.release_sha);
     const [restartOnSave, setRestartOnSave] = useState(live);
+    // The app has to answer with the new address before the old login ends.
+    const restarts = live && (managedUrl || restartOnSave);
     const metadataOnly = canKeep && !form.data.value.trim();
     const pending = site.environment_status === 'pending';
     const locked =
@@ -321,7 +329,7 @@ export function EnvironmentPanel({
             focusError();
             return;
         }
-        form.transform((data) => ({ ...data, type, restart: live && restartOnSave && !metadataOnly }));
+        form.transform((data) => ({ ...data, type, restart: restarts && !metadataOnly }));
         form.post(`/sites/${site.id}/environment`, {
             preserveScroll: true,
             onSuccess: () => {
@@ -374,7 +382,7 @@ export function EnvironmentPanel({
     function remove(key: string) {
         router.post(
             `/sites/${site.id}/environment`,
-            { key, remove: 1, restart: live && restartOnSave },
+            { key, remove: 1, restart: restarts },
             {
                 preserveScroll: true,
                 onStart: () => {
@@ -624,8 +632,8 @@ export function EnvironmentPanel({
                     initial={pasting ?? ''}
                     live={live}
                     healthPath={healthPath}
-                    remoteDatabase={remoteDatabase}
                     locked={locked}
+                    remoteDatabase={remoteDatabase}
                     onClose={() => setPasting(null)}
                 />
             )}
@@ -676,7 +684,13 @@ export function EnvironmentPanel({
                                     )}
                                 </Field>
                             )}
-                            {managedUrl && <ManagedUrlNote />}
+                            {managedUrl && <MovesDatabase live={live} healthPath={healthPath} />}
+                            {backedUp && leadsToDatabase && (
+                                <p className="text-ui text-fg-2">
+                                    Sokmo backs up only the database that it made for this site. If the app uses another
+                                    one, make your own copies of that.
+                                </p>
+                            )}
                             <fieldset className="flex flex-col gap-1.5">
                                 <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Type</legend>
                                 <div className="inline-flex self-start rounded-lg border border-line bg-subtle p-0.5">
@@ -731,7 +745,7 @@ export function EnvironmentPanel({
                                     />
                                 )}
                             </Field>
-                            {live && (
+                            {live && !managedUrl && (
                                 <CheckboxCard
                                     label="Restart after saving"
                                     description={`Restart the web service, workers and scheduler, then check ${healthPath} once. Requests may briefly fail.`}
@@ -749,13 +763,13 @@ export function EnvironmentPanel({
                                     description={
                                         <>
                                             Sokmo deletes it from {site.domain}&apos;s shared .env.{' '}
-                                            {live && restartOnSave
+                                            {restarts
                                                 ? 'The site will restart immediately.'
                                                 : 'The change takes effect on the next restart or deploy.'}{' '}
                                             If the app needs this key, its health check may fail.
                                         </>
                                     }
-                                    confirmLabel={live && restartOnSave ? 'Remove and restart' : 'Remove key'}
+                                    confirmLabel={restarts ? 'Remove and restart' : 'Remove key'}
                                     disabled={locked || form.processing}
                                     busyLabel="Removing"
                                     dialogIcon="env"
@@ -776,7 +790,7 @@ export function EnvironmentPanel({
                                     loading={form.processing}
                                     loadingText="Saving"
                                 >
-                                    {metadataOnly ? 'Make secret' : live && restartOnSave ? 'Save and restart' : 'Save'}
+                                    {metadataOnly ? 'Make secret' : restarts ? 'Save and restart' : 'Save'}
                                 </Button>
                             </ActionBar>
                         </div>
