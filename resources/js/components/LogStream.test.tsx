@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { LogsPanel } from '@/pages/Sites/Logs';
 
 const mock = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock('@inertiajs/react', () => ({ http: { getClient: () => mock } }));
+vi.mock('@inertiajs/react', () => ({ Link: 'a', http: { getClient: () => mock } }));
 
 class FakeSource extends EventTarget {
     static opened: FakeSource[] = [];
@@ -213,6 +213,44 @@ it('tells a silent server from a lost panel and a full panel', async () => {
     expect(text()).toContain('You have too many logs open.');
     await press(/^Try again$/);
     expect(FakeSource.opened).toHaveLength(2);
+});
+
+it('says why there is no log, with one step', async () => {
+    const draw = (streams: boolean) =>
+        act(async () =>
+            root.render(
+                <LogsPanel
+                    siteId="shop"
+                    name="store"
+                    source="web"
+                    streams={streams}
+                    server="/servers/one"
+                    onSourceChange={() => {}}
+                />,
+            ),
+        );
+    await draw(true);
+    act(() => latest().send('state', { state: 'silent', waiting: 0, partial: false }));
+    expect(text()).toContain('Nothing is lost: the log stays on the server.');
+    expect(document.querySelector('a')?.getAttribute('href')).toBe('/servers/one');
+    act(() => latest().send('end', { reason: 'removed' }));
+    expect(text()).toContain('This site was removed');
+    expect(document.querySelector('a')?.getAttribute('href')).toBe('/sites');
+
+    // An older agent: one read that fails, and the next one that does not.
+    mock.request.mockRejectedValueOnce(new Error('502'));
+    await draw(false);
+    await pass(10);
+    expect(text()).toContain('The server gave no log');
+    mock.request.mockResolvedValue({
+        status: 200,
+        data: JSON.stringify({ lines: [line(1)], cursor: 's=1', missing: false }),
+        headers: {},
+    });
+    await press(/^Try again$/);
+    await pass(10);
+    expect(log()).toHaveLength(1);
+    expect(text()).not.toContain('The server gave no log');
 });
 
 it('puts older lines in front without changing the numbers', async () => {

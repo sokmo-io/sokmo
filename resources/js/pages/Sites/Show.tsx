@@ -4,7 +4,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { ExternalLink, GitHub, Server } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
-import { useLayoutEffect, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ConfirmButton, RestartPostgresButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
@@ -60,6 +60,7 @@ import {
     plural,
     shortSha,
 } from '@/lib/format';
+import { deployMarks } from '@/lib/logDigest';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { siteParts, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
 import { siteStory } from '@/lib/siteStory';
@@ -506,6 +507,7 @@ export default function SitesShow({
         </EmptyState>
     );
     const latest = deployments[0];
+    const deploysLive = useMemo(() => deployMarks(deployments), [deployments]);
     const checks = markDeploys(pulse, deployments);
     const few = roomy ? 5 : 3;
 
@@ -927,6 +929,8 @@ export default function SitesShow({
                         name={site.name}
                         source={logSource}
                         streams={live_logs}
+                        marks={deploysLive}
+                        server={site.server_id && `/servers/${site.server_id}`}
                         onSourceChange={setLogSource}
                     />
                 ) : tab === 'environment' ? (

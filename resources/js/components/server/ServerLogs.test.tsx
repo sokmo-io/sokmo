@@ -143,12 +143,13 @@ it('says one sentence when there is nothing to show', () => {
     latest().is('live');
     expect(text()).toContain('No log lines yet');
     latest().is('silent');
-    expect(text()).toContain('The server does not answer. Trying again…');
+    expect(text()).toContain('The server does not answer');
+    expect(button('Try again')).toBeTruthy();
     pick('Log', 'PostgreSQL');
     latest().is('missing');
     expect(text()).toContain('PostgreSQL is not installed on this server.');
     act(() => latest().send('end', { reason: 'removed' }));
-    expect(text()).toContain('This server was removed.');
+    expect(text()).toContain('This server was removed');
 });
 
 it('marks a line that the journal calls an error, whatever it says', async () => {

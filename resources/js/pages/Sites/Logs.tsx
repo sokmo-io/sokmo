@@ -3,15 +3,18 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { Button } from '@/components/Button';
 import { Roll } from '@/components/charts';
-import { LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
+import { parseLineHash } from '@/components/deploy/LogViewer';
 import { Banner } from '@/components/FormAlert';
 import { Pause, Play } from '@/components/icons';
+import { LogReader } from '@/components/logs/LogReader';
+import { LogTrouble } from '@/components/logs/LogTrouble';
 import { Tip } from '@/components/Tip';
 import { useLogStream } from '@/hooks/useLogStream';
 import { useRoomy } from '@/hooks/useWide';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
+import type { LogMark } from '@/lib/logDigest';
 import { logKind } from '@/lib/logKind';
 import type { StreamState } from '@/lib/logStream';
 import type { LogLine } from '@/types/models';
@@ -34,6 +37,10 @@ interface LogsProps {
     name: string;
     /** In front of the site's own processes, such as a choice of another log. */
     lead?: ReactNode;
+    /** When a deploy went live. */
+    marks?: LogMark[];
+    /** The page of its server, for when that does not answer. */
+    server?: string;
 }
 
 export function LogsPanel({
@@ -61,6 +68,8 @@ export function LogsPanel({
                     label={sources[source]}
                     missing={missing}
                     lead={props.lead}
+                    marks={props.marks}
+                    server={props.server}
                     picker={picker}
                 />
             ) : (
@@ -171,13 +180,28 @@ interface StreamProps {
     place?: 'site' | 'server';
     lead?: ReactNode;
     picker?: ReactNode;
+    marks?: LogMark[];
+    server?: string;
 }
 
-export function StreamView({ base, name, source, label, missing, place = 'site', lead, picker }: StreamProps) {
+export function StreamView({
+    base,
+    name,
+    source,
+    label,
+    missing,
+    place = 'site',
+    lead,
+    picker,
+    marks,
+    server,
+}: StreamProps) {
     const [paused, setPaused] = useState(false);
     const log = useLogStream(base, source, paused);
     const { state, lines, waiting } = log;
-    const { word, action } = states[state];
+    const { word } = states[state];
+    // Without lines the step stands with its reason, in the place of the log.
+    const action = lines.length > 0 ? states[state].action : undefined;
     const text = state === 'removed' ? `This ${place} was removed.` : states[state].text;
     const over = word === 'Stopped';
     const troubled = !over && text !== undefined;
@@ -229,22 +253,24 @@ export function StreamView({ base, name, source, label, missing, place = 'site',
                 </div>
             </Bar>
             {lines.length > 0 ? (
-                <LogViewer
+                <LogReader
                     lines={lines}
                     label={`${label} log`}
                     live={live}
                     onHold={log.onHold}
                     startAtEnd
+                    marks={marks}
                     fileName={`${name}-${source}-${new Date().toISOString().slice(0, 10)}.log`}
                     className="w-full"
                 />
+            ) : text ? (
+                <LogTrouble state={state} place={place} server={server} onAgain={log.resume} />
             ) : (
                 <p
                     role="status"
                     className="rounded-lg border border-line bg-panel px-4 py-8 text-center text-ui text-code-muted"
                 >
-                    {text ??
-                        (state === 'opening' ? 'Reading logs…' : state === 'missing' ? missing : 'No log lines yet')}
+                    {state === 'opening' ? 'Reading logs…' : state === 'missing' ? missing : 'No log lines yet'}
                 </p>
             )}
             {/* Under the log, so that nothing here moves the lines. */}
@@ -283,6 +309,8 @@ function JournalView({
     missing: missingText,
     lead,
     picker,
+    marks,
+    server,
 }: LogsProps & { source: Source; missing: string; picker: ReactNode }) {
     const [live, setLive] = useState(false);
     const [lines, setLines] = useState<LogLine[]>([]);
@@ -390,12 +418,13 @@ function JournalView({
             </Bar>
             {lines.length > 0 ? (
                 <>
-                    <LogViewer
+                    <LogReader
                         lines={lines}
                         label={`${sources[source]} log`}
                         live={live}
                         onHold={onHold}
                         startAtEnd
+                        marks={marks}
                         fileName={`${name}-${source}-${new Date().toISOString().slice(0, 10)}.log`}
                         className="w-full"
                     />
@@ -424,8 +453,12 @@ function JournalView({
                     </p>
                 )
             )}
+            {error && lines.length === 0 && (
+                <LogTrouble state="unread" server={server} busy={busy} onAgain={() => void read(pageSize)} />
+            )}
             {/* Under the log, so that a failed read does not move the lines. */}
             {error &&
+                lines.length > 0 &&
                 (roomy ? (
                     <div role="alert" className="flex flex-wrap items-center gap-2 text-ui text-danger-fg">
                         {error}

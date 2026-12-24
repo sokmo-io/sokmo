@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { plural } from '@/lib/format';
 import { followLog, type StreamBatch, type StreamLine, type StreamState } from '@/lib/logStream';
 import { lineKind } from '@/lib/logKind';
+import { skippedText } from '@/lib/logMessage';
 import { panelJson } from '@/lib/panelHttp';
 import type { LogLine } from '@/types/models';
 
@@ -30,7 +31,7 @@ const none: Lines = { shown: [], waiting: [], lost: 0, skipped: 0 };
 const numberOf = (line?: LogLine) => line?.n ?? 0;
 
 function skippedLine(skipped: number, before: Pick<LogLine, 't' | 'n'>): LogLine {
-    return { t: before.t, n: before.n, kind: 'warn', msg: `… ${plural(skipped, 'line')} skipped here …` };
+    return { t: before.t, n: before.n, kind: 'warn', msg: skippedText(plural(skipped, 'line')) };
 }
 
 /** Adds what came to the end of `lines`. The number of a line never changes. */

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronUp, Clock, Copy, Download, Search, WrapText } from '@/components/icons';
+import { Check, ChevronDown, ChevronUp, Clock, Copy, Download, Search, WrapText, X } from '@/components/icons';
 import { stripAnsi, tokensFor } from './logTokens';
 import {
     memo,
@@ -23,6 +23,7 @@ import { useHotkeysOn } from '@/hooks/useHotkeys';
 import { useRovingFocus } from '@/hooks/useRovingFocus';
 import { formatClock, plural, pluralWord } from '@/lib/format';
 import { ariaKeys } from '@/lib/hotkeys';
+import { sameKey } from '@/lib/logMessage';
 import { canMove, EASE_OUT } from '@/lib/motion';
 import type { LogKind, LogLine } from '@/types/models';
 
@@ -98,17 +99,6 @@ const GLIDE_MS = 400;
 /** New lines are spoken together, at most this often. */
 const SPEAK_EVERY = 10_000;
 
-/** Lines that differ only by their numbers ("try 3 of 15") share a key, so a run of them folds. */
-function foldKey(line: LogLine): string {
-    let key = foldKeys.get(line);
-    if (key === undefined) {
-        key = `${line.kind}\u0000${line.msg.replace(/^@\d+ |\d+/g, (part) => (part.startsWith('@') ? part : '#'))}`;
-        foldKeys.set(line, key);
-    }
-    return key;
-}
-const foldKeys = new WeakMap<LogLine, string>();
-
 function sameLine(a: LogLine, b: LogLine): boolean {
     return a.n === b.n && a.msg === b.msg && a.kind === b.kind && a.t === b.t;
 }
@@ -135,13 +125,15 @@ function buildRows(
     indices: number[],
     expanded: ReadonlySet<number>,
     reveal: ReadonlySet<number>,
+    fold: boolean,
 ): Row[] {
+    if (!fold) return indices.map((index) => ({ type: 'line', index }));
     const rows: Row[] = [];
     let i = 0;
     while (i < indices.length) {
-        const key = foldKey(lines[indices[i]]);
+        const key = sameKey(lines[indices[i]]);
         let j = i + 1;
-        while (j < indices.length && indices[j] === indices[j - 1] + 1 && foldKey(lines[indices[j]]) === key) {
+        while (j < indices.length && indices[j] === indices[j - 1] + 1 && sameKey(lines[indices[j]]) === key) {
             j++;
         }
         const run = indices.slice(i, j);
@@ -455,6 +447,24 @@ const toggleChoices = ['on', 'off'] as const;
 const toolButton =
     'inline-flex size-8 shrink-0 items-center justify-center rounded-md text-code-muted transition-colors duration-100 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-40 aria-pressed:bg-code-line aria-pressed:text-code-fg max-lg:size-11 pointer-coarse:size-11';
 
+/** Only a part of the lines, picked outside the viewer. It stands as a chip among the tools. */
+export interface LogPick {
+    /** The same while lines come and the label follows them. */
+    id: string;
+    /** The numbers of its lines. */
+    only: ReadonlySet<number>;
+    label: string;
+    /** They are all one message, so none of them is folded away. */
+    same: boolean;
+    clear: () => void;
+}
+
+interface Counts {
+    all: number;
+    warn: number;
+    err: number;
+}
+
 export interface LogViewerProps {
     lines: LogLine[];
     /** Follow new lines while the reader is at the end, and hold still while they are not. */
@@ -471,10 +481,13 @@ export interface LogViewerProps {
     label?: string;
     /** Stands in a card, which has the edge. */
     flush?: boolean;
+    /** What the page counts where it knows better than one by one, such as a stack trace as one error. */
+    counts?: Counts;
+    pick?: LogPick | null;
     className?: string;
 }
 
-export function LogViewer({
+export const LogViewer = memo(function LogViewer({
     lines: allLines,
     live = false,
     quiet = false,
@@ -484,6 +497,8 @@ export function LogViewer({
     fileName,
     label = 'Deploy log',
     flush = false,
+    counts: known,
+    pick = null,
     className,
 }: LogViewerProps) {
     const rowHeight = useSyncExternalStore(
@@ -532,13 +547,17 @@ export function LogViewer({
     }, [all, held]);
     const following = live && held === null;
     const waiting = useMemo(
-        () => all.slice(lines.length).filter((line) => level === 'all' || line.kind === level).length,
-        [all, lines.length, level],
+        () =>
+            all
+                .slice(lines.length)
+                .filter((line) => (level === 'all' || line.kind === level) && (!pick || pick.only.has(line.n ?? 0)))
+                .length,
+        [all, lines.length, level, pick],
     );
     useEffect(() => onHold?.(held !== null), [held !== null, onHold]);
 
     const q = query.trim().toLowerCase();
-    const counts = useMemo(() => {
+    const counted = useMemo(() => {
         let warn = 0;
         let err = 0;
         for (const line of all) {
@@ -547,10 +566,16 @@ export function LogViewer({
         }
         return { all: all.length, warn, err };
     }, [all]);
+    const counts = known ?? counted;
 
     const indices = useMemo(
-        () => lines.flatMap((line, index) => (level === 'all' || line.kind === level ? [index] : [])),
-        [lines, level],
+        () =>
+            lines.flatMap((line, index) =>
+                (level === 'all' || line.kind === level) && (!pick || pick.only.has(lineNumber(lines, index)))
+                    ? [index]
+                    : [],
+            ),
+        [lines, level, pick],
     );
 
     // Every occurrence of the query, in reading order.
@@ -586,7 +611,10 @@ export function LogViewer({
         return set;
     }, [current, selection, lines]);
 
-    const rows = useMemo(() => buildRows(lines, indices, expanded, reveal), [lines, indices, expanded, reveal]);
+    const rows = useMemo(
+        () => buildRows(lines, indices, expanded, reveal, !pick?.same),
+        [lines, indices, expanded, reveal, pick?.same],
+    );
     const virtual = rows.length > VIRTUAL_AFTER;
     const wrapped = wrap === 'on' && !virtual;
     const digits = String(Math.max(lineNumber(lines, lines.length - 1), 1)).length;
@@ -665,10 +693,11 @@ export function LogViewer({
             if (hidden) {
                 setLevel('all');
             }
+            if (pick && !pick.only.has(clamped.from)) pick.clear();
             if (held !== null && clamped.from > held) release();
             pendingScroll.current = { line: clamped.from, page: true };
         },
-        [all, level, held, release],
+        [all, level, held, release, pick],
     );
 
     // #L5 or #L5-L9 on load, on hash changes, and from links elsewhere on the page.
@@ -777,6 +806,18 @@ export function LogViewer({
         );
         return () => window.clearTimeout(timer);
     }, [lastNumber, live, quiet, all]);
+
+    // A picked part starts at its first line. After it the reader is back at the live end.
+    const picked = useRef(pick?.id);
+    useLayoutEffect(() => {
+        if (picked.current === pick?.id) return;
+        picked.current = pick?.id;
+        if (pick?.same) setLevel('all');
+        if (pendingScroll.current) return;
+        scrollBox(pick ? 0 : (scroller.current?.scrollHeight ?? 0));
+        atEnd();
+        check();
+    }, [pick]);
 
     // Runs after the rows a scroll needs are on the page.
     useLayoutEffect(() => {
@@ -1091,7 +1132,7 @@ export function LogViewer({
                             type="button"
                             aria-pressed={level === item.key}
                             onClick={() => setLevel(item.key)}
-                            disabled={item.key !== 'all' && item.key !== level && item.count === 0}
+                            disabled={item.key !== 'all' && item.key !== level && item.count + counted[item.key] === 0}
                             className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 font-medium transition-colors duration-100 max-[359px]:px-1.5 hover:bg-code-line hover:text-code-fg disabled:pointer-events-none disabled:opacity-45 aria-pressed:bg-code-line aria-pressed:text-code-fg pointer-coarse:h-9"
                         >
                             <span className="trim-text">{item.label}</span>
@@ -1108,8 +1149,26 @@ export function LogViewer({
                     ))}
                 </div>
 
+                {pick && (
+                    <button
+                        type="button"
+                        {...tools.item('pick')}
+                        onClick={() => {
+                            pick.clear();
+                            scroller.current?.focus({ preventScroll: true });
+                        }}
+                        aria-label={`Show all lines again, not only ${pick.label}`}
+                        className="inline-flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-accent-line bg-accent-muted px-2 font-medium text-code-fg transition-colors duration-100 hover:border-accent-fg max-sm:order-4 sm:max-w-64 pointer-coarse:h-9"
+                    >
+                        <X size={12} aria-hidden="true" className="shrink-0 text-accent-fg" />
+                        <span title={pick.label} className="nums -my-1 truncate py-1">
+                            {pick.label}
+                        </span>
+                    </button>
+                )}
+
                 <div className="ml-auto flex flex-wrap items-center justify-end gap-0.5 max-sm:contents">
-                    {firstError !== null && (
+                    {firstError !== null && !pick && (
                         <button
                             type="button"
                             {...tools.item('first-error')}
@@ -1189,8 +1248,16 @@ export function LogViewer({
                     <p className="px-4 py-5 text-code-muted">{live ? 'Waiting for the first line…' : 'No output.'}</p>
                 ) : rows.length === 0 ? (
                     <p className="px-4 py-5 font-sans text-[13px] text-code-muted">
-                        No {level === 'err' ? 'errors' : 'warnings'} in this log.{' '}
-                        <button type="button" onClick={() => setLevel('all')} className="text-code-fg underline">
+                        No {level === 'err' ? 'errors' : level === 'warn' ? 'warnings' : 'lines'} in this{' '}
+                        {pick ? 'part' : 'log'}.{' '}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setLevel('all');
+                                if (level === 'all') pick?.clear();
+                            }}
+                            className="text-code-fg underline"
+                        >
                             Show all lines
                         </button>
                     </p>
@@ -1229,7 +1296,7 @@ export function LogViewer({
             )}
         </div>
     );
-}
+});
 
 /** The first row that is whole on the screen of a log, and how far it is below the top. */
 function firstInView(box: HTMLElement | null, rows: HTMLElement | null) {
