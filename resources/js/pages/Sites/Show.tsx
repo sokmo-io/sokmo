@@ -74,6 +74,7 @@ import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, type Status
 import { releaseLook } from '@/components/Release';
 import { ReleaseTrack, servingDeploy } from '@/components/ReleaseTrack';
 import { SshAccessCard } from '@/components/SshAccessCard';
+import { WhatChangedCard } from '@/components/WhatChangedCard';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import type {
@@ -279,6 +280,7 @@ export default function SitesShow({
     storage_connections = [],
     backups,
     outage,
+    what_changed,
     failed_build,
     app_news,
     php_limit,
@@ -341,6 +343,7 @@ export default function SitesShow({
         'releases_kept',
         'rollback_target',
         'outage',
+        'what_changed',
         'failed_build',
         'app_news',
         'php_limit',
@@ -415,6 +418,7 @@ export default function SitesShow({
             'uptime_days',
             'site',
             'outage',
+            'what_changed',
             'failed_build',
             'app_news',
             'php_limit',
@@ -569,12 +573,43 @@ export default function SitesShow({
         canDeploy: canDeploy && !environmentPending,
         canRestart,
         toldDown: Boolean(outage),
+        changed: what_changed,
     });
     const lastCheck = pulse[pulse.length - 1];
     const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);
     const stateLabel = siteLook.label + (lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : '');
     const noRollback = !rollback_target || deploying || environmentPending || busy;
     const noDeploy = busy || environmentPending || setupBusy || !setUp;
+
+    const uptime = uptime_days.length > 0 && (
+        <Card as="section" aria-labelledby="uptime-title" className="px-4 pt-3.5 pb-3.5">
+            <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5">
+                <h2 id="uptime-title" className="text-title">
+                    Uptime
+                </h2>
+                <span className="text-[12px] text-fg-muted">{plural(uptime_days.length, 'day')} (UTC)</span>
+                {(status_page || canManage) && (
+                    <Link
+                        href={status_page ? `/status-pages/${status_page}` : `/status-pages/create?site=${site.id}`}
+                        className="ml-auto text-[12px] text-accent-fg hover:underline max-sm:-my-3"
+                    >
+                        {status_page ? 'Status page' : 'Create a status page'}
+                    </Link>
+                )}
+            </div>
+            <Heatmap
+                days={uptime_days}
+                label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
+            />
+            {outage && incident_page && (
+                <div className="mt-3 flex justify-end">
+                    <Button size="sm" variant="default" href={`/status-pages/${incident_page}?tell=${site.id}`}>
+                        Tell visitors
+                    </Button>
+                </div>
+            )}
+        </Card>
+    );
 
     return (
         <>
@@ -985,63 +1020,36 @@ export default function SitesShow({
                     />
                 ) : (
                     <>
-                        <div className="grid grid-cols-1 items-stretch gap-3.5 lg:grid-cols-[minmax(0,1fr)_auto]">
-                            <HealthStrip
-                                pulse={checks}
-                                path={site.health_path ?? '/up'}
-                                tall={uptime_days.length > 0}
-                            />
-                            {uptime_days.length > 0 && (
-                                <Card as="section" aria-labelledby="uptime-title" className="px-4 pt-3.5 pb-3.5">
-                                    <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5">
-                                        <h2 id="uptime-title" className="text-title">
-                                            Uptime
-                                        </h2>
-                                        <span className="text-[12px] text-fg-muted">
-                                            {plural(uptime_days.length, 'day')} (UTC)
-                                        </span>
-                                        {(status_page || canManage) && (
-                                            <Link
-                                                href={
-                                                    status_page
-                                                        ? `/status-pages/${status_page}`
-                                                        : `/status-pages/create?site=${site.id}`
-                                                }
-                                                className="ml-auto text-[12px] text-accent-fg hover:underline max-sm:-my-3"
-                                            >
-                                                {status_page ? 'Status page' : 'Create a status page'}
-                                            </Link>
-                                        )}
-                                    </div>
-                                    <Heatmap
-                                        days={uptime_days}
-                                        label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
+                        {!what_changed && (
+                            <>
+                                <div className="grid grid-cols-1 items-stretch gap-3.5 lg:grid-cols-[minmax(0,1fr)_auto]">
+                                    <HealthStrip
+                                        pulse={checks}
+                                        path={site.health_path ?? '/up'}
+                                        tall={uptime_days.length > 0}
                                     />
-                                    {outage && incident_page && (
-                                        <div className="mt-3 flex justify-end">
-                                            <Button
-                                                size="sm"
-                                                variant="default"
-                                                href={`/status-pages/${incident_page}?tell=${site.id}`}
-                                            >
-                                                Tell visitors
-                                            </Button>
-                                        </div>
-                                    )}
-                                </Card>
-                            )}
-                        </div>
-
-                        <SiteKpis
-                            pulse={pulse}
-                            latest={latest}
-                            liveDeploy={liveDeploy}
-                            sha={site.release_sha}
-                            unknown={site.release_unknown}
-                        />
+                                    {uptime}
+                                </div>
+                                <SiteKpis
+                                    pulse={pulse}
+                                    latest={latest}
+                                    liveDeploy={liveDeploy}
+                                    sha={site.release_sha}
+                                    unknown={site.release_unknown}
+                                />
+                            </>
+                        )}
 
                         <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_400px]">
                             <div className="flex min-w-0 flex-col gap-3.5">
+                                {what_changed && (
+                                    <WhatChangedCard
+                                        changed={what_changed}
+                                        siteId={site.id}
+                                        pulse={pulse}
+                                        day={answers_day}
+                                    />
+                                )}
                                 {latest_steps.length > 0 && latest && (
                                     <Card as="section" aria-labelledby="last-deploy-title">
                                         <CardHeader
@@ -1115,7 +1123,16 @@ export default function SitesShow({
                                 </section>
                             </div>
 
-                            <div className="flex min-w-0 flex-col gap-3.5">
+                            <div
+                                className={cn(
+                                    'grid min-w-0 grid-cols-1 gap-3.5',
+                                    // Too narrow for a column of their own: the two small cards stand side by side.
+                                    what_changed &&
+                                        uptime &&
+                                        'md:max-xl:grid-cols-[auto_minmax(0,1fr)] md:max-xl:[&>:nth-child(n+3)]:col-span-full',
+                                )}
+                            >
+                                {what_changed && uptime}
                                 <Card as="section" aria-labelledby="daemons-title" className="flex flex-col">
                                     <CardHeader
                                         id="daemons-title"

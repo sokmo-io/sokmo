@@ -850,6 +850,37 @@ pub struct SiteStatus {
     pub daemons: Vec<Daemon>,
     /// The releases kept on disk, newest first. Any of them can be passed to `rollback_site`.
     pub releases_kept: Vec<Release>,
+    /// Only while the site is down: what Sokmo knows that changed before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_before: Option<ChangedBefore>,
+}
+
+/// What changed on a site and its server in the hours before its health check began to fail. It says
+/// what came before, not that it was the cause. Sokmo does not see what somebody changes on the
+/// server by hand, or the updates that the server installs by itself.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ChangedBefore {
+    /// When the health check began to fail, in RFC 3339 format.
+    pub since: String,
+    /// How many hours before that Sokmo looked at.
+    pub hours: i64,
+    /// The nearest first. Empty when Sokmo knows of none.
+    pub changes: Vec<SiteChange>,
+}
+
+/// One change before a site went down.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct SiteChange {
+    /// When, in RFC 3339 format.
+    pub at: String,
+    /// What it was, such as `DB_PASSWORD was changed`. Never a value.
+    pub what: String,
+    /// More about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Who did it, when somebody did it through Sokmo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// One step of a deployment.

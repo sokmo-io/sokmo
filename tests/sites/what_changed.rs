@@ -1,0 +1,326 @@
+//! What a site's page, the alert and MCP say changed before the site went down.
+
+use crate::support;
+
+use app::actions::what_changed::{ChangeKind, WhatChanged};
+use app::models::{
+    ActorType, AuditLog, Deployment, DeploymentStatus, HealthCheck, Release, Server, ServerMetric, Site, SiteStatus,
+    Team, User,
+};
+use app::notifications::SiteMonitor;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use laravel::time::{Dates, Timestamp, ToSpan};
+use serde_json::{Value, json};
+
+struct Shop {
+    owner: User,
+    team: Team,
+    site: Site,
+    server: Server,
+    releases: Vec<Release>,
+    since: Timestamp,
+}
+
+impl Shop {
+    /// A site whose checks began to fail six minutes ago.
+    async fn down() -> laravel::Result<Self> {
+        let (owner, team) = support::owner().await?;
+        let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+        let since = laravel::now().timestamp().minus(6.minutes());
+        update!(site {
+            status: SiteStatus::Down
+        })
+        .await?;
+        create!(SiteMonitor {
+            site_id: site.id,
+            consecutive_failures: 6,
+            failing_since: since,
+            down_since: since,
+        })
+        .await?;
+        let server = Server::find_or_fail(site.server_id).await?;
+        Ok(Self {
+            owner,
+            team,
+            site,
+            server,
+            releases,
+            since,
+        })
+    }
+
+    fn before(&self, minutes: i64) -> Timestamp {
+        self.since.minus(minutes.minutes())
+    }
+
+    async fn wrote(
+        &self,
+        (actor_type, actor_name): (ActorType, &str),
+        (action, result): (&str, &str),
+        target: &str,
+        at: Timestamp,
+        meta: Value,
+    ) -> laravel::Result<()> {
+        create!(AuditLog {
+            team_id: self.team.id,
+            actor_type,
+            actor_name,
+            action,
+            target,
+            result,
+            meta,
+            created_at: at,
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Jo asks, and the job of Sokmo makes the change `seconds` later.
+    async fn environment(&self, key: &str, at: Timestamp, seconds: i64, restarted: bool) -> laravel::Result<()> {
+        let domain = &self.site.domain;
+        self.wrote(
+            (ActorType::User, "Jo"),
+            ("env.update", "queued"),
+            domain,
+            at,
+            json!({ "key": key, "removed": false, "restart": restarted }),
+        )
+        .await?;
+        self.wrote(
+            (ActorType::Sokmo, "Sokmo"),
+            ("env.update", "succeeded"),
+            domain,
+            at.plus(seconds.seconds()),
+            json!({ "keys": [key], "key": key, "restarted": restarted }),
+        )
+        .await
+    }
+
+    async fn deploy(&self, release: usize, status: DeploymentStatus, at: Timestamp) -> laravel::Result<Deployment> {
+        let release = &self.releases[release];
+        let deployment = create!(Deployment {
+            team_id: self.team.id,
+            site_id: self.site.id,
+            release_id: release.id,
+            trigger: app::models::Trigger::Manual,
+            actor: "Sam",
+            status,
+        })
+        .await?;
+        let result = match status {
+            DeploymentStatus::Succeeded => "succeeded",
+            DeploymentStatus::RolledBack => "rolled_back",
+            _ => "failed",
+        };
+        self.wrote(
+            (ActorType::Sokmo, "Sokmo"),
+            ("deploy", result),
+            &self.site.domain,
+            at,
+            json!({ "sha": release.sha, "deployment_id": deployment.id }),
+        )
+        .await?;
+        Ok(deployment)
+    }
+
+    async fn checks(&self, passed: impl Fn(i64) -> bool) -> laravel::Result<()> {
+        for minute in (1..=50).rev() {
+            create!(HealthCheck {
+                site_id: self.site.id,
+                status_code: if passed(minute) { 200 } else { 500 },
+                checked_at: self.before(minute),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn changed(&self) -> laravel::Result<WhatChanged> {
+        Ok(WhatChanged::load(&self.site).await?.unwrap())
+    }
+
+    async fn whats(&self) -> laravel::Result<Vec<String>> {
+        let changed = self.changed().await?;
+        Ok(changed.changes.into_iter().map(|change| change.what).collect())
+    }
+}
+
+#[laravel::test]
+async fn a_change_names_the_person_and_the_key_once(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    shop.environment("DB_PASSWORD", shop.before(1), 2, true).await?;
+
+    let changed = shop.changed().await?;
+
+    assert_eq!(changed.since, shop.since);
+    assert_eq!(changed.changes.len(), 1);
+    let change = &changed.changes[0];
+    assert_eq!(change.kind, ChangeKind::Environment);
+    assert_eq!(change.what, "DB_PASSWORD was changed");
+    assert_eq!(change.note.as_deref(), Some("The app was restarted at once."));
+    assert_eq!(change.by.as_deref(), Some("Jo"));
+    assert_eq!(changed.nearest(30), Some(change));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_that_ends_after_the_first_failed_check_still_came_before(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    let asked = shop.since.minus(20.seconds());
+    shop.environment("APP_KEY", asked, 45, true).await?;
+    // Somebody tries to repair it later.
+    shop.environment("DB_HOST", shop.since.plus(3.minutes()), 2, true)
+        .await?;
+
+    let changed = shop.changed().await?;
+
+    assert_eq!(changed.changes.len(), 1);
+    assert_eq!(changed.changes[0].what, "APP_KEY was changed");
+    assert_eq!(changed.changes[0].at, asked);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_that_never_went_live_changed_nothing(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    shop.deploy(0, DeploymentStatus::Succeeded, shop.before(41)).await?;
+    shop.deploy(1, DeploymentStatus::Failed, shop.before(30)).await?;
+    shop.deploy(1, DeploymentStatus::RolledBack, shop.before(20)).await?;
+    shop.checks(|_| true).await?;
+
+    let changed = shop.changed().await?;
+
+    let [back, live] = changed.changes.as_slice() else {
+        panic!("{:?}", changed.changes);
+    };
+    assert!(
+        back.note
+            .as_deref()
+            .is_some_and(|note| note.contains("put the release before it back"))
+    );
+    assert_eq!(back.good_minutes, None);
+    assert!(
+        live.what
+            .starts_with(&format!("{} went live", shop.releases[0].short_sha()))
+    );
+    assert_eq!(live.by.as_deref(), Some("Sam"));
+    assert_eq!(live.good_minutes, Some(41));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_check_after_a_deploy_is_no_good_time(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    shop.deploy(0, DeploymentStatus::Succeeded, shop.before(41)).await?;
+    shop.checks(|minute| minute != 12).await?;
+
+    assert_eq!(shop.changed().await?.changes[0].good_minutes, None);
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_this_site_and_its_server_count(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    let server = shop.server.name.clone();
+    let person = (ActorType::User, "Jo");
+    for (action, target, minutes) in [
+        ("env.update", "other.example.com", 1),
+        ("server.postgres_restart", "another-server", 2),
+        ("environment.reveal", &shop.site.domain, 3),
+        ("backup.finish", &shop.site.domain, 60),
+        ("server.postgres_restart", &server, 10),
+        ("site.php", &shop.site.domain, 47 * 60),
+        ("daemon.restart", &shop.site.domain, 49 * 60),
+    ] {
+        let meta = json!({ "from": "8.4", "to": "8.5" });
+        shop.wrote(person, (action, "succeeded"), target, shop.before(minutes), meta)
+            .await?;
+    }
+
+    assert_eq!(
+        shop.whats().await?,
+        [
+            format!("PostgreSQL was restarted on {server}"),
+            "PHP changed from 8.4 to 8.5".to_owned()
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_that_started_again_is_a_change(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    create!(ServerMetric {
+        server_id: shop.server.id,
+        captured_at: laravel::now().timestamp(),
+        // It was on again a minute after the first failed check.
+        uptime_seconds: 5 * 60,
+    })
+    .await?;
+
+    let changed = shop.changed().await?;
+
+    assert_eq!(
+        changed.changes[0].what,
+        format!("{} was started again", shop.server.name)
+    );
+    assert_eq!(changed.changes[0].by, None);
+    assert_eq!(changed.changes[0].at, shop.since);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_says_it_when_nothing_changed_and_nothing_while_the_site_is_up(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut shop = Shop::down().await?;
+    let address = format!("/sites/{}", shop.site.public_id);
+
+    app.get(&address)
+        .acting_as(&shop.owner)
+        .await
+        .assert_inertia()
+        .equals("what_changed.changes", json!([]))
+        .equals("what_changed.hours", 48)
+        .equals("what_changed.more", 0);
+    app.get(format!("{address}/environment"))
+        .acting_as(&shop.owner)
+        .await
+        .assert_inertia()
+        .equals("what_changed", Value::Null);
+
+    let site = &mut shop.site;
+    update!(site { status: SiteStatus::Up }).await?;
+    app.get(&address)
+        .acting_as(&shop.owner)
+        .await
+        .assert_inertia()
+        .equals("what_changed", Value::Null);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_lists_the_nearest_five(app: Application) -> laravel::Result<()> {
+    let shop = Shop::down().await?;
+    for minutes in 1..=7 {
+        shop.environment(&format!("KEY_{minutes}"), shop.before(minutes), 1, false)
+            .await?;
+    }
+
+    app.get(format!("/sites/{}", shop.site.public_id))
+        .acting_as(&shop.owner)
+        .await
+        .assert_inertia()
+        .has_count("what_changed.changes", 5)
+        .equals("what_changed.changes.0.what", "KEY_1 was changed")
+        .equals("what_changed.changes.0.note", "The app was not restarted after it.")
+        .equals("what_changed.more", 2);
+    Ok(())
+}

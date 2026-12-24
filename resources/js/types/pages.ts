@@ -53,6 +53,7 @@ import type {
     SiteStatus,
     SiteUnit,
     WebServer,
+    WhatChanged,
     SiteIncident,
     DnsTarget,
     StatusPageDetail,
@@ -567,6 +568,8 @@ export interface SiteShowPageProps {
     site: SiteDetail;
     /** Set while the team was told that it is down. */
     outage?: Outage | null;
+    /** Only on the overview of a site that is down. */
+    what_changed?: WhatChanged | null;
     /** The newest build that failed on GitHub, until a good one comes after it. */
     failed_build?: FailedBuild | null;
     app_news?: AppNews | null;

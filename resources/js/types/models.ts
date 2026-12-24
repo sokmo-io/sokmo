@@ -1296,6 +1296,41 @@ export interface Outage {
     reacted_by: string | null;
 }
 
+/** One thing that changed before a site went down. */
+export interface SiteChange {
+    kind:
+        | 'deploy'
+        | 'rollback'
+        | 'environment'
+        | 'php'
+        | 'domain'
+        | 'settings'
+        | 'database'
+        | 'restart'
+        | 'backup'
+        | 'server';
+    what: string;
+    note: string | null;
+    by: string | null;
+    /** An AI agent did it. */
+    agent: boolean;
+    at: Timestamp;
+    /** Every check passed for this long after a deploy. Null when it did not, or when nobody knows. */
+    good_minutes: number | null;
+    deployment: string | null;
+    server: string | null;
+}
+
+/** What changed before a site went down, the nearest first. */
+export interface WhatChanged {
+    since: Timestamp;
+    /** How far back Sokmo looked. */
+    hours: number;
+    changes: SiteChange[];
+    /** Older ones that are not in the list. */
+    more: number;
+}
+
 /** The panel's own sign of life. The address holds a token, so only its host is sent. */
 export interface Heartbeat {
     host: string | null;

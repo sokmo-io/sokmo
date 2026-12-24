@@ -9,13 +9,16 @@ use app::actions::deployments::Actor;
 use app::actions::health;
 use app::actions::metric_alerts::observe;
 use app::jobs::{FetchFavicon, ProvisionServer, RunDeployment};
-use app::models::{Deployment, DeploymentStatus, Release, Server, Site, Team, TeamRole, Trigger, User};
+use app::models::{
+    ActorType, AuditLog, Deployment, DeploymentStatus, Release, Server, Site, Team, TeamRole, Trigger, User,
+};
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, DeliveryStatus, EventType, Severity};
 use app::services::github::GitHub;
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
+use laravel::time::{Dates, ToSpan};
 use sokmo_engine::{FakeHealth, FakeHealthChecker, FakeResponse};
 use sokmo_github::FakeHttpClient;
 
@@ -393,6 +396,41 @@ async fn a_site_incident_sends_one_alert_and_one_recovery(_app: Application) -> 
     assert!(deliveries(&quiet).await?.is_empty());
     http.assert_sent_count(2);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_alert_names_a_change_of_the_last_half_hour(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (_, team) = support::owner().await?;
+    let channel = slack_channel(&team, "pager", vec![EventType::SiteDown]).await?;
+    let _http = slack_fake();
+    for (action, minutes) in [("site.database_password", 2), ("site.setup", 31)] {
+        let (site, _) = support::site_with_releases(&team, 1).await?;
+        create!(AuditLog {
+            team_id: team.id,
+            actor_type: ActorType::User,
+            actor_name: "Jo",
+            action,
+            target: site.domain,
+            result: "succeeded",
+            created_at: laravel::now().minus(minutes.minutes()).timestamp(),
+        })
+        .await?;
+    }
+    for _ in 0..3 {
+        health::check_all(&FakeHealthChecker::always(500)).await?;
+    }
+
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 2);
+    let changes: Vec<&str> = sent
+        .iter()
+        .flat_map(|delivery| &delivery.message.facts)
+        .filter(|fact| fact.label == "Changed before")
+        .map(|fact| fact.value.as_str())
+        .collect();
+    assert_eq!(changes, ["The database got a new password by Jo, 2 minutes before"]);
     Ok(())
 }
 

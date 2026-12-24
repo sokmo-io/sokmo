@@ -75,6 +75,40 @@ function story(props: Partial<Parameters<typeof siteStory>[0]> = {}) {
 }
 const kinds = (told: ReturnType<typeof story>) => [told?.step?.kind, ...(told?.more ?? []).map((step) => step.kind)];
 
+describe('a change just before a site went down', () => {
+    const changed = {
+        since: '2026-12-21T10:02:00Z',
+        hours: 48,
+        more: 0,
+        changes: [
+            {
+                kind: 'environment' as const,
+                what: 'DB_PASSWORD was changed',
+                note: null,
+                by: 'Jo',
+                agent: false,
+                at: '2026-12-21T10:01:00Z',
+                good_minutes: null,
+                deployment: null,
+                server: null,
+            },
+        ],
+    };
+
+    it('is a fact of the banner and the next step', () => {
+        const told = story({ site: down, changed });
+        expect(told?.facts).toContain('1 minute before that: DB_PASSWORD was changed.');
+        expect(told?.step?.kind).toBe('change');
+        expect(told?.more.map((step) => step.kind)).toEqual(['app-log']);
+    });
+
+    it('comes after a restart when the web process does not run', () => {
+        const told = story({ site: down, changed, daemons: [daemon('web', 'failed')] });
+        expect(told?.step?.kind).toBe('restart-web');
+        expect(told?.more[0]?.kind).toBe('change');
+    });
+});
+
 describe('the banner of a site', () => {
     it('says nothing while the site is fine or a deploy is on its way', () => {
         expect(story()).toBeNull();

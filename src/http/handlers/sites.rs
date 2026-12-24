@@ -19,6 +19,7 @@ use crate::actions::php_settings::PhpValues;
 use crate::actions::php_usage::PhpLimit;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
+use crate::actions::what_changed::WhatChanged;
 use crate::actions::{app_readings, failed_builds, php_versions, projects, site_data, sites, status_pages};
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
@@ -681,6 +682,12 @@ pub async fn show(
             answers_week => inertia::optional(async move || AnswerTimes::load(site_id, Range::Week).await),
             answers_month => inertia::optional(async move || AnswerTimes::load(site_id, Range::Month).await),
             outage => inertia::lazy(async move || OutageRow::for_site(team_id, site_id).await),
+            what_changed => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Overview) {
+                    return Ok(None);
+                }
+                WhatChanged::load(&page.site).await
+            })),
             failed_build => inertia::lazy(async move || {
                 Ok::<_, laravel::Error>(failed_builds::open(team_id, None, Some(site_id)).await?.into_iter().next())
             }),

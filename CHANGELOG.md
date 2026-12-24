@@ -7,6 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+When a site goes down, its page shows **What changed before it**: deploys, changes of the environment, PHP, domains, the
+database and the server in the 2 days before, the nearest first, with how long before it was and who did it. The names of
+environment keys are shown, never a value. Above the list are the health checks, with a mark where each change was. The page
+says what came before and not that it was the cause, and it also says when Sokmo knows of no change. The alert that a site is
+down names a change of the last 30 minutes, and AI agents get the same list from `site_status`.
+
 One click copies the address of a server wherever it is shown: in the menu beside every page of a server, on the cards and in
 the table of **Servers**, and while a new droplet starts. The menu of a server also copies the command to sign in over SSH.
 

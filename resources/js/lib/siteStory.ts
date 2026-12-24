@@ -6,6 +6,7 @@
 import { formatList, plural, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { stepName } from '@/lib/status';
+import { changeSentence, nearestChange } from '@/lib/whatChanged';
 import type {
     Daemon,
     DeploymentCause,
@@ -14,7 +15,9 @@ import type {
     DeploymentStep,
     FailedBuild,
     LogLine,
+    SiteChange,
     SiteDetail,
+    WhatChanged,
 } from '@/types/models';
 
 export type StoryStep =
@@ -29,6 +32,7 @@ export type StoryStep =
     | { kind: 'extensions'; ids: string[]; label: string }
     | { kind: 'redeploy' }
     | { kind: 'github' }
+    | { kind: 'change'; change: SiteChange }
     | { kind: 'log-line'; line: number };
 
 export interface SiteStory {
@@ -123,6 +127,7 @@ export function siteStory({
     canDeploy,
     canRestart,
     toldDown = false,
+    changed,
 }: {
     site: SiteDetail;
     latest?: DeploymentRow;
@@ -136,6 +141,8 @@ export function siteStory({
     canRestart: boolean;
     /** The team was told that the site is down, and it did not come back since. */
     toldDown?: boolean;
+    /** What changed before it went down. */
+    changed?: WhatChanged | null;
 }): SiteStory | null {
     const down = siteDown(site) || (toldDown && !site.release_unknown);
     const running = latest?.status === 'running' || latest?.status === 'queued';
@@ -199,14 +206,17 @@ export function siteStory({
                 build,
             );
         }
+        const near = nearestChange(changed);
         return story(
             'bad',
             [
                 ...(webStopped.length > 0 ? webStopped : ['Its health check gets no good answer.']),
+                ...(near && changed ? [changeSentence(near, changed.since)] : []),
                 ...(broken ? [`Before that, ${outcome(broken, steps, site.release_sha)}`] : []),
                 ...alsoBuild,
             ],
             webStopped.length > 0 && canRestart ? { kind: 'restart-web' } : null,
+            near && { kind: 'change', change: near },
             { kind: 'app-log' },
             build,
         );

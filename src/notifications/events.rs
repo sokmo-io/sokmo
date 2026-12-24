@@ -8,6 +8,7 @@ use laravel::time::Timestamp;
 use sokmo_engine::ProvisionOutcome;
 
 use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS};
+use crate::actions::what_changed::WhatChanged;
 use crate::models::{Deployment, DeploymentStatus, PROVISION_STEPS, Release, Server, Site, SiteStatus, Trigger};
 use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify_quietly, panel_url, truncate};
 use crate::support::redact::Redactor;
@@ -234,14 +235,30 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
     .await;
 }
 
+/// How near a change must be for the alert to name it.
+const NEAR_MINUTES: i64 = 30;
+
 /// The alert when a site has failed `failures` checks in a row. `status_code` is the last answer,
 /// 0 when there was none.
-pub fn site_down(site: &Site, failures: u32, status_code: i32) -> Notice {
+pub fn site_down(site: &Site, failures: u32, status_code: i32, changed: Option<&WhatChanged>) -> Notice {
     let last = if status_code == 0 {
         "no answer at all".to_owned()
     } else {
         format!("answered {status_code}")
     };
+
+    let mut facts = vec![
+        Fact::new("Site", site.domain.as_str()),
+        Fact::new("Last answer", last.as_str()),
+    ];
+    if let Some((changed, change)) = changed.and_then(|changed| Some((changed, changed.nearest(NEAR_MINUTES)?))) {
+        let before = minutes(changed.since.duration_since(change.at).unsigned_abs());
+        let by = change.by.as_ref().map(|by| format!(" by {by}")).unwrap_or_default();
+        facts.push(Fact::new(
+            "Changed before",
+            format!("{}{by}, {before} before", change.what),
+        ));
+    }
 
     Notice {
         team_id: site.team_id,
@@ -255,7 +272,7 @@ pub fn site_down(site: &Site, failures: u32, status_code: i32) -> Notice {
             ),
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),
-            facts: vec![Fact::new("Site", site.domain.as_str()), Fact::new("Last answer", last)],
+            facts,
         },
     }
 }
