@@ -14,6 +14,16 @@ database server does not answer, the first sentence names it and says how many s
 looks as simple as before, and a project with many servers shows them as a list. The page never waits for a server: it shows
 the last known values. The size of a PostgreSQL database is read once an hour; for MySQL and MariaDB the page shows no size yet.
 
+**App and database on two servers** is a new choice on **Add a server**. Sokmo makes both droplets in your DigitalOcean account in
+one step: you pick the region once, a name and a size for each, the web server, and MySQL or PostgreSQL. You see the price of each
+and of both before anything is made. The page of the project shows the steps of both side by side. When one of them fails, the
+other goes on and stays, and the page says why, with **Try again** for that one.
+
+Both ask for the same private network, and Sokmo looks afterwards whether both are in it. When they are not, sites use an encrypted
+connection. The line between the two becomes solid only when the app server has reached the database server. That test needs an
+agent that can open the firewall for it, which is not released yet; until then the page says "Not tested yet", and a site can still
+be created.
+
 Releases download in up to 32 parts at once, one for each 256 KB, and also when they are small. On a server in Singapore the
 download of a PHP app of 5 MB took 20 to 39 seconds, most of the time of a deploy, and took 4 in the same test now.
 

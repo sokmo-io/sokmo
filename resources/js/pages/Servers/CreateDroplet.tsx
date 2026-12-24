@@ -7,22 +7,24 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { DigitalOceanToken } from '@/components/DigitalOceanToken';
-import { Field, TextInput, ValidationMessage } from '@/components/Field';
+import { DropletSizes } from '@/components/DropletSizes';
+import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { MissingAddress } from '@/components/MissingAddress';
+import { PairOrder } from '@/components/PairOrder';
 import { PageHeader } from '@/components/PageHeader';
 import { PostgresVersion } from '@/components/PostgresVersion';
 import { RoleChoices } from '@/components/ServerRole';
+import { planOf, ServerPlan, type Plan } from '@/components/ServerPlan';
 import { ServerSource } from '@/components/ServerSource';
 import { Time } from '@/components/Time';
 import { WebServerChoices } from '@/components/WebServer';
-import { Skeleton } from '@/components/Skeleton';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { Context, FormLayout } from '@/layouts/FormLayout';
-import { memory, price, specs } from '@/lib/droplets';
+import { price, specs } from '@/lib/droplets';
 import type { ServerRole, WebServer } from '@/types/models';
-import type { CreateDropletPageProps, DropletSize } from '@/types/pages';
+import type { CreateDropletPageProps } from '@/types/pages';
 import { named, Picker } from '@/components/Picker';
 
 interface DropletForm {
@@ -43,51 +45,74 @@ const NAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
 /** A new server as a droplet in the team's own DigitalOcean account. */
 export default function ServersCreateDroplet(props: CreateDropletPageProps) {
-    const { account, scopes } = props;
+    const { account, again, offer, scopes } = props;
+    const asked = useQueryParam('servers');
+    const [plan, setPlan] = useState<Plan>(again ? 'one' : planOf(asked));
     const [replacing, setReplacing] = useState(false);
     const [busy, setBusy] = useState(false);
+    // A refused order loads the offer again. The form keeps showing the last one meanwhile.
+    const [shown, setShown] = useState(offer);
+    if (offer && offer !== shown) {
+        setShown(offer);
+    }
+    const onReplaceToken = () => setReplacing(true);
 
     return (
         <>
             <PageHeader
                 icon="server"
                 crumbs={[{ label: 'Servers', href: '/servers' }, { label: 'New' }]}
-                title="Create a droplet"
+                title="Add a server"
             />
-            <FormLayout
-                aside={
-                    <>
-                        {account && <Account account={account} onReplace={() => setReplacing(true)} />}
-                        <Context icon="help" title="Good to know">
-                            <p>
-                                The droplet is yours. DigitalOcean bills you for it every month until you delete it
-                                there.
-                            </p>
-                            <p>Removing a server or the token from Sokmo never deletes a droplet.</p>
-                            <p>
-                                Sokmo connects it by itself. If you own this team and saved{' '}
-                                <Link href="/settings/ssh-keys" className="text-fg underline">
-                                    your SSH key
-                                </Link>
-                                , setup starts right away. Otherwise Sokmo first asks how you can get back in.
-                            </p>
-                        </Context>
-                    </>
-                }
-            >
+            <div className="grid min-w-0 grid-cols-1 gap-3.5">
                 {props.missing_address && <MissingAddress address={props.missing_address} />}
                 <ServerSource current="droplet" />
-                {account ? (
-                    <Order {...props} onReplaceToken={() => setReplacing(true)} />
+                {account && !again && <ServerPlan value={plan} onChange={setPlan} />}
+                {account && plan === 'two' ? (
+                    shown?.error ? (
+                        <NoOffer offer={shown} onReplaceToken={onReplaceToken} />
+                    ) : (
+                        <PairOrder {...props} offer={shown} />
+                    )
                 ) : (
-                    <Card>
-                        <CardHeader title="Connect DigitalOcean" icon="ssh-key" description="Once for the whole team" />
-                        <div className="p-5 pt-2">
-                            <DigitalOceanToken scopes={scopes} label="Connect account" cancel="/servers" />
-                        </div>
-                    </Card>
+                    <FormLayout
+                        aside={
+                            <>
+                                {account && <Account account={account} onReplace={onReplaceToken} />}
+                                <Context icon="help" title="Good to know">
+                                    <p>
+                                        The droplet is yours. DigitalOcean bills you for it every month until you delete
+                                        it there.
+                                    </p>
+                                    <p>Removing a server or the token from Sokmo never deletes a droplet.</p>
+                                    <p>
+                                        Sokmo connects it by itself. If you own this team and saved{' '}
+                                        <Link href="/settings/ssh-keys" className="text-fg underline">
+                                            your SSH key
+                                        </Link>
+                                        , setup starts right away. Otherwise Sokmo first asks how you can get back in.
+                                    </p>
+                                </Context>
+                            </>
+                        }
+                    >
+                        {account ? (
+                            <Order key={plan} {...props} offer={shown} plan={plan} onReplaceToken={onReplaceToken} />
+                        ) : (
+                            <Card>
+                                <CardHeader
+                                    title="Connect DigitalOcean"
+                                    icon="ssh-key"
+                                    description="Once for the whole team"
+                                />
+                                <div className="p-5 pt-2">
+                                    <DigitalOceanToken scopes={scopes} label="Connect account" cancel="/servers" />
+                                </div>
+                            </Card>
+                        )}
+                    </FormLayout>
                 )}
-            </FormLayout>
+            </div>
             <Dialog
                 open={replacing}
                 onClose={() => setReplacing(false)}
@@ -149,23 +174,44 @@ function Account({
     );
 }
 
+/** DigitalOcean did not say what there is to order. */
+function NoOffer({
+    offer,
+    onReplaceToken,
+}: {
+    offer: NonNullable<CreateDropletPageProps['offer']>;
+    onReplaceToken: () => void;
+}) {
+    return (
+        <Card>
+            <CardHeader title="Droplet details" icon="server" />
+            <div className="grid gap-4 p-5 pt-2">
+                <FormAlert title="Couldn’t load regions and sizes" messages={[offer.error]} />
+                <ActionBar cancel="/servers">
+                    {offer.token_problem ? (
+                        <Button onClick={onReplaceToken}>Replace token</Button>
+                    ) : (
+                        <Button onClick={() => router.reload({ only: ['offer'] })}>Load again</Button>
+                    )}
+                </ActionBar>
+            </div>
+        </Card>
+    );
+}
+
 function Order({
     attempt,
     again,
     offer,
+    plan,
     missing_address,
     postgres_versions,
     postgres_default,
     onReplaceToken,
-}: CreateDropletPageProps & { onReplaceToken: () => void }) {
+}: CreateDropletPageProps & { plan: Plan; onReplaceToken: () => void }) {
     const { projects = [] } = usePage().props;
     const wanted = useQueryParam('project');
-    // A refused order loads the offer again. The form keeps showing the last one meanwhile.
-    const [shown, setShown] = useState(offer);
-    if (offer && offer !== shown) {
-        setShown(offer);
-    }
-    const catalog = shown?.catalog;
+    const catalog = offer?.catalog;
     const form = useForm<DropletForm>({
         // Stays the same however often the button is pressed, so one form makes one droplet.
         attempt,
@@ -176,20 +222,17 @@ function Order({
         size: '',
         image: again?.image ?? '',
         price_monthly: '',
-        role: again?.role ?? 'app_database',
+        role: again?.role ?? (plan === 'part' ? 'app' : 'app_database'),
         web_server: again?.web_server ?? 'caddy',
         postgres_version: again?.postgres_version ?? postgres_default,
     });
     const { data, errors } = form;
-    const [family, setFamily] = useState('');
     const [confirming, setConfirming] = useState(false);
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, errors);
 
     const region = catalog?.regions.find((item) => item.slug === data.region);
     const sizes = (catalog?.sizes ?? []).filter((size) => !region || size.regions.includes(region.slug));
-    const families = [...new Set(sizes.map((size) => size.family))];
-    const shownFamily = families.includes(family) ? family : (families[0] ?? '');
     const size = sizes.find((item) => item.slug === data.size);
     const image = catalog?.images.find((item) => item.slug === data.image) ?? catalog?.images[0];
 
@@ -225,23 +268,7 @@ function Order({
         });
     }
 
-    if (shown?.error) {
-        return (
-            <Card>
-                <CardHeader title="Droplet details" icon="server" />
-                <div className="grid gap-4 p-5 pt-2">
-                    <FormAlert title="Couldn’t load regions and sizes" messages={[shown.error]} />
-                    <ActionBar cancel="/servers">
-                        {shown.token_problem ? (
-                            <Button onClick={onReplaceToken}>Replace token</Button>
-                        ) : (
-                            <Button onClick={() => router.reload({ only: ['offer'] })}>Load again</Button>
-                        )}
-                    </ActionBar>
-                </div>
-            </Card>
-        );
-    }
+    if (offer?.error) return <NoOffer offer={offer} onReplaceToken={onReplaceToken} />;
 
     return (
         <Card>
@@ -250,6 +277,7 @@ function Order({
                 {again && (
                     <Banner title={`This takes the place of ${again.name}`}>
                         Sokmo removes the failed entry when it creates this droplet. Pick a size again.
+                        {again.paired && ' The other server stays, and Sokmo connects the two.'}
                     </Banner>
                 )}
                 {projects.length > 1 && (
@@ -291,7 +319,14 @@ function Order({
                         />
                     )}
                 </Field>
-                <RoleChoices value={data.role} onChange={(role) => set('role', role)} error={errors.role} />
+                {(plan === 'part' || (again && !again.paired)) && (
+                    <RoleChoices
+                        only={again ? undefined : ['app', 'database']}
+                        value={data.role}
+                        onChange={(role) => set('role', role)}
+                        error={errors.role}
+                    />
+                )}
                 {data.role !== 'database' && (
                     <WebServerChoices
                         value={data.web_server}
@@ -312,7 +347,7 @@ function Order({
                                 id={id}
                                 describedBy={describedBy}
                                 invalid={invalid}
-                                disabled={!catalog}
+                                disabled={!catalog || again?.paired}
                                 value={region?.slug ?? ''}
                                 placeholder={catalog ? 'Pick a region' : 'Loading…'}
                                 searchPlaceholder="Find a region"
@@ -343,12 +378,9 @@ function Order({
                         )}
                     </Field>
                 </div>
-                <Sizes
+                <DropletSizes
                     loading={!catalog}
-                    sizes={sizes.filter((item) => item.family === shownFamily)}
-                    families={families}
-                    family={shownFamily}
-                    onFamily={setFamily}
+                    sizes={sizes}
                     value={size?.slug}
                     onChange={(slug) => set('size', slug)}
                     error={errors.size}
@@ -393,84 +425,5 @@ function Order({
                 </Dialog>
             )}
         </Card>
-    );
-}
-
-function Sizes({
-    loading,
-    sizes,
-    families,
-    family,
-    onFamily,
-    value,
-    onChange,
-    error,
-}: {
-    loading: boolean;
-    sizes: DropletSize[];
-    families: string[];
-    family: string;
-    onFamily: (family: string) => void;
-    value?: string;
-    onChange: (slug: string) => void;
-    error?: string;
-}) {
-    return (
-        <div className="grid gap-3">
-            <Field label="Type" hint="Prices are US dollars a month, from DigitalOcean.">
-                {({ id, describedBy }) => (
-                    <Picker
-                        label="Type"
-                        id={id}
-                        describedBy={describedBy}
-                        disabled={loading}
-                        value={family}
-                        placeholder="Loading…"
-                        options={families.map((name) => ({ value: name, label: name }))}
-                        onChange={onFamily}
-                    />
-                )}
-            </Field>
-            <div
-                role="radiogroup"
-                aria-label="Size"
-                aria-invalid={error ? true : undefined}
-                aria-describedby={error ? 'size-error' : undefined}
-                className="@container max-h-[21.5rem] divide-y divide-line overflow-y-auto overscroll-contain rounded-lg border border-line bg-subtle"
-            >
-                {loading &&
-                    // As many as fit in the box.
-                    Array.from({ length: 8 }, (_, row) => (
-                        <div key={row} aria-hidden="true" className="flex min-h-11 items-center gap-3 px-3 text-ui">
-                            <Skeleton className="size-4 rounded-full" />
-                            <Skeleton className="w-40" />
-                            <Skeleton className="ml-auto w-10" />
-                        </div>
-                    ))}
-                {sizes.map((size) => (
-                    <label
-                        key={size.slug}
-                        className="flex min-h-11! cursor-pointer items-center gap-3 px-3 py-2 text-ui text-fg-2 transition-colors duration-[120ms] after:hidden! hover:bg-hover has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-accent-fg"
-                    >
-                        <input
-                            type="radio"
-                            name="size"
-                            value={size.slug}
-                            checked={size.slug === value}
-                            onChange={() => onChange(size.slug)}
-                            className="size-4 shrink-0 accent-accent-fg"
-                        />
-                        <span className="grid min-w-0 flex-1 gap-x-4 tabular-nums @sm:grid-cols-[7rem_minmax(0,1fr)]">
-                            <span className="font-medium text-fg">{memory(size)} memory</span>
-                            <span>
-                                {size.vcpus}&nbsp;vCPU · {size.disk_gb}&nbsp;GB disk
-                            </span>
-                        </span>
-                        <span className="shrink-0 font-medium text-fg tabular-nums">{price(size.price_monthly)}</span>
-                    </label>
-                ))}
-            </div>
-            {error && <ValidationMessage id="size-error">{error}</ValidationMessage>}
-        </div>
     );
 }

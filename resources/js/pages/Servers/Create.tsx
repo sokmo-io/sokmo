@@ -3,6 +3,7 @@ import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { BrandMark, partName, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
 import { RoleChoices } from '@/components/ServerRole';
 import { WebServerChoices } from '@/components/WebServer';
+import { planOf, ServerPlan, type Plan } from '@/components/ServerPlan';
 import { ServerSource } from '@/components/ServerSource';
 import type { ServerRole, WebServer } from '@/types/models';
 import { Icon } from '@/components/Icon';
@@ -32,6 +33,8 @@ interface ServersCreateProps {
 export default function ServersCreate({ postgres_versions, postgres_default, missing_address }: ServersCreateProps) {
     const { projects = [] } = usePage().props;
     const wanted = useQueryParam('project');
+    const asked = planOf(useQueryParam('servers'));
+    const [plan, setPlan] = useState<Plan>(asked === 'part' ? 'part' : 'one');
     const form = useHttp<
         {
             project_id?: string;
@@ -44,7 +47,7 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
         InstallCommand
     >({
         project_id: projects.find((p) => p.id === wanted)?.id ?? projects[0]?.id,
-        role: 'app_database',
+        role: plan === 'part' ? 'app' : 'app_database',
         web_server: 'caddy',
         name: '',
         // Left out until one is picked: the install command then reads it from the machine.
@@ -116,10 +119,20 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
                 crumbs={[{ label: 'Servers', href: '/servers' }, { label: 'New' }]}
                 title="Add a server"
             />
-            <FormLayout aside={roomy && before}>
+            <div className="grid min-w-0 grid-cols-1 gap-3.5">
                 {missing_address && <MissingAddress address={missing_address} />}
-                {!roomy && before}
                 <ServerSource current="existing" />
+                <ServerPlan
+                    value={plan}
+                    onChange={(next) => {
+                        setPlan(next);
+                        form.setData('role', next === 'part' ? 'app' : 'app_database');
+                    }}
+                    pairHref={`/servers/create/digitalocean?servers=two${wanted ? `&project=${encodeURIComponent(wanted)}` : ''}`}
+                />
+            </div>
+            <FormLayout aside={roomy && before}>
+                {!roomy && before}
                 <Card>
                     <CardHeader title="Server details" icon="server" description="Connect an existing machine" />
                     <form
@@ -148,11 +161,14 @@ export default function ServersCreate({ postgres_versions, postgres_default, mis
                                 )}
                             </Field>
                         )}
-                        <RoleChoices
-                            value={form.data.role}
-                            onChange={(role) => form.setData('role', role)}
-                            error={form.errors.role}
-                        />
+                        {plan === 'part' && (
+                            <RoleChoices
+                                only={['app', 'database']}
+                                value={form.data.role}
+                                onChange={(role) => form.setData('role', role)}
+                                error={form.errors.role}
+                            />
+                        )}
                         {form.data.role !== 'database' && (
                             <WebServerChoices
                                 value={form.data.web_server}

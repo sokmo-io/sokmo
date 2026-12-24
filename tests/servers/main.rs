@@ -17,6 +17,7 @@ mod server_jobs;
 mod server_lists;
 mod server_logs;
 mod server_metrics;
+mod server_pairs;
 mod server_removal;
 mod server_tabs;
 mod server_updates;

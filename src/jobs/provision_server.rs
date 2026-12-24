@@ -7,7 +7,7 @@ use laravel::queue::{Queueable, job};
 use serde_json::json;
 use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarget, run_provision};
 
-use crate::actions::server_agents;
+use crate::actions::{server_agents, server_pairs};
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus};
 
@@ -166,6 +166,9 @@ impl ProvisionServer {
         .await?;
 
         notifications::provision_finished(&server, &outcome).await;
+        if outcome == ProvisionOutcome::Succeeded {
+            server_pairs::server_ready(server.id).await;
+        }
 
         Ok(())
     }

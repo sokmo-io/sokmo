@@ -8,6 +8,12 @@ export function price(monthly: string): string {
     return `$${whole ? `${whole}.${cents.padEnd(2, '0')}` : monthly}`;
 }
 
+/** What several cost together, counted in cents. */
+export function sum(prices: string[]): string {
+    const cents = prices.reduce((total, monthly) => total + Math.round(Number(monthly) * 100), 0);
+    return `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
+}
+
 export function memory(size: DropletSize): string {
     return `${size.memory_mb / 1024}${NBSP}GB`;
 }

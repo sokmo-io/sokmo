@@ -7,6 +7,8 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { EmptyState } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
+import { Making } from '@/components/project/Making';
+import { atWork, pillOf, readyForSites } from '@/components/project/pairLook';
 import { NeedsALook, problemsOf, TroubleBanner } from '@/components/project/Problems';
 import { ProjectMap } from '@/components/project/ProjectMap';
 import { Dot } from '@/components/project/ServerParts';
@@ -20,6 +22,7 @@ import { pictureOf, saysOf } from '@/lib/projectMap';
 import type { ProjectShowPageProps } from '@/types/pages';
 
 const liveProps = [
+    'making',
     'project',
     'counts',
     'servers',
@@ -37,18 +40,22 @@ const action = 'tap-compact rounded-sm text-accent-fg hover:underline';
 
 /** One product or client: what is wrong with it, then its servers, sites and databases in one picture. */
 export default function ProjectShow(props: ProjectShowPageProps) {
-    const { project, counts, servers, links, sites, deployments, status_page, backups } = props;
+    const { project, making, counts, servers, links, sites, deployments, status_page, backups } = props;
     const { projects = [], fleet } = usePage().props;
     const { manage } = usePermissions();
     const [renaming, setRenaming] = useState(false);
     const [adding, setAdding] = useState(false);
     const [removing, setRemoving] = useState(false);
 
-    const busy = counts.sites_deploying > 0 || servers.some((server) => server.status === 'provisioning');
+    const busy =
+        making.some(atWork) || counts.sites_deploying > 0 || servers.some((server) => server.status === 'provisioning');
     useLivePoll(busy, 4000, liveProps);
     useLivePoll(!busy && servers.length > 0, 15_000, liveProps);
 
     const total = counts.sites_up + counts.sites_down + counts.sites_deploying + counts.sites_waiting;
+    /** Nothing in the project but the servers that Sokmo makes, so only those show. */
+    const onlyMaking = making.length > 0 && total === 0 && servers.length === making.length * 2;
+    const pill = onlyMaking ? pillOf(making) : undefined;
     const { banners, listed } = problemsOf(props);
     const unlisted = props.site_problems_total - props.site_problems.length;
     const all = banners.length + listed.length + unlisted;
@@ -89,12 +96,18 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                 ]}
                 title={project.name}
                 badge={
-                    total > 0 && (
-                        <StatusPill tone={bad > 0 ? 'bad' : all > 0 ? 'warn' : counts.sites_up > 0 ? 'ok' : 'neutral'}>
-                            {all > 0
-                                ? plural(all, 'problem')
-                                : `${formatNumber(counts.sites_up)} of ${formatNumber(total)} up`}
-                        </StatusPill>
+                    pill ? (
+                        <StatusPill tone={pill.tone}>{pill.label}</StatusPill>
+                    ) : (
+                        total > 0 && (
+                            <StatusPill
+                                tone={bad > 0 ? 'bad' : all > 0 ? 'warn' : counts.sites_up > 0 ? 'ok' : 'neutral'}
+                            >
+                                {all > 0
+                                    ? plural(all, 'problem')
+                                    : `${formatNumber(counts.sites_up)} of ${formatNumber(total)} up`}
+                            </StatusPill>
+                        )
                     )
                 }
                 actions={
@@ -108,7 +121,7 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                                     Delete
                                 </Button>
                             )}
-                            {total > 0 && (
+                            {(total > 0 || (onlyMaking && making.some(readyForSites))) && (
                                 <Button href={'/sites/create' + query} icon="site">
                                     Create a site
                                 </Button>
@@ -122,7 +135,11 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                 <TroubleBanner key={trouble.server.id} trouble={trouble} />
             ))}
 
-            {servers.length > 0 && banners.length === 0 && (
+            {making.map((pair) => (
+                <Making key={pair.id} pair={pair} servers={servers} />
+            ))}
+
+            {servers.length > 0 && banners.length === 0 && !onlyMaking && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] leading-5 text-fg-2">
                     <p className="flex min-w-0 flex-1 items-baseline gap-2.5">
                         <Dot tone={says.tone} className="relative -top-0.5" />
@@ -151,7 +168,7 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                 </div>
             )}
 
-            <NeedsALook problems={listed} unlisted={unlisted} query={query} />
+            {!onlyMaking && <NeedsALook problems={listed} unlisted={unlisted} query={query} />}
 
             {servers.length === 0 ? (
                 <Card>
@@ -179,7 +196,7 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                     </EmptyState>
                 </Card>
             ) : (
-                <div className="@container/page min-w-0">
+                <div hidden={onlyMaking} className="@container/page min-w-0">
                     <div
                         className={cn(
                             'grid gap-3.5 @min-[640px]/page:grid-cols-2',

@@ -36,7 +36,13 @@ pub struct Droplet {
     /// The droplet's ID at DigitalOcean.
     pub droplet_id: Option<i64>,
     pub ip_address: Option<IpAddr>,
+    /// The private network that Sokmo asks for. Without one, DigitalOcean takes the region's own.
+    pub network_id: Option<String>,
+    /// The network that the droplet is in, as DigitalOcean says.
+    pub joined_network_id: Option<String>,
     pub sent_at: Option<Timestamp>,
+    /// When DigitalOcean named the droplet.
+    pub made_at: Option<Timestamp>,
     pub active_at: Option<Timestamp>,
     /// Someone is talking to DigitalOcean about this droplet until then.
     pub claimed_until: Option<Timestamp>,

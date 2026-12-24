@@ -64,6 +64,22 @@ Every server has at most one PostgreSQL, and at most one of MySQL and MariaDB be
 - **Readings.** The agent tells which programs run, their exact version, their memory and their connections. The panel asks every five minutes and keeps only the newest answer. Numbers older than half an hour are not shown.
 - **The panel's own database** is always PostgreSQL. None of this changes it.
 
+## An app server and a database server together
+
+"App and database on two servers" saves both servers, both droplets and one row in `server_pairs` in one transaction, so the same
+attempt never makes them twice. From there each droplet goes its own way, with its own steps and its own retry.
+
+- **The network.** Sokmo asks DigitalOcean for the default network of the region and names it for both droplets. When there is none
+  yet, DigitalOcean chooses. What counts is the network that DigitalOcean reports for each droplet afterwards: only when both are
+  known and equal is the connection private. Otherwise it goes over the public address, encrypted.
+- **The order.** When both servers are ready, `ConnectServerPair` installs MySQL if it was chosen, opens the port of the database
+  program for the address of the app server alone, connects from the app server to that port, and closes it again when no site
+  uses it. `servers.follow-pairs` looks each minute for pairs that wait.
+- **The proof.** Only an answer on that port makes a pair "connected". An agent that cannot open the port for the test leaves the
+  pair "not tested", and never "connected".
+
+PostgreSQL is part of the setup of every database server, so a server with MySQL has both.
+
 ## PHP on a server
 
 Agent 0.12.0 installs PHP 8.3 to 8.6 beside each other from packages.sury.org ([#4](https://github.com/sokmo-io/sokmo/issues/4)). Agent 0.13.0 sets up Laravel PHP sites on them, and 0.14.0 changes the version of a live one. The panel asks for both: the setup of a site installs its version first, and `site_php_changes` holds each change until the job on the server ends. Its log keeps our own sentences and the last 200 lines of apt between them.

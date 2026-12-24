@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::actions::projects;
 use crate::http::handlers::backups::{Of, SiteCoverage, Summary};
-use crate::http::handlers::status;
+use crate::http::handlers::{server_pairs, status};
 use crate::http::project_map::ProjectMap;
 use crate::http::resources::ProjectRef;
 use crate::models::{
@@ -96,13 +96,14 @@ pub async fn show(Authenticated(user): Authenticated<User>, project: Project) ->
     user.authorize(ProjectPolicy::view, &project).await?;
     let (team_id, project_id) = (project.team_id, Some(project.id));
 
-    let (counts, map, deployments, problems, status_page, coverage) = task::try_join!(
+    let (counts, map, deployments, problems, status_page, coverage, making) = task::try_join!(
         FleetCounts::for_project(team_id, project_id),
         Box::pin(ProjectMap::load(&project)),
         Box::pin(project_deploys(&project)),
         site_problems(&project),
         status_page(&project),
         SiteCoverage::load(Of::Project(project.id)),
+        Box::pin(server_pairs::making(&project)),
     )?;
     let site_problems_total = problems.first().map_or(0, |problem| problem.total);
 
@@ -115,7 +116,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, project: Project) ->
             servers => map.servers,
             links => map.links,
             sites => map.sites,
-            deployments, status_page,
+            deployments, status_page, making,
             site_problems => problems,
             site_problems_total,
             backups => Summary::of(&coverage, None),

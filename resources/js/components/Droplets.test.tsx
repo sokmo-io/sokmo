@@ -46,6 +46,23 @@ const props: CreateDropletPageProps = {
         { version: 17, until: '2029-11-08' },
     ],
     postgres_default: 18,
+    pair_databases: [
+        {
+            kind: 'mysql',
+            suggested: '9.7',
+            versions: [
+                { version: '9.7', until: '2034-04-30' },
+                { version: '8.4', until: '2032-04-30' },
+            ],
+            least_memory_mb: 2048,
+        },
+        {
+            kind: 'postgresql',
+            suggested: '18',
+            versions: [{ version: '18', until: '2030-11-14' }],
+            least_memory_mb: 1024,
+        },
+    ],
     offer: {
         catalog: {
             regions: [
@@ -144,6 +161,7 @@ it('keeps the web server when a failed droplet is made again', () => {
         postgres_version: 18,
         region: 'nyc3',
         image: 'ubuntu-26-04-x64',
+        paired: false,
     };
     const picked = () => document.querySelector<HTMLInputElement>('input[name="web_server"]:checked')?.value;
     act(() => root.render(<CreateDroplet {...props} again={again} />));

@@ -5,6 +5,7 @@ mod check_live_release;
 mod check_sites;
 mod check_status_domain;
 mod collect_server_metrics;
+mod connect_server_pair;
 mod create_droplet;
 mod delete_old_backups;
 mod deploy_workflow_run;
@@ -34,6 +35,7 @@ pub use check_live_release::CheckLiveRelease;
 pub use check_sites::CheckSites;
 pub use check_status_domain::CheckStatusDomain;
 pub use collect_server_metrics::CollectServerMetrics;
+pub use connect_server_pair::ConnectServerPair;
 pub use create_droplet::CreateDroplet;
 pub use delete_old_backups::DeleteOldBackups;
 pub use deploy_workflow_run::DeployWorkflowRun;
@@ -80,6 +82,7 @@ mod tests {
     fn site_actions_server_maintenance_and_polling_have_dedicated_queues() {
         for job in [
             ChangeDatabasePassword::options(),
+            ConnectServerPair::options(),
             CreateDroplet::options(),
             DeployWorkflowRun::options(),
             InstallDatabase::options(),
