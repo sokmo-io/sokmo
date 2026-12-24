@@ -130,6 +130,21 @@ UPDATE sites SET project_id = p.id FROM my_projects p, t0
 WHERE sites.team_id = team AND p.name = CASE WHEN sites.name IN ('prototype-booking','newsletter') THEN 'Client sites'
   WHEN sites.name IN ('demo-shop','feature-flags','release-notes','fax-gateway') THEN 'Storefront' END;
 
+-- A few of the PHP sites have an extension or a value of their own.
+UPDATE sites SET
+  php_extensions = CASE
+    WHEN name = 'shop-my' THEN jsonb_build_object('on', '["imagick","xdebug"]'::jsonb, 'until', to_char(now() AT TIME ZONE 'UTC' + interval '4 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+    WHEN repository = 'acme/shop' THEN '{"on":["imagick"]}'
+    WHEN repository = 'acme/accounts' THEN '{"on":["gmp"]}'
+    WHEN repository = 'acme/reviews' THEN '{"on":["mongodb"]}'
+    WHEN repository = 'acme/loyalty' AND id % 2 = 0 THEN '{"on":["sybase","memcached","msgpack"]}'
+    WHEN repository LIKE 'acme-clients/%' AND id % 5 = 0 THEN '{"on":["imagick","soap"]}' END::jsonb,
+  php_settings = CASE
+    WHEN repository = 'acme/shop' THEN '{"memory":256}'
+    WHEN repository = 'acme/admin' AND id % 2 = 0 THEN '{"memory":512,"upload":200,"seconds":120}'
+    WHEN repository LIKE 'acme-clients/%' AND id % 7 = 0 THEN '{"upload":128}' END::jsonb
+FROM t0 WHERE team_id = team AND runtime = 'php';
+
 -- What each server says about its updates. Most have nothing to say.
 INSERT INTO server_updates(server_id, report, answered_at, created_at, updated_at)
 SELECT s.id, jsonb_build_object('now', clock.now, 'sources',

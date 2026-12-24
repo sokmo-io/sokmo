@@ -15,6 +15,8 @@ import { SiteKind, SiteTile } from '@/components/SiteMark';
 import { Ident } from '@/components/Ident';
 import { StateDot } from '@/components/FilterTiles';
 import { ListToolbar, type ActiveFilter } from '@/components/ListToolbar';
+import { ExtensionMark } from '@/components/php/ExtensionMark';
+import { PhpFilters, phpValueWords, phpWord } from '@/components/php/PhpFilters';
 import { lookLines, NeedsALook } from '@/components/NeedsALook';
 import { Pulse } from '@/components/Pulse';
 import { SortPicker } from '@/components/SortPicker';
@@ -25,6 +27,7 @@ import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useGroupedList } from '@/hooks/useGroupedList';
 import { useOpenGroups } from '@/hooks/useOpenGroups';
+import type { PhpSites } from '@/hooks/usePhpSites';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import type { Selection } from '@/hooks/useSelection';
 import { useSitesPoll } from '@/hooks/useSitesPoll';
@@ -33,7 +36,7 @@ import { useUrlState } from '@/hooks/useUrlState';
 import { useRoomy } from '@/hooks/useWide';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
-import { compareText, formatNumber, plural } from '@/lib/format';
+import { compareText, formatList, formatNumber, plural } from '@/lib/format';
 import { groupingChoices, type Grouping } from '@/lib/groups';
 import { groupingsOf, groupSites, startsOpen } from '@/lib/siteGroups';
 import { searchSites } from '@/lib/siteSearch';
@@ -159,12 +162,14 @@ interface SitesListProps {
     unreachable?: UnreachableServer[];
     /** The list holds only this project. */
     project?: Project | null;
+    /** The filters for PHP, where the server applies them. */
+    php?: PhpSites;
     /** For choosing several sites, where the page has a button for it. */
     selection?: Selection;
 }
 
 /** Many sites: search, filters, groups and one row each. The page of all sites and the page of a server share it. */
-export function SitesList({ sites, server: home, unreachable = noServers, project, selection }: SitesListProps) {
+export function SitesList({ sites, server: home, unreachable = noServers, project, php, selection }: SitesListProps) {
     const { deploy: canDeploy } = usePermissions();
     const roomy = useRoomy();
     const busy = sites.some((site) => site.removing || site.status === 'deploying');
@@ -259,8 +264,10 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
     }, [sites, deferredQuery, statusFilter, wanted, sorting, grouped, byGroup, shownColumns]);
 
     const words = deferredQuery.trim();
-    const filtering = words || server || kind || statusFilter !== 'all';
-    const filter = filtering ? [words, server, kind, statusFilter].join('\n') : null;
+    const extension = php?.filter?.extension;
+    const values = php?.filter?.values;
+    const filtering = words || server || kind || statusFilter !== 'all' || extension || values;
+    const filter = filtering ? [words, server, kind, statusFilter, extension?.id, values].join('\n') : null;
     const openGroups = useOpenGroups('sokmo:sites-groups', startsOpen(sites.length), filter);
     const groups = useMemo(
         () => (grouped ? groupSites(shown, grouping, projects) : null),
@@ -316,6 +323,7 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
             place={place}
             fact={sorting.replace('-', '')}
             projectName={place === 'project' ? projectNames.get(site.project_id) : undefined}
+            php={phpWord(site)}
             canDeploy={canDeploy}
             changed={changed.has(String(site.id))}
             picked={selection?.on ? selection.chosen.has(site.id) : undefined}
@@ -361,6 +369,16 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                   },
               ]
             : []),
+        ...(php && extension
+            ? [
+                  {
+                      label: extension.name,
+                      mark: <ExtensionMark one={extension} size={14} />,
+                      off: () => php.set({ extension: '' }),
+                  },
+              ]
+            : []),
+        ...(php && values ? [{ label: phpValueWords[values], off: () => php.set({ values: '' }) }] : []),
     ];
 
     return (
@@ -434,6 +452,7 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                             onChange={setKind}
                         />
                     )}
+                    {php && <PhpFilters php={php} />}
                     {headless && (
                         <SortPicker columns={shownColumns} sorting={sorting} order={table.order} onSort={sort} />
                     )}
@@ -457,6 +476,7 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
                                 setStatusRaw('all');
                                 setServer('');
                                 setKind('');
+                                if (extension || values) php?.set({ extension: '', values: '' });
                             }}
                         >
                             Clear the filters
@@ -541,6 +561,8 @@ interface SiteLineProps {
     /** What the list is sorted by: on a phone the row has room for that one. */
     fact: string;
     projectName?: string;
+    /** What it was found by among the PHP sites. */
+    php?: string;
     canDeploy: boolean;
     /** Its status changed in the last poll: the row flashes once. */
     changed?: boolean;
@@ -567,6 +589,7 @@ const SiteLine = memo(function SiteLine({
     place,
     fact,
     projectName,
+    php,
     canDeploy,
     changed,
     picked,
@@ -625,6 +648,15 @@ const SiteLine = memo(function SiteLine({
                             </label>
                         )}
                         <SiteKind site={site} />
+                        {php && (
+                            // Without room for the whole word it goes to the second line, which is hidden.
+                            <span
+                                title={site.php_changed && `Changed: ${formatList(site.php_changed)}`}
+                                className="flex h-4 min-w-0 shrink-[9999] flex-wrap overflow-hidden text-[11.5px] leading-4 text-fg-muted before:h-4 before:w-0"
+                            >
+                                <span className="whitespace-nowrap">{php}</span>
+                            </span>
+                        )}
                     </span>
                     <span
                         className={cn(

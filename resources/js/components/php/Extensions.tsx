@@ -1,3 +1,4 @@
+import { Link } from '@inertiajs/react';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
@@ -18,6 +19,7 @@ import type { MissingExtension, PhpExtension, PhpExtensions, SiteDetail, SitePhp
 import { ChangeExtensions, type Change } from './ChangeExtensions';
 import { ExtensionMark, MarkTile } from './ExtensionMark';
 import { ExtensionPicker } from './ExtensionPicker';
+import { quietLink } from './Rows';
 import { LongerTime } from './LongerTime';
 import { useRetry } from './useRetry';
 
@@ -105,6 +107,7 @@ export function Extensions({
                         <Problem
                             key={one.id}
                             one={one}
+                            server={site.server_name}
                             by={neededBy(one) ?? all.app?.missing.find(({ id }) => id === one.id)?.by ?? null}
                             version={version}
                             choose={locked ? null : setChange}
@@ -136,6 +139,7 @@ export function Extensions({
                         <Added
                             key={one.id}
                             one={one}
+                            server={site.server_name}
                             until={until}
                             choose={locked ? null : setChange}
                             longer={!locked && more && one.kind === 'temporary' ? () => setLonger(true) : null}
@@ -214,6 +218,7 @@ function Name({ one }: { one: PhpExtension }) {
 /** One that the app lacks, or that PHP does not load. */
 function Problem({
     one,
+    server,
     by,
     version,
     choose,
@@ -224,6 +229,7 @@ function Problem({
     refused,
 }: {
     one: PhpExtension;
+    server?: string;
     by: string | null;
     version: string;
     choose: ((change: Change) => void) | null;
@@ -264,6 +270,7 @@ function Problem({
                         </span>
                     )}
                 </p>
+                {one.on && <Others one={one} server={server} />}
                 <p role="alert" className="text-[12px] leading-4 text-pretty text-danger-fg empty:hidden">
                     {refused}
                 </p>
@@ -325,14 +332,27 @@ function NotOffered({ one: { name, by } }: { one: MissingExtension }) {
     );
 }
 
+/** The other sites of the server that have it, as the list of sites shows them. */
+function Others({ one, server }: { one: PhpExtension; server?: string }) {
+    if (!one.others) return null;
+    const query = new URLSearchParams({ extension: one.id, ...(server && { server }) });
+    return (
+        <Link href={`/sites?${query}`} className={`${quietLink} w-fit text-[12px] leading-4`}>
+            Used by {plural(one.others, 'other site')} on this server
+        </Link>
+    );
+}
+
 /** One that the site has. */
 function Added({
     one,
+    server,
     until,
     choose,
     longer,
 }: {
     one: PhpExtension;
+    server?: string;
     until?: string;
     choose: ((change: Change) => void) | null;
     /** Null when it has no time, or no longer one is left. */
@@ -357,6 +377,7 @@ function Added({
                         {by && ` · for ${by}`}
                     </span>
                 </p>
+                <Others one={one} server={server} />
             </div>
             {longer && (
                 <Tip text="Keep it on for longer">

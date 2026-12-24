@@ -112,6 +112,26 @@ pub fn changed(from: PhpSettings, to: PhpSettings) -> Vec<String> {
     .collect()
 }
 
+/// What somebody chose, each in a word or two, for a row of a list.
+pub fn chosen_names(chosen: PhpSettings) -> Vec<String> {
+    let more = chosen.more.all().filter(|(_, value)| value.is_some());
+    [
+        chosen.memory.map(|_| "memory"),
+        chosen.max_memory.map(|_| "most memory"),
+        chosen.processes.map(|_| "processes"),
+        chosen.start.map(|_| "start"),
+        chosen.upload.map(|_| "upload"),
+        chosen.seconds.map(|_| "time"),
+        chosen.fields.map(|_| "form fields"),
+        chosen.block_commands.then_some("commands"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(String::from)
+    .chain(more.map(|(setting, _)| lower(setting.name)))
+    .collect()
+}
+
 fn lower(name: &str) -> String {
     name.chars()
         .take(1)

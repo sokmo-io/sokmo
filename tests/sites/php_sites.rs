@@ -8,8 +8,8 @@ use app::actions::{deployments, environments, php_extensions, php_versions};
 use app::jobs::{ServerUpkeep, SetUpSite};
 use app::models::{
     AccessToken, AppFacts, AuditLog, ChosenExtensions, Deployment, DeploymentStatus, DeploymentStep, LineTone,
-    Membership, PHP_PROGRAM, PhpChangeState, PhpLeftover, Release, Runtime, Server, ServerMetric, SetupStatus, Site,
-    SiteAppReading, SitePhpChange, SitePhpUsage, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
+    Membership, PHP_PROGRAM, PhpChangeState, PhpLeftover, Project, Release, Runtime, Server, ServerMetric, SetupStatus,
+    Site, SiteAppReading, SitePhpChange, SitePhpUsage, StepStatus, Team, TeamRole, TokenScope, Trigger, User,
 };
 use app::services::github::GitHub;
 use app::services::ssh_keys;
@@ -2564,5 +2564,164 @@ async fn the_diary_says_once_that_xdebug_ended_by_itself(app: Application) -> la
     upkeep(extensions(None)).await;
     assert_eq!(ended().await?.len(), 2);
     assert!(Site::find_or_fail(site.id).await?.php_extensions.is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_sites_are_found_by_what_somebody_chose_for_their_php(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-12-24T12:00:00Z".parse::<Timestamp>()?);
+    let (owner, team) = support::owner().await?;
+    let sites = async |address: &str| {
+        let page = app.get(format!("/sites{address}")).acting_as(&owner).await;
+        json!(page.assert_ok().assert_inertia().page().props)
+    };
+    let names = |props: &Value| {
+        let rows = props["sites"].as_array().unwrap().iter();
+        rows.map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    // Without a PHP site there is nothing to choose, and a filter finds nothing.
+    Site::factory().recycle(&team).create().name("rust").await?;
+    let props = sites("").await;
+    assert_eq!(
+        (&props["php_filter"], &props["php_choices"]),
+        (&Value::Null, &Value::Null)
+    );
+    let props = sites("?php=standard").await;
+    assert_eq!((names(&props).len(), &props["php_choices"]), (0, &Value::Null));
+
+    let mut shops = Vec::new();
+    for (name, extensions, settings) in [
+        ("a", &["imagick", "xdebug"][..], json!({ "memory": 256 })),
+        ("b", &["imagick"], Value::Null),
+        (
+            "c",
+            &[],
+            json!({ "upload": 200, "more": { "default_socket_timeout": 90 } }),
+        ),
+        ("d", &[], Value::Null),
+    ] {
+        let mut site = live(&team, "0.15.0").await?;
+        update!(site {
+            name,
+            domain: format!("{name}.example.com")
+        })
+        .await?;
+        if !extensions.is_empty() {
+            let until = extensions
+                .contains(&"xdebug")
+                .then(|| laravel::now().plus(4.hours()).timestamp());
+            has(&mut site, extensions, until).await?;
+        }
+        if !settings.is_null() {
+            let settings: PhpSettings = serde_json::from_value(settings).unwrap();
+            update!(site {
+                php_settings: laravel::db::Json(settings)
+            })
+            .await?;
+        }
+        shops.push(site);
+    }
+    // Another team has the same.
+    let (_, other) = support::owner().await?;
+    has(&mut live(&other, "0.15.0").await?, &["imagick"], None).await?;
+
+    let everything = sites("").await;
+    assert_eq!(names(&everything).len(), 5);
+    assert!(everything["sites"][0].get("php_changed").is_none());
+    let choices = &everything["php_choices"];
+    let counted = |choices: &Value| {
+        let all = choices["extensions"].as_array().unwrap().iter();
+        all.map(|one| format!("{} {}", one["id"].as_str().unwrap(), one["sites"]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counted(choices), ["imagick 2", "xdebug 1"]);
+    assert_eq!((&choices["changed"], &choices["standard"]), (&json!(2), &json!(2)));
+
+    for (address, expected) in [
+        ("?extension=imagick", &["a", "b"][..]),
+        ("?extension=xdebug", &["a"]),
+        ("?php=changed", &["a", "c"]),
+        ("?php=standard", &["b", "d"]),
+        ("?extension=imagick&php=standard", &["b"]),
+        ("?extension=gmp", &[]),
+    ] {
+        let props = sites(address).await;
+        assert_eq!(names(&props), expected, "{address}");
+        assert_eq!(props["sites_total"], expected.len(), "{address}");
+        // The choices do not shrink with the list, or nobody could change from one to another.
+        assert_eq!(&props["php_choices"], choices, "{address}");
+    }
+    let props = sites("?php=changed").await;
+    assert_eq!(props["sites"][0]["php_changed"], json!(["memory"]));
+    assert_eq!(
+        props["sites"][1]["php_changed"],
+        json!(["upload", "wait for another server"])
+    );
+    // What nobody can add is no filter, as an unknown project is none.
+    for address in ["?extension=mbstring", "?extension=nothing", "?php=nothing"] {
+        let props = sites(address).await;
+        assert_eq!(
+            (names(&props).len(), &props["php_filter"]),
+            (5, &Value::Null),
+            "{address}"
+        );
+    }
+
+    // Xdebug goes off by itself, before anything has written that down.
+    app.travel_to("2026-12-24T16:00:01Z".parse::<Timestamp>()?);
+    let props = sites("?extension=xdebug").await;
+    assert_eq!((names(&props).len(), &props["sites_total"]), (0, &json!(0)));
+    assert_eq!(counted(&props["php_choices"]), ["imagick 2"]);
+    assert_eq!(names(&sites("?extension=imagick").await), ["a", "b"]);
+
+    // Only a list in one project counts that project.
+    let shop = create!(Project {
+        team: &team,
+        name: "Shop"
+    })
+    .await?;
+    update!(shops[1] { project_id: shop.id }).await?;
+    let props = sites(&format!("?extension=imagick&project={}", shop.public_id)).await;
+    assert_eq!(names(&props), ["b"]);
+    assert_eq!(counted(&props["php_choices"]), ["imagick 1"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_extension_says_how_many_others_on_the_server_have_it(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let mut site = live(&team, "0.15.0").await?;
+    has(&mut site, &["imagick", "gmp"], None).await?;
+    let beside = async |port: i32, server_id: u64, ids: &[&str], until: Option<Timestamp>| {
+        let mut other = Site::factory()
+            .recycle(&team)
+            .create()
+            .server_id(server_id)
+            .port(port)
+            .runtime(Runtime::Php)
+            .await?;
+        has(&mut other, ids, until).await
+    };
+    beside(9101, site.server_id, &["imagick"], None).await?;
+    beside(9102, site.server_id, &["imagick", "soap"], None).await?;
+    let past = laravel::now().timestamp() - 1.hour();
+    beside(9103, site.server_id, &["soap", "xdebug"], Some(past)).await?;
+    let (elsewhere, _) = support::site_with_releases(&team, 1).await?;
+    beside(9104, elsewhere.server_id, &["gmp"], None).await?;
+
+    let page = app
+        .get(format!("/sites/{}/php", site.public_id))
+        .acting_as(&owner)
+        .await;
+    let props = page.assert_ok().assert_inertia().page().props["php_extensions"].clone();
+    let others = |id: &str| {
+        let list = props["list"].as_array().unwrap();
+        list.iter().find(|one| one["id"] == id).unwrap()["others"].clone()
+    };
+    for (id, expected) in [("imagick", 2), ("soap", 2), ("gmp", 0), ("xdebug", 0)] {
+        assert_eq!(others(id), expected, "{id}");
+    }
     Ok(())
 }

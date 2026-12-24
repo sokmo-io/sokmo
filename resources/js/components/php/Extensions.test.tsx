@@ -11,6 +11,7 @@ const put = vi.hoisted(() => vi.fn());
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     router: { put },
+    Link: 'a',
     usePage: () => ({ url: window.location.pathname + window.location.search, props: {} }),
 }));
 
@@ -44,6 +45,7 @@ const one = (id: string, more: Partial<PhpExtension> = {}): PhpExtension => ({
     failing: false,
     needed_by: [],
     needed_more: 0,
+    others: 0,
     ...more,
 });
 const app = { sha: 'a1b2c3d', live: true, packages: true, missing: [] };
@@ -219,4 +221,20 @@ it('gives Xdebug more time, but never less', () => {
     expect(text()).not.toContain('Keep XDEBUG on for longer?');
     show({ list: on, until: until(1440) });
     expect(button('Keep xdebug on for longer')).toBeUndefined();
+});
+
+it('links to the other sites of the server that have it, only when there are some', () => {
+    show({
+        list: [
+            one('imagick', { on: true, others: 4 }),
+            one('gmp', { on: true, others: 1 }),
+            one('soap', { on: true, others: 0 }),
+        ],
+    });
+    const links = [...document.querySelectorAll('a')].filter((link) => link.textContent!.startsWith('Used by'));
+    expect(links.map((link) => link.textContent!.replaceAll('\u00A0', ' '))).toEqual([
+        'Used by 4 other sites on this server',
+        'Used by 1 other site on this server',
+    ]);
+    expect(links[0]!.getAttribute('href')).toBe('/sites?extension=imagick&server=web-1');
 });

@@ -45,6 +45,7 @@ import type {
     OutputLine,
     SiteDetail,
     MissingExtension,
+    NamedExtension,
     PhpExtensions,
     PhpValues,
     SitePhp,
@@ -499,8 +500,24 @@ export interface UnreachableServer {
     since: Timestamp;
 }
 
+/** `?extension=` and `?php=`: the server sends only the sites that match. */
+export interface PhpFilter {
+    extension: NamedExtension | null;
+    values: 'changed' | 'standard' | null;
+}
+
+/** What the PHP sites of the list differ in, whatever it is filtered by. */
+export interface PhpChoices {
+    extensions: Array<NamedExtension & { sites: number }>;
+    changed: number;
+    standard: number;
+}
+
 export interface SitesIndexPageProps {
     sites: SiteRow[];
+    php_filter?: PhpFilter | null;
+    /** Null without a PHP site. */
+    php_choices?: PhpChoices | null;
     unreachable_servers?: UnreachableServer[];
     project?: Project | null;
     /** Suggest projects: the first project holds many sites, and this person may move them. */

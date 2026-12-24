@@ -326,6 +326,8 @@ export interface SiteRow {
     response_ms?: number | null;
     /** Missing before the first check. */
     pulse?: PulseStrip;
+    /** The PHP values that somebody changed, only in a list of such sites. */
+    php_changed?: string[];
 }
 
 export interface ServerOption {
@@ -531,7 +533,12 @@ export interface PhpExtension {
     /** The first few that need it, the app itself as `composer.json`. */
     needed_by: string[];
     needed_more: number;
+    /** How many other sites on the server have it because somebody added it. */
+    others: number;
 }
+
+/** What names an extension outside the PHP page. */
+export type NamedExtension = Pick<PhpExtension, 'id' | 'called' | 'name' | 'group' | 'kind'>;
 
 /** What the app needs and the site lacks. `id` is null when Sokmo does not offer it. */
 export interface MissingExtension {

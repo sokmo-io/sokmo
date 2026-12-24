@@ -20,6 +20,7 @@ const one = (id: string, more: Partial<PhpExtension> = {}): PhpExtension => ({
     failing: false,
     needed_by: [],
     needed_more: 0,
+    others: 0,
     ...more,
 });
 const all: PhpExtensions = {

@@ -185,3 +185,10 @@ select status_pages.id, sites.id, 'Customer support portal for partners', row_nu
 from status_pages, sites where status_pages.slug = 'acme-logistics' and sites.name in ('shop', 'customer-support-portal-staging');
 
 commit;
+
+-- A few PHP sites, for the filters of the list.
+update sites set runtime = 'php', binary_name = 'artisan', php_version = '8.5',
+    php_extensions = case when id % 2 = 0 then '{"on": ["imagick", "opentelemetry", "sybase"]}'::jsonb end,
+    php_settings = case when id % 3 = 0 then '{"memory": 256, "max_memory": 512, "upload": 200, "more": {"default_socket_timeout": 90}}'
+        when id % 3 = 1 then '{"more": {"default_socket_timeout": 90}}' end::jsonb
+where name like 'acme-app-%' and id % 5 in (0, 1, 2);
