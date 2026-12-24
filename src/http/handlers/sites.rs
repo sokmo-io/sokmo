@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::slice::from_mut;
 use std::sync::Arc;
 
 use laravel::db;
@@ -804,6 +805,7 @@ pub async fn show(
             site => inertia::lazy(page.callback(async |page| {
                 let mut site = page.with_server().await?.clone();
                 site.load_missing(SiteDetail::relations()).await?;
+                Site::load_latest_check(from_mut(&mut site)).await?;
                 SiteDetail::load(&site).await
             })),
             deployments => inertia::lazy(async move || {

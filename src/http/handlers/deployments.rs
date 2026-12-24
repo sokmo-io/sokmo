@@ -1,5 +1,6 @@
 use laravel::str::Uuid;
 use std::collections::{HashMap, HashSet};
+use std::slice::from_mut;
 
 use laravel::db;
 use laravel::head::{self, Head};
@@ -354,6 +355,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
             Deployment::previous_release,
         ))
         .await?;
+    Site::load_latest_check(from_mut(&mut deployment.site)).await?;
 
     let steps = redacted_steps(&deployment, &deployment.site).await?;
     let log = log(&deployment, &steps);
