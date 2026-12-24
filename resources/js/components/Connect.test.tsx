@@ -690,6 +690,27 @@ it('shows the owner both addresses before continuing setup', () => {
     expect(view({ connection: { ...connection, confirmation: {} } })).toContain('An owner needs to confirm');
 });
 
+it('stays on the screen while the server goes from waiting to ready', () => {
+    const connection = { expires_at, reported: false, active: true, failures: [] };
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const show = (changes: Partial<ServerDetail>) =>
+        act(() =>
+            root.render(<Show server={{ ...server, ...changes }} sites={[]} steps={[]} can_manage tab="overview" />),
+        );
+    const words = [
+        [{ connection }, 'Connect your server'],
+        [{ status: 'provisioning', provision_step: 2 }, 'Setting up'],
+        [{ status: 'failed', provision_step: 2 }, 'Setup failed'],
+        [{ status: 'provisioning', provision_step: 2 }, 'Setting up'],
+        [{ status: 'ready', provision_step: 8 }, 'Overview'],
+    ] as const;
+    for (const [changes, heading] of words) {
+        show(changes);
+        expect(container.textContent).toContain(heading);
+    }
+    act(() => root.unmount());
+});
 it('shows when SSH failed and links to removal on an unreachable server', () => {
     const offline = {
         ...server,

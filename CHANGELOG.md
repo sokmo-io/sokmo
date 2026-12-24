@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The page of a new server stays on the screen when the setup finishes. Before, it went blank at that moment until you loaded
+it again. A server without databases no longer says "Loading sizes…" for ever.
+
 The page of a **project** shows its servers as one picture: app servers on the left, their database server on the right, and
 the line between them. The line says how they are connected, **Private network** or **Encrypted**, and whether it works. Each
 site stands beside its database, with the size of that database, and every server shows its memory and storage in GB. When a
