@@ -5,9 +5,9 @@ use laravel::db;
 use laravel::model::{BelongsTo, create, model, update};
 use laravel::time::Timestamp;
 
-use crate::actions::server_alerts;
 use crate::actions::server_changes::{self, Near};
 use crate::actions::what_changed::WhatChanged;
+use crate::actions::{database_answers, server_alerts};
 use crate::models::Site;
 use crate::notifications::{
     NotificationSettings, Subject, notify, notify_with, outage_ended, outage_failed, site_down, site_recovered,
@@ -34,7 +34,7 @@ pub struct SiteMonitor {
 
 /// Records one check of `site` (`status_code` 0 means no answer) and sends the down or recovered
 /// message when the check starts or ends an incident. A site that fails because its server is down
-/// stays quiet: the server's own alert covers it. Each write is conditional, so a second
+/// stays quiet: the server's own alert covers it. So does one whose database program stopped. Each write is conditional, so a second
 /// check of the same answer never sends the same message twice. The state is saved with its message
 /// or not at all, so the next check tries both again. Errors are logged, not returned: the
 /// remaining sites still get checked.
@@ -108,6 +108,12 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     let threshold = i32::try_from(threshold).unwrap_or(i32::MAX);
     let failures = monitor.consecutive_failures.saturating_add(1);
     if failures < threshold || server_alerts::explains(site, failing_since).await? {
+        return Ok(());
+    }
+    if database_answers::explained(std::slice::from_ref(site))
+        .await?
+        .contains(&site.id)
+    {
         return Ok(());
     }
     // An error here must not cost the alert.

@@ -1,4 +1,4 @@
-//! The sites and servers a team was told are down, from the first alert to the message that they are
+//! The sites, servers and database programs a team was told are down, from the first alert to the message that they are
 //! back, and who said "I am on it".
 
 use laravel::auth::{Access, policy};
@@ -6,13 +6,15 @@ use laravel::db;
 use laravel::model::{BelongsTo, model, update};
 use laravel::str::Uuid;
 use laravel::time::{Dates, Timestamp, ToSpan};
+use sokmo_engine::database::DatabaseKind;
 
 use crate::models::{Server, Site, TeamRole, User, team_access};
 
 /// How long an outage stays in the table after it ended. The daily summary looks back seven days.
 const KEPT_DAYS: i64 = 30;
 
-/// One site or server that is or was down. Exactly one of `site_id` and `server_id` is set.
+/// One site, server or database program that is or was down. Exactly one of `site_id` and `server_id` is
+/// set, and with a server `database_kind` says which of its programs it is about.
 #[model(route_key = "public_id")]
 pub struct Outage {
     pub id: u64,
@@ -21,6 +23,7 @@ pub struct Outage {
     pub team_id: u64,
     pub site_id: Option<u64>,
     pub server_id: Option<u64>,
+    pub database_kind: Option<String>,
     /// When the checks began to fail. `created_at` is when the team was told.
     pub started_at: Timestamp,
     pub last_failed_at: Timestamp,
@@ -43,12 +46,18 @@ impl Outage {
         Self::query().filter(Self::team_id.eq(team_id) & Self::ended_at.is_null())
     }
 
-    /// The site's or server's name. Load both relations first.
-    pub fn name(&self) -> &str {
-        match (self.site.as_ref(), self.server.as_ref()) {
-            (Some(site), _) => &site.name,
-            (None, Some(server)) => &server.name,
-            (None, None) => "",
+    /// The program that it is about, when it is not the whole server.
+    pub fn database(&self) -> Option<DatabaseKind> {
+        self.database_kind.as_deref().and_then(DatabaseKind::from_key)
+    }
+
+    /// The site's or server's name, or "MySQL on db-1". Load both relations first.
+    pub fn name(&self) -> String {
+        match (self.site.as_ref(), self.server.as_ref(), self.database()) {
+            (Some(site), _, _) => site.name.clone(),
+            (None, Some(server), Some(kind)) => format!("{} on {}", kind.name(), server.name),
+            (None, Some(server), None) => server.name.clone(),
+            (None, None, _) => String::new(),
         }
     }
 
@@ -87,40 +96,43 @@ impl Outage {
 pub(crate) enum Subject<'a> {
     Site(&'a Site),
     Server(&'a Server),
+    Database(&'a Server, DatabaseKind),
 }
 
 impl Subject<'_> {
-    fn ids(&self) -> (Option<i64>, Option<i64>) {
+    fn ids(&self) -> (Option<i64>, Option<i64>, Option<&'static str>) {
         match self {
-            Self::Site(site) => (Some(signed(site.id)), None),
-            Self::Server(server) => (None, Some(signed(server.id))),
+            Self::Site(site) => (Some(signed(site.id)), None, None),
+            Self::Server(server) => (None, Some(signed(server.id)), None),
+            Self::Database(server, kind) => (None, Some(signed(server.id)), Some(kind.key())),
         }
     }
 
     fn team_id(&self) -> i64 {
         signed(match self {
             Self::Site(site) => site.team_id,
-            Self::Server(server) => server.team_id,
+            Self::Server(server) | Self::Database(server, _) => server.team_id,
         })
     }
 }
 
 /// Notes a failed check of something the team was told is down. Opens the outage the first time.
 pub(crate) async fn failed(subject: Subject<'_>, since: Timestamp) -> laravel::Result<()> {
-    let (site_id, server_id) = subject.ids();
+    let (site_id, server_id, database_kind) = subject.ids();
     let team_id = subject.team_id();
     let now = laravel::now().timestamp();
     let seen = db::query!(
         "UPDATE outages SET last_failed_at = {now}, updated_at = {now}
-         WHERE ended_at IS NULL AND (site_id = {site_id} OR server_id = {server_id})"
+         WHERE ended_at IS NULL AND (site_id = {site_id} OR server_id = {server_id})
+            AND database_kind IS NOT DISTINCT FROM {database_kind}"
     )
     .update()
     .await?;
     if seen == 0 {
         // Another worker may have opened it since: the partial unique index keeps one.
         db::query!(
-            "INSERT INTO outages (team_id, site_id, server_id, started_at, last_failed_at, created_at, updated_at)
-             VALUES ({team_id}, {site_id}, {server_id}, {since}, {now}, {now}, {now})
+            "INSERT INTO outages (team_id, site_id, server_id, database_kind, started_at, last_failed_at, created_at, updated_at)
+             VALUES ({team_id}, {site_id}, {server_id}, {database_kind}, {since}, {now}, {now}, {now})
              ON CONFLICT DO NOTHING"
         )
         .insert()
@@ -131,12 +143,13 @@ pub(crate) async fn failed(subject: Subject<'_>, since: Timestamp) -> laravel::R
 
 /// Closes the outage and returns the channels that were told nobody reacted: they must hear the end too.
 pub(crate) async fn ended(subject: Subject<'_>) -> laravel::Result<Vec<u64>> {
-    let (site_id, server_id) = subject.ids();
+    let (site_id, server_id, database_kind) = subject.ids();
     let now = laravel::now().timestamp();
     let channels = db::query!(
         "WITH over AS (
              UPDATE outages SET ended_at = {now}, updated_at = {now}
              WHERE ended_at IS NULL AND (site_id = {site_id} OR server_id = {server_id})
+                AND database_kind IS NOT DISTINCT FROM {database_kind}
              RETURNING id
          )
          SELECT DISTINCT e.channel_id FROM outage_escalations e JOIN over ON over.id = e.outage_id"

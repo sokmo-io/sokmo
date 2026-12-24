@@ -92,6 +92,8 @@ export interface ServerMarks {
     /** The last deploy failed or went back. */
     failed: number;
     disk_almost_full: boolean;
+    /** Database programs that take no connections while sites need them. Missing when there are none. */
+    stopped?: DatabaseKind[];
     /** The last reading, however old. Missing until the first one. */
     measured_at?: Timestamp;
 }
@@ -1474,10 +1476,10 @@ export interface ChannelRuleSettings {
     escalate_after: number | null;
 }
 
-/** A site or server that is down now. */
+/** A site, a server or a database program that is down now. */
 export interface Outage {
     id: Id;
-    kind: 'site' | 'server';
+    kind: 'site' | 'server' | 'database';
     name: string;
     url: string;
     since: Timestamp;

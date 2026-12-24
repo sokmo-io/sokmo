@@ -255,6 +255,7 @@ const verbs: Record<string, Verb> = {
     'server.agent': verb('installed the agent on', 'install the agent on'),
     'agent.update': verb('updated the agent on', 'update the agent on'),
     'server.database_restart': verb('restarted a database program on', 'restart a database program on'),
+    'server.database_start': verb('started a database program on', 'start a database program on'),
     'server.postgres_restart': verb('restarted PostgreSQL on', 'restart PostgreSQL on'),
     'ssh_key.create': verb('added the SSH key', 'add the SSH key'),
     'ssh_key.delete': verb('removed the SSH key', 'remove the SSH key'),

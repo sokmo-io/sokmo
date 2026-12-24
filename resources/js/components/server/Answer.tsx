@@ -1,15 +1,16 @@
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import { Fragment, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { providerName } from '@/components/icons/Chips';
+import { partName, providerName } from '@/components/icons/Chips';
 import { Reaction, Who } from '@/components/notifications/Outages';
 import { waitingName } from '@/components/ServerUpdates';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { StatusMark } from '@/components/StatusLed';
+import { cn } from '@/lib/cn';
 import { formatBytes, formatLatency, formatList, formatNumber, formatPercent, plural, pluralWord } from '@/lib/format';
 import { tabHref } from '@/lib/serverParts';
 import { siteTabHref } from '@/lib/siteParts';
@@ -18,9 +19,10 @@ import type { ServerAnswer, ServerTrouble } from '@/lib/serverState';
 import { siteCellState } from '@/lib/siteState';
 import { tidyNote } from '@/lib/status';
 import type { SiteUnit } from '@/types/models';
-import type { ServerShowPageProps } from '@/types/pages';
+import type { ServerShowPageProps, StoppedDatabase } from '@/types/pages';
 
 import type { FixKind } from './FixDialog';
+import { StartButton, StartFailed, useStartDatabase } from './StartDatabase';
 
 const NAMED = 3;
 const link = 'tap-compact text-accent-fg hover:underline [overflow-wrap:anywhere]';
@@ -54,6 +56,30 @@ function Names({ sites, detail }: { sites: SiteUnit[]; detail?: (site: SiteUnit)
     );
 }
 
+/** Which sites need a program that does not answer, and how they are now. */
+function Needed({ program, named }: { program: StoppedDatabase; named: boolean }) {
+    const { kind, since, sites, used_by: all, down } = program;
+    const rest = all - sites.length;
+    return (
+        <span className="block">
+            {named && `${partName(kind)}: no`}
+            {!named && 'No'} connections <Time at={since} prefix="since " focusable />.{' '}
+            {sites.map((site, i) => (
+                <Fragment key={site.id}>
+                    {i > 0 && (rest === 0 && i === sites.length - 1 ? ' and ' : ', ')}
+                    <Link href={siteTabHref(site.id, 'overview')} className={link}>
+                        {site.name}
+                    </Link>
+                </Fragment>
+            ))}
+            {rest > 0 && ` and ${formatNumber(rest)} more`} {pluralWord(all, 'needs', 'need')} it.{' '}
+            {down === all
+                ? `${all === 1 ? 'It is' : all === 2 ? 'Both are' : `All ${formatNumber(all)} are`} down.`
+                : `${down > 0 ? `${formatNumber(down)} ${pluralWord(down, 'is', 'are')} down. ` : ''}Pages that need data fail, also on a site that is up.`}
+        </span>
+    );
+}
+
 /** What waits, in the words of the updates tab. Ordinary packages are left to a person and are no news. */
 function Waiting({ updates, serverId }: Pick<ServerShowPageProps, 'updates'> & { serverId: string }) {
     const fixes = updates?.waiting.filter((update) => update.kind !== 'other') ?? [];
@@ -82,13 +108,24 @@ export function Answer({
     page: ServerShowPageProps;
     onFix: (kind: FixKind) => void;
 }) {
-    const { server, sites, metrics, disk, updates, outage, metric_limits: limits, can_manage: manage } = page;
+    const {
+        server,
+        sites,
+        metrics,
+        disk,
+        updates,
+        outage,
+        metric_limits: limits,
+        can_manage: manage,
+        stopped = [],
+    } = page;
     const { deploy: canReact } = usePermissions();
     const { trouble, sites: about } = answer;
     const latest = metrics?.latest;
     const down = sites.filter((site) => site.status === 'down').length;
     const waiting = sites.filter((site) => site.status === 'waiting').length;
     const restart = restartsNeeded(page);
+    const starting = useStartDatabase(server.id, usePage().flash?.not_started);
     const provider = server.provider !== 'custom' && providerName(server.provider);
     const openSites =
         about.length === 1 ? (
@@ -124,14 +161,58 @@ export function Answer({
                         (down > 0
                             ? `${formatNumber(down)} of its ${plural(sites.length, 'site')} ${pluralWord(down, 'is', 'are')} down. `
                             : `${sites.length === 1 ? 'Its site is' : 'None of its sites is'} ${sites.length === 1 ? 'not ' : ''}down. `)}
-                    {outage && <Who outage={outage} />}
+                    {outage?.kind === 'server' && <Who outage={outage} />}
                     <span className="mt-1 block text-fg-2">
                         Check first that it runs{provider && ` at ${provider}`}, and that its firewall lets Sokmo in on
                         port {server.ssh_port ?? 22}.
                     </span>
                 </>
             );
-            actions = outage && canReact && <Reaction outage={outage} size="md" />;
+            actions = outage?.kind === 'server' && canReact && <Reaction outage={outage} size="md" />;
+            break;
+        case 'database':
+            detail = (
+                <>
+                    {stopped.map((program) => (
+                        <Needed key={program.kind} program={program} named={stopped.length > 1} />
+                    ))}
+                    {disk?.almost_full && (
+                        <span className="mt-1 block text-fg-2">
+                            The disk is {formatPercent(disk.used_percent)} full, and a full disk stops a database.
+                            {manage && (
+                                <>
+                                    {' '}
+                                    <button
+                                        type="button"
+                                        className={link}
+                                        aria-haspopup="dialog"
+                                        onClick={() => onFix('disk')}
+                                    >
+                                        Make room
+                                    </button>{' '}
+                                    before you start it.
+                                </>
+                            )}
+                        </span>
+                    )}
+                    {outage?.kind === 'database' && <Who outage={outage} />}
+                </>
+            );
+            actions = (
+                <>
+                    {outage?.kind === 'database' && canReact && <Reaction outage={outage} size="md" quiet />}
+                    {manage &&
+                        stopped.map((program, index) => (
+                            <StartButton
+                                key={program.kind}
+                                program={program}
+                                primary={index === stopped.length - 1}
+                                size="md"
+                                start={starting}
+                            />
+                        ))}
+                </>
+            );
             break;
         case 'disk': {
             const free = Math.min(
@@ -262,7 +343,14 @@ export function Answer({
                     )}
                 </p>
             </div>
-            {actions && <ActionBar className="sm:w-auto">{actions}</ActionBar>}
+            {actions && (
+                <ActionBar className={cn('sm:w-auto', stopped.length > 1 && 'flex-wrap!')}>{actions}</ActionBar>
+            )}
+            {trouble === 'database' && starting.failed && (
+                <div className="min-w-0 basis-full sm:pl-6">
+                    <StartFailed server={server.id} failed={starting.failed} />
+                </div>
+            )}
         </Card>
     );
 }

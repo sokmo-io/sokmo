@@ -1,5 +1,6 @@
 import type { ServerLists } from './pages';
 import type {
+    DatabaseKind,
     FleetCountsProp,
     Id,
     PublicId,
@@ -47,6 +48,16 @@ export interface FlashMessages {
     invitation?: NewInvitation | null;
     /** Servers that share databases with the ones a refused move left behind. */
     linked_servers?: Project[] | null;
+    /** A database program that somebody asked to start and that does not take connections yet. */
+    not_started?: NotStarted | null;
+}
+
+export interface NotStarted {
+    kind: DatabaseKind;
+    /** It runs already, and may still repair its data. */
+    starting: boolean;
+    /** The last lines of its log that say why, without secrets. */
+    log: string[];
 }
 
 export interface NewInvitation {

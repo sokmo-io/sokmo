@@ -1,7 +1,8 @@
+import { partName } from '@/components/icons/Chips';
 import { Icon, type IconSource } from '@/components/Icon';
 import { Check, Help, Link as Chain, X } from '@/components/icons';
 import { cn } from '@/lib/cn';
-import { plural } from '@/lib/format';
+import { formatList, plural, pluralWord } from '@/lib/format';
 import type { ProjectLink, ProjectServer } from '@/types/pages';
 
 const looks: Record<ProjectLink['state'], { line: string; node: string; dot?: string; icon: IconSource }> = {
@@ -35,7 +36,8 @@ export function networkWords({ state, network }: ProjectLink): { icon?: 'network
 /** The facts behind the mark on the line. */
 export function linkWords(link: ProjectLink, app: string, server: ProjectServer, keeper: ProjectServer): string {
     if (keeper.unreachable_since) return `${keeper.name} does not answer.`;
-    if (link.state === 'broken') return `${keeper.name} answers, but its database program does not run.`;
+    if (link.state === 'broken')
+        return `${keeper.name} answers, but ${formatList(keeper.stopped.map(partName))} on it ${pluralWord(keeper.stopped.length, 'does', 'do')} not.`;
     if (link.state === 'ready') return `${app} reaches ${keeper.name}. No site uses that yet.`;
     if (link.state === 'waiting') {
         return link.sites === 0 ? `No site on ${app} uses ${keeper.name} yet.` : 'Not connected yet.';

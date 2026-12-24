@@ -7,7 +7,9 @@ use laravel::db;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
+use sokmo_engine::database::DatabaseKind;
 
+use crate::actions::database_answers;
 use crate::http::disk::DiskOutlook;
 use crate::http::fleet_map::SLOW_MS;
 use crate::models::Server;
@@ -19,6 +21,9 @@ pub struct ServerMarks {
     slow: i64,
     failed: i64,
     disk_almost_full: bool,
+    /// Database programs that take no connections while sites need them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stopped: Vec<DatabaseKind>,
     /// The last reading, however old.
     #[serde(skip_serializing_if = "Option::is_none")]
     measured_at: Option<Timestamp>,
@@ -57,6 +62,7 @@ impl ServerMarks {
             .map(|server| i64::try_from(server.id))
             .collect::<Result<_, _>>()?;
         let disks = DiskOutlook::for_servers(&ids).await?;
+        let mut stopped = database_answers::stopped_kinds(servers).await?;
         Ok(servers
             .iter()
             .zip(ids)
@@ -67,6 +73,7 @@ impl ServerMarks {
                     slow,
                     failed,
                     disk_almost_full: disks.get(&id).is_some_and(DiskOutlook::almost_full),
+                    stopped: stopped.remove(&server.id).unwrap_or_default(),
                     measured_at: server.latest_metric.as_ref().map(|metric| metric.captured_at),
                 };
                 (server.public_id, marks)

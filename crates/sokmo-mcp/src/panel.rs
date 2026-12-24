@@ -795,6 +795,18 @@ pub struct ServerDatabase {
     pub version: String,
     /// `ready`, `installing` or `failed`. Only a `ready` one can be used.
     pub state: String,
+    /// Only while it takes no connections although sites need it, several checks in a row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<StoppedDatabase>,
+}
+
+/// A database program that takes no connections, and what that means.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct StoppedDatabase {
+    /// One sentence that names the program and its server.
+    pub what: String,
+    /// When its checks began to fail, in RFC 3339 format.
+    pub since: String,
 }
 
 /// The list of servers.
@@ -965,6 +977,10 @@ pub struct SiteStatus {
     pub database_server: Option<String>,
     /// local, private, public, or null before a remote connection is established.
     pub database_network: Option<String>,
+    /// Only while the program that keeps its database takes no connections. Pages that need data fail then,
+    /// also when the site is up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_stopped: Option<StoppedDatabase>,
     /// The site.
     pub site: Site,
     /// Its setup on the server, while that is not done. The first deploy waits for it.

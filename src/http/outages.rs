@@ -1,5 +1,6 @@
 //! An open outage as the pages show it: what is down, since when, and who is on it.
 
+use laravel::db;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
@@ -9,7 +10,7 @@ use crate::notifications::Outage;
 #[derive(Serialize)]
 pub struct OutageRow {
     id: Uuid,
-    /// `site` or `server`.
+    /// `site`, `server` or `database`.
     kind: &'static str,
     name: String,
     url: String,
@@ -38,9 +39,11 @@ impl OutageRow {
             .map(Self::new))
     }
 
+    /// Its own, or that of a database program there.
     pub async fn for_server(team_id: u64, server_id: u64) -> laravel::Result<Option<Self>> {
         let outages = Outage::open_for_team(team_id).filter(Outage::server_id.eq(server_id));
         Ok(outages
+            .order_by(db::raw!("database_kind IS NOT NULL"))
             .with((Outage::site, Outage::server, Outage::reacted_by))
             .first()
             .await?
@@ -50,8 +53,12 @@ impl OutageRow {
     fn new(outage: Outage) -> Self {
         Self {
             id: outage.public_id,
-            kind: if outage.site_id.is_some() { "site" } else { "server" },
-            name: outage.name().to_owned(),
+            kind: match (outage.site_id, outage.database()) {
+                (Some(_), _) => "site",
+                (None, Some(_)) => "database",
+                (None, None) => "server",
+            },
+            name: outage.name(),
             url: outage.path(),
             since: outage.started_at,
             reacted_at: outage.reacted_at,

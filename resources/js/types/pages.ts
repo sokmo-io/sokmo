@@ -42,6 +42,7 @@ import type {
     SiteAnswerTimes,
     DatabaseHost,
     ServerOption,
+    ServerMarks,
     ServerSummary,
     ServerInstalls,
     ServerUpdates,
@@ -148,7 +149,7 @@ export type SiteStates = Record<OverviewSiteState, number>;
 
 export interface OverviewSummary {
     sites: SiteStates;
-    servers: { total: number; waiting: number; unreachable: number; failed: number };
+    servers: { total: number; waiting: number; unreachable: number; failed: number; stopped: number };
     last_check_seconds?: number;
 }
 
@@ -186,6 +187,16 @@ export type OverviewTrouble =
       }
     | { kind: 'setup_failed'; server_id: PublicId; server_name: string; step: number }
     | {
+          kind: 'database';
+          server_id: PublicId;
+          server_name: string;
+          programs: DatabaseKind[];
+          since: Timestamp | null;
+          /** How many sites use them, and how many of those are down. */
+          sites: number;
+          down: number;
+      }
+    | {
           kind: 'alerts';
           server_id: PublicId;
           server_name: string;
@@ -198,7 +209,7 @@ export type OverviewTrouble =
               disk_bytes: [number, number] | null;
           };
       }
-    | { kind: 'servers'; problem: 'unreachable' | 'failed' | 'alerts'; servers: number; names: string[] }
+    | { kind: 'servers'; problem: 'unreachable' | 'failed' | 'database' | 'alerts'; servers: number; names: string[] }
     | { kind: 'slow'; sites: number; slowest: Array<{ id: PublicId; name: string; response_ms: number }> }
     | { kind: 'restart'; servers: number; names: string[]; server_id?: PublicId };
 
@@ -209,6 +220,7 @@ export interface MapServer {
     status: ServerSummary['status'];
     unreachable_since?: Timestamp;
     open_alerts?: string[];
+    stopped?: DatabaseKind[];
     states: SiteStates;
     /** Sites that are down, or that could not be set up or deleted. */
     failing: number;
@@ -278,6 +290,7 @@ export interface ServerProblem {
     status: ServerSummary['status'];
     unreachable_since?: Timestamp | null;
     open_alerts: string[];
+    marks?: Partial<ServerMarks>;
     /** How many sites of the page run on it. */
     sites: number;
 }
@@ -416,7 +429,29 @@ export interface ProgramMemory {
 }
 
 /** The databases tab: the programs of the server, and what can be added. */
+/** A database program that takes no connections, several checks in a row. */
+export interface StoppedDatabase {
+    kind: DatabaseKind;
+    since: Timestamp;
+    /** It runs, and takes no connections all the same. */
+    runs: boolean;
+    /** The first sites that use it, those that are down before the others. */
+    sites: Array<{ id: PublicId; name: string }>;
+    used_by: number;
+    down: number;
+}
+
+/** The stopped program that keeps the data of one site. */
+export interface SiteDatabaseStopped {
+    kind: DatabaseKind;
+    since: Timestamp;
+    runs: boolean;
+    server_id: PublicId;
+    server_name: string;
+}
+
 export interface ServerPrograms {
+    can_start: boolean;
     programs: Array<
         ServerProgram & {
             /** The exact version, such as "9.7.4". */
@@ -491,6 +526,8 @@ export interface ServerShowPageProps {
         app_server_id: PublicId;
         network?: string | null;
     }[];
+    /** Database programs that take no connections while sites need them. */
+    stopped?: StoppedDatabase[];
     /** On the databases tab. */
     database_programs?: ServerPrograms;
     server: ServerDetail;
@@ -591,6 +628,8 @@ export interface ProjectServer {
     databases: Array<{ kind: DatabaseKind; version: string | null; count: number; bytes: number | null }>;
     /** Database programs that it says do not run. */
     stopped: DatabaseKind[];
+    /** How many of the project's sites keep their data in those, and how many of these are down. */
+    stopped_for?: Use;
     /** The biggest databases, when the sites have no rows. */
     largest?: Array<{ name: string; bytes: number }>;
     /** Its own project, when that is another one. */
@@ -761,6 +800,8 @@ export interface SiteShowPageProps {
     instead_sites?: VisitorSite[] | null;
     /** Set while the team was told that it is down. */
     outage?: Outage | null;
+    /** Also while the site itself still answers its check. */
+    database_stopped?: SiteDatabaseStopped | null;
     /** Only on the overview of a site that is down. */
     what_changed?: WhatChanged | null;
     /** Only there too. It comes after the page, because the server is asked for it. */

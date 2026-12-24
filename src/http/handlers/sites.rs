@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::OnceCell;
 
+use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::database_programs::NewProgram;
 use crate::actions::environments::PlainSettings;
 use crate::actions::php_extensions::SiteExtensions;
@@ -728,6 +729,7 @@ pub async fn show(
             answers_week => inertia::optional(async move || AnswerTimes::load(site_id, Range::Week).await),
             answers_month => inertia::optional(async move || AnswerTimes::load(site_id, Range::Month).await),
             outage => inertia::lazy(async move || OutageRow::for_site(team_id, site_id).await),
+            database_stopped => inertia::lazy(page.callback(async |page| SiteDatabaseStopped::of(&page.site).await)),
             what_changed => inertia::lazy(page.callback(async move |page| {
                 if !matches!(tab, SiteTab::Overview) {
                     return Ok(None);

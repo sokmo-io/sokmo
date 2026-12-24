@@ -1,3 +1,4 @@
+mod ask_databases;
 mod change_database_password;
 mod change_main_domain;
 mod change_site_php;
@@ -28,6 +29,7 @@ mod start_panel_update;
 mod switch_server_agent;
 mod sync_site_keys;
 
+pub use ask_databases::AskDatabases;
 pub use change_database_password::ChangeDatabasePassword;
 pub use change_main_domain::ChangeMainDomain;
 pub use change_site_php::ChangeSitePhp;

@@ -37,6 +37,8 @@ export function Overview({
         [
             'metrics',
             'disk',
+            'stopped',
+            'outage',
             'updates',
             'contents',
             'answer_times',

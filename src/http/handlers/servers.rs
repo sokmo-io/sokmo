@@ -12,6 +12,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 
+use crate::actions::database_answers::StoppedDatabase;
 use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::found_programs::FoundRow;
 use crate::actions::server_changes::ServerInstalls;
@@ -576,6 +577,7 @@ pub async fn show(
     } else {
         None
     };
+    let stopped = StoppedDatabase::on(id).await?;
     let updates = if server.status == ServerStatus::Ready {
         Some(Box::pin(ServerUpdates::for_server(&server)).await?)
     } else {
@@ -789,6 +791,7 @@ pub async fn show(
             if let Some(disk) = &disk {
                 disk,
             }
+            stopped,
             if let Some(updates) = &updates {
                 updates,
             }

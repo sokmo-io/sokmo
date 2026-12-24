@@ -2,11 +2,19 @@ import { partName } from '@/components/icons/Chips';
 import type { DatabaseKind, ServerProgram } from '@/types/models';
 import type { ProgramMemory, ServerMemory } from '@/types/pages';
 
-import { formatGigabytes as gigabytes } from './format';
+import { formatGigabytes as gigabytes, formatList, pluralWord } from './format';
 
 /** "PostgreSQL 18", "MySQL 9.7": what a server has. */
 export const programNames = (programs: ServerProgram[] = []): string[] =>
     programs.filter(({ state }) => state === 'ready').map(({ kind, version }) => `${partName(kind)} ${version}`);
+
+/** For the little room of a card. */
+export const areDown = (stopped: DatabaseKind[]): string =>
+    stopped.length > 1 ? 'Databases are down' : `${stopped.map(partName).join()} is down`;
+
+/** "MySQL on db-1 does not answer". */
+export const stoppedOn = (stopped: DatabaseKind[], server: string): string =>
+    `${formatList(stopped.map(partName))} on ${server} ${pluralWord(stopped.length, 'does', 'do')} not answer`;
 
 /** Whether it has MySQL or MariaDB, or is getting it. A server has at most one of the two. */
 export const hasSecondProgram = (programs: ServerProgram[] = []): boolean =>

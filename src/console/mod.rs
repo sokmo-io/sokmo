@@ -9,7 +9,7 @@ use crate::actions::{
     panel_updates, php_versions, recovery, restore_tests, restores, retention, server_changes, server_pairs,
     status_domains,
 };
-use crate::jobs::CheckSites;
+use crate::jobs::{AskDatabases, CheckSites};
 use crate::notifications;
 use crate::services::panel_updater::PanelUpdater;
 use crate::services::public_http::Resolver;
@@ -59,6 +59,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(check_sites)
         .name("sites.health-checks")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(ask_databases)
+        .name("servers.ask-databases")
         .every_minute()
         .without_overlapping_for(5.minutes());
 
@@ -187,6 +193,12 @@ fn schedule(schedule: &mut Schedule) {
 /// `GET /up` on every live site, every minute.
 pub async fn check_sites() -> laravel::Result<()> {
     CheckSites.dispatch().await?;
+    Ok(())
+}
+
+/// Whether the databases of the sites take connections, every minute.
+pub async fn ask_databases() -> laravel::Result<()> {
+    AskDatabases.dispatch().await?;
     Ok(())
 }
 

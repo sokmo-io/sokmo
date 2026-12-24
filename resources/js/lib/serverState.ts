@@ -1,10 +1,13 @@
+import { partName } from '@/components/icons/Chips';
 import type { DiskOutlook, ServerDetail, ServerMarks, ServerReading, ServerStatus, SiteUnit } from '@/types/models';
+
+import type { StoppedDatabase } from '@/types/pages';
 
 import { formatDate, formatList, formatNumber, formatPercent, plural, pluralWord } from './format';
 import { siteCellState, type SiteCellState } from './siteState';
 import type { StatusLook, Tone } from './status';
 
-export type ServerTrouble = 'silent' | 'disk' | 'down' | 'alerts' | 'slow' | 'failed' | 'mixed' | 'stale';
+export type ServerTrouble = 'silent' | 'database' | 'disk' | 'down' | 'alerts' | 'slow' | 'failed' | 'mixed' | 'stale';
 
 /** What decides it. A page counts its own sites; a list gets the numbers. */
 interface Facts {
@@ -24,6 +27,7 @@ export const isStale = (at: string) => Date.now() - Date.parse(at) > STALE_MS;
  */
 export function serverTrouble({ silent, open_alerts, marks }: Facts): ServerTrouble | null {
     if (silent) return 'silent';
+    if (marks?.stopped?.length) return 'database';
     if (marks?.disk_almost_full) return 'disk';
     if (marks?.down) return 'down';
     if (open_alerts?.length) return 'alerts';
@@ -33,12 +37,13 @@ export function serverTrouble({ silent, open_alerts, marks }: Facts): ServerTrou
 }
 
 export const troubleTone = (trouble: ServerTrouble) =>
-    trouble === 'silent' || trouble === 'disk' || trouble === 'down' ? 'bad' : 'warn';
+    trouble === 'silent' || trouble === 'database' || trouble === 'disk' || trouble === 'down' ? 'bad' : 'warn';
 
 /** A server in a list is in one state: what its own page says, in fewer words. */
 export type ListedState =
     | 'unreachable'
     | 'failed'
+    | 'database'
     | 'disk'
     | 'down'
     | 'alerts'
@@ -50,6 +55,7 @@ export type ListedState =
 
 const listed: Record<ServerTrouble, ListedState> = {
     silent: 'unreachable',
+    database: 'database',
     disk: 'disk',
     down: 'down',
     alerts: 'alerts',
@@ -63,6 +69,7 @@ const listed: Record<ServerTrouble, ListedState> = {
 export const listedLooks: Array<{ value: ListedState; label: string; tone: Tone }> = [
     { value: 'unreachable', label: 'Does not answer', tone: 'bad' },
     { value: 'failed', label: 'Setup failed', tone: 'bad' },
+    { value: 'database', label: 'Database stopped', tone: 'bad' },
     { value: 'disk', label: 'Disk almost full', tone: 'bad' },
     { value: 'down', label: 'Sites down', tone: 'bad' },
     { value: 'alerts', label: 'Open alerts', tone: 'warn' },
@@ -116,6 +123,7 @@ export function serverAnswer(
     sites: SiteUnit[],
     disk?: DiskOutlook | null,
     reading?: ServerReading | null,
+    stopped: Pick<StoppedDatabase, 'kind' | 'runs'>[] = [],
 ): ServerAnswer {
     const of = (state: SiteCellState) => sites.filter((site) => siteCellState(site) === state);
     const [down, slow, failed] = [of('bad'), of('warn'), of('failed')];
@@ -126,6 +134,7 @@ export function serverAnswer(
         marks: {
             ...countSites(sites),
             disk_almost_full: disk?.almost_full ?? false,
+            stopped: stopped.map(({ kind }) => kind),
             measured_at: reading?.at,
         },
     });
@@ -138,6 +147,16 @@ export function serverAnswer(
     switch (trouble) {
         case 'silent':
             return say('Does not answer', `${server.name} does not answer`, down);
+        case 'database': {
+            const names = formatList(stopped.map(({ kind }) => partName(kind)));
+            const verb = pluralWord(stopped.length, 'does', 'do');
+            const silent = stopped.some(({ runs }) => runs);
+            return say(
+                stopped.length > 1 ? 'Databases are down' : silent ? `${names} does not answer` : `${names} stopped`,
+                `${names} ${verb} not ${silent ? 'answer' : 'run'}`,
+                down,
+            );
+        }
         case 'disk':
             return say(
                 'Disk almost full',

@@ -11,9 +11,11 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::agent;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::updates::UpdatesStatus;
 use sokmo_engine::updates::changes::{self, CHANGES_AGENT, ProgramChange};
 
+use super::database_answers;
 use crate::models::{
     ActorType, AuditLog, HealthCheck, LostService, Server, ServerChange, ServerStatus, ServerUpdate, Site, SiteStatus,
     StoppedSite,
@@ -280,7 +282,41 @@ impl ServerChange {
     }
 }
 
+/// The newest change that this database program did not come back from, when it stopped next to it.
+pub async fn naming(server: &Server, kind: DatabaseKind, since: Timestamp) -> laravel::Result<Option<ServerChange>> {
+    let rows = ServerChange::query()
+        .filter(ServerChange::server_id.eq(server.id))
+        .filter(ServerChange::checked_at.ge(since.minus(NEAR_MINUTES.minutes())))
+        .filter(db::raw!("services <> '[]'::jsonb"))
+        .order_by(ServerChange::happened_at.desc())
+        .limit(10)
+        .get()
+        .await?;
+    Ok(rows
+        .into_iter()
+        .find(|row| row.near(since) && row.services.0.iter().any(|service| service.is(kind))))
+}
+
+/// Notes that the team knows what this change did.
+pub async fn told(change: &ServerChange) -> laravel::Result<()> {
+    update!(ServerChange::query()
+        .filter(ServerChange::id.eq(change.id) & ServerChange::told_at.is_null()) {
+        told_at: laravel::now(),
+    })
+    .await?;
+    Ok(())
+}
+
 impl LostService {
+    /// Whether it is this database program.
+    pub fn is(&self, kind: DatabaseKind) -> bool {
+        self.site.is_none()
+            && match kind {
+                DatabaseKind::Postgresql => self.unit.starts_with("postgresql@"),
+                other => self.unit.strip_suffix(".service") == Some(other.key()),
+            }
+    }
+
     /// "Nginx", or "the queue worker of Shop".
     pub fn name(&self) -> String {
         let unit = self.unit.strip_suffix(".service").unwrap_or(&self.unit);
@@ -391,19 +427,21 @@ fn checking(report: &serde_json::Value) -> bool {
     report["changes"]["checking"] == true
 }
 
-/// Whether a site of this server fails and nobody was told yet, so what the server says is news.
+/// Whether a site of this server fails and nobody was told yet, so what the server says is news. A site
+/// whose database program stopped has its reason.
 pub async fn wanted(server: &Server) -> laravel::Result<bool> {
     if !supported(server) {
         return Ok(false);
     }
+    let failing = SiteMonitor::query()
+        .filter(SiteMonitor::consecutive_failures.gt(0) & SiteMonitor::down_since.is_null())
+        .select_column(SiteMonitor::site_id);
     let sites = Site::query()
         .filter(Site::server_id.eq(server.id) | Site::database_server_id.eq(server.id))
-        .select_column(Site::id);
-    SiteMonitor::query()
-        .filter(SiteMonitor::site_id.is_in(sites))
-        .filter(SiteMonitor::consecutive_failures.gt(0) & SiteMonitor::down_since.is_null())
-        .exists()
-        .await
+        .filter(Site::id.is_in(failing))
+        .get()
+        .await?;
+    Ok(!sites.is_empty() && database_answers::explained(&sites).await?.len() < sites.len())
 }
 
 /// Whether the last answer says that the server is still at work. Then it is asked again soon.
@@ -448,8 +486,10 @@ pub async fn tell_sites(change: &ServerChange, asked: &Site) -> laravel::Result<
             .filter(SiteMonitor::down_since.is_null() & SiteMonitor::consecutive_failures.ge(failures))
             .get()
             .await?;
+        // The message about a stopped database program names those that use it.
+        let explained = database_answers::explained(&sites).await?;
         let mut down = Vec::new();
-        for site in &sites {
+        for site in sites.iter().filter(|site| !explained.contains(&site.id)) {
             let Some(since) = monitors
                 .iter()
                 .find(|monitor| monitor.site_id == site.id)
@@ -508,10 +548,34 @@ pub async fn tell() -> laravel::Result<()> {
         .with(ServerChange::server)
         .get()
         .await?;
-    for change in waiting {
+    for mut change in waiting {
         if wanted(&change.server).await? {
             continue;
         }
+        // A database program that stopped has an alert of its own, which names its sites.
+        let silent = database_answers::silent_on(change.server_id).await?;
+        let of = |service: &LostService| silent.iter().find(|monitor| service.is(monitor.program()));
+        if change
+            .services
+            .0
+            .iter()
+            .filter_map(of)
+            .any(|monitor| monitor.down_since.is_none())
+        {
+            continue;
+        }
+        let left: Vec<LostService> = change
+            .services
+            .0
+            .iter()
+            .filter(|service| of(service).is_none())
+            .cloned()
+            .collect();
+        if left.is_empty() {
+            told(&change).await?;
+            continue;
+        }
+        change.services = Json(left);
         let told = db::transaction(async |_| {
             let told = update!(ServerChange::query()
                 .filter(ServerChange::id.eq(change.id) & ServerChange::told_at.is_null()) {

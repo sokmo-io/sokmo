@@ -36,8 +36,9 @@ pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, 
 pub use digest::send_digests;
 pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
-    FailedBackups, backups_failed, backups_missing, backups_recovered, metric_notice, restore_tests_failed,
-    restore_tests_passed, scheduler_status, server_down, server_recovered, services_stopped, sites_stopped,
+    FailedBackups, backups_failed, backups_missing, backups_recovered, database_down, database_recovered,
+    metric_notice, restore_tests_failed, restore_tests_passed, scheduler_status, server_down, server_recovered,
+    services_stopped, sites_stopped,
 };
 pub use events::{
     database_password_stuck, deploy_finished, deploy_start_failed, environment_failed, provision_finished, site_down,
@@ -70,6 +71,9 @@ pub enum EventType {
     ServerRecovered,
     /// Services did not come back after the server installed updates or was started again.
     ServiceStopped,
+    /// A database program that sites use takes no connections, or does again.
+    DatabaseDown,
+    DatabaseRecovered,
     CpuHigh,
     CpuRecovered,
     MemoryHigh,
@@ -96,7 +100,7 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the Notifications page lists them.
-    pub const SUBSCRIBABLE: [EventType; 23] = [
+    pub const SUBSCRIBABLE: [EventType; 25] = [
         Self::SiteDown,
         Self::SiteRecovered,
         Self::SchedulerStopped,
@@ -110,6 +114,8 @@ impl EventType {
         Self::ServerDown,
         Self::ServerRecovered,
         Self::ServiceStopped,
+        Self::DatabaseDown,
+        Self::DatabaseRecovered,
         Self::CpuHigh,
         Self::CpuRecovered,
         Self::MemoryHigh,
@@ -137,6 +143,8 @@ impl EventType {
             Self::ServerDown => "Server unreachable",
             Self::ServerRecovered => "Server answers again",
             Self::ServiceStopped => "Service did not come back",
+            Self::DatabaseDown => "Database stopped",
+            Self::DatabaseRecovered => "Database answers again",
             Self::CpuHigh => "High CPU load",
             Self::CpuRecovered => "CPU load recovered",
             Self::MemoryHigh => "High memory use",
@@ -171,6 +179,10 @@ impl EventType {
             }
             Self::ServerRecovered => "Sokmo can reach the server again.",
             Self::ServiceStopped => "A service does not run any more after updates or a restart of the server.",
+            Self::DatabaseDown => {
+                "PostgreSQL or MySQL takes no connections, several checks in a row. One alert, which names the sites that use it."
+            }
+            Self::DatabaseRecovered => "PostgreSQL or MySQL takes connections again.",
             Self::CpuHigh => "Load per CPU stays high for about 10 minutes.",
             Self::CpuRecovered => "CPU load is back to normal.",
             Self::MemoryHigh => "Memory use stays high for about 10 minutes.",
@@ -182,7 +194,7 @@ impl EventType {
             Self::BackupMissing => "A site with a schedule has no good backup for 2 days, or has one again.",
             Self::RestoreTestFailed => "The weekly test found a backup that does not restore, or one passes again.",
             Self::Test => "A test message from the Notifications page.",
-            Self::StillDown => "A site or server stays down and nobody is on it.",
+            Self::StillDown => "A site, a server or a database stays down and nobody is on it.",
             Self::DailyDigest => "One message a day about how things stand.",
             Self::QuietHours => "What waited for the end of the quiet hours.",
         }

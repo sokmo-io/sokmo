@@ -28,6 +28,7 @@ impl MinSeverity {
         match event {
             EventType::SiteRecovered
             | EventType::ServerRecovered
+            | EventType::DatabaseRecovered
             | EventType::BackupFailed
             | EventType::BackupMissing
             | EventType::RestoreTestFailed => Self::Danger,
@@ -133,9 +134,13 @@ impl EventType {
     fn may_wait(self, holds_down: bool) -> bool {
         match self {
             Self::Test | Self::DailyDigest | Self::QuietHours => false,
-            Self::SiteDown | Self::SiteRecovered | Self::ServerDown | Self::ServerRecovered | Self::StillDown => {
-                holds_down
-            }
+            Self::SiteDown
+            | Self::SiteRecovered
+            | Self::ServerDown
+            | Self::ServerRecovered
+            | Self::DatabaseDown
+            | Self::DatabaseRecovered
+            | Self::StillDown => holds_down,
             _ => true,
         }
     }

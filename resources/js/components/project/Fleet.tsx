@@ -6,6 +6,7 @@ import { Icon } from '@/components/Icon';
 import { MeterBar } from '@/components/Meters';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
+import { areDown } from '@/lib/databasePrograms';
 import { formatNumber, plural } from '@/lib/format';
 import { percentOf, type MapApp, type MapGroup } from '@/lib/projectMap';
 import { lookFor, serverStatus } from '@/lib/status';
@@ -48,7 +49,7 @@ function rowFacts(server: ProjectServer, note?: string): string {
     const state = server.unreachable_since
         ? 'Does not answer'
         : server.stopped.length > 0
-          ? 'Database does not run'
+          ? areDown(server.stopped)
           : server.status !== 'ready'
             ? lookFor(serverStatus, server.status).label
             : undefined;

@@ -49,7 +49,7 @@ pub fn execute(host: &impl Host, args: &[&str], data: &[u8]) -> Result<()> {
     }
 }
 
-fn source(host: &impl Host, log: ServerLog) -> Result<Source> {
+pub fn source(host: &impl Host, log: ServerLog) -> Result<Source> {
     let mut hide: Option<Hide> = None;
     let (groups, unit) = match log {
         ServerLog::WebServer => match system::web_server(host)? {

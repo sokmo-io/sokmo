@@ -363,3 +363,31 @@ describe('the line with the error', () => {
         expect(missingEnvKey({ summary: 'APP_KEY was read' })).toBeNull();
     });
 });
+
+describe('a database that does not answer', () => {
+    const databaseStopped = {
+        kind: 'mysql',
+        since: '2026-12-24T06:00:00Z',
+        runs: false,
+        server_id: 'db-1',
+        server_name: 'db-1',
+    } as const;
+
+    it('is said together with a site that is up', () => {
+        const told = story({ databaseStopped });
+        expect([told?.tone, told?.title]).toEqual(['bad', 'The site is up, but its database does not answer.']);
+        expect(told?.facts).toEqual(['MySQL on db-1 does not run. Pages that need data fail.']);
+        expect(told?.step).toEqual({ kind: 'server', server: 'db-1' });
+        expect(story({ databaseStopped: { ...databaseStopped, runs: true } })?.facts[0]).toContain(
+            'MySQL on db-1 runs, but it takes no connections.',
+        );
+    });
+
+    it('is why the site is down, said once', () => {
+        const reason = { part: 'database', text: 'The database did not answer.' } as const;
+        const told = story({ site: down, databaseStopped, reason });
+        expect(told?.title).toBe('This site is down.');
+        expect(told?.facts).toEqual(['Its database does not answer: MySQL on db-1 does not run.']);
+        expect(told?.step).toEqual({ kind: 'server', server: 'db-1' });
+    });
+});

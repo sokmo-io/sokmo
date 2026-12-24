@@ -1,3 +1,4 @@
+import { stoppedOn } from '@/lib/databasePrograms';
 import { formatDiskUse, formatLatency, formatNumber, formatPercent, plural, pluralWord } from '@/lib/format';
 import { provisionLabels } from '@/lib/status';
 import type {
@@ -26,6 +27,12 @@ function serverTrouble({ servers }: OverviewSummary, troubles: OverviewTrouble[]
         return servers.unreachable === 1 && line
             ? `${line.server_name} does not answer`
             : `${plural(servers.unreachable, 'server')} ${pluralWord(servers.unreachable, 'does', 'do')} not answer`;
+    }
+    if (servers.stopped > 0) {
+        const line = troubles.find((trouble) => trouble.kind === 'database');
+        return servers.stopped === 1 && line
+            ? stoppedOn(line.programs, line.server_name)
+            : `the database of ${plural(servers.stopped, 'server')} stopped`;
     }
     if (servers.failed === 0) return null;
     const line = troubles.find((trouble) => trouble.kind === 'setup_failed');
@@ -76,6 +83,7 @@ const answered = (code: number | null) => {
 const manyServers = {
     unreachable: (servers: number) => `${formatNumber(servers)} servers do not answer`,
     failed: (servers: number) => `The setup of ${formatNumber(servers)} servers failed`,
+    database: (servers: number) => `The database of ${formatNumber(servers)} servers stopped`,
     alerts: (servers: number) => `${formatNumber(servers)} servers have open alerts`,
 };
 
@@ -204,6 +212,24 @@ export function overviewLine(trouble: OverviewTrouble, inProject: (path: string)
                 href: `/servers/${trouble.server_id}`,
             };
         }
+        case 'database': {
+            const { sites, down } = trouble;
+            const them = trouble.programs.length > 1 ? 'them' : 'it';
+            const use = `${plural(sites, 'site')} ${pluralWord(sites, 'uses', 'use')} ${them}`;
+            return {
+                key: `database-${trouble.server_id}`,
+                tone: 'bad',
+                title: stoppedOn(trouble.programs, trouble.server_name),
+                detail:
+                    down === 0
+                        ? `${use}. Pages that need data fail`
+                        : down === sites
+                          ? `${use}, and ${sites === 1 ? 'it is' : 'all of them are'} down`
+                          : `${use}, and ${formatNumber(down)} of them ${pluralWord(down, 'is', 'are')} down`,
+                since: trouble.since,
+                href: `/servers/${trouble.server_id}`,
+            };
+        }
         case 'alerts':
             return {
                 key: trouble.server_id,
@@ -295,6 +321,7 @@ export function serverWord(
     });
     if (server.unreachable_since) return { text: 'does not answer' };
     if (server.status === 'failed') return { text: 'setup failed' };
+    if (server.stopped?.length) return { text: 'database stopped' };
     if (states.down > 0) return counted('down');
     if (server.failing > 0) return { text: plural(server.failing, 'problem'), href: sites('problem') };
     if (server.open_alerts?.length) {

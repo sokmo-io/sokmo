@@ -1,22 +1,26 @@
 import { compareText } from '@/lib/format';
-import type { PublicId, ServerStatus, ServerSummary } from '@/types/models';
+import type { PublicId, ServerMarks, ServerStatus, ServerSummary } from '@/types/models';
 import type { FailingSite, ServerProblem } from '@/types/pages';
 
 import { groupRows } from './groups';
 
 /** What to say about a server above a list. The sites that are down have lines of their own there. */
 export function serverState(
-    server: Pick<ServerSummary, 'status' | 'open_alerts'> & { unreachable_since?: string | null },
+    server: Pick<ServerSummary, 'status' | 'open_alerts'> & {
+        unreachable_since?: string | null;
+        marks?: Partial<ServerMarks>;
+    },
 ): ProblemState | ServerStatus {
     if (server.unreachable_since) return 'unreachable';
     if (server.status !== 'ready') return server.status;
+    if (server.marks?.stopped?.length) return 'database';
     return server.open_alerts?.length ? 'alerts' : 'ready';
 }
 
 export const failing = (site: Pick<FailingSite, 'status' | 'setup_failed' | 'removal_error'>) =>
     site.status === 'down' || Boolean(site.setup_failed) || Boolean(site.removal_error);
 
-type ProblemState = 'unreachable' | 'failed' | 'alerts';
+type ProblemState = 'unreachable' | 'failed' | 'database' | 'alerts';
 
 export type Trouble =
     | { kind: 'servers'; state: ProblemState; servers: ServerProblem[] }
@@ -25,7 +29,7 @@ export type Trouble =
     | { kind: 'site'; site: FailingSite };
 
 /** More servers with the same problem than this are one line. An open alert can wait, so two are enough. */
-const SERVERS_TO: Record<ProblemState, number> = { unreachable: 3, failed: 3, alerts: 1 };
+const SERVERS_TO: Record<ProblemState, number> = { unreachable: 3, failed: 3, database: 3, alerts: 1 };
 /** From this many failing sites on one server, the server is the line. */
 const FOLD_FROM = 3;
 
@@ -41,7 +45,7 @@ export function troubles(sites: FailingSite[], servers: ServerProblem[], fold = 
             : here.map((server) => ({ kind: 'server', state, server }));
     };
     const silent = new Set(servers.filter((server) => server.unreachable_since).map((server) => server.id));
-    const lines = [...linesOf('unreachable'), ...linesOf('failed')];
+    const lines = [...linesOf('unreachable'), ...linesOf('failed'), ...linesOf('database')];
     const alone: FailingSite[] = [];
     for (const group of groupRows(sites.filter(failing), (site) => [site.server_id, site.server_name])) {
         if (silent.has(group.id)) continue;

@@ -3,6 +3,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod database_answers;
 mod health_checks;
 mod notification_rules;
 mod notifications_delivery;

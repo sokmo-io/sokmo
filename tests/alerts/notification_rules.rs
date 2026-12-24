@@ -491,7 +491,7 @@ async fn the_form_checks_the_new_settings(app: Application) -> laravel::Result<(
         })
         .equals("event_types.5.value", "deploy_succeeded")
         .equals("event_types.5.level", "all")
-        .equals("event_types.13.level", "warning");
+        .equals("event_types.15.level", "warning");
 
     // A new name changes nothing else, and the summary keeps its time.
     pager = Channel::find_or_fail(pager.id).await?;

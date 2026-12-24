@@ -11,7 +11,7 @@ use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 use sokmo_engine::database::DatabaseKind;
 
-use crate::actions::server_pairs;
+use crate::actions::{database_answers, server_pairs};
 use crate::http::resources::METRICS_FRESH_SECONDS;
 use crate::models::{
     PairNetwork, PairState, ProgramState, Project, Provider, Runtime, Server, ServerDatabaseReport, ServerPair,
@@ -58,6 +58,9 @@ pub struct MapServer {
     databases: Vec<Kept>,
     /// Database programs that do not run, by its own last answer.
     stopped: Vec<DatabaseKind>,
+    /// How many of the project's sites keep their data in those, and how many of these are down.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stopped_for: Option<(i64, i64)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     largest: Vec<Largest>,
     /// Its own project, when that is another one.
@@ -162,8 +165,11 @@ impl Group {
 impl ProjectMap {
     pub async fn load(project: &Project) -> laravel::Result<Self> {
         let (groups, servers) = task::try_join!(groups(project), Box::pin(servers(project)))?;
-        let (programs, stopped, pairs) =
-            task::try_join!(Server::programs_of(&servers), stopped(&servers), pairs(&servers))?;
+        let (programs, stopped, pairs) = task::try_join!(
+            Server::programs_of(&servers),
+            stopped(&servers, &groups),
+            pairs(&servers)
+        )?;
         let links = links(&servers, &groups, &stopped, &pairs);
         let total = groups.iter().map(|group| group.sites).sum();
         let (sites, largest) = if in_detail(&servers, &links, total) {
@@ -228,22 +234,37 @@ async fn servers(project: &Project) -> laravel::Result<Vec<Server>> {
     Ok(servers)
 }
 
-/// The database programs that do not run, by the ID of the server.
-async fn stopped(servers: &[Server]) -> laravel::Result<HashMap<u64, Vec<DatabaseKind>>> {
+/// The database programs that do not run, by the ID of the server. Those that sites use are asked every
+/// minute; of the others only the last reading says it, as it does for an older agent.
+async fn stopped(servers: &[Server], groups: &[Group]) -> laravel::Result<HashMap<u64, Vec<DatabaseKind>>> {
     let ids: Vec<u64> = servers.iter().map(|server| server.id).collect();
     let now = laravel::now().timestamp();
     let reports = ServerDatabaseReport::query()
         .filter(ServerDatabaseReport::server_id.is_in(ids))
         .get()
         .await?;
-    Ok(reports
-        .into_iter()
-        .filter(|report| report.answered_at.diff_in_seconds(&now) <= REPORT_FRESH_SECONDS)
-        .map(|report| {
-            let off = report.programs.0.iter().filter(|program| !program.running);
-            (report.server_id, off.map(|program| program.kind).collect())
-        })
-        .collect())
+    let mut stopped = database_answers::stopped_kinds(servers).await?;
+    let asked: HashSet<u64> = servers
+        .iter()
+        .filter(|server| database_answers::supported(server))
+        .map(|server| server.id)
+        .collect();
+    let used: HashSet<(Option<i64>, DatabaseKind)> =
+        groups.iter().map(|group| (group.keeper_id, group.program())).collect();
+    for report in reports {
+        if report.answered_at.diff_in_seconds(&now) > REPORT_FRESH_SECONDS {
+            continue;
+        }
+        let here = stopped.entry(report.server_id).or_default();
+        let id = Some(report.server_id.cast_signed());
+        for program in report.programs.0.iter().filter(|program| !program.running) {
+            let known = asked.contains(&report.server_id) && used.contains(&(id, program.kind));
+            if !known && !here.contains(&program.kind) {
+                here.push(program.kind);
+            }
+        }
+    }
+    Ok(stopped)
 }
 
 async fn pairs(servers: &[Server]) -> laravel::Result<Vec<ServerPair>> {
@@ -492,6 +513,11 @@ fn cards(
             let reading = server.latest_metric.as_ref().filter(|metric| {
                 unreachable_since.is_some() || metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS
             });
+            let stopped = stopped.remove(&server.id).unwrap_or_default();
+            let hit = groups
+                .iter()
+                .filter(|group| group.keeper_id == Some(id) && stopped.contains(&group.program()))
+                .fold((0, 0), |(sites, down), group| (sites + group.sites, down + group.down));
             MapServer {
                 id: server.public_id,
                 role: server.role,
@@ -505,7 +531,8 @@ fn cards(
                 memory: reading.and_then(|metric| metric.mem_used_bytes.zip(metric.mem_total_bytes)),
                 storage: reading.and_then(|metric| metric.disk_bytes()),
                 databases: kept(&server, groups, &programs.remove(&server.id).unwrap_or_default()),
-                stopped: stopped.remove(&server.id).unwrap_or_default(),
+                stopped_for: (!stopped.is_empty()).then_some(hit),
+                stopped,
                 largest: largest.remove(&id).unwrap_or_default(),
                 project: (server.project_id != project.id).then(|| server.project.name.clone()),
                 region: server.region,

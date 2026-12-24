@@ -54,6 +54,13 @@ it is from, and names tables that are not in InnoDB, which MySQL cannot hold sti
 scheduled events of MySQL. The panel cannot restore such a backup yet: you can download it, and **By hand** shows the commands.
 It needs sokmo-agent 0.15.0. See [backups](docs/backups.md#mysql).
 
+Sokmo notices within minutes when **MySQL or PostgreSQL stops** on a server. Before, a site whose `/up` page needs no data
+stayed "Up" while its other pages failed, and the panel said that everything works. Now the server says "MySQL does not run",
+names the sites that need it, and has **Start MySQL**. When it does not start, you see the last lines of its log. The project
+shows the broken line, and a site says that it is up but its database does not answer. You get one message for the server and one
+when it is back, not one for each site. Nothing is reported while Sokmo or Ubuntu updates the database, or just after a restart of
+the server. AI agents read it from `site_status` and `list_servers`. It needs sokmo-agent 0.15.0.
+
 **Create a site** lets you choose the database: **MySQL**, **PostgreSQL** or **SQLite**. The one that your app uses is
 suggested, from `DB_CONNECTION` in its `.env.example`. Each card says what the program needs in memory on that server, or that it
 runs there already. When the server has no MySQL yet, you pick 9.7 or 8.4, and Sokmo installs it first. The setup of the site
@@ -978,6 +985,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.15.0 — not published yet
 
+- `database answers` says for each database program whether it takes connections, without a password and without a line in a
+  log. `database start <program>` starts one that does not, and gives the last lines of its log when it stays silent.
 - After packages changed or the server started again, it asks each site once on its own socket or port, and notes which ones
   answered before and no longer do, which packages came from which version to which, and which services did not come back.
   When the web server does not run, no site counts as answering. Updates that come in many steps are one record, but the

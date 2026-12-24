@@ -2069,6 +2069,7 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "server_metrics" => ("checked the metrics for", "check the metrics for"),
         "server.database_install" => ("installed a database on", "install a database on"),
         "server.database_restart" => ("restarted a database program on", "restart a database program on"),
+        "server.database_start" => ("started a database program on", "start a database program on"),
         "server.delete" => ("removed the server", "remove the server"),
         "server.host_key.pin" => ("verified the host key of", "verify the host key of"),
         "server.host_key.reset" => ("removed the host key of", "remove the host key of"),

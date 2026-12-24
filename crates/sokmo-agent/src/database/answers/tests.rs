@@ -1,0 +1,231 @@
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+
+use super::*;
+
+const RUNNING: &str = "ActiveState=active\nStateChangeTimestamp=@1798000000\n";
+const FAILED: &str = "ActiveState=failed\nStateChangeTimestamp=@1798000000\n";
+const ACTIVATING: &str = "ActiveState=activating\nStateChangeTimestamp=@1798000000\n";
+
+/// Stands in for the two programs, systemd and the journal.
+struct Server {
+    role: &'static str,
+    mysql: bool,
+    unfinished: bool,
+    versions: Vec<&'static str>,
+    /// How often each is silent before it answers.
+    silent: Cell<u32>,
+    unit: Cell<&'static str>,
+    journal: &'static str,
+    calls: RefCell<Vec<String>>,
+    locks: tempfile::TempDir,
+}
+
+impl Server {
+    fn new(role: &'static str, mysql: bool) -> Self {
+        Self {
+            role,
+            mysql,
+            unfinished: false,
+            versions: vec!["18"],
+            silent: Cell::new(0),
+            unit: Cell::new(RUNNING),
+            journal: "",
+            calls: RefCell::default(),
+            locks: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn silent(self, times: u32, unit: &'static str) -> Self {
+        self.silent.set(times);
+        self.unit.set(unit);
+        self
+    }
+
+    fn called(&self, text: &str) -> usize {
+        self.calls.borrow().iter().filter(|call| call.contains(text)).count()
+    }
+
+    fn start(&self, kind: DatabaseKind) -> DatabaseStart {
+        start_within(self, kind, Duration::from_millis(40)).unwrap()
+    }
+}
+
+impl Host for Server {
+    fn lock_dir(&self) -> PathBuf {
+        self.locks.path().into()
+    }
+
+    fn session_poll_interval(&self) -> Duration {
+        Duration::from_millis(1)
+    }
+
+    fn exists(&self, path: &str) -> Result<bool> {
+        Ok(match path {
+            super::super::UNFINISHED => self.unfinished,
+            path => self
+                .versions
+                .iter()
+                .any(|version| path == format!("/etc/postgresql/{version}/main/postgresql.conf")),
+        })
+    }
+
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        Ok(match path {
+            "/proc/uptime" => Some("86400.12 170000.55\n".into()),
+            "/var/lib/sokmo/role.json" => Some(format!("\"{}\"", self.role)),
+            super::super::STATE => self.mysql.then(|| r#"{"kind":"mysql","version":"9.7"}"#.into()),
+            _ => None,
+        })
+    }
+
+    fn outcome(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
+        self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
+        if program == SYSTEMCTL {
+            return Ok((false, "Unit is not loaded".into()));
+        }
+        let left = self.silent.get();
+        self.silent.set(left.saturating_sub(1));
+        Ok((left == 0, "connect to server failed".into()))
+    }
+
+    fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+        let call = format!("{program} {}", args.join(" "));
+        self.calls.borrow_mut().push(call.clone());
+        Ok(match program {
+            SYSTEMCTL if call.contains("--property=Job") => "\n".into(),
+            SYSTEMCTL if args[0] == "show" => self.unit.get().into(),
+            SYSTEMCTL => String::new(),
+            JOURNALCTL => self.journal.into(),
+            TIMEOUT => "17 main 5433 online postgres /data /log\n18 main 5432 down postgres /data /log\n".into(),
+            _ => anyhow::bail!("unexpected {call}"),
+        })
+    }
+}
+
+#[test]
+fn a_program_that_answers_costs_one_small_command() {
+    let server = Server::new("app_database", true);
+    let said = read(&server).unwrap();
+    assert_eq!((said.uptime, said.busy), (86400, false));
+    let kinds: Vec<_> = said
+        .programs
+        .iter()
+        .map(|one| (one.kind, one.answers, one.state))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (DatabaseKind::Postgresql, true, None),
+            (DatabaseKind::Mysql, true, None)
+        ]
+    );
+    let calls = server.calls.borrow();
+    assert_eq!(
+        *calls,
+        [
+            "/usr/bin/timeout 5 /usr/bin/setpriv --reuid=postgres --regid=postgres --init-groups -- \
+             /usr/lib/postgresql/18/bin/pg_isready --quiet --host=/var/run/postgresql --port=5432 \
+             --username=postgres --dbname=postgres --timeout=4",
+            "/usr/bin/timeout 5 /usr/bin/mysqladmin --no-defaults --protocol=socket --user=root --connect-timeout=4 ping",
+        ]
+    );
+    assert_eq!(
+        serde_json::to_string(&said).unwrap(),
+        r#"{"uptime":86400,"busy":false,"programs":[{"kind":"postgresql","answers":true},{"kind":"mysql","answers":true}]}"#
+    );
+}
+
+#[test]
+fn a_silent_program_says_what_systemd_knows() {
+    let server = Server::new("app", true).silent(1, FAILED);
+    let said = read(&server).unwrap();
+    assert_eq!(said.programs.len(), 1, "an app server has no PostgreSQL");
+    let one = said.programs[0];
+    assert_eq!((one.kind, one.answers), (DatabaseKind::Mysql, false));
+    assert_eq!((one.state, one.since), (Some(UnitState::Failed), Some(1798000000)));
+}
+
+#[test]
+fn a_program_that_is_being_installed_is_not_there_yet() {
+    let mut server = Server::new("app", true).silent(9, FAILED);
+    server.unfinished = true;
+    assert!(read(&server).unwrap().programs.is_empty());
+    assert!(server.calls.borrow().is_empty());
+}
+
+#[test]
+fn it_says_that_sokmo_works_and_never_waits_for_it() {
+    let server = Server::new("app_database", false);
+    let held = host::site_locks(&server).unwrap();
+    assert!(!read(&server).unwrap().busy, "nothing is silent");
+    server.silent.set(1);
+    assert!(read(&server).unwrap().busy);
+    drop(held);
+    server.silent.set(1);
+    assert!(!read(&server).unwrap().busy);
+}
+
+#[test]
+fn with_two_versions_the_one_on_the_usual_port_counts() {
+    let mut server = Server::new("database", false);
+    server.versions = vec!["17", "18"];
+    read(&server).unwrap();
+    assert_eq!(server.called("/usr/lib/postgresql/18/bin/pg_isready"), 1);
+    assert_eq!(server.called("pg_lsclusters"), 1);
+}
+
+#[test]
+fn a_start_waits_until_the_program_takes_connections() {
+    let server = Server::new("app_database", false).silent(3, ACTIVATING);
+    let said = server.start(DatabaseKind::Postgresql);
+    assert!(said.answers && !said.starting && said.log.is_empty());
+    assert_eq!(server.called("--no-block start postgresql@18-main.service"), 1);
+
+    let server = Server::new("app_database", false);
+    assert!(server.start(DatabaseKind::Postgresql).answers);
+    assert_eq!(server.called("--no-block"), 0, "it was back already");
+
+    let server = Server::new("app_database", false).silent(2, RUNNING);
+    assert!(server.start(DatabaseKind::Postgresql).answers);
+    assert_eq!(server.called("--no-block restart"), 1, "a start would do nothing");
+}
+
+#[test]
+fn a_start_that_fails_shows_the_lines_that_say_why() {
+    let mut server = Server::new("app", true).silent(u32::MAX, FAILED);
+    server.journal = concat!(
+        r#"{"MESSAGE":"Starting mysql.service - MySQL Community Server...","SYSLOG_IDENTIFIER":"systemd"}"#,
+        "\n",
+        r#"{"MESSAGE":"2026-12-24T03:38:39.1Z 1 [ERROR] [MY-012574] [InnoDB] Unable to lock ./ibdata1 error: 28","SYSLOG_IDENTIFIER":"mysqld"}"#,
+        "\n",
+        r#"{"MESSAGE":"2026-12-24T03:38:39.2Z 1 [ERROR] SET PASSWORD = 'planted'","SYSLOG_IDENTIFIER":"mysqld"}"#,
+        "\n",
+        r#"{"MESSAGE":"Query (7f31): INSERT INTO users VALUES ('planted ERROR')","SYSLOG_IDENTIFIER":"mysqld"}"#,
+        "\n",
+    );
+    let said = server.start(DatabaseKind::Mysql);
+    assert!(!said.answers && !said.starting);
+    assert_eq!(
+        said.log,
+        [
+            "2026-12-24T03:38:39.1Z 1 [ERROR] [MY-012574] [InnoDB] Unable to lock ./ibdata1 error: 28",
+            "2026-12-24T03:38:39.2Z 1 [ERROR] SET PASSWORD = [hidden]",
+        ]
+    );
+    assert_eq!(server.called("reset-failed mysql.service"), 1);
+    assert_eq!(server.called("--since=@"), 1);
+
+    let slow = Server::new("app", true).silent(u32::MAX, ACTIVATING);
+    assert!(slow.start(DatabaseKind::Mysql).starting);
+}
+
+#[test]
+fn only_a_program_of_this_server_can_be_started() {
+    let server = Server::new("app", false);
+    for kind in DatabaseKind::ALL {
+        let error = start(&server, kind).unwrap_err().to_string();
+        assert!(error.contains("is not on this server"), "{error}");
+    }
+    assert!(server.calls.borrow().is_empty());
+}

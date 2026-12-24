@@ -67,6 +67,7 @@ fn site_status(site: Site) -> SiteStatus {
     SiteStatus {
         database_server: None,
         database_network: None,
+        database_stopped: None,
         setup: None,
         backups: None,
         site,
@@ -145,6 +146,7 @@ fn fixture() -> Fixture {
             kind: "postgresql".to_owned(),
             version: "18".to_owned(),
             state: "ready".to_owned(),
+            stopped: None,
         }],
         provider: Provider::Digitalocean,
         size_label: Some("2 vCPU / 4 GB".to_owned()),

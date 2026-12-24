@@ -106,3 +106,19 @@ it('gives a list the state of the page', () => {
         'provisioning',
     );
 });
+
+it('names the database program that does not answer, before a full disk and sites that are down', () => {
+    const sites = [site('shop', { status: 'down' })];
+    const full: DiskOutlook = { used_percent: 99, almost_full: true };
+    const mysql = { kind: 'mysql', runs: false } as const;
+    expect(look(web, sites, full, null, [mysql])).toEqual(['database', 'bad', 'MySQL stopped', 'MySQL does not run']);
+    expect(look(web, [], fine, null, [{ ...mysql, runs: true }]).slice(2)).toEqual([
+        'MySQL does not answer',
+        'MySQL does not answer',
+    ]);
+    const both = [{ kind: 'postgresql', runs: false } as const, mysql];
+    expect(look(web, [], fine, null, both)[3]).toBe('PostgreSQL and MySQL do not run');
+    const marks = { ...countSites([]), disk_almost_full: true, stopped: ['mysql' as const] };
+    expect(listedOf({ status: 'ready', marks })).toBe('database');
+    expect(listedOf({ status: 'ready', unreachable: true, marks })).toBe('unreachable');
+});

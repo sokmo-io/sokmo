@@ -10,6 +10,7 @@ use sokmo_engine::database::{DatabaseKind, DatabaseProgram};
 use sokmo_engine::database_programs::{DatabaseNeed, kept, need};
 use sokmo_engine::php::iso;
 
+use crate::actions::database_answers;
 use crate::actions::database_programs::{self, NewProgram, Offer};
 use crate::http::resources::MetricsSnapshot;
 use crate::models::{
@@ -20,6 +21,8 @@ const MIB: u64 = 1024 * 1024;
 
 #[derive(Serialize)]
 pub struct ServerPrograms {
+    /// The agent can start one that stopped, and this person may ask for it.
+    can_start: bool,
     programs: Vec<Program>,
     /// Nothing before the first reading of the server.
     memory: Option<ServerMemory>,
@@ -89,6 +92,15 @@ impl ServerPrograms {
         let report = ServerDatabaseReport::first_where(ServerDatabaseReport::server_id.eq(server.id)).await?;
         let report = fresh(report.as_ref());
         let said = |kind| report.iter().find(|program| program.kind == kind);
+        let asked = database_answers::supported(server);
+        let stopped = database_answers::stopped_kinds(std::slice::from_ref(server)).await?;
+        let stopped = stopped.get(&server.id).map_or(&[][..], Vec::as_slice);
+        let mut used = Vec::new();
+        for program in programs.iter().filter(|_| asked) {
+            if database_programs::sites_in(server.id, program.kind).exists().await? {
+                used.push(program.kind);
+            }
+        }
         let offer = if can_manage {
             Offer::of(server, added.as_ref()).await?
         } else {
@@ -104,6 +116,7 @@ impl ServerPrograms {
             ))
         });
         Ok(Self {
+            can_start: asked && can_manage,
             memory,
             offer,
             programs: programs
@@ -114,7 +127,12 @@ impl ServerPrograms {
                         kind: program.kind,
                         release: said.map(|said| said.version.clone()),
                         state: program.state,
-                        running: said.map(|said| said.running),
+                        // One that sites use is asked every minute, which is newer.
+                        running: if stopped.contains(&program.kind) {
+                            Some(false)
+                        } else {
+                            said.map(|said| said.running || used.contains(&program.kind))
+                        },
                         connections: said.and_then(|said| said.connections),
                         max_connections: said.and_then(|said| said.max_connections),
                         until: program.kind.until(&program.version).map(iso),

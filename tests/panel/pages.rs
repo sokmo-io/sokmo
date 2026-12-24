@@ -65,7 +65,7 @@ async fn the_overview_shows_the_fleet_and_the_diary(app: Application) -> laravel
             "summary",
             json!({
                 "sites": { "down": 0, "slow": 0, "deploying": 0, "waiting": 0, "up": 3 },
-                "servers": { "total": 2, "waiting": 0, "unreachable": 0, "failed": 0 },
+                "servers": { "total": 2, "waiting": 0, "unreachable": 0, "failed": 0, "stopped": 0 },
                 "last_check_seconds": 60,
             }),
         )

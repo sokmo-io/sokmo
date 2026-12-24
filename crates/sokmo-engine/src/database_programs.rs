@@ -2,10 +2,13 @@
 
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::RemoteCommand;
 use crate::agent::HELPER;
 use crate::database::{DatabaseKind, DatabaseProgram};
 use crate::known::Known;
+use crate::look::UnitState;
 use crate::php::room::{database_beside_cache, database_cache};
 
 /// The first sokmo-agent that installs a database program beside the server's setup, and tells which
@@ -26,6 +29,73 @@ pub fn status() -> RemoteCommand {
 /// The answer to [`status`]. Programs that this version does not know are left out.
 pub fn parse_status(text: &str) -> Option<Known<DatabaseProgram>> {
     serde_json::from_str(text).ok()
+}
+
+/// The first sokmo-agent that says whether a database program takes connections, and starts one.
+pub const DATABASE_ANSWERS_AGENT: (u64, u64, u64) = (0, 15, 0);
+
+/// Asks whether each database program takes connections. It needs no password and changes nothing.
+pub fn answers() -> RemoteCommand {
+    RemoteCommand {
+        key: "database.answers".into(),
+        script: format!("{HELPER} database answers"),
+        display: "Ask the database programs".into(),
+        stdin: None,
+        timeout: Duration::from_secs(20),
+    }
+}
+
+/// The answer to [`answers`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseAnswers {
+    /// How long the server runs, in seconds.
+    pub uptime: u64,
+    /// Sokmo or apt works on the server at this moment, so a program can be away on purpose. Only said
+    /// when one is silent.
+    #[serde(default)]
+    pub busy: bool,
+    /// Each program that is installed completely.
+    pub programs: Known<DatabaseAnswer>,
+}
+
+/// Whether one program takes connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseAnswer {
+    /// Which program.
+    pub kind: DatabaseKind,
+    /// One that has all its connections in use still answers.
+    pub answers: bool,
+    /// What systemd says about one that is silent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<UnitState>,
+    /// Since when, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+}
+
+/// Starts a database program that takes no connections, and waits for it.
+pub fn start(kind: DatabaseKind) -> RemoteCommand {
+    RemoteCommand {
+        key: "database.start".into(),
+        script: format!("{HELPER} database start {}", kind.key()),
+        display: format!("Start {}", kind.name()),
+        stdin: None,
+        // The agent waits 45 seconds, after any other command that changes the server.
+        timeout: Duration::from_secs(90),
+    }
+}
+
+/// The answer to [`start`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseStart {
+    /// It takes connections.
+    pub answers: bool,
+    /// It did not end, but it is not ready either: it can still be repairing its data.
+    #[serde(default)]
+    pub starting: bool,
+    /// What its log says about a start that did not work.
+    #[serde(default)]
+    pub log: Vec<String>,
 }
 
 /// What a program needs in memory. All sizes are in MiB.
@@ -76,6 +146,28 @@ mod tests {
     use super::*;
     use crate::php::room::database_fits;
     use DatabaseKind::{Mysql, Postgresql};
+
+    /// The panel can be older than the agent of a server.
+    #[test]
+    fn an_answer_with_words_from_the_future_still_says_the_rest() {
+        let text = r#"{"uptime": 90, "busy": false, "since_boot": 1, "programs": [
+            {"kind": "valkey", "answers": false},
+            {"kind": "mysql", "answers": false, "state": "failed", "since": 1766556000, "why": "disk"},
+            {"kind": "postgresql", "answers": true}
+        ]}"#;
+        let said: DatabaseAnswers = serde_json::from_str(text).unwrap();
+        let programs: Vec<_> = said
+            .programs
+            .iter()
+            .map(|one| (one.kind, one.answers, one.state))
+            .collect();
+        assert_eq!(
+            programs,
+            [(Mysql, false, Some(UnitState::Failed)), (Postgresql, true, None)]
+        );
+        let start: DatabaseStart = serde_json::from_str(r#"{"answers": false}"#).unwrap();
+        assert!(!start.starting && start.log.is_empty());
+    }
 
     #[test]
     fn a_second_program_needs_a_server_of_two_gigabytes() {

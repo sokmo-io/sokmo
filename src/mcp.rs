@@ -14,12 +14,14 @@ use laravel::model::{create, update};
 use laravel::rate_limit::{self, Limit, TooManyAttempts};
 use laravel::time::Timestamp;
 use serde_json::json;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_mcp::{
     AppLog, AuditEntry, AuditError, AuditOutcome, AuditSink, Caller, DaemonKind, DaemonRestarted, DeployLog,
     DeploymentStarted, PanelApi, PanelError, Scope, TokenVerifier, ToolName, VerifyError,
 };
 
 use crate::actions;
+use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::deployments::{Actor, NotSetUp, SiteBusy};
 use crate::actions::site_look::WhereItStops;
 use crate::actions::what_changed::WhatChanged;
@@ -494,6 +496,17 @@ async fn measurements(server: &Server, window: sokmo_mcp::MetricsWindow) -> Resu
         history,
         installed: Vec::new(),
     })
+}
+
+fn stopped_database(kind: DatabaseKind, runs: bool, server: &str, since: Timestamp) -> sokmo_mcp::StoppedDatabase {
+    sokmo_mcp::StoppedDatabase {
+        what: if runs {
+            format!("{} on {server} runs, but it takes no connections.", kind.name())
+        } else {
+            format!("{} on {server} does not run.", kind.name())
+        },
+        since: time(since),
+    }
 }
 
 /// `allowed` holds the sites of a token that may not see all of them.
@@ -1031,6 +1044,8 @@ impl PanelApi for Panel {
                     .map_err(internal)?;
                 let mut programs = Server::programs_of(&servers).await.map_err(internal)?;
                 let mut answers = visitors::of(caller, &servers).await?;
+                let ids: Vec<u64> = servers.iter().map(|server| server.id).collect();
+                let stopped = actions::database_answers::stopped_on(&ids).await.map_err(internal)?;
 
                 Ok(servers
                     .into_iter()
@@ -1041,6 +1056,17 @@ impl PanelApi for Panel {
                             .unwrap_or_default()
                             .into_iter()
                             .map(|program| sokmo_mcp::ServerDatabase {
+                                stopped: stopped
+                                    .get(&server.id)
+                                    .and_then(|list| list.iter().find(|monitor| monitor.program() == program.kind))
+                                    .map(|monitor| {
+                                        stopped_database(
+                                            program.kind,
+                                            monitor.runs(),
+                                            &server.name,
+                                            monitor.failing_since,
+                                        )
+                                    }),
                                 kind: program.kind.key().to_owned(),
                                 version: program.version,
                                 state: match program.state {
@@ -1145,7 +1171,12 @@ impl PanelApi for Panel {
                 let changed = WhatChanged::load(&site).await.map_err(internal)?;
                 let stops = WhereItStops::load(&site).await.map_err(internal)?;
 
+                let stopped = SiteDatabaseStopped::of(&site).await.map_err(internal)?;
+
                 Ok(sokmo_mcp::SiteStatus {
+                    database_stopped: stopped.map(|stopped| {
+                        stopped_database(stopped.kind, stopped.runs, &stopped.server_name, stopped.since)
+                    }),
                     backups: coverage.into_iter().next().map(backups),
                     database_server: match site.database_server_id {
                         Some(host) => Some(team_server(&caller, signed(host)).await?.name),
