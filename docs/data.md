@@ -16,6 +16,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Readings of a server: load, CPU, memory, disk | 7 days, one every 5 minutes |
 | Installed updates and restarts of a server, with the sites that stopped | 1 year |
 | Database programs of a server: version, memory, connections | The newest reading only, and the output of the last installation |
+| Size of each PostgreSQL database | The newest reading only, one every hour |
 | Checks of a site | The last 60, then one row for each hour for 30 days and one for each day for 90 days |
 | Outages | 30 days after they ended |
 | Incidents on status pages | 90 days after they ended |

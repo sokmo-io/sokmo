@@ -50,6 +50,7 @@ impl Database {
 pub(super) async fn forget_database(site_id: Option<u64>) -> laravel::Result<()> {
     if let Some(site) = Site::query().find(site_id.unwrap_or_default()).await? {
         cache::forget(&format!("site:database:{}", site.public_id)).await?;
+        super::database_sizes::keep_one(site.id, None).await?;
     }
     Ok(())
 }
@@ -76,6 +77,7 @@ pub async fn database(site: &Site, refresh: bool) -> laravel::Result<Database> {
         facts,
     };
     cache::put(&key, &data, 60.seconds()).await?;
+    super::database_sizes::keep_one(site.id, Some(data.bytes())).await?;
     Ok(data)
 }
 

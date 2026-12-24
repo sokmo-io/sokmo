@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The page of a **project** shows its servers as one picture: app servers on the left, their database server on the right, and
+the line between them. The line says how they are connected, **Private network** or **Encrypted**, and whether it works. Each
+site stands beside its database, with the size of that database, and every server shows its memory and storage in GB. When a
+database server does not answer, the first sentence names it and says how many sites use it. One server that does everything
+looks as simple as before, and a project with many servers shows them as a list. The page never waits for a server: it shows
+the last known values. The size of a PostgreSQL database is read once an hour; for MySQL and MariaDB the page shows no size yet.
+
 Releases download in up to 32 parts at once, one for each 256 KB, and also when they are small. On a server in Singapore the
 download of a PHP app of 5 MB took 20 to 39 seconds, most of the time of a deploy, and took 4 in the same test now.
 

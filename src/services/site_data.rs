@@ -38,6 +38,26 @@ impl Report {
     }
 }
 
+/// The size of each of these sites' databases, as `name|bytes`, in one round trip. A database that does
+/// not answer is left out.
+pub fn sizes(sites: &[SiteTarget], agent: bool) -> RemoteCommand {
+    let ask = |site: &SiteTarget| {
+        let body = format!(
+            "cd / && exec /usr/bin/psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 -U {0} -d {0} \
+             -c 'SELECT current_database(), pg_database_size(current_database())'",
+            quote(&site.database)
+        );
+        format!("({}) </dev/null || :\n", as_site_user(site, agent, &body))
+    };
+    RemoteCommand {
+        key: "site.database.sizes".into(),
+        script: sites.iter().map(ask).collect(),
+        display: "Read the sizes of the databases".into(),
+        stdin: None,
+        timeout: Duration::from_secs(30),
+    }
+}
+
 #[derive(Debug)]
 pub struct JobId(String);
 

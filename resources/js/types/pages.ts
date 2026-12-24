@@ -514,36 +514,77 @@ export interface ServerShowPageProps {
     can_manage: boolean;
 }
 
-/** A server that runs a project's sites or belongs to the project. */
+/** Used and total bytes. */
+export type Use = [used: number, total: number];
+
+/** A server of a project's page: it runs sites, keeps their data, or belongs to the project. */
 export interface ProjectServer {
     id: PublicId;
     name: string;
     role: ServerRole;
     status: ServerStatus;
+    provider: string;
+    region: string | null;
     unreachable_since: Timestamp | null;
+    reached_at: Timestamp | null;
     open_alerts: string[];
-    /** How many of the project's sites run on it. */
+    /** How many of the project's sites run on it, and how many of those are down. */
     sites: number;
+    sites_down: number;
+    /** From the last measurement; null when there is none to go by. */
+    memory: Use | null;
+    storage: Use | null;
+    /** The databases it keeps for these sites. `bytes` only when every size is known. */
+    databases: Array<{ kind: DatabaseKind; version: string | null; count: number; bytes: number | null }>;
+    /** Database programs that it says do not run. */
+    stopped: DatabaseKind[];
+    /** The biggest databases, when the sites have no rows. */
+    largest?: Array<{ name: string; bytes: number }>;
     /** Its own project, when that is another one. */
     project?: string;
+}
+
+/** An app server and a database server that its sites use. */
+export interface ProjectLink {
+    server_id: PublicId;
+    database_server_id: PublicId;
+    /**
+     * `works`: the database server answers, its program is not known to be stopped, and a site that uses it
+     * is up. `broken`: it does not answer, or its program does not run. `waiting`: nothing is connected yet.
+     */
+    state: 'works' | 'broken' | 'waiting' | 'unknown';
+    network: 'private' | 'public' | null;
+    sites: number;
+    up: number;
+    down: number;
+}
+
+export interface ProjectSite {
+    id: PublicId;
+    name: string;
+    domain: string;
+    favicon_url?: string;
+    runtime: Runtime;
+    status: SiteStatus;
+    server_id: PublicId;
+    database: {
+        server_id: PublicId;
+        name: string;
+        kind: DatabaseKind;
+        /** The last known size, and when that was. */
+        bytes: number | null;
+        measured_at: Timestamp | null;
+    } | null;
 }
 
 export interface ProjectShowPageProps {
     project: Project;
     counts: FleetCountsProp;
     servers: ProjectServer[];
-    /** The first ones, problems first; `counts` has them all. */
-    sites: Array<{
-        id: PublicId;
-        name: string;
-        domain: string;
-        favicon_url?: string;
-        runtime: Runtime;
-        status: SiteStatus;
-        server_id: PublicId;
-        server_name: string;
-        release_message: string | null;
-    }>;
+    /** For each app server the database server that most of its sites use comes first. */
+    links: ProjectLink[];
+    /** The sites with a row of their own, problems first. Null when the page only counts them. */
+    sites: ProjectSite[] | null;
     deployments: Array<{
         id: PublicId;
         site: string;
@@ -552,9 +593,9 @@ export interface ProjectShowPageProps {
         status: DeploymentStatus;
         created_at: Timestamp;
     }>;
-    status_page: { id: PublicId; name: string; published: boolean } | null;
+    status_page: { id: PublicId; name: string; published: boolean; address: string } | null;
     backups: BackupSummary;
-    /** Sites that are down or failed to set up, except those on a server that does not answer. */
+    /** Sites that are down or failed to set up, except those whose server, or database server, does not answer. */
     site_problems: Array<{ id: PublicId; name: string; server: string; down: boolean; since: Timestamp | null }>;
     site_problems_total: number;
 }

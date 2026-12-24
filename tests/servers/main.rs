@@ -5,6 +5,7 @@ mod support;
 
 mod agent_updates;
 mod connect;
+mod database_sizes;
 mod droplets;
 mod install_command;
 mod provision_server_job;

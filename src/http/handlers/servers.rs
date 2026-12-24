@@ -757,6 +757,9 @@ pub async fn show(
                 database_sizes => inertia::optional(async move || {
                     let mut sizes = crate::actions::databases::sizes(&host).await.unwrap_or_default();
                     sizes.retain(|name, _| hosted_names.contains(name));
+                    if let Err(error) = crate::actions::database_sizes::keep(&host, &sizes).await {
+                        tracing::warn!(server_id = host.id, %error, "could not remember the sizes of the databases");
+                    }
                     sizes
                 }),
             }

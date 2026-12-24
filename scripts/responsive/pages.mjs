@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 
 import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
+import { projectStates } from './projectStates.mjs';
 
 /** The build file that Sokmo offers, as the panel writes it. */
 const buildFile = (runtime, name) => ({
@@ -1186,6 +1187,7 @@ export function pages({
         { name: 'toast', path: '/', flash: { error: `Couldn’t deploy. ${longText}` } },
         { name: 'projects', path: '/projects', open: ['New project', 'Rename'] },
         { name: 'project', path: `/projects/${longProject}`, open: ['Rename'] },
+        ...projectStates(`/projects/${longProject}`),
         { name: 'servers', path: '/servers' },
         { name: 'servers-project', path: `/servers?project=${longProject}` },
         { name: 'server-create', path: '/servers/create' },
@@ -2230,6 +2232,7 @@ export function fleetPages({ server, project, site }) {
         })),
         { name: 'projects', path: '/projects' },
         { name: 'project', path: `/projects/${project}` },
+        ...projectStates(`/projects/${project}`).filter(({ name }) => name.startsWith('project-fleet')),
         { name: 'site', path: `/sites/${site}` },
         { name: 'site-backups', path: `/sites/${site}/backups` },
         { name: 'site-create', path: '/sites/create' },
