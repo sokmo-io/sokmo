@@ -7,6 +7,7 @@ mod backup_nights;
 mod backup_plans;
 mod backup_retention;
 mod backups;
+mod first_copies;
 mod restore_tests;
 mod restores;
 mod storage_connections;

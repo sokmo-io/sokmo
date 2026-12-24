@@ -946,6 +946,8 @@ export interface SiteBackups {
     last_good: Backup | null;
     backup_key: BackupKey | null;
     can_download_key: boolean;
+    /** The repository of the code, such as "acme/shop". No backup has to hold that. */
+    code: string;
     /** Where the `APP_KEY` is; null before the first deploy made one. `changing`: the server may still have the old one. */
     app_key: 'saved' | 'changing' | 'server' | null;
     /** The one the site used last comes first. */

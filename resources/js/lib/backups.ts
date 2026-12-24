@@ -28,7 +28,11 @@ const codes: Record<string, NightState> = {
 };
 
 export const nightsOf = (site: BackupSite): NightState[] =>
-    Array.from(site.nights ?? '', (code) => codes[code] ?? 'unknown');
+    Array.from(site.nights ?? '', (code) => {
+        // Its server makes one first copy at a time, so for many sites nothing runs yet.
+        if (code === 'r' && site.first === 'waiting') return 'due';
+        return codes[code] ?? 'unknown';
+    });
 
 export const covered = (state: NightState | undefined) => state === 'saved' || state === 'tested';
 const happened = (state: NightState) => state !== 'unknown' && state !== 'due';

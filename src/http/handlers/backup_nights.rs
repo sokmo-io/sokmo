@@ -18,6 +18,7 @@ const LATE_MINUTES: i64 = 15;
 
 const NOT_KEPT: &str = "Copies this old are not kept.";
 const NOT_ON: &str = "The schedule was not on that night.";
+const BEFORE: &str = "A copy failed that day, before the schedule was turned on.";
 const DELETED: &str = "Someone deleted this copy.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -171,6 +172,17 @@ fn nights(
                 })
                 .or_else(|| of(BackupStatus::Failed).next().map(|run| (NightState::Failed, run)))
                 .or_else(|| of(BackupStatus::Stopped).next().map(|run| (NightState::Missed, run)));
+            let before = |run: &Run| {
+                let on = schedule.filter(|schedule| schedule.every != BackupEvery::Off);
+                on.and_then(|schedule| schedule.turned_on_at)
+                    .is_some_and(|on| run.created_at < on)
+            };
+            if let Some((NightState::Failed | NightState::Missed, run)) = newest
+                && before(run)
+            {
+                night.reason = Some(BEFORE.to_owned());
+                return Ok(night);
+            }
             if let Some((state, run)) = newest {
                 let tested = of(BackupStatus::Succeeded).any(|run| run.tested);
                 night.state = if tested { NightState::Tested } else { state };

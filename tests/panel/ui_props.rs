@@ -76,8 +76,24 @@ async fn the_lists_find_the_last_check_of_each_site_by_the_index(app: Applicatio
         }
     });
     let databases = format!("/servers/{}/databases", server.public_id);
-    for path in ["/", "/sites", "/servers", "/search", databases.as_str()] {
-        app.get(path).acting_as(&user).await.assert_ok();
+    // A list that reads every check would show the first one.
+    let shown = json!(sites[0].public_id);
+    for (path, list, id) in [
+        ("/", "", ""),
+        ("/sites", "sites", "id"),
+        ("/servers", "sites", "id"),
+        ("/search", "", ""),
+        (databases.as_str(), "databases", "site_id"),
+    ] {
+        let response = app.get(path).acting_as(&user).await;
+        response.assert_ok();
+        if !list.is_empty() {
+            let rows = prop(&response, list);
+            let row = rows
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row[id] == shown));
+            assert_eq!(row.map(|row| &row["response_ms"]), Some(&json!(101)), "{path}");
+        }
     }
     assert_eq!(old_way.load(Ordering::SeqCst), 0);
     Ok(())

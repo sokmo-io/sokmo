@@ -1009,6 +1009,8 @@ export default function SitesShow({
                         key={site.id}
                         siteId={site.id}
                         siteName={site.name}
+                        domain={site.domain}
+                        serverName={site.server_name}
                         hasDatabase={database_choice !== 'none'}
                         ready={setupStatus === 'ok' || Boolean(site.release_id)}
                         backups={backups}

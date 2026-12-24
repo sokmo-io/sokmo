@@ -64,7 +64,20 @@ impl Tests {
             backup,
         };
         it.schedule("daily").await.assert_redirect();
+        it.only_weekly().await?;
         Ok(it)
+    }
+
+    /// These tests are about the weekly one. The test of a first copy has its own file: `first_copies`.
+    async fn only_weekly(&self) -> laravel::Result<()> {
+        BackupRestore::query().delete().await?;
+        update!(Backup::query() { first: false }).await?;
+        let mut plan = self.plan().await?;
+        let next = BackupPlan::next_test(&plan.time_zone, self.world.site.public_id, laravel::now().timestamp())?;
+        update!(plan {
+            next_test_at: Some(next)
+        })
+        .await
     }
 
     async fn schedule(&self, every: &str) -> laravel::testing::TestResponse {
@@ -645,6 +658,7 @@ async fn the_backup_with_the_newest_data_is_tested(app: Application) -> laravel:
         finished_at: Some(began.plus(6.hours())),
     })
     .await?;
+    it.only_weekly().await?;
     let test = Box::pin(it.due()).await?;
     assert_eq!((test.backup_id, test.backup_at), (Some(it.backup.id), began));
     Ok(())
@@ -712,6 +726,8 @@ async fn a_test_that_a_gone_worker_took_goes_with_the_schedule(app: Application)
     for every in ["off", "daily"] {
         it.schedule(every).await.assert_redirect();
     }
+    // The new schedule has a first copy to make. This is about the test.
+    Backup::query().filter(Backup::first.eq(true)).delete().await?;
     it.world.app.travel(32.minutes());
     let runner = server(AGENT);
     runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
@@ -985,6 +1001,7 @@ async fn a_backup_of_mysql_is_tested_too_unless_the_server_is_older(app: Applica
         backup: backup.clone(),
     };
     it.schedule("daily").await.assert_redirect();
+    it.only_weekly().await?;
 
     let test = Box::pin(it.due()).await?;
     assert_eq!(test.status, RestoreStatus::Queued);

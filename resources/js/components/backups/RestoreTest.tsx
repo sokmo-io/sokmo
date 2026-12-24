@@ -66,7 +66,7 @@ function runningWords({ waiting, step, bytes, backup_bytes }: NonNullable<Restor
 
 /** What the last test says. Only a copy that does not restore is red: the others say nothing about it. */
 function Verdict({ tests, planned }: { tests: RestoreTests; planned: boolean }) {
-    const { passed, last, running, overdue } = tests;
+    const { passed, last, failed, running, overdue } = tests;
     const found = passed && passed.tables !== null && passed.rows !== null && (
         <>
             {plural(passed.tables, 'table')} and {plural(passed.rows, 'row')}
@@ -102,23 +102,33 @@ function Verdict({ tests, planned }: { tests: RestoreTests; planned: boolean }) 
             text: 'No copy was tested for more than 3 weeks.',
         });
     }
-    if (last) {
+    if (failed) {
+        lines.push({
+            key: 'failed',
+            tone: 'text-danger-fg',
+            text: (
+                <>
+                    The copy from <Time at={failed.backup_at} mode="near" /> did not restore. {failed.reason}
+                </>
+            ),
+        });
+    }
+    if (last && last.status !== 'failed') {
         lines.push({
             key: 'last',
-            tone: last.status === 'failed' ? 'text-danger-fg' : 'text-fg-2',
-            text:
-                last.status === 'failed' ? (
-                    <>
-                        The copy from <Time at={last.backup_at} mode="near" /> did not restore. {last.reason}
-                    </>
-                ) : (
-                    <>
-                        {last.status === 'skipped' ? 'The last test was skipped' : 'The last test could not run'}{' '}
-                        <Time at={last.at} />. {last.reason}
-                    </>
-                ),
+            tone: 'text-fg-2',
+            text: (
+                <>
+                    {last.status === 'skipped' ? 'The last test was skipped' : 'The last test could not run'}{' '}
+                    <Time at={last.at} />. {last.reason}
+                </>
+            ),
         });
-        if (!overdue) lines.push({ key: 'before', tone: 'text-fg-muted', text: lastGood });
+    }
+    if (failed || last) {
+        // Then a person restored an older copy, which says nothing about the one that failed.
+        const byHand = failed && passed && Date.parse(passed.at) > Date.parse(failed.at);
+        if (!overdue) lines.push({ key: 'before', tone: 'text-fg-muted', text: byHand ? good : lastGood });
     } else if (good) {
         lines.push({ key: 'good', tone: 'text-fg-2', text: good });
     } else if (!running && !tests.refused) {
@@ -168,7 +178,10 @@ export function RestoreTest({
     const { running } = tests;
     const visit = { preserveScroll: true, preserveState: true };
     return (
-        <section aria-labelledby="restore-test-title" className="flex flex-col gap-2 border-t border-line px-4 pt-3">
+        <section
+            aria-labelledby="restore-test-title"
+            className="flex flex-col gap-2 border-t border-line px-4 pt-3 pb-4 sm:px-5"
+        >
             <div className="flex items-center justify-between gap-3">
                 <h3 id="restore-test-title" className="min-w-0 text-[12px] text-fg-muted">
                     {planned ? 'Weekly restore test' : 'Restore test'}

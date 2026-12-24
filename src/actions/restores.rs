@@ -140,6 +140,12 @@ pub async fn asked_for(site: &Site) -> laravel::Result<Vec<BackupRestore>> {
         .await
 }
 
+/// How large the site's own database was at the newest of these that measured it, with its ID.
+pub fn live(restores: &[BackupRestore]) -> Option<(u64, i64)> {
+    let of = |restore: &BackupRestore| restore.live_bytes.map(|bytes| (restore.id, bytes));
+    restores.iter().filter_map(of).max()
+}
+
 /// What the site's page shows: the current restore, or for a day why the last one ended early.
 pub fn shown(asked_for: &[BackupRestore]) -> Option<BackupRestore> {
     let day = laravel::now().minus(1.day()).timestamp();
@@ -641,7 +647,7 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
     };
     if restore.job_id.is_some() {
         // Nobody watches the weekly test, so once a minute is enough.
-        let watched = restore.purpose != RestorePurpose::WeeklyTest;
+        let watched = restore_tests::watched(&restore).await?;
         return Ok(Box::pin(follow(remote, restore)).await? && watched);
     }
     if restore_tests::too_late(&restore) {
@@ -674,7 +680,7 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
         }
     };
     match Box::pin(send(remote, resolver, &mut restore)).await {
-        Ok(sent) => Ok(sent && restore.purpose != RestorePurpose::WeeklyTest),
+        Ok(sent) => Ok(sent && restore_tests::watched(&restore).await?),
         Err(reason) => {
             Box::pin(settle(&restore, End::Failed(reason))).await?;
             Ok(false)
@@ -701,7 +707,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             return Ok(Claim::Waits);
         }
         if restore.purpose == RestorePurpose::WeeklyTest
-            && backup_plans::called_off(site.id, restore.created_at).await?
+            && backup_plans::called_off(site.id, restore.created_at, restore_tests::of_first(&restore).await?).await?
         {
             let end = End::Stopped(backup_plans::TURNED_OFF.to_owned());
             Box::pin(restore_tests::ended(restore, &end)).await?;
@@ -716,7 +722,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             || (switches && (site.environment_pending_at.is_some() || deployments::active(&site).await?))
             || backups::busy(server.id).await?
             || busy(server.id, Some(id)).await?
-            || (restore.purpose.is_test() && restore_tests::in_the_way(server.id).await?);
+            || (restore.purpose.is_test() && restore_tests::in_the_way(server.id, &restore).await?);
         if in_the_way {
             return Ok(if switches {
                 Claim::Refused("The server or a deploy was in the way, so nothing was changed. Try again.")
@@ -909,7 +915,7 @@ async fn still_wanted(
         return Ok(false);
     }
     // A deploy or a person's restore can have begun while the test was on its way.
-    if sent.purpose.is_test() && restore_tests::in_the_way(server_id).await? {
+    if sent.purpose.is_test() && restore_tests::in_the_way(server_id, sent).await? {
         restore_tests::make_way(remote, &[server_id]).await?;
         return Ok(false);
     }
@@ -1173,6 +1179,10 @@ pub(super) enum End {
 /// Saves how a step ended, once. When it did not work, the restore is what it was before.
 async fn settle(seen: &BackupRestore, end: End) -> laravel::Result<bool> {
     let settled = db::transaction(async |_| {
+        // A test can put the next one in line, and that holds the server and the site.
+        if let Some(site_id) = seen.site_id {
+            backups::lock_sites(&[site_id]).await?;
+        }
         let current = BackupRestore::query()
             .filter(BackupRestore::id.eq(seen.id))
             .lock_for_update()

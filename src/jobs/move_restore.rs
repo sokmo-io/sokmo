@@ -3,7 +3,7 @@ use std::time::Duration;
 use laravel::container::Inject;
 use laravel::queue::{Queueable, job};
 
-use crate::actions::restores;
+use crate::actions::{restore_tests, restores};
 use crate::services::{public_http::Resolver, remote::Remote};
 
 /// Sends the next job of a restore to its server, and asks how it is going. Every minute it gets
@@ -43,6 +43,6 @@ impl MoveRestore {
                 break;
             }
         }
-        Ok(())
+        restore_tests::after_job(self.restore_id).await
     }
 }

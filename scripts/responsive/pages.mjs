@@ -48,6 +48,7 @@ const backupSetup = {
     backup_key: { public_key: `age1${'q'.repeat(58)}`, downloaded_at: before },
     can_download_key: true,
     can_manage: true,
+    code: 'acme-logistics-europe/customer-support-and-warehouse-synchronisation',
 };
 const backupRows = [
     { status: 'queued', deploy_stops: 2 },
@@ -73,6 +74,8 @@ const backupRows = [
     object_key: 'production/sokmo/backups/customer-support.europe.acme-logistics.example.com/2026.dump.age',
     file_name: 'customer-support.europe.acme-logistics.example.com-2026.dump.age',
     trigger: 'schedule',
+    first: false,
+    sent: false,
     attempt: 1,
     deploy_stops: 0,
     start_after: null,
@@ -326,6 +329,27 @@ const coverage = ['problem', 'unplanned', 'pending', 'good', 'good', 'good', 'un
               ]
             : undefined,
 }));
+
+/** The day the backups of many sites were turned on, while their first copies are made. */
+const firstDay = Array.from({ length: 60 }, (_, id) => {
+    const first = ['opened', 'opened', 'failed', 'unopened', 'opening', 'copying', 'waiting', 'waiting'][(id / 7) | 0];
+    const saved = ['opened', 'unopened', 'opening'].includes(first);
+    return {
+        ...coverage[3],
+        id: String(id),
+        name: `Acme Logistics Europe customer support ${id}`,
+        domain: `customer-support-${id}.europe.acme-logistics.example.com`,
+        test_failed: undefined,
+        state: first === 'failed' ? 'problem' : saved ? 'good' : 'pending',
+        reason: first === 'failed' ? longText : null,
+        last_good_at: saved ? before : null,
+        active: { copying: 'running', waiting: 'queued' }[first] ?? null,
+        nights: `uuuuuuuuuuuuu${first === 'failed' ? 'f' : saved ? 's' : 'd'}`,
+        first,
+        first_since: minutesAgo(12),
+        first_on: { id: String(id % 7), name: `production-frankfurt-database-server-${id % 7}`, provider: 'hetzner' },
+    };
+});
 
 /** The panel sends it for every server that is ready. */
 const withPrograms = (servers) =>
@@ -1128,6 +1152,15 @@ const restoreTests = (state) => ({
               reason: testReasons[state] ?? testReasons.skipped,
           }
         : null,
+    failed: ['not_run', 'failed'].includes(state)
+        ? {
+              status: 'failed',
+              at: before,
+              backup_at: before,
+              of_last_good: state === 'failed',
+              reason: testReasons.failed,
+          }
+        : null,
     running: ['running', 'waiting'].includes(state)
         ? {
               id: 'a',
@@ -1263,6 +1296,57 @@ const mysqlBackups = (state, tests = {}) => ({
     can_start: true,
     ...backupSetup,
 });
+/** The Backups tab from the first press on: nothing yet, each step of the first copy, and how it can end. */
+const firstCopies = (path) => {
+    const [, copy, failed] = backupRows;
+    const first = { ...copy, first: true, sent: true };
+    const making = { ...mysqlBackups('never').plan, state: 'pending' };
+    const page = (name, more) => ({
+        name: `site-first-${name}`,
+        path,
+        props: {
+            backups: {
+                plan: making,
+                rows: [],
+                total: 1,
+                nights: nights.map((night) => ({ ...night, state: 'unknown', bytes: null, backup_id: null })),
+                tests: restoreTests('never'),
+                disk: { ...disk(null), server: 'production-frankfurt-shared-database-server-1' },
+                restore: null,
+                last_good: null,
+                needs_agent: null,
+                can_start: true,
+                other_database: null,
+                ...backupSetup,
+                ...more,
+            },
+        },
+    });
+    const root = { id: 'a', name: 'production-frankfurt-web-server-1', switching: false };
+    const retry = {
+        ...failed,
+        id: 'retry',
+        first: true,
+        status: 'queued',
+        error: null,
+        stopped_at: null,
+        start_after: soon,
+    };
+    return [
+        page('no-bucket', { plan: null, storage: [], backup_key: null }),
+        page('no-key', { plan: null, backup_key: null }),
+        page('no-agent', { plan: null, needs_agent: root }),
+        page('ready', { plan: null }),
+        page('member', { plan: null, storage: [], can_start: false, can_manage: false, can_download_key: false }),
+        page('waiting', { rows: [{ ...first, status: 'queued', bytes: null, deploy_stops: 2, sent: false }] }),
+        page('copying', { rows: [{ ...first, status: 'running', sent: false }] }),
+        page('opening', { rows: [first], last_good: first, tests: restoreTests('running') }),
+        page('failed', { rows: [retry, { ...failed, first: true }], total: 2 }),
+        page('unopened', { rows: [first], last_good: first, tests: { ...restoreTests('skipped'), passed: null } }),
+        page('no-key-left', { rows: [first], last_good: first, backup_key: null, tests: restoreTests('passed') }),
+        page('safe', { rows: [first], last_good: first, tests: { ...restoreTests('passed'), weeks: [] } }),
+    ];
+};
 const siteDatabases = (id) => {
     const waits = (state, more) => ({
         site: { setup_status: state === 'installing' ? 'pending' : 'failed', database_kind: 'mysql', ...more },
@@ -2296,6 +2380,22 @@ export function pages({
             },
         },
         {
+            name: 'backups-first-day',
+            path: '/backups',
+            open: ['more servers'],
+            props: {
+                view: 'sites',
+                sites: firstDay,
+                nights: { dates: nights.map(({ date }) => date), reasons: [longText] },
+                summary: { sites: 60, fresh: 28, unplanned: 0, next_run_at: soon, stored_bytes: 734_003_200 },
+                new_sites: null,
+                without_database: 0,
+                ...backupSetup,
+                can_plan: true,
+            },
+        },
+        ...firstCopies(`/sites/${longSite}/backups`),
+        {
             name: 'backups-history',
             path: '/backups?view=history',
             open: ['Backup of'],
@@ -2317,7 +2417,7 @@ export function pages({
                         turned_on_by: 'Alexandra Featherstone-Richardson',
                         state: 'problem',
                         failing: true,
-                        keeps_old: true,
+                        keeps_old: 'backup',
                     },
                     rows: backupRows,
                     total: 4,

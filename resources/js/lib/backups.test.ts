@@ -7,6 +7,7 @@ import {
     countGroups,
     enoughNights,
     lastNight,
+    nightsOf,
     nightsWithout,
     olderCopy,
     reasonOf,
@@ -32,6 +33,13 @@ it('counts only nights whose copy should be there', () => {
     expect(enoughNights(all('uusfs'))).toBe(true);
     expect(worst(all('ssmfs'))).toBe('failed');
     expect(worst([])).toBe('unknown');
+});
+
+it('shows a first copy that waits for its turn as one to come', () => {
+    const marks = (first?: BackupSite['first']) => nightsOf({ nights: 'ur', first } as BackupSite);
+    expect(marks('waiting')).toEqual(['unknown', 'due']);
+    expect(marks('copying')).toEqual(['unknown', 'running']);
+    expect(marks()).toEqual(['unknown', 'running']);
 });
 
 it('compares a copy with the good ones before it', () => {

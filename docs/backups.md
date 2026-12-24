@@ -38,15 +38,29 @@ Sites have no schedule until you turn it on.
 | Keep each backup for | 7, 14, 30 or 90 days | 14 days: time to notice a mistake, at a small cost |
 | Where | One of your storage connections | The one you use most |
 
-- **When.** Each site gets its own fixed minute between 01:00 and 05:00, in the time zone of the person who turned it on. "Every 6 hours" goes on from there. Summer time is taken care of.
+- **The first copy starts at once.** As soon as it is in your bucket, Sokmo [restores it as a test](#the-weekly-restore-test). The page shows each step, and for many sites how far each server is. You can close it, Sokmo goes on. A good copy from the last hour in the same bucket counts as the first one. One that is just on its way to another bucket does not: the first copy follows it. When you send the schedule to another bucket later, the next copy is the first one there, and Sokmo tests it right away too.
+- **One at a time.** Each server makes one copy or one test at a time, so with many sites the first day takes a while. A deploy goes first, as always.
+- **The first copy failed?** The page says why and what to do. **Try again** starts at once, and Sokmo also tries once more by itself after 10 minutes. A copy that you start yourself stays until you delete it. If you send it to another bucket than the schedule, the first copy of the schedule follows.
+- **When.** After that, each site gets its own fixed minute between 01:00 and 05:00, in the time zone of the person who turned it on. "Every 6 hours" goes on from there. Summer time is taken care of.
 - **The panel was off?** A missed backup starts when the panel is back. Several missed ones become one.
 - **It is late?** A backup is as old as its beginning. If it was on its way for long, such as while the bucket had trouble, the next one starts as soon as it is done. After a backup that kept the server at work until the next run, the server gets a rest until the run after that.
 - **It failed?** Sokmo tries once more after 10 minutes. Then you get an alert, and the next one runs at its usual time.
+- **Only one copy, no schedule?** Press **Back up now** on the site's **Backups** tab, such as before a big change.
 - **Off** stops new backups and automatic deletion. The backups you have stay.
 
 ## Is everything safe?
 
-**One site.** The top of its **Backups** tab says it in one sentence: when the last copy was made, and how large it is. If last night has no copy, it says whether that one failed or was missed, why, and what to do. Below it are the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
+**One site.** The top of its **Backups** tab says it in one sentence. "Your database is safe" stands there only when three things are true, and each has its own place below the sentence:
+
+1. The newest copy is outside your server, in your bucket.
+2. Sokmo opened a copy and counted its tables.
+3. The owner downloaded the backup key. Sokmo cannot see whether you still have the file, so keep it in a safe place.
+
+When one is missing, the page names it, such as "Copied, not opened yet" or "Almost safe: download your backup key". If last night has no copy, it says whether that one failed or was missed, why, and what to do. When the newest copy does not open either, the page says that first, because then perhaps no copy works. Nights before you turned backups on never count against a site.
+
+**What is in the copy** stands right below: the database is, uploaded files and `.env` are not, and the code is on GitHub. Tables and rows are named only for a copy that was opened itself.
+
+From the third night on, the card also shows the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
 
 | Mark | Meaning |
 |---|---|
@@ -58,7 +72,7 @@ Sites have no schedule until you turn it on.
 | Square with a dot | Still to come |
 | Dashed square | Not known: the schedule was off, or that copy is no longer kept |
 
-Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text. A site with fewer than three nights shows the way of its copy instead. Below the nights stands the [restore test](#the-weekly-restore-test).
+Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text. Below the nights stands the [restore test](#the-weekly-restore-test).
 
 **Another database.** Sokmo backs up only the database that it made for the site. If the site's **Environment** leads the app to another one, by address, port or name, the site is not green any more: "The app uses another database. Sokmo backs up `shop_12`, not that one." The schedule goes on. To have a backup of the data that the app uses, make your own copies of that database, or go back to the one from Sokmo. Sokmo reads `DATABASE_URL`, and for Laravel PHP also `DB_URL` and the other `DB_` keys. It does not see an address that is written in the app's code, and it says nothing when it cannot read one.
 
@@ -84,7 +98,7 @@ How much storage it needs: one backup times the days you keep, and four times th
 
 A backup is only good if it can be restored. So once a week Sokmo takes the newest good backup of each site with a schedule, restores it into a temporary database on the site's database server, looks for every table, counts the rows and removes it again. The site and its database are not touched. There is nothing to turn on.
 
-- **When.** Each site has its own day and minute, between 01:00 and 05:00 in the time zone of its schedule, two hours away from its backup.
+- **When.** The first copy is tested right after it was made, at any time of the day, and before the server makes the first copy of its next site. If an older copy of the site is being tested then, the first one follows. After that, each site has its own day and minute, between 01:00 and 05:00 in the time zone of its schedule, two hours away from its backup.
 - **Everything else goes first.** A server runs one test at a time, and none during a backup, a restore, a deploy or the setup of a site. A deploy or a restore that you start stops a running test, and the test runs again later. A backup waits for the test that runs.
 - **Test now** on the site's **Backups** tab starts one at any time. **Stop** ends it.
 - **Your own restore counts too.** If you restore the newest backup within 3 days before the test, that is the test of this week.
@@ -101,7 +115,7 @@ The tab says when a test last passed, what it found and how long it took, with a
 
 If PostgreSQL or MySQL refuses a part of the backup, Sokmo tests it a second time before it says that the backup is bad, because a restart of the program looks the same. After 3 weeks without a test, the tab says so. For a site that never had one, they count from the day you turned the schedule on.
 
-When a backup does not restore: read the reason, fix it, and press **Test now**. For a missing extension, install it on the server. For a damaged file, press **Back up now** first. Until a test passes, Sokmo keeps the last backup that passed.
+When a backup does not restore: read the reason, fix it, and press **Test now**. For a missing extension, install it on the server. For a damaged file, press **Back up now** first. Until a test passes, the tab says that the copy does not open, also when a later test could not run, and Sokmo keeps the last backup that passed. Restoring an older backup yourself does not change that: it says nothing about the newer one. A new copy that nobody tested yet is not called bad: the tab says which copy did not restore.
 
 ## What gets deleted
 
@@ -131,7 +145,7 @@ You get one message when it starts and one when it works again, not one per nigh
 
 Open a site, choose **Backups** and then **Back up now**. The site stays online.
 
-- **A deploy goes first.** It stops a running backup of the same site, and the backup runs again after it. If Sokmo cannot stop it, for example because the database server does not answer, the deploy ends before its first step: its migrations would wait for the backup and hold up the site. A rollback goes on, because it runs no migrations. If deploys stop it twice, it waits until the site had no deploy for 30 minutes.
+- **A deploy goes first.** It stops a running backup of the same site, and the backup runs again after it. Only when a site uses that storage too and your other backups go elsewhere, it does not, and says why. If Sokmo cannot stop it, for example because the database server does not answer, the deploy ends before its first step: its migrations would wait for the backup and hold up the site. A rollback goes on, because it runs no migrations. If deploys stop it twice, it waits until the site had no deploy for 30 minutes.
 - **One at a time.** A server makes one backup at a time. The next one waits.
 - **The panel may restart** while a backup runs. The server goes on, and the panel looks for the result when it is back. It must be back within 24 hours.
 - **The bucket has trouble?** Once the server has sent every part, it is free for the next backup. Sokmo tries to finish this one for up to 24 hours, and **Stop** ends it. If the bucket refuses the key, it fails after about 5 minutes and names the missing right.
@@ -144,6 +158,7 @@ A database in MySQL has the same backups, on the site's own server or on a datab
 - **From one moment, without locks.** The backup shows every table as it was when it began, and the app goes on. MySQL can do that only for tables in **InnoDB**, the usual kind. Tables of another kind are named in the details of the copy: what the app wrote during the backup may be there in part. `ALTER TABLE … ENGINE = InnoDB` solves it.
 - **A migration in the middle** of a backup can end it with "A table was changed while the backup ran". The schedule tries again 10 minutes later. Deploys through Sokmo stop the backup first.
 - **Routines, triggers, views and events** are in it, without the name of the login that made them, so it can be read on a server where that login does not exist.
+- **Bringing it back** is by hand for now. Sokmo tests the copies, but it cannot put one in the place of the database yet. The page says so, and **See how** shows the steps.
 - **The test** reads it with a login that can only reach the temporary database, so nothing in a backup can change another one. Events are left out of a test, because MySQL would run them.
 - **The version** stands on each copy, such as MySQL 9.7.4. A backup of 9.7 cannot be tested on a server with 8.4.
 - **Room for a test:** as much as the database has now, or 8 times the backup if that is more, and 0.5 GB.

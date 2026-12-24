@@ -470,24 +470,33 @@ impl Named {
 /// Backups do not begin in storage that a site can reach by itself. Where they are already, they go on:
 /// the Storage page names the sites. Call it in the transaction that saves the choice.
 pub async fn check_for_backups(connection: &StorageConnection) -> laravel::Result<()> {
+    if let Some(reason) = not_for_backups(connection).await? {
+        invalid!(storage => reason);
+    }
+    Ok(())
+}
+
+/// Why no backup may begin there, for a copy that nobody asks for at this moment. Where a schedule sends its
+/// copies they always may: that was checked when it was chosen, and no site gets that storage since.
+pub(super) async fn not_for_backups(connection: &StorageConnection) -> laravel::Result<Option<String>> {
     decide(connection.team_id).await?;
     if BackupStorage::of(connection.team_id).await?.uses(connection) {
-        return Ok(());
+        return Ok(None);
     }
     let sites = SiteStorage::of_team(connection.team_id).await?;
     let name = &connection.name;
     if let Some(found) = Named::of(&sites, |site| site.key(&connection.keys)) {
-        invalid!(storage => if found.waits {
+        return Ok(Some(if found.waits {
             found.still(&format!("the key of {name}"))
         } else {
             format!(
                 "The key of {name} is in the .env of {}. Choose a bucket with a key of its own for backups.",
                 found.domains
             )
-        });
+        }));
     }
     if let Some(found) = Named::of(&sites, |site| site.bucket(&connection.endpoint, &connection.bucket)) {
-        invalid!(storage => if found.waits {
+        return Ok(Some(if found.waits {
             found.still(&format!("the bucket of {name}"))
         } else {
             format!(
@@ -495,12 +504,9 @@ pub async fn check_for_backups(connection: &StorageConnection) -> laravel::Resul
                 found.domains,
                 found.verb("uses", "use")
             )
-        });
+        }));
     }
-    if let Some(reason) = unknown(&sites) {
-        invalid!(storage => reason);
-    }
-    Ok(())
+    Ok(unknown(&sites))
 }
 
 /// The same for storage that is used for backups and gets another key or bucket. What it has already stays.

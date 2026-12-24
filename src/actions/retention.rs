@@ -187,7 +187,8 @@ async fn delete_failed_backups(before: Timestamp) -> laravel::Result<u64> {
     }
 }
 
-/// The last one of a site that passed stays, whatever its age. So do the restores of people.
+/// The last one of a site that passed stays, whatever its age. So does the last one that did not restore,
+/// until one passes: the page warns of it. The restores of people stay too.
 async fn delete_restore_tests(before: Timestamp) -> laravel::Result<u64> {
     let batch = i64::try_from(BATCH)?;
     let mut total = 0;
@@ -199,6 +200,11 @@ async fn delete_restore_tests(before: Timestamp) -> laravel::Result<u64> {
                     AND (ready_at IS NULL OR site_id IS NULL OR EXISTS (
                         SELECT 1 FROM backup_restores newer
                         WHERE newer.site_id = old.site_id AND newer.ready_at IS NOT NULL AND newer.id > old.id
+                    ))
+                    AND (status <> 'failed' OR site_id IS NULL OR EXISTS (
+                        SELECT 1 FROM backup_restores newer
+                        WHERE newer.site_id = old.site_id AND newer.purpose <> 'keep' AND newer.id > old.id
+                            AND (newer.status = 'failed' OR newer.ready_at IS NOT NULL)
                     ))
                 LIMIT {batch}
             )"

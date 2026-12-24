@@ -33,6 +33,8 @@ impl StartBackup {
         let backup_id = self.backup_id;
         if Box::pin(backups::start(&*remote, &resolver, backup_id)).await? {
             FollowBackup { backup_id }.dispatch().await?;
+        } else {
+            backups::after_job(backup_id).await?;
         }
         Ok(())
     }

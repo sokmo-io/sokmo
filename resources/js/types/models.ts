@@ -1155,6 +1155,10 @@ export interface Backup {
     object_key: string | null;
     file_name: string;
     trigger: 'manual' | 'schedule';
+    /** The first one since the schedule was turned on, or a try for it. Its restore test follows at once. */
+    first: boolean;
+    /** The server read and sent everything, and storage puts it together. */
+    sent: boolean;
     /** 2 for the second try of a scheduled backup. */
     attempt: number;
     /** How often in a row a deploy stopped it. After two it waits for a quiet moment. */
@@ -1207,6 +1211,12 @@ export type BackupEvery = 'off' | 'daily' | 'six_hours';
 /** How a site's backups are doing, by the same rule as the alerts. */
 export type BackupCoverage = 'problem' | 'unplanned' | 'pending' | 'good';
 
+/**
+ * How far the first copy of a site is. "sent": it waits to be opened. "unopened": its test did not pass,
+ * or there will be none.
+ */
+export type FirstCopy = 'waiting' | 'copying' | 'sent' | 'opening' | 'opened' | 'failed' | 'unopened';
+
 /** A site with a database, on the Backups page. */
 export interface BackupSite {
     id: PublicId;
@@ -1234,6 +1244,12 @@ export interface BackupSite {
     other_database?: true;
     /** Why the newest backup did not restore in its test, while that is so. */
     test_failed?: string;
+    /** On the day its schedule was turned on: how far its first copy is. */
+    first?: FirstCopy;
+    /** When that was. The sites of one choice have the same moment. */
+    first_since?: Timestamp;
+    /** The server that makes it: the one of the database. */
+    first_on?: { id: PublicId; name: string; provider: string };
     /** One letter for each night: s, t, f, m, r, d or u, as in `NightState`. */
     nights?: string;
     /** The place of a night, and of its reason in the page's list. A row that came later has the reason itself. */
@@ -1302,6 +1318,14 @@ export interface RestoreTests {
         backup_at: Timestamp;
         reason: string | null;
     } | null;
+    /** The newest test that did not restore, until the copies open again. `last` can be a later one that could not run. */
+    failed:
+        | (NonNullable<RestoreTests['last']> & {
+              status: 'failed';
+              /** It was a test of `last_good`. Else nobody opened that one yet, or what was tested is deleted. */
+              of_last_good: boolean;
+          })
+        | null;
     running: {
         id: PublicId;
         /** The server has not got it yet. */

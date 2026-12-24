@@ -65,6 +65,11 @@ pub async fn update(
             choice.keep_days
         ),
     };
+    match changed.first {
+        0 => {}
+        1 => message.push_str(" The first copy starts now."),
+        _ => message.push_str(" The first copies start now, one site at a time on each server."),
+    }
     if changed.without_database > 0 {
         let skipped = counted(changed.without_database, "site");
         message = format!("{message} Skipped {skipped} without a database.");

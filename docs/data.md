@@ -12,7 +12,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Backups | For the days you choose (7, 14, 30 or 90), and always the last 3 good ones. Copies you made yourself stay until you delete them |
 | Failed and stopped backups | 1 year. They have no file |
 | Restores, with their output | No limit. A person starts each one, so there are few |
-| Weekly restore tests | 90 days, and always the last one of each site that passed. They have no output |
+| Weekly restore tests | 90 days, and always the last one of each site that passed, and the last one that did not restore until one passes. They have no output |
 | Readings of a server: load, CPU, memory, disk | 7 days, one every 5 minutes |
 | Installed updates and restarts of a server, with the sites that stopped | 1 year |
 | Database programs of a server: version, memory, connections | The newest reading only, and the output of the last installation |
