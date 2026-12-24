@@ -1191,6 +1191,7 @@ async fn a_site_in_mariadb_gets_none_of_it_and_postgresql_is_never_asked(app: Ap
     let sites = || vec![world.site.public_id];
     // From the days when the site was in PostgreSQL.
     Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", true)).await?;
+    Backup::query().delete().await?;
     let (old, _) = world.finished().await?;
     let mut site = Site::find_or_fail(world.site.id).await?;
     update!(site {
@@ -1246,7 +1247,8 @@ async fn a_site_in_mariadb_gets_none_of_it_and_postgresql_is_never_asked(app: Ap
     restore_tests::start_due().await?;
     assert_eq!(
         (Backup::query().count().await?, BackupRestore::query().count().await?),
-        (1, 0)
+        // The test is of the copy from the days in PostgreSQL.
+        (1, 1)
     );
     BackupPlan::query().delete().await?;
     backup_plans::start_due().await?;

@@ -310,6 +310,10 @@ async function checkPage(tab, page, view, found) {
     tab.on('Runtime.exceptionThrown', ({ exceptionDetails: { exception, text } }) =>
         errors.push((exception?.description ?? text).split('\n')[0]),
     );
+    // The last page can poll. Without its cookies it would get those of a guest, and this page the sign-in.
+    const left = new Promise((done) => tab.on('Page.loadEventFired', done));
+    await tab.send('Page.navigate', { url: 'about:blank' });
+    await Promise.race([left, wait(1000)]);
     await tab.send('Network.clearBrowserCookies');
     if (!page.guest)
         for (const [name, value] of cookies) await tab.send('Network.setCookie', { name, value, url: base });
@@ -415,7 +419,8 @@ async function work(number) {
             });
         }
         const part = responseHeaders.some(({ name }) => name.toLowerCase() === 'x-inertia');
-        if (resourceType !== 'Document' && !part) return tab.send('Fetch.continueRequest', { requestId });
+        const redirect = responseStatusCode >= 300 && responseStatusCode < 400;
+        if (redirect || (resourceType !== 'Document' && !part)) return tab.send('Fetch.continueRequest', { requestId });
         const { body, base64Encoded } = await tab.send('Fetch.getResponseBody', { requestId });
         const html = base64Encoded ? Buffer.from(body, 'base64').toString() : body;
         await tab.send('Fetch.fulfillRequest', {

@@ -13,8 +13,8 @@ use super::databases::no_backups;
 use super::status_report::array;
 use super::{backups, restore_tests, storage};
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, BackupStatus, BackupTrigger, Server, Site,
-    SiteDatabase, StorageConnection, Team, User,
+    ActorType, AuditLog, Backup, BackupDefault, BackupEvery, BackupKey, BackupPlan, BackupStatus, BackupTrigger,
+    Server, Site, SiteDatabase, StopCause, StorageConnection, Team, User,
 };
 use crate::notifications::{FailedBackups, backups_failed, backups_missing, backups_recovered, notify};
 use crate::support::counted;
@@ -50,6 +50,8 @@ pub struct Changed {
     pub on_old_servers: u64,
     /// Why the rest got no plan: Sokmo cannot make backups of their database yet.
     pub not_yet: Option<String>,
+    /// How many sites make their first copy now.
+    pub first: u64,
 }
 
 /// Gives sites of the person's team a schedule, changes it, or turns it off. `zone` is the person's
@@ -64,14 +66,13 @@ pub async fn configure(
     ids.sort_unstable();
     ids.dedup();
     let on = choice.every != BackupEvery::Off;
-    db::transaction(async |_| {
+    let (changed, first) = db::transaction(async |_| {
         let team_id = user.current_team_id;
-        let sites = Site::query()
+        let known = Site::query()
             .filter(Site::team_id.eq(team_id) & Site::public_id.is_in(&ids))
-            .order_by(Site::id)
-            .lock_for_update()
-            .get()
+            .pluck(Site::id)
             .await?;
+        let sites = backups::lock_sites(&known).await?;
         if sites.len() != ids.len() {
             return Err(laravel::abort(404));
         }
@@ -91,7 +92,8 @@ pub async fn configure(
         if on && let Some(storage) = &storage {
             storage::check_for_backups(storage).await?;
         }
-        if on && backups::saved_key(team_id).await?.is_none() {
+        let key = if on { backups::saved_key(team_id).await? } else { None };
+        if on && key.is_none() {
             invalid!(plan => "The owner must download the backup key first. Without it, nobody can open a backup.");
         }
 
@@ -118,7 +120,9 @@ pub async fn configure(
             servers: Vec::new(),
             on_old_servers: 0,
             not_yet: None,
+            first: 0,
         };
+        let mut begins = Vec::new();
         let mut not_ready = 0;
         let old_servers = if on { not_on_agent(team_id).await? } else { Vec::new() };
         for site in sites.iter().filter(|site| !site.removing()) {
@@ -162,6 +166,9 @@ pub async fn configure(
             };
             let next_run_at = BackupPlan::next_run(choice.every, &zone, site.public_id, now)?;
             let next_test_at = Some(BackupPlan::next_test(&zone, site.public_id, now)?);
+            if turned_on {
+                begins.push(site);
+            }
             let Some(plan) = plan else {
                 create!(BackupPlan {
                     team_id,
@@ -222,9 +229,127 @@ pub async fn configure(
             plan_later(user, choice, storage_connection_id, zone, on && new_sites).await?;
         }
         record(user, choice, &changed.sites).await?;
-        Ok(changed)
+        let first = match (key, storage_connection_id) {
+            (Some(key), Some(connection_id)) => Box::pin(first_copies(&begins, connection_id, &key)).await?,
+            _ => Vec::new(),
+        };
+        changed.first = first.len() as u64;
+        Ok((changed, first))
     })
-    .await
+    .await?;
+    Box::pin(backups::begin(&first)).await;
+    Ok(changed)
+}
+
+/// Puts the first copy of sites in line whose schedule was just turned on, so that nobody waits for the
+/// night to hear whether it works. A copy that is on its way to the same place counts, and so does a good
+/// one from a moment ago. Call it with the sites and their plans locked. Returns the servers that have a
+/// copy to make or open.
+async fn first_copies(sites: &[&Site], connection_id: u64, key: &BackupKey) -> laravel::Result<Vec<u64>> {
+    if sites.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<u64> = sites.iter().map(|site| site.id).collect();
+    let listed = array(&ids);
+    // That was the first one of a schedule before this one.
+    db::query!("UPDATE backups SET first = false WHERE site_id = ANY({listed}::bigint[]) AND first")
+        .update()
+        .await?;
+    let recent = laravel::now().minus(COUNTS_MINUTES.minutes()).timestamp();
+    let good = Backup::status.eq(BackupStatus::Succeeded) & Backup::started_at.ge(recent);
+    // Locked, so that nobody deletes one that counts. One that is being deleted is not found.
+    let found = Backup::query()
+        .filter(Backup::site_id.is_in(&ids))
+        .filter(Backup::status.is_in(BackupStatus::ACTIVE) | good)
+        .order_by(Backup::id.desc())
+        .lock_for_update()
+        .get()
+        .await?;
+    let mut servers = Vec::new();
+    for site in sites {
+        let server = backups::database_server(site);
+        let of_site = || found.iter().filter(|backup| backup.site_id == Some(site.id));
+        let on_its_way = of_site().find(|backup| backup.status.active());
+        if on_its_way.is_some_and(|backup| !counts_for(backup, site, Some(connection_id))) {
+            // A site has one backup at a time: the first one follows with [`make_room_for_first`].
+            continue;
+        }
+        let counts = on_its_way.or_else(|| of_site().find(|backup| counts_for(backup, site, Some(connection_id))));
+        match counts {
+            Some(backup) => {
+                let mut backup = backup.clone();
+                update!(backup { first: true }).await?;
+                if backup.status == BackupStatus::Succeeded {
+                    restore_tests::after_first(site, &backup).await?;
+                }
+            }
+            None => backups::enqueue_scheduled(site, connection_id, key, true).await?,
+        }
+        if !servers.contains(&server) {
+            servers.push(server);
+        }
+    }
+    Ok(servers)
+}
+
+/// Whether this backup holds what the schedule copies, in the `place` where it goes.
+pub(super) fn counts_for(backup: &Backup, site: &Site, place: Option<u64>) -> bool {
+    place.is_some() && backup.storage_connection_id == place && backup.database_kind == site.database_kind
+}
+
+/// The storage connection where the schedule of this site sends its backups, while it is on.
+pub(super) async fn place_of(site_id: u64) -> laravel::Result<Option<u64>> {
+    let plan = BackupPlan::first_where(BackupPlan::site_id.eq(site_id)).await?;
+    Ok(plan
+        .filter(|plan| plan.every != BackupEvery::Off)
+        .and_then(|plan| plan.storage_connection_id))
+}
+
+/// Puts the first copy in line once a backup ended that did not count for the schedule: it was on its way
+/// to another place when that was turned on, or the schedule goes to another place since. Call it with the
+/// site locked.
+pub(super) async fn make_room_for_first(site: &Site, ended: &Backup) -> laravel::Result<()> {
+    let not_wanted = ended.first && ended.stopping == Some(StopCause::Person);
+    if not_wanted || no_backups(site, "backups").is_some() {
+        return Ok(());
+    }
+    let place = place_of(site.id).await?;
+    let Some(connection_id) = place.filter(|_| !counts_for(ended, site, place)) else {
+        return Ok(());
+    };
+    // One that a deploy stopped is in line again, and goes first.
+    let another = Backup::query()
+        .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
+        .exists()
+        .await?;
+    if !another
+        && Box::pin(waits_for_first(site)).await?
+        && let Some(key) = backups::saved_key(site.team_id).await?
+    {
+        backups::enqueue_scheduled(site, connection_id, &key, true).await?;
+    }
+    Ok(())
+}
+
+/// Whether the next good backup of this site is the first one of its schedule: since that was turned on, or
+/// since it goes to another place. One from before backups were marked counts too. Call it with the site
+/// locked.
+pub(super) async fn waits_for_first(site: &Site) -> laravel::Result<bool> {
+    let site_id = i64::try_from(site.id)?;
+    let kind = site.database_kind.as_str();
+    let waits = db::query!(
+        "SELECT EXISTS (
+            SELECT FROM backup_plans plans WHERE site_id = {site_id} AND every <> 'off' AND turned_on_at IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT FROM backups WHERE backups.site_id = plans.site_id AND status = 'succeeded'
+                        AND (first OR created_at >= plans.turned_on_at) AND database_kind = {kind}
+                        AND storage_connection_id IS NOT DISTINCT FROM plans.storage_connection_id
+                )
+        )"
+    )
+    .scalar::<bool>()
+    .await?;
+    Ok(waits.unwrap_or_default())
 }
 
 /// The team's servers that Sokmo still reaches as root. No backup runs there.
@@ -317,19 +442,15 @@ async fn plan_new_sites() -> laravel::Result<()> {
 }
 
 async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
-    db::transaction(async |_| {
+    let first = db::transaction(async |_| {
         // The lock that `configure` and a second scheduler wait for.
-        let site = Site::query()
-            .filter(Site::id.eq(site_id))
-            .lock_for_update()
-            .first()
-            .await?;
+        let site = backups::lock_sites(&[site_id]).await?.pop();
         let Some(site) = site.filter(|site| !site.removing() && no_backups(site, "backups").is_none()) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let default = async || BackupDefault::first_where(BackupDefault::team_id.eq(site.team_id)).await;
         let Some(storage_id) = default().await?.and_then(|default| default.storage_connection_id) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         // In the order of whoever chooses storage for backups. Only then the choice stays as it is.
         StorageConnection::query()
@@ -346,7 +467,7 @@ async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
             .exists()
             .await?;
         let (Some(default), false) = (default, planned) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let now = laravel::now().timestamp();
         create!(BackupPlan {
@@ -372,23 +493,28 @@ async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
             meta: Some(json!({ "every": default.every, "keep_days": default.keep_days })),
         })
         .await?;
-        Ok(())
+        match (backups::saved_key(site.team_id).await?, default.storage_connection_id) {
+            (Some(key), Some(connection_id)) => Box::pin(first_copies(&[&site], connection_id, &key)).await,
+            _ => Ok(Vec::new()),
+        }
     })
-    .await
+    .await?;
+    Box::pin(backups::begin(&first)).await;
+    Ok(())
 }
 
 /// Why a backup or a weekly test of the schedule did not start.
 pub(super) const TURNED_OFF: &str = "The schedule was turned off.";
 
 /// Whether the schedule that put something in line at `queued_at` was turned off since. Turned on again,
-/// it is a new one. Call it with the site locked, as turning it off does.
-pub(super) async fn called_off(site_id: u64, queued_at: Timestamp) -> laravel::Result<bool> {
-    let on = BackupPlan::query()
-        .filter(BackupPlan::site_id.eq(site_id) & BackupPlan::every.ne(BackupEvery::Off))
-        .filter(BackupPlan::turned_on_at.is_null() | BackupPlan::turned_on_at.le(queued_at))
-        .exists()
-        .await?;
-    Ok(!on)
+/// it is a new one, and only what belongs to its `first` copy is still wanted: it took that over. Call it
+/// with the site locked, as turning it off does.
+pub(super) async fn called_off(site_id: u64, queued_at: Timestamp, first: bool) -> laravel::Result<bool> {
+    let plan = BackupPlan::first_where(BackupPlan::site_id.eq(site_id)).await?;
+    let wanted = plan
+        .filter(|plan| plan.every != BackupEvery::Off)
+        .is_some_and(|plan| first || plan.turned_on_at.is_none_or(|at| at <= queued_at));
+    Ok(!wanted)
 }
 
 /// Scheduled backups that did not start yet go with their schedule, also one that a worker prepares: it
@@ -446,11 +572,7 @@ pub async fn start_due() -> laravel::Result<()> {
 /// The locks make a second scheduler wait, and then find that the next run is in the future.
 async fn start_one(site_id: u64) -> laravel::Result<()> {
     db::transaction(async |_| {
-        let site = Site::query()
-            .filter(Site::id.eq(site_id))
-            .lock_for_update()
-            .first()
-            .await?;
+        let site = backups::lock_sites(&[site_id]).await?.pop();
         let plan = BackupPlan::query()
             .filter(BackupPlan::site_id.eq(site_id))
             .lock_for_update()
@@ -482,7 +604,10 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
             && let Some(connection_id) = plan.storage_connection_id
         {
             match backups::saved_key(site.team_id).await? {
-                Some(key) => backups::enqueue_scheduled(&site, connection_id, key).await?,
+                Some(key) => {
+                    let first = Box::pin(waits_for_first(&site)).await?;
+                    backups::enqueue_scheduled(&site, connection_id, &key, first).await?;
+                }
                 None => tracing::warn!(site_id, "no backup without a saved backup key"),
             }
         }
@@ -542,7 +667,8 @@ pub(super) async fn after(ended: &Backup) -> laravel::Result<bool> {
         .await?;
         return Ok(true);
     }
-    if !scheduled || ended.status != BackupStatus::Failed || ended.attempt < 2 {
+    // Only the schedule has a second try, also when a person took it over.
+    if ended.status != BackupStatus::Failed || ended.attempt < 2 {
         return Ok(false);
     }
     if plan.failing_since.is_none() {

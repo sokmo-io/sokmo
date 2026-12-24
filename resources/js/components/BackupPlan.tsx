@@ -71,7 +71,11 @@ export function PlanDialog({ open, onClose, sites, ...rest }: PlanDialogProps) {
             open={open}
             onClose={onClose}
             title={<span className="[overflow-wrap:anywhere]">Backup schedule of {what}</span>}
-            description="Backups start at night, between 01:00 and 05:00. Sites stay online."
+            description={
+                shown.some((site) => site.every === 'off')
+                    ? 'The first copy starts at once, the next ones at night, between 01:00 and 05:00. Sites stay online.'
+                    : 'Backups start at night, between 01:00 and 05:00. Sites stay online.'
+            }
         >
             <PlanForm key={shown.map((site) => site.id).join()} sites={shown} onClose={onClose} {...rest} />
         </Dialog>

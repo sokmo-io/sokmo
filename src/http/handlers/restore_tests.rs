@@ -8,7 +8,7 @@ use laravel::time::tz::{TimeZone, TimeZoneDatabase};
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
 
-use crate::actions::restore_tests;
+use crate::actions::{restore_tests, restores};
 use crate::models::{
     Backup, BackupEvery, BackupPlan, BackupRestore, RestorePurpose, RestoreStatus, RestoreStep, Server, Site,
     SitePolicy, User,
@@ -35,7 +35,21 @@ pub struct Ended {
     status: RestoreStatus,
     at: Timestamp,
     backup_at: Timestamp,
+    /// It was a test of the newest good backup. Else that one is not opened yet.
+    of_last_good: bool,
     reason: Option<String>,
+}
+
+impl Ended {
+    fn of(test: &BackupRestore, last_good: Option<&Backup>) -> Self {
+        Self {
+            of_last_good: last_good.is_some_and(|backup| test.backup_id == Some(backup.id)),
+            status: test.status,
+            at: test.finished_at.unwrap_or(test.updated_at),
+            backup_at: test.backup_at,
+            reason: test.error.clone(),
+        }
+    }
 }
 
 /// A test that waits or runs.
@@ -78,6 +92,9 @@ pub struct RestoreTests {
     passed: Option<Passed>,
     /// The newest test, when it did not pass.
     last: Option<Ended>,
+    /// The newest test that did not restore, until the copies open again. A later one that could not run
+    /// does not clear it, and neither does an older copy that a person restored.
+    failed: Option<Ended>,
     running: Option<Running>,
     next_at: Option<Timestamp>,
     /// Oldest first, from the week of the first test on.
@@ -86,6 +103,8 @@ pub struct RestoreTests {
     overdue: bool,
     /// Why the server cannot test the newest backup.
     refused: Option<String>,
+    #[serde(skip)]
+    pub live: Option<(u64, i64)>,
 }
 
 impl RestoreTests {
@@ -109,8 +128,11 @@ impl RestoreTests {
                 .filter(BackupRestore::site_id.eq(site.id))
                 .order_by(BackupRestore::id.desc())
         };
+        // One that did not restore stands until the copies open again, however old it is.
+        let failures =
+            BackupRestore::status.eq(RestoreStatus::Failed) & BackupRestore::purpose.ne(RestorePurpose::Keep);
         let recent = of_site()
-            .filter(BackupRestore::created_at.ge(since) | BackupRestore::finished_at.is_null())
+            .filter(BackupRestore::created_at.ge(since) | BackupRestore::finished_at.is_null() | failures)
             .filter(BackupRestore::purpose.ne(RestorePurpose::Keep) | BackupRestore::ready_at.is_not_null())
             .get()
             .await?;
@@ -127,20 +149,19 @@ impl RestoreTests {
         let running = tests().find(|test| test.finished_at.is_none());
 
         let long_ago = now.minus(OVERDUE_DAYS.days()).timestamp();
-        let failed_at = tests()
-            .find(|test| test.status == RestoreStatus::Failed)
-            .and_then(|test| test.finished_at);
+        let failed = tests().find(|test| test.status == RestoreStatus::Failed);
+        let failed_at = failed.and_then(|test| test.finished_at);
         let planned = plan.is_some_and(|plan| plan.every != BackupEvery::Off);
         let turned_on_at = plan.and_then(|plan| plan.turned_on_at);
         let waits_since = passed_at.max(failed_at).max(turned_on_at);
+        let failed = match failed {
+            Some(test) if !restore_tests::settled(test, plan, passed.as_ref()).await? => Some(Ended::of(test, newest)),
+            _ => None,
+        };
 
         Ok(Self {
-            last: last.map(|test| Ended {
-                status: test.status,
-                at: test.finished_at.unwrap_or(test.updated_at),
-                backup_at: test.backup_at,
-                reason: test.error.clone(),
-            }),
+            last: last.map(|test| Ended::of(test, newest)),
+            failed,
             running: running.map(|test| Running {
                 id: test.public_id,
                 waiting: test.job_id.is_none(),
@@ -155,6 +176,7 @@ impl RestoreTests {
                 None => None,
             },
             weeks: weeks(&recent, monday, &zone),
+            live: restores::live(&recent),
             overdue: planned && waits_since.is_some_and(|at| at <= long_ago),
             passed: passed.zip(passed_at).map(|(test, at)| Passed {
                 at,

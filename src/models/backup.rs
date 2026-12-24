@@ -87,6 +87,9 @@ pub struct Backup {
     pub error: Option<String>,
     #[default]
     pub trigger: BackupTrigger,
+    /// The first one since the schedule was turned on, or a try for it. Its restore test follows at once.
+    #[default]
+    pub first: bool,
     /// 2 for the second try of a scheduled backup.
     #[default]
     pub attempt: i16,

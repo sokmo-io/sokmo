@@ -143,16 +143,3 @@ export function BackupWay({ backup }: { backup: Backup }) {
         />
     );
 }
-
-/** What a first copy will do, before there is one. */
-export function FirstWay({ bucket }: { bucket: string | null }) {
-    return (
-        <Stops
-            stops={[
-                { icon: 'database', title: 'Database', state: 'pending', facts: ['Read while the site stays online'] },
-                { icon: 'https', title: 'Encrypted', state: 'pending', facts: ['On the server, with your key'] },
-                { icon: 'backup', title: 'Bucket', state: 'pending', facts: [bucket ?? 'Your own storage'] },
-            ]}
-        />
-    );
-}

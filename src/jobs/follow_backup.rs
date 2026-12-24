@@ -36,6 +36,7 @@ impl FollowBackup {
                 tokio::time::sleep(PAUSE).await;
             }
             if !Box::pin(backups::follow(&*remote, &resolver, self.backup_id)).await? {
+                backups::after_job(self.backup_id).await?;
                 break;
             }
         }

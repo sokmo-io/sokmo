@@ -12,6 +12,7 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { useSitesPoll } from '@/hooks/useSitesPoll';
 import { useRoomy } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
+import { firstUnfinished } from '@/lib/safety';
 import type { BackupsIndexPageProps } from '@/types/pages';
 
 const reload = ['backup_key'];
@@ -44,7 +45,7 @@ export default function BackupsIndex({
     const history = view === 'history';
     useLivePoll(backups.some(backupActive), 3000, ['backups', 'newer_page', 'older_page'], 'pause');
     useSitesPoll(
-        sites.some((site) => site.active),
+        sites.some((site) => site.active || firstUnfinished(site)),
         10000,
         ['nights', 'summary'],
         'pause',
@@ -91,7 +92,7 @@ export default function BackupsIndex({
                     </>
                 }
             >
-                <KeyNotice {...keyProps} />
+                {history && <KeyNotice {...keyProps} />}
                 {!history ? (
                     <SitesView
                         sites={sites}
@@ -100,7 +101,7 @@ export default function BackupsIndex({
                         newSites={new_sites}
                         withoutDatabase={without_database}
                         storage={storage}
-                        ready={Boolean(backup_key?.downloaded_at)}
+                        keyProps={keyProps}
                         canPlan={can_plan}
                         canManage={can_manage}
                     />

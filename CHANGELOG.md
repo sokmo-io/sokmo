@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The first backup no longer waits for the night. When you turn backups on, for one site or for all, the first copy starts at
+once, and Sokmo restores it right after that to see that it works. The page shows each step while it happens, and you can
+close it. It then says whether the database is safe, what is not in the copy, and what to do when something is missing.
+Copies and tests run one at a time on each server, so your sites stay fast.
+
 The menu with the three dots stands only on the first page of a server. It was the same on every page, so **Copy SSH command**
 or **Re-trust host key** also stood over a list of databases. **Add MySQL** is a button on the Databases page now, and
 **Re-trust host key** is on the Access page, as before.

@@ -56,6 +56,10 @@ pub struct BackupRow {
     pub object_key: Option<String>,
     pub file_name: String,
     pub trigger: BackupTrigger,
+    /// The first one since the schedule was turned on, or a try for it.
+    pub first: bool,
+    /// The server read and sent everything, and storage puts it together.
+    pub sent: bool,
     /// 2 for the second try.
     pub attempt: i16,
     /// How often in a row a deploy stopped it.
@@ -128,6 +132,8 @@ impl BackupRow {
             object_key: backup.object_key.clone(),
             file_name: backup.file_name(),
             trigger: backup.trigger,
+            first: backup.first,
+            sent: backup.job_ended_at.is_some(),
             attempt: backup.attempt,
             deploy_stops: backup.deploy_stops,
             start_after: backup.start_after,
