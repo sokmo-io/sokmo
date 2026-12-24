@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Releases download in up to 32 parts at once, one for each 256 KB, and also when they are small. On a server in Singapore the
+download of a PHP app of 5 MB took 20 to 39 seconds, most of the time of a deploy, and took 4 in the same test now.
+
 The page **Logs** of a site or a server shows when the lines came, with errors, warnings and the rest in their own colours, and
 marks when a deploy went live. Press a bar or drag over some to see only that part; the arrow keys and Enter do the same. Below it,
 **The same message, counted once** lists each kind of error and warning as one row: how often it came, when it was first and

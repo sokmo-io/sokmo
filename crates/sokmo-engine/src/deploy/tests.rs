@@ -1346,7 +1346,16 @@ fn the_url_config_line_escapes_quotes_and_backslashes() {
 
 #[tokio::test]
 async fn a_large_artifact_downloads_in_parallel_ranges_and_arrives_whole() {
-    let lab = Lab::new("ranges");
+    downloads_in_parts("ranges", 9, 32).await;
+}
+
+#[tokio::test]
+async fn a_small_artifact_downloads_in_fewer_ranges() {
+    downloads_in_parts("fewer-ranges", 3, 12).await;
+}
+
+async fn downloads_in_parts(name: &str, mebibytes: usize, parts: usize) {
+    let lab = Lab::new(name);
     // curl over file:// takes byte ranges but sends no Content-Range, so this curl answers the
     // size probe as a storage server does and passes every other call to the real curl.
     let calls = lab.root.join("curl-calls");
@@ -1357,12 +1366,12 @@ async fn a_large_artifact_downloads_in_parallel_ranges_and_arrives_whole() {
             calls = calls.display()
         ),
     );
-    // 9 MiB of incompressible bytes, so the artifact is over the parallel threshold.
+    // Bytes that do not compress, so the artifact is as big as they are.
     let sha = sha(1);
     let big = lab.root.join("staging").join(&sha).join("public/build/big.bin");
     std::fs::create_dir_all(big.parent().unwrap()).unwrap();
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-    let bytes: Vec<u8> = (0..9 * 1024 * 1024)
+    let bytes: Vec<u8> = (0..mebibytes * 1024 * 1024)
         .map(|_| {
             state ^= state << 13;
             state ^= state >> 7;
@@ -1385,7 +1394,7 @@ async fn a_large_artifact_downloads_in_parallel_ranges_and_arrives_whole() {
     assert!(arrived == bytes, "the parts join back into the same bytes");
     let calls = std::fs::read_to_string(&calls).unwrap();
     let ranges = calls.lines().filter(|call| call.contains("--range")).count();
-    assert_eq!(ranges, 1 + 8, "one size probe and eight parts:\n{calls}");
+    assert_eq!(ranges, 1 + parts, "one size probe and the parts:\n{calls}");
     assert!(
         !std::fs::read_dir(lab.root.join("site/releases"))
             .unwrap()

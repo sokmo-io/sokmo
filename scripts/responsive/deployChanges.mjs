@@ -82,7 +82,7 @@ const steps = [
     ['link_shared', 'Link .env and storage', 60],
     ['migrate', 'Run migrations', 900],
     ['switch', 'Switch to the new release', 50],
-    ['restart', 'Restart the app and workers', 1800],
+    ['restart', 'Restart the app and workers', 5800],
     ['schedule_interrupt', 'Restart the scheduler', 290],
     ['health_check', 'Check the site is up', 1600],
 ].map(([key, label, duration_ms], n) => ({
