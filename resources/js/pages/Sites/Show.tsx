@@ -822,6 +822,7 @@ export default function SitesShow({
                             : router.visit(`${siteTabHref(site.id, 'overview')}?confirm=restart-web`)
                     }
                     onAppLog={() => (tab === 'logs' ? setLogSource('web') : openTab('logs'))}
+                    onRedeploy={() => previewDeploy(site.id, latest?.sha, latest?.release_id ?? undefined)}
                     meta={
                         outage && (
                             <>

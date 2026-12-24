@@ -113,6 +113,16 @@ pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
     newest.first().await
 }
 
+/// The newest build of the site's branch, whatever became of it.
+pub async fn last_tried(site: &Site) -> laravel::Result<Option<Release>> {
+    site.releases()
+        .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null())
+        .order_by(Release::created_at.desc())
+        .order_by(Release::id.desc())
+        .first()
+        .await
+}
+
 /// Only a kept, previously healthy release other than the live one is a rollback target, and never
 /// one that a rollback just left: rolling back twice must not bring the bad release back.
 pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {

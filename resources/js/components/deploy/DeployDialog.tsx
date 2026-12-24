@@ -7,6 +7,7 @@ import { Dialog } from '@/components/Dialog';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
+import { stepName } from '@/lib/status';
 import { panelConnected, panelUnavailable } from '@/lib/panelConnection';
 
 interface Plan {
@@ -18,6 +19,8 @@ interface Plan {
     message: string;
     rolled_back_at: string | null;
     failed_at: string | null;
+    /** Where that deploy stopped. */
+    failed_step: { key: string; label: string } | null;
     redeploy: boolean;
     live_sha: string | null;
     release_id: number | null;
@@ -140,7 +143,8 @@ export function DeployDialog() {
                     ) : (
                         plan.failed_at && (
                             <Banner tone="warning">
-                                This commit failed to deploy on <Time at={plan.failed_at} mode="datetime" />.
+                                This commit failed{plan.failed_step && ` at “${stepName(plan.failed_step)}”`} on{' '}
+                                <Time at={plan.failed_at} mode="datetime" />.
                             </Banner>
                         )
                     )}

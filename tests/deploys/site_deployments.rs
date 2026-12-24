@@ -543,6 +543,69 @@ async fn github_fallback_does_not_suggest_a_failed_sha_again(app: Application) -
 }
 
 #[laravel::test]
+async fn the_newest_build_is_offered_again_when_none_is_live(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    laravel::model::update!(site {
+        setup_status: app::models::SetupStatus::Ok
+    })
+    .await?;
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let no_new_build = || {
+        let http = Arc::new(FakeHttpClient::new());
+        http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+        http.respond(200, r#"{"total_count":0,"artifacts":[]}"#);
+        GitHub::fake(http)
+    };
+    app.swap(no_new_build());
+    let nothing = app.get(&url).acting_as(&user).await.json();
+    assert_eq!(nothing["error"], format!("No successful build of {} yet.", site.branch));
+
+    let release = laravel::model::create!(Release {
+        site: &site,
+        sha: NEWEST,
+        message: "Resize the pictures",
+        path: format!("releases/{NEWEST}"),
+        github_run_id: Some(702u64)
+    })
+    .await?;
+    let failed = laravel::model::create!(Deployment {
+        team_id: team.id,
+        site: &site,
+        release: &release,
+        trigger: Trigger::Push,
+        actor: "GitHub",
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    laravel::model::create!(DeploymentStep {
+        deployment_id: failed.id,
+        position: 2i16,
+        key: "link_shared",
+        label: "Link .env and storage",
+        command: "ln -s",
+        status: StepStatus::Failed
+    })
+    .await?;
+    app.swap(no_new_build());
+    let plan = app.get(&url).acting_as(&user).await.json();
+    assert_eq!(plan["sha"], NEWEST);
+    assert_eq!(plan["release_id"], release.id);
+    assert!(plan["failed_at"].is_string());
+    assert_eq!(plan["failed_step"]["key"], "link_shared");
+
+    app.post(&url)
+        .acting_as(&user)
+        .form([("sha", NEWEST), ("release_id", &release.id.to_string())])
+        .await
+        .assert_redirect();
+    queue.assert_pushed_times::<RunDeployment>(1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn concurrent_deploys_queue_only_one_run(app: Application) -> laravel::Result<()> {
     use app::actions::deployments::{Actor, SiteBusy, deploy};
     let queue = queue::fake();

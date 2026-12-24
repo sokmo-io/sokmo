@@ -244,7 +244,9 @@ export function siteStory({
     if (broken.cause === 'server') {
         return { ...story('warn', facts, server, log, build), ...(fine && { title: SERVER_TROUBLE }) };
     }
-    return { ...story(fine ? 'ok' : 'warn', facts, log, build), ...(fine && { news: deployNews(broken) }) };
+    // Nothing is live and no newer build waits: what was missing may be there now.
+    const again: StoryStep | null = !site.release_sha && canDeploy ? { kind: 'redeploy' } : null;
+    return { ...story(fine ? 'ok' : 'warn', facts, log, again, build), ...(fine && { news: deployNews(broken) }) };
 }
 
 /**
