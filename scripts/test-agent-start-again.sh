@@ -202,7 +202,7 @@ tries() { # when systemd began each try, in seconds after the case began
 kill_main() {
     victim=$(property MainPID)
     # 0 would be this script.
-    ((victim > 1)) && kill "-${1:-KILL}" "$victim"
+    ((victim > 1)) && kill -KILL "$victim"
 }
 cgroup() { echo "/sys/fs/cgroup$(property ControlGroup)"; }
 squeeze() { # so little memory that Linux has to end the program
@@ -497,7 +497,7 @@ stays_stopped() { # <how> <command…>
     sleep 6
     state=$(property ActiveState)
     if answers || [[ $state == activating ]]; then state="$state, and it is back"; fi
-    check "$name, $how, after 6 s: $state" is "${state%%,*}$(answers && echo ' again' || true)" inactive
+    check "$name, $how, after 6 s: $state" is "${state%%,*}$(if answers; then echo ' again'; fi)" inactive
     systemctl reset-failed "$unit"
     systemctl start "$unit"
 }
