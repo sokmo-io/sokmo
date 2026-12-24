@@ -560,6 +560,8 @@ pub fn ssh_setting<'a>(config: &'a str, key: &str) -> Option<&'a str> {
 
 fn ssh(host: &impl Host) -> Result<()> {
     let policy = ssh_policy(host)?;
+    // Without it sshd answers no question. On Ubuntu 24.04 only the first connection after a start makes it.
+    host.folder("/run/sshd")?;
     change(
         host,
         [
