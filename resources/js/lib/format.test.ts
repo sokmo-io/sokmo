@@ -12,6 +12,7 @@ import {
     formatDate,
     formatDateTime,
     formatDay,
+    formatDayName,
     formatDuration,
     formatElapsed,
     formatLatency,
@@ -227,6 +228,12 @@ describe('dates', () => {
             'Tue 15 Dec',
         ]);
         expect(formatAbsolute(local(2026, 11, 22, 9, 5, 7))).toMatch(/^Tue 22 Dec 2026, 09:05:07 (GMT|UTC)/);
+    });
+
+    it('names a day in as few words as it takes', () => {
+        const now = new Date(2026, 11, 24, 12);
+        const names = [24, 23, 20, 18, 8].map((day) => formatDayName(local(2026, 11, day, 23, 5), now));
+        expect(names).toEqual(['today', 'yesterday', 'Sunday', 'Friday', '8 Dec']);
     });
 
     it('keeps the time a log line carries', () => {

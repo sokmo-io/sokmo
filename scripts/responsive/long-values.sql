@@ -146,6 +146,37 @@ select s.id, jsonb_build_object('now', clock.now,
     now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc'
 from long_server s, lateral (select extract(epoch from now())::bigint as now) clock;
 
+-- What the server says about its security: several things of one kind, long names, and parts it could not read.
+insert into server_securities (server_id, checks, facts, memory, asked_at, looked_at, certificates_at, created_at, updated_at)
+select s.id, '[]', jsonb_build_object('now', clock.now,
+    'sign_in', '{"ports": [22], "users": [{"user": "root", "root": "yes", "password": true},
+        {"user": "sokmo"}, {"user": "acme-logistics-warehouse", "password": true}]}'::jsonb,
+    'keys', '[{"user": "root", "fingerprint": "SHA256:q1Zx7vR0c3mYt5Kp9LwEo2NfGh8JbUiSdAa4Xy6TzQs", "kind": "ssh-ed25519",
+        "comment": "alexandria.montgomery-fitzgerald@acme-logistics-laptop", "file": "/root/.ssh/authorized_keys"},
+        {"user": "root", "fingerprint": "SHA256:Zx7vR0c3mYt5Kp9LwEo2NfGh8JbUiSdAa4Xy6TzQsq1", "kind": "ssh-rsa",
+        "comment": "", "file": "/root/.ssh/authorized_keys"}]'::jsonb,
+    'key_uses', jsonb_build_array(jsonb_build_object('fingerprint', 'SHA256:q1Zx7vR0c3mYt5Kp9LwEo2NfGh8JbUiSdAa4Xy6TzQs', 'at', clock.now - 90000)),
+    'full_rights', '[{"user": "root", "through": ["user_id"]}, {"user": "acme-logistics-warehouse", "through": [{"group": "sudo"}]}]'::jsonb,
+    'listeners', (select jsonb_agg(jsonb_build_object('address', '*', 'port', port, 'program', 'warehouse-label', 'user', 'root'))
+        from unnest(array[22, 80, 443, 3000, 8080, 8443, 9090, 15672]) port),
+    'firewall', jsonb_build_object('active', true, 'closed', true, 'rules', (select jsonb_agg(jsonb_build_object('allow', true,
+        'ports', jsonb_build_array(port, port), 'protocol', 'tcp')) from unnest(array[22, 80, 443, 3000, 8080, 8443, 9090, 15672]) port)),
+    'blocking', null, 'automatic_updates', true, 'restart', jsonb_build_object('waits', true, 'since', clock.now - 864000),
+    'sites', (select jsonb_agg(jsonb_build_object('id', id, 'user', account, 'groups', '[]'::jsonb, 'debug', true,
+        'home', jsonb_build_object('path', '/home/' || account, 'user', account, 'group', account, 'mode', 488),
+        'folder', jsonb_build_object('path', '/home/' || account || '/' || slug, 'user', account, 'group', account, 'mode', 493),
+        'env', jsonb_build_object('path', '/home/' || account || '/' || slug || '/shared/.env', 'user', account, 'group', account, 'mode', 420)))
+        from (select *, coalesce(user_name, 'site_' || id) as account from sites) own where server_id = s.id),
+    'certificates', (select jsonb_agg(jsonb_build_object('site', id, 'name', domain, 'from', clock.now - 7000000, 'until', clock.now + 700000,
+        'issuer', 'Let''s Encrypt', 'trusted', true)) from sites where server_id = s.id)),
+    '{}', now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc'
+from long_server s, lateral (select extract(epoch from now())::bigint as now) clock;
+insert into security_acceptances (server_id, user_id, user_name, kind, subjects, title, reason, until, created_at, updated_at)
+select s.id, u.id, u.name, 'open_port', '["8443/tcp"]', 'Port 8443 is open to everyone',
+    'The label printers of the warehouse in Frankfurt connect to it, and their maker has no other way to reach them before the spring.',
+    now() at time zone 'utc' + interval '90 days', now() at time zone 'utc' - interval '5 days', now() at time zone 'utc'
+from long_server s, (select id, name from users order by id limit 1) u;
+
 -- What the server installed: 34 entries, from one package to a night when all sites stopped.
 insert into server_changes (server_id, record, happened_at, checked_at, checked_by_server, restarted, automatic, programs,
     more_programs, sites, stopped, more_stopped, services, told_sites, created_at, updated_at)

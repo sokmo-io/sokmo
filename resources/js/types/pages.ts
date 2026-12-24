@@ -2,6 +2,7 @@
  * Props of each Inertia page, one interface per page in
  * docs/build/CONTRACT.md. Shared props come from ./shared.
  */
+import type { SecurityFleet, SecurityReport } from './security';
 import type { PostgresChoice } from '@/components/PostgresVersion';
 import type { PhpDefaults } from '@/lib/findings';
 import type { StatusPageFields } from '@/lib/statusPages';
@@ -369,7 +370,21 @@ export interface CreateDropletPageProps {
     };
 }
 
-export type ServerTab = 'overview' | 'sites' | 'databases' | 'backups' | 'access' | 'updates' | 'logs' | 'settings';
+export type ServerTab =
+    | 'overview'
+    | 'sites'
+    | 'databases'
+    | 'backups'
+    | 'access'
+    | 'security'
+    | 'updates'
+    | 'logs'
+    | 'settings';
+
+export interface ServersSecurityPageProps {
+    fleet: SecurityFleet;
+    can_manage: boolean;
+}
 
 export type ServerLogName = 'web-server' | 'postgresql' | 'mysql' | 'system' | 'agent';
 
@@ -551,6 +566,10 @@ export interface ServerShowPageProps {
     metrics_week?: MetricsWeek;
     /** What waits and what uses old files. Missing until the server is set up. */
     updates?: ServerUpdates | null;
+    /** How many things there are to look at. Null while nobody knows. */
+    security_count?: number | null;
+    /** On the security tab. */
+    security?: SecurityReport;
     /** What it installed, on the updates tab. */
     installs?: ServerInstalls;
     metric_limits?: { cpu: number; memory: number; disk: number };

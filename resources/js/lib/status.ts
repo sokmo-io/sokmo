@@ -66,6 +66,7 @@ export type IconName =
     | 'rollback'
     | 'scheduler'
     | 'search'
+    | 'security'
     | 'server'
     | 'settings'
     | 'sidebar'

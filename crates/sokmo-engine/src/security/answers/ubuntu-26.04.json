@@ -1,0 +1,338 @@
+{
+    "now": 1798104404,
+    "sign_in": {
+        "ports": [
+            22
+        ],
+        "penalties": true,
+        "users": [
+            {
+                "user": "root",
+                "password": false,
+                "keyboard": false,
+                "root": "prohibit-password",
+                "methods": null
+            },
+            {
+                "user": "sokmo",
+                "password": false,
+                "keyboard": false,
+                "root": null,
+                "methods": null
+            },
+            {
+                "user": "shop",
+                "password": false,
+                "keyboard": false,
+                "root": null,
+                "methods": null
+            }
+        ]
+    },
+    "keys": [
+        {
+            "user": "root",
+            "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind": "ssh-ed25519",
+            "comment": "",
+            "file": "/root/.ssh/authorized_keys"
+        },
+        {
+            "user": "sokmo",
+            "fingerprint": "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+            "kind": "ssh-ed25519",
+            "comment": "sokmo@00000000-0000-7000-8000-000000000000",
+            "file": "/etc/ssh/sokmo/authorized_keys/sokmo"
+        }
+    ],
+    "key_uses": [
+        {
+            "fingerprint": "SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+            "at": 1798098937
+        },
+        {
+            "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "at": 1798104403
+        },
+        {
+            "fingerprint": "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+            "at": 1798104368
+        }
+    ],
+    "full_rights": [
+        {
+            "user": "root",
+            "through": [
+                "user_id",
+                {
+                    "file": "/etc/sudoers"
+                }
+            ]
+        }
+    ],
+    "listeners": [
+        {
+            "udp": true,
+            "address": "127.0.0.1",
+            "port": 323,
+            "program": "chronyd",
+            "user": "_chrony"
+        },
+        {
+            "udp": true,
+            "address": "127.0.0.54",
+            "port": 53,
+            "program": "systemd-resolve",
+            "user": "systemd-resolve"
+        },
+        {
+            "udp": true,
+            "address": "127.0.0.53",
+            "port": 53,
+            "program": "systemd-resolve",
+            "user": "systemd-resolve"
+        },
+        {
+            "udp": true,
+            "address": "::1",
+            "port": 323,
+            "program": "chronyd",
+            "user": "_chrony"
+        },
+        {
+            "udp": false,
+            "address": "0.0.0.0",
+            "port": 80,
+            "program": "nginx",
+            "user": "nginx"
+        },
+        {
+            "udp": false,
+            "address": "127.0.0.54",
+            "port": 53,
+            "program": "systemd-resolve",
+            "user": "systemd-resolve"
+        },
+        {
+            "udp": false,
+            "address": "0.0.0.0",
+            "port": 22,
+            "program": "sshd",
+            "user": "root"
+        },
+        {
+            "udp": false,
+            "address": "0.0.0.0",
+            "port": 443,
+            "program": "nginx",
+            "user": "nginx"
+        },
+        {
+            "udp": false,
+            "address": "127.0.0.53",
+            "port": 53,
+            "program": "systemd-resolve",
+            "user": "systemd-resolve"
+        },
+        {
+            "udp": false,
+            "address": "::",
+            "port": 80,
+            "program": "nginx",
+            "user": "nginx"
+        },
+        {
+            "udp": false,
+            "address": "::",
+            "port": 22,
+            "program": "sshd",
+            "user": "root"
+        },
+        {
+            "udp": false,
+            "address": "::",
+            "port": 443,
+            "program": "nginx",
+            "user": "nginx"
+        }
+    ],
+    "firewall": {
+        "active": true,
+        "closed": true,
+        "rules": [
+            {
+                "allow": true,
+                "ports": [
+                    22,
+                    22
+                ],
+                "protocol": "tcp",
+                "from": null,
+                "only_on": null,
+                "v6": false
+            },
+            {
+                "allow": true,
+                "ports": [
+                    80,
+                    80
+                ],
+                "protocol": "tcp",
+                "from": null,
+                "only_on": null,
+                "v6": false
+            },
+            {
+                "allow": true,
+                "ports": [
+                    443,
+                    443
+                ],
+                "protocol": "tcp",
+                "from": null,
+                "only_on": null,
+                "v6": false
+            },
+            {
+                "allow": true,
+                "ports": [
+                    443,
+                    443
+                ],
+                "protocol": "udp",
+                "from": null,
+                "only_on": null,
+                "v6": false
+            },
+            {
+                "allow": true,
+                "ports": [
+                    22,
+                    22
+                ],
+                "protocol": "tcp",
+                "from": null,
+                "only_on": null,
+                "v6": true
+            },
+            {
+                "allow": true,
+                "ports": [
+                    80,
+                    80
+                ],
+                "protocol": "tcp",
+                "from": null,
+                "only_on": null,
+                "v6": true
+            },
+            {
+                "allow": true,
+                "ports": [
+                    443,
+                    443
+                ],
+                "protocol": "tcp",
+                "from": null,
+                "only_on": null,
+                "v6": true
+            },
+            {
+                "allow": true,
+                "ports": [
+                    443,
+                    443
+                ],
+                "protocol": "udp",
+                "from": null,
+                "only_on": null,
+                "v6": true
+            }
+        ]
+    },
+    "blocking": {
+        "running": true,
+        "banned": 0,
+        "tries": 5,
+        "seconds": 3600
+    },
+    "automatic_updates": true,
+    "restart": {
+        "waits": true,
+        "since": 1798098743
+    },
+    "sites": [
+        {
+            "id": 24,
+            "user": "shop",
+            "home": {
+                "path": "/home/shop",
+                "user": "shop",
+                "group": "shop",
+                "mode": 488
+            },
+            "folder": {
+                "path": "/home/shop/shop",
+                "user": "shop",
+                "group": "shop",
+                "mode": 488
+            },
+            "env": {
+                "path": "/home/shop/shop/shared/.env",
+                "user": "shop",
+                "group": "shop",
+                "mode": 384
+            },
+            "groups": [
+                "sokmo-sites"
+            ],
+            "debug": false,
+            "cached_debug": false
+        },
+        {
+            "id": 22,
+            "user": "blog",
+            "home": {
+                "path": "/home/blog",
+                "user": "blog",
+                "group": "blog",
+                "mode": 488
+            },
+            "folder": {
+                "path": "/home/blog/blog",
+                "user": "blog",
+                "group": "blog",
+                "mode": 488
+            },
+            "env": {
+                "path": "/home/blog/blog/shared/.env",
+                "user": "blog",
+                "group": "blog",
+                "mode": 384
+            },
+            "groups": [
+                "sokmo-sites"
+            ],
+            "debug": false,
+            "cached_debug": false
+        }
+    ],
+    "certificates": [
+        {
+            "site": 24,
+            "name": "shop.example.com",
+            "from": 1798096759,
+            "until": 1805872758,
+            "issuer": "Let's Encrypt",
+            "trusted": true
+        },
+        {
+            "site": 22,
+            "name": "blog.example.com",
+            "from": 1798095831,
+            "until": 1805871830,
+            "issuer": "Let's Encrypt",
+            "trusted": true
+        }
+    ]
+}

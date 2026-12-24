@@ -368,7 +368,7 @@ fn decoded(text: &str) -> Option<String> {
 }
 
 /// The value of a key in a `.env`, with `${OTHER}` filled in as Laravel does.
-fn value(environment: &str, key: &str, depth: u8) -> Option<String> {
+pub(crate) fn value(environment: &str, key: &str, depth: u8) -> Option<String> {
     let raw = environment
         .lines()
         .filter_map(|line| line.trim_start().trim_start_matches("export ").split_once('='))

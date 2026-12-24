@@ -9,8 +9,9 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 
+use crate::actions::backup_coverage::{Of, SiteCoverage};
 use crate::actions::projects;
-use crate::http::handlers::backups::{Of, SiteCoverage, Summary};
+use crate::http::handlers::backups::Summary;
 use crate::http::handlers::{server_pairs, status};
 use crate::http::project_map::ProjectMap;
 use crate::http::resources::ProjectRef;

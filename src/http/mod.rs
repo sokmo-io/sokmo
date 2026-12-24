@@ -15,4 +15,5 @@ pub mod server_contents;
 pub mod server_logs;
 pub mod server_marks;
 pub mod server_programs;
+pub mod server_security;
 pub mod status_page;

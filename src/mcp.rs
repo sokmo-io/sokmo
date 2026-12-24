@@ -21,11 +21,12 @@ use sokmo_mcp::{
 };
 
 use crate::actions;
+use crate::actions::backup_coverage::{Coverage, Of, SiteCoverage};
 use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::deployments::{Actor, NotSetUp, SiteBusy};
 use crate::actions::site_look::WhereItStops;
 use crate::actions::what_changed::WhatChanged;
-use crate::http::handlers::backups::{Coverage, Of, SiteCoverage};
+use crate::http::server_security::SecurityReport;
 use crate::models::{
     AccessToken, ActorType, AuditLog, BackupEvery, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
     DeploymentStep, HealthCheck, OAuthGrant, ProgramState, Project, Release, Runtime, Server, ServerMetric, ServerRole,
@@ -347,6 +348,22 @@ async fn team_server(caller: &Caller, server_id: i64) -> Result<Server> {
         .ok_or_else(|| PanelError::NotFound("Server not found in this team.".into()))
 }
 
+/// The same, for a token that may be limited to some sites: one of them has to be there.
+async fn reachable_server(caller: &Caller, server_id: i64) -> Result<Server> {
+    let server = team_server(caller, server_id).await?;
+    if let Some(sites) = allowed_sites(caller)
+        && !server
+            .sites()
+            .filter(Site::team_id.eq(team(caller)) & Site::id.is_in(sites))
+            .exists()
+            .await
+            .map_err(internal)?
+    {
+        return Err(PanelError::NotFound("Server not found in this team.".into()));
+    }
+    Ok(server)
+}
+
 fn admin_required() -> PanelError {
     PanelError::Conflict("An active admin token from an owner or admin is required.".into())
 }
@@ -392,26 +409,32 @@ async fn managed_site(call: &Call, caller: &Caller, site_id: i64) -> Result<(Use
     Ok((user, site))
 }
 
-async fn authorized_site(call: &Call, caller: &Caller, site_id: i64, deploy: bool) -> Result<Site> {
-    use crate::models::SitePolicy;
-    use laravel::prelude::*;
-
-    let site = find_site(caller, site_id).await?;
+/// The person behind the token, working in its team.
+async fn token_user(call: &Call, team_id: u64) -> Result<User> {
     let user_id = match call.token().ok_or(PanelError::Denied)?.0 {
         Credential::Personal(id) => AccessToken::query()
-            .filter(AccessToken::id.eq(id) & AccessToken::team_id.eq(site.team_id))
+            .filter(AccessToken::id.eq(id) & AccessToken::team_id.eq(team_id))
             .value(AccessToken::user_id)
             .await
             .map_err(internal)?,
         Credential::Grant(id) => OAuthGrant::query()
-            .filter(OAuthGrant::id.eq(id) & OAuthGrant::team_id.eq(site.team_id) & OAuthGrant::revoked_at.is_null())
+            .filter(OAuthGrant::id.eq(id) & OAuthGrant::team_id.eq(team_id) & OAuthGrant::revoked_at.is_null())
             .value(OAuthGrant::user_id)
             .await
             .map_err(internal)?,
     }
     .ok_or(PanelError::Denied)?;
     let mut user = User::find(user_id).await.map_err(internal)?.ok_or(PanelError::Denied)?;
-    user.current_team_id = site.team_id;
+    user.current_team_id = team_id;
+    Ok(user)
+}
+
+async fn authorized_site(call: &Call, caller: &Caller, site_id: i64, deploy: bool) -> Result<Site> {
+    use crate::models::SitePolicy;
+    use laravel::prelude::*;
+
+    let site = find_site(caller, site_id).await?;
+    let user = token_user(call, site.team_id).await?;
     let allowed = if deploy {
         user.can(SitePolicy::deploy, &site).await
     } else {
@@ -595,20 +618,29 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async {
-                let server = team_server(caller, server_id).await?;
-                if let Some(sites) = allowed_sites(caller)
-                    && !server
-                        .sites()
-                        .filter(Site::team_id.eq(team(caller)) & Site::id.is_in(sites))
-                        .exists()
-                        .await
-                        .map_err(internal)?
-                {
-                    return Err(PanelError::NotFound("Server not found in this team.".into()));
-                }
+                let server = reachable_server(caller, server_id).await?;
                 let mut found = measurements(&server, window).await?;
                 found.installed = installed(&server, allowed_sites(caller).as_deref()).await?;
                 Ok(found)
+            })
+            .await
+    }
+
+    async fn server_security(&self, caller: &Caller, server_id: i64) -> Result<sokmo_mcp::ServerSecurity> {
+        self.context
+            .clone()
+            .scope(async {
+                let server = reachable_server(caller, server_id).await?;
+                // The details name sites that a token for some sites may not know about.
+                let detail = caller.sites.is_none() && {
+                    use laravel::prelude::*;
+                    let user = token_user(&self.call, server.team_id).await?;
+                    user.can(crate::models::ServerPolicy::provision, &server)
+                        .await
+                        .map_err(internal)?
+                };
+                let report = Box::pin(SecurityReport::of(&server, detail)).await.map_err(internal)?;
+                Ok(report.for_agent(server_id))
             })
             .await
     }
@@ -1493,7 +1525,7 @@ impl AuditSink for Audit {
                             .or(entry.target.clone()),
                         Err(_) => entry.target.clone(),
                     },
-                    None if matches!(entry.tool.as_str(), "server_metrics" | "set_visitors") && entry.outcome == AuditOutcome::Succeeded => {
+                    None if matches!(entry.tool.as_str(), "server_metrics" | "server_security" | "set_visitors") && entry.outcome == AuditOutcome::Succeeded => {
                         match entry.target.as_deref().and_then(|value| value.strip_prefix("server:")?.parse::<u64>().ok()) {
                             Some(server_id) => Server::query()
                                 .filter(Server::id.eq(server_id) & Server::team_id.eq(team_id))

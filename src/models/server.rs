@@ -473,6 +473,11 @@ impl ServerPolicy {
         team_access(user, server.team_id, TeamRole::can_manage).await
     }
 
+    /// To say that something about its security stays as it is.
+    pub async fn accept_risk(user: &User, server: &Server) -> laravel::Result<Access> {
+        team_access(user, server.team_id, TeamRole::can_manage).await
+    }
+
     pub async fn pin_host_key(user: &User, server: &Server) -> laravel::Result<Access> {
         team_access(user, server.team_id, |role| role == TeamRole::Owner).await
     }

@@ -1,5 +1,6 @@
 pub mod agent_updates;
 pub mod app_readings;
+pub mod backup_coverage;
 pub mod backup_keys;
 pub mod backup_plans;
 pub mod backup_retention;
@@ -42,6 +43,7 @@ pub mod restore_tests;
 pub mod restores;
 pub mod retention;
 pub mod schedulers;
+pub mod security;
 pub mod server_addresses;
 pub mod server_agents;
 pub mod server_alerts;

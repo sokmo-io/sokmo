@@ -5,8 +5,9 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use super::backup_nights::{self, Night};
-use super::backups::{Coverage, KeyState, OldServer};
+use super::backups::KeyState;
 use super::restore_tests::RestoreTests;
+use crate::actions::backup_coverage::{Coverage, OldServer};
 use crate::actions::{backup_retention, backups, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{

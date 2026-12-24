@@ -15,6 +15,7 @@ mod proof;
 mod registry;
 mod release;
 mod remote_db;
+mod security;
 mod system;
 mod updates;
 mod usage;
@@ -155,6 +156,17 @@ fn main() -> Result<()> {
                 let names: Vec<_> = names.iter().map(String::as_str).collect();
                 print!("{}", database::sites::sizes(&System, &names)?);
             }
+            return Ok(());
+        }
+        ["security", "look", since, more @ ..] => {
+            ensure!(data.is_empty(), "Unexpected input");
+            let certificates = match more {
+                [] => false,
+                ["certificates"] => true,
+                _ => bail!("Unknown operation"),
+            };
+            let facts = security::look(&System, since.parse()?, certificates)?;
+            println!("{}", serde_json::to_string(&facts)?);
             return Ok(());
         }
         // Jobs have their own lock: a deploy or a removal must not wait for one.

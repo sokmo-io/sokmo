@@ -20,6 +20,10 @@ This page names every other connection. `tests/panel/outside_hosts.rs` fails whe
 The pages of the panel load everything from the panel itself: no fonts, scripts, pictures or counters from elsewhere. A
 link to another website, such as a droplet at `cloud.digitalocean.com`, opens only when you press it.
 
+The same is true for the sources on the [Security](security-checks.md) page: `ubuntu.com`, `github.com`,
+`cheatsheetseries.owasp.org`, `man.openbsd.org`, `www.openssh.org`, `www.postgresql.org`, `dev.mysql.com`, `www.php.net`,
+`laravel.com`, `letsencrypt.org` and `www.cisa.gov`. Your servers and the panel never ask them.
+
 ## The panel, after you set it up
 
 | To | What is sent, and why | Turn it off |

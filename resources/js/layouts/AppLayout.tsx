@@ -243,6 +243,7 @@ function useGlobalHotkeys() {
 const pageTitles: Record<string, string> = {
     Overview: 'Overview',
     'Servers/Index': 'Servers',
+    'Servers/Security': 'Security',
     'Projects/Index': 'Projects',
     'Projects/Show': 'Projects',
     'Servers/Create': 'Add a server',

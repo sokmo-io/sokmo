@@ -32,6 +32,14 @@ packages at their version. When PostgreSQL is on a server already, Sokmo says so
 
 One machine can be in Sokmo only once. A second command on the same machine is refused, and says which name it has there.
 
+Every server has a page **Security**, and **Servers → Security** shows all of them together. Once an hour Sokmo looks at 14 things:
+who can sign in and how, which ports are open, whether fixes arrive, whether each site keeps its files to itself, and whether
+backups are there and tested. One sentence says whether something needs you. Each finding says what was seen, since when, why
+it matters and who recommends it, and shows the page or the command that changes it. Sokmo changes nothing by itself. A risk that
+is there on purpose can be accepted with a reason and an end of at most a year. Members who may not manage servers see only that
+there is something. AI agents have `server_security`. The server needs agent 0.15.0 for this. See
+[The security checks of a server](docs/security-checks.md).
+
 A site can no longer get the address of the panel itself. The form says that it is already taken.
 
 Sokmo sets up as many as four servers at the same time. Before, the second server waited until the first was ready, and its page
@@ -985,6 +993,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.15.0 — not published yet
 
+- `security look` answers with facts about the security of the server, for the panel to judge. It only reads, and sends no
+  key, no password hash, no line of `.env` and no command line.
 - `database answers` says for each database program whether it takes connections, without a password and without a line in a
   log. `database start <program>` starts one that does not, and gives the last lines of its log when it stays silent.
 - After packages changed or the server started again, it asks each site once on its own socket or port, and notes which ones

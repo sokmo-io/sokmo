@@ -2081,6 +2081,16 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
             "changed what visitors without a site get on",
             "change what visitors without a site get on",
         ),
+        "server.risk_accept" => ("accepted a security risk on", "accept a security risk on"),
+        "server.risk_change" => (
+            "changed an accepted security risk on",
+            "change an accepted security risk on",
+        ),
+        "server.risk_end" => (
+            "took back an accepted security risk on",
+            "take back an accepted security risk on",
+        ),
+        "server_security" => ("checked the security of", "check the security of"),
         "set_env" => ("changed the environment of", "change the environment of"),
         "site.queue.flush" => ("deleted all failed jobs on", "delete all failed jobs on"),
         "site.queue.forget" => ("deleted a failed job on", "delete a failed job on"),

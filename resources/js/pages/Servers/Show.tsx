@@ -19,6 +19,7 @@ import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
 import { PartPicker } from '@/components/PartPicker';
 import { DetailsToggle } from '@/components/PhoneRows';
+import { CheckNow, ServerSecurity } from '@/components/security/ServerSecurity';
 import { Access } from '@/components/server/Access';
 import { InlineCode, PublicKey, ReadOnlyNote, Summary } from '@/components/server/bits';
 import { ConnectPicture, ConnectSteps, Waiting, WaitingFor } from '@/components/server/Connect';
@@ -456,6 +457,15 @@ export default function ServersShow(page: ServerShowPageProps) {
                   },
               ]
             : []),
+        ...(tab === 'security' && hasOthers
+            ? [
+                  {
+                      label: 'Security of all servers',
+                      icon: 'grid' as const,
+                      onSelect: () => router.visit('/servers/security'),
+                  },
+              ]
+            : []),
         ...(ready && !available
             ? []
             : [
@@ -635,7 +645,9 @@ export default function ServersShow(page: ServerShowPageProps) {
                     )
                 }
                 actions={
-                    ready ? (
+                    tab === 'security' && page.security ? (
+                        available && canManage && <CheckNow server={server} report={page.security} />
+                    ) : ready ? (
                         (shared || add) && (
                             <>
                                 {shared && <ServerScope list={shared} />}
@@ -868,6 +880,9 @@ export default function ServersShow(page: ServerShowPageProps) {
             {tab === 'databases' && <ServerDatabases key={server.id} page={page} />}
             {tab === 'backups' && page.backups && <ServerBackups key={server.id} backups={page.backups} />}
             {ready && (tab === null || tab === 'access') && <Access key={`access-${server.id}`} page={page} />}
+            {tab === 'security' && page.security && (
+                <ServerSecurity key={`security-${server.id}`} server={server} report={page.security} />
+            )}
             {ready && (tab === null || tab === 'updates') && (
                 <Updates key={`updates-${server.id}`} page={page} onFix={canManage ? setFix : undefined} />
             )}

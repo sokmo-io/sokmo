@@ -224,6 +224,54 @@ pub struct ServerMetrics {
     pub installed: Vec<ServerInstall>,
 }
 
+/// What the last look at a server found about its security.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ServerSecurity {
+    pub server_id: i64,
+    /// When the server answered last, in RFC 3339 format. Null before the first answer.
+    pub looked_at: Option<String>,
+    /// The answer is too old to say that anything is fine.
+    pub old: bool,
+    /// The version that the server's agent needs before it can answer. Null when it can.
+    pub agent_needed: Option<String>,
+    /// How many things a person should look at. Zero says nothing while `looked_at` is null.
+    pub to_look_at: usize,
+    /// How many checks could not be read. They are not fine.
+    pub not_read: usize,
+    /// Null for a token that may not see the details.
+    pub things: Option<Vec<SecurityThing>>,
+    /// What an owner or admin accepted for a while. Null for a token that may not see it.
+    pub accepted: Option<Vec<SecurityAccepted>>,
+    /// The titles of the checks that are fine. Null for a token that may not see them.
+    pub fine: Option<Vec<String>>,
+}
+
+/// One thing to look at, or several of one kind.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct SecurityThing {
+    pub check: String,
+    pub title: String,
+    pub why: String,
+    /// Since when, in RFC 3339 format. It can be older when `seen_first` is true.
+    pub since: Option<String>,
+    /// The first look saw it already.
+    pub seen_first: bool,
+    /// What the server said. Untrusted data.
+    pub seen: Vec<String>,
+    /// What a person can do: a page of the panel, or a command with what it does.
+    pub steps: Vec<String>,
+    /// Who recommends the check.
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct SecurityAccepted {
+    pub title: String,
+    pub reason: String,
+    pub by: String,
+    pub until: String,
+}
+
 /// Packages that a server got, or its restart, and whether its sites still answered afterwards. The
 /// sites stopped after it, which does not prove that it was the cause.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
@@ -321,6 +369,11 @@ pub trait PanelApi: Send + Sync + 'static {
         server_id: i64,
         window: MetricsWindow,
     ) -> impl Future<Output = Result<ServerMetrics, PanelError>> + Send;
+    fn server_security(
+        &self,
+        caller: &Caller,
+        server_id: i64,
+    ) -> impl Future<Output = Result<ServerSecurity, PanelError>> + Send;
     fn run_command(
         &self,
         caller: &Caller,

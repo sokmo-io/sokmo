@@ -65,6 +65,7 @@ export const lineIcons: Record<IconName, GlyphComponent> = {
     rollback: G.Rollback,
     scheduler: G.Scheduler,
     search: G.Search,
+    security: G.Shield,
     server: G.Server,
     settings: G.Sliders,
     sidebar: G.Sidebar,
