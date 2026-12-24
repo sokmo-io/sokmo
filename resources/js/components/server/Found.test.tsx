@@ -56,6 +56,13 @@ it('says what happens to each program in plain words', () => {
     expect(whatHappens({ ...mysql, ports: [], effect: 'stays' })).toContain('as now');
 });
 
+it('marks the program that started after the last answer', () => {
+    const page = show('app_database', mysql, { ...nginx, new: true });
+    const rows = [...page.box.querySelectorAll('li')].map((row) => row.textContent);
+    expect(rows[0]).not.toContain('New');
+    expect(rows[1]).toContain('NginxNew');
+});
+
 it('suggests PostgreSQL beside an old MySQL, and sends what the person saw', () => {
     const page = show('database', mysql);
     expect(page.suggested()).toContain('Add PostgreSQL 18');

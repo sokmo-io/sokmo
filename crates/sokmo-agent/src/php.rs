@@ -72,14 +72,10 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             } else {
                 Vec::new()
             };
-            println!("{}", serde_json::to_string(&php.status(&records)?)?);
-            Ok(())
+            crate::say(&php.status(&records)?)
         }
         ["count"] => crate::usage::read(&System).map(drop),
-        ["usage"] => {
-            println!("{}", serde_json::to_string(&crate::usage::read(&System)?)?);
-            Ok(())
-        }
+        ["usage"] => crate::say(&crate::usage::read(&System)?),
         ["terminal", version] => php.choose(version.parse()?),
         ["repair"] => crate::change::repair_all(&System),
         ["extensions"] => extensions::look_after(&System, SystemTime::now().duration_since(UNIX_EPOCH)?),

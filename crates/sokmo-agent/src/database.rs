@@ -178,19 +178,12 @@ pub fn other(host: &impl Host) -> Result<Option<DatabaseKind>> {
 pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     ensure!(data.is_empty(), "Unexpected input");
     match args {
-        ["status"] => {
-            println!("{}", serde_json::to_string(&status(&System))?);
-            Ok(())
-        }
+        ["status"] => crate::say(&status(&System)),
         // Asked every minute, also while another command holds the locks.
-        ["answers"] => {
-            println!("{}", serde_json::to_string(&answers::read(&System)?)?);
-            Ok(())
-        }
+        ["answers"] => crate::say(&answers::read(&System)?),
         ["start", kind] => {
             let kind = DatabaseKind::from_key(kind).context("Unknown database program")?;
-            println!("{}", serde_json::to_string(&answers::start(&System, kind)?)?);
-            Ok(())
+            crate::say(&answers::start(&System, kind)?)
         }
         ["restart", kind] => {
             let kind = DatabaseKind::from_key(kind).context("Unknown database program")?;

@@ -326,9 +326,8 @@ async fn a_server_that_was_typed_in_is_looked_at_by_the_first_step(app: Applicat
     Ok(())
 }
 
-/// The first step itself, up to where it would go on.
-#[test]
-fn the_first_step_stops_only_at_what_nobody_agreed_to() {
+/// The first step itself, up to where it would go on, with these programs on the server.
+fn first_step(sockets: &str, processes: &str, agreed: &str, role: &str, own: &str) -> (Option<i32>, String) {
     let script = include_str!("../../ops/provision/01-connect.sh");
     let find = script.split("# Who serves the network").nth(1).unwrap();
     // Not the programs of the machine that runs this test.
@@ -342,36 +341,84 @@ fn the_first_step_stops_only_at_what_nobody_agreed_to() {
         .nth(1)
         .unwrap();
     let guard = guard.split("hosts=()").next().unwrap();
-    let run = |agreed: &str, role: &str, own: &str| {
-        let program = format!(
-            r#"set -Eeuo pipefail
-ss() {{ printf 'LISTEN 0 1 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1,fd=1))\nLISTEN 0 1 *:3306 *:* users:(("mysqld",pid=2,fd=1))\n'; }}
-ps() {{ printf 'nginx\nmysqld\n'; }}
+    let program = format!(
+        r#"set -Eeuo pipefail
+ss() {{ printf '{sockets}'; }}
+ps() {{ printf '{processes}'; }}
 fail() {{ echo "$2"; exit "$1"; }}
 SOKMO_AGREED_PROGRAMS='{agreed}' SOKMO_SERVER_ROLE='{role}' SOKMO_WITHOUT_AGENT='{own}'
 #{find}
 {guard}
 echo on"#
-        );
-        let output = std::process::Command::new("bash")
-            .args(["-c", &program])
-            .output()
-            .unwrap();
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        )
-    };
+    );
+    let output = std::process::Command::new("bash")
+        .args(["-c", &program])
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+    )
+}
+
+const MYSQL: &str = r#"LISTEN 0 1 *:3306 *:* users:(("mysqld",pid=2,fd=1))\n"#;
+
+#[test]
+fn the_first_step_stops_only_at_what_nobody_agreed_to() {
+    let sockets = format!(r#"LISTEN 0 1 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1,fd=1))\n{MYSQL}"#);
+    let run = |agreed: &str, role: &str, own: &str| first_step(&sockets, r"nginx\nmysqld\n", agreed, role, own);
     let both = "Programs run here already: nginx web running 80; mysql database running 3306. Nothing was changed on this server.";
     assert_eq!(run("", "app", ""), (Some(3), both.to_owned()));
-    let (code, output) = run("nginx", "database", "");
-    assert_eq!(code, Some(3));
-    assert!(
-        output.starts_with("Programs run here already: mysql database running 3306."),
-        "{output}"
-    );
+    // One that is new brings the agreed one along, so the next answer counts for both.
+    assert_eq!(run("nginx", "database", ""), (Some(3), both.to_owned()));
     assert_eq!(run("nginx mysql", "database", ""), (Some(0), "on".to_owned()));
+    // One that is gone since the answer is nothing new.
+    assert_eq!(run("nginx mysql node", "database", ""), (Some(0), "on".to_owned()));
     assert_eq!(run("", "app", "1"), (Some(0), "on".to_owned()));
+}
+
+/// The answer for the first program still counts when a second one starts before the setup begins.
+#[laravel::test]
+async fn one_answer_counts_for_the_old_and_the_new_program(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let mut server = Server::factory().provisioning(0).create().await?;
+    update!(server {
+        console_access: true,
+        ssh_public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests sokmo@test"),
+    })
+    .await?;
+    let node = format!(r#"{MYSQL}LISTEN 0 1 *:3000 *:* users:(("node",pid=3,fd=1))\n"#);
+    for (sockets, seen, new) in [
+        (MYSQL, vec!["mysql"], vec![false]),
+        (&node, vec!["mysql", "node"], vec![false, true]),
+    ] {
+        let agreed = server.agreed_programs().join(" ");
+        let (code, said) = first_step(sockets, r"mysqld\n", &agreed, "app_database", "");
+        assert_eq!(code, Some(3));
+        support::FakeRemote::new().install(&app).on_key(
+            "provision.connect",
+            FakeResponse::exit(3).stderr(format!("[err] {said}")),
+        );
+        app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
+        server = Server::find_or_fail(server.id).await?;
+        assert_eq!(server.status, ServerStatus::Waiting);
+        let rows = server.found_rows();
+        assert_eq!(rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), seen);
+        assert_eq!(rows.iter().map(|row| row.new).collect::<Vec<_>>(), new);
+        let seen: Vec<_> = seen.into_iter().map(str::to_owned).collect();
+        app::actions::found_programs::agree(&user, &mut server, &seen, false).await?;
+        update!(server {
+            status: ServerStatus::Provisioning
+        })
+        .await?;
+    }
+    let agreed = server.agreed_programs().join(" ");
+    assert_eq!(agreed, "mysql node");
+    assert_eq!(
+        first_step(&node, r"mysqld\n", &agreed, "app_database", ""),
+        (Some(0), "on".to_owned())
+    );
+    Ok(())
 }
 
 fn bash(dir: &std::path::Path, program: &str) -> (Option<i32>, String) {

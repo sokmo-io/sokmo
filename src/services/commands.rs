@@ -10,7 +10,7 @@ use std::time::Duration;
 use sokmo_engine::agent::{HELPER, ServerLog, SiteDatabaseRequest, follow};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::shell::quote;
-use sokmo_engine::{RemoteCommand, Runner, SiteTarget};
+use sokmo_engine::{OutputLine, OutputStream, RemoteCommand, Runner, SiteTarget};
 
 use crate::models::DaemonKind;
 
@@ -38,7 +38,7 @@ pub async fn capture(runner: &dyn Runner, command: &RemoteCommand) -> laravel::R
     capture_output(runner, command, false).await
 }
 
-/// Successful data responses must not include diagnostics from SSH or OpenSSL.
+/// Successful data responses must not include diagnostics from SSH or OpenSSL, and must be whole.
 pub async fn capture_data(runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
     capture_output(runner, command, true).await
 }
@@ -50,12 +50,16 @@ async fn capture_output(runner: &dyn Runner, command: &RemoteCommand, data: bool
         lines.push(line);
     }
     let exit = running.wait().await?;
+    let answer = |line: &OutputLine| line.stream == OutputStream::Stdout;
+    if data && exit.success() && lines.iter().any(|line| answer(line) && line.cut) {
+        return Err(laravel::Error::msg("The answer of the server was too long."));
+    }
 
     Ok(Captured {
         succeeded: exit.success(),
         lines: lines
             .into_iter()
-            .filter(|line| !data || !exit.success() || line.stream == sokmo_engine::OutputStream::Stdout)
+            .filter(|line| !data || !exit.success() || answer(line))
             .map(|line| line.text)
             .collect(),
         exit: exit.describe(),
@@ -589,6 +593,22 @@ mod tests {
 #[cfg(test)]
 mod agent_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_answer_that_was_cut_is_an_error_and_a_cut_log_line_is_not() {
+        use sokmo_engine::{FakeResponse, FakeRunner};
+
+        let mut long = FakeResponse::ok().stdout("{");
+        long.output[0].cut = true;
+        let runner = FakeRunner::new();
+        runner.on_key("php.status", long);
+        let command = sokmo_engine::php::status();
+        assert!(capture(&runner, &command).await.unwrap().succeeded);
+        let Err(error) = capture_data(&runner, &command).await else {
+            panic!("a part of an answer was taken for all of it");
+        };
+        assert_eq!(error.to_string(), "The answer of the server was too long.");
+    }
 
     fn target() -> SiteTarget {
         SiteTarget {

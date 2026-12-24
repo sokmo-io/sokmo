@@ -67,6 +67,8 @@ pub struct FoundRow {
     pub running: bool,
     pub ports: Vec<u16>,
     pub effect: Effect,
+    /// It started after the last answer.
+    pub new: bool,
 }
 
 const WEB_PORTS: [u16; 2] = [80, 443];
@@ -126,6 +128,7 @@ pub fn rows(programs: &[FoundProgram], role: ServerRole, web_server: WebServer) 
                 kind: program.kind,
                 running: program.running,
                 ports: program.ports.clone(),
+                new: false,
             })
         })
         .collect()
@@ -177,8 +180,14 @@ fn agreement(rows: &[FoundRow]) -> Vec<Agreed> {
 
 impl Server {
     pub fn found_rows(&self) -> Vec<FoundRow> {
-        let programs = self.found.as_ref().map_or(&[][..], |found| &found.programs);
-        rows(programs, self.role, self.web_server)
+        let Some(found) = &self.found else {
+            return Vec::new();
+        };
+        let mut rows = rows(&found.programs, self.role, self.web_server);
+        for row in &mut rows {
+            row.new = !found.agreed.is_empty() && !found.agreed.iter().any(|agreed| agreed.name == row.name);
+        }
+        rows
     }
 
     /// Whether a person still has to say what happens to the programs that are there.

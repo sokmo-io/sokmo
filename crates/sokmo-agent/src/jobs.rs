@@ -83,8 +83,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
         }
         _ => bail!("Unknown operation"),
     };
-    println!("{}", serde_json::to_string(&answer)?);
-    Ok(())
+    crate::say(&answer)
 }
 
 struct Jobs<'a, H> {

@@ -9,6 +9,7 @@ use app::models::{
     AuditLog, ConnectToken, Membership, ProgramState, Runtime, Server, ServerDatabase, ServerDatabaseReport,
     ServerMetric, ServerRole, Site, Team, TeamRole, User,
 };
+use app::services::jobs::Next;
 use app::services::remote::Remote;
 use app::services::ssh_keys;
 use laravel::db;
@@ -90,7 +91,7 @@ fn programs() -> FakeResponse {
 async fn step(added: &ServerDatabase, runner: &FakeRunner) -> laravel::Result<(ServerDatabase, bool)> {
     let remote = support::backups::remote(runner);
     let again = Box::pin(database_programs::advance(&remote, added.id)).await?;
-    Ok((ServerDatabase::find_or_fail(added.id).await?, again))
+    Ok((ServerDatabase::find_or_fail(added.id).await?, again != Next::Over))
 }
 
 async fn the_one() -> laravel::Result<ServerDatabase> {
@@ -286,7 +287,8 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
 
     // The server cannot be reached: nothing was sent, and the page says so.
     let refusing = support::FakeRemote::new().refusing("Connection timed out");
-    assert!(!Box::pin(database_programs::advance(&refusing, the_one().await?.id)).await?);
+    let next = Box::pin(database_programs::advance(&refusing, the_one().await?.id)).await?;
+    assert_eq!(next, Next::Over);
     let failed = the_one().await?;
     assert_eq!(failed.state, ProgramState::Failed);
     assert!(failed.job_id.is_none());
@@ -326,6 +328,33 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
         (ProgramState::Installing, None, None)
     );
     queue.assert_pushed_times::<InstallDatabase>(3);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_worker_lets_go_of_a_server_that_does_not_answer(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, ServerRole::AppDatabase, 4 * GIB).await?;
+    add(&app, &owner, &server, "9.7").await.assert_redirect();
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("running", "starting", json!({})));
+    let (added, _) = step(&the_one().await?, &runner).await?;
+
+    let silent = support::FakeRemote::new().refusing("Connection timed out");
+    let connections = silent.connections.clone();
+    silent.install(&app);
+    let server_database_id = added.id;
+    app.job(InstallDatabase { server_database_id }).await.assert_succeeded();
+    assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 2);
+    let added = the_one().await?;
+    assert_eq!(added.state, ProgramState::Installing);
+    assert!(
+        added
+            .error
+            .unwrap()
+            .contains("The work goes on there, and Sokmo keeps asking.")
+    );
     Ok(())
 }
 

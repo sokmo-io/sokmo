@@ -1,10 +1,8 @@
-use std::time::Duration;
-
 use laravel::container::Inject;
 use laravel::queue::{Queueable, job};
 
 use crate::actions::database_programs;
-use crate::services::remote::Remote;
+use crate::services::{jobs, remote::Remote};
 
 /// Installs a database program on a server: sends the job, and asks how it is going. Every minute it gets
 /// another chance.
@@ -17,10 +15,6 @@ impl InstallDatabase {
     /// Updating an old agent takes most of it.
     pub const TIMEOUT_MINUTES: i64 = 30;
 }
-
-/// Someone watches, so it looks often, up to the next minute.
-const LOOKS: usize = 28;
-const PAUSE: Duration = Duration::from_secs(2);
 
 #[job(
     name = "servers.install_database",
@@ -35,14 +29,6 @@ impl InstallDatabase {
     }
 
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
-        for look in 0..LOOKS {
-            if look > 0 {
-                tokio::time::sleep(PAUSE).await;
-            }
-            if !Box::pin(database_programs::advance(&*remote, self.server_database_id)).await? {
-                break;
-            }
-        }
-        Ok(())
+        jobs::watch(|| Box::pin(database_programs::advance(&*remote, self.server_database_id))).await
     }
 }

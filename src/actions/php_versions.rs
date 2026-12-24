@@ -30,14 +30,15 @@ use crate::models::{
     ActorType, AuditLog, ChosenExtensions, LineTone, PhpChangeState, PhpLeftover, PhpLine, Release, Runtime, Server,
     ServerStatus, SetupStatus, Site, SiteDomainChange, SitePhpChange, User,
 };
+use crate::services::commands;
+use crate::services::jobs::{self, Next};
 use crate::services::remote::{Connection, Remote};
-use crate::services::{commands, jobs};
 use crate::support::counted;
 use crate::support::writes::won;
 
 /// How long a server may say that it does not know a job that was just sent.
 const ARRIVAL_MINUTES: i64 = 3;
-/// Longer than the job itself may take. After that the panel no longer waits for its result.
+/// Longer than the job itself may take. After so long without an answer the panel no longer waits for one.
 const GIVE_UP_MINUTES: i64 = 120;
 
 /// How long a change waits for the last deploy of the site. The agent keeps others away for up to two
@@ -695,16 +696,16 @@ pub async fn move_along() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Sends the change to the server, or asks how it is going. Returns whether to ask again soon.
-pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<bool> {
+/// Sends the change to the server, or asks how it is going.
+pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
     let Some(change) = SitePhpChange::query().find(id).await? else {
-        return Ok(false);
+        return Ok(Next::Over);
     };
     if change.removing() {
         return Box::pin(php_leftovers::advance(remote, change)).await;
     }
     if !change.moving() {
-        return Ok(false);
+        return Ok(Next::Over);
     }
     let site = Site::query()
         .filter(Site::id.eq(change.site_id))
@@ -715,10 +716,10 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<bool> {
         return Box::pin(follow(remote, change, &site, &server)).await;
     }
     match Box::pin(send(remote, &change, &site, server)).await {
-        Ok(()) => Ok(true),
+        Ok(()) => Ok(Next::Ask),
         Err(reason) => {
             Box::pin(settle(id, End::failed(reason))).await?;
-            Ok(false)
+            Ok(Next::Over)
         }
     }
 }
@@ -818,11 +819,27 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
                 Ok(JobAnswer::Unknown) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
                     wait_for_deploy(change, &server).await
                 }
-                Ok(JobAnswer::Unknown) => Err(error.to_string()),
+                Ok(JobAnswer::Unknown) => refused(&connection, change, site, error.to_string()).await,
                 _ => Ok(()),
             }
         }
     }
+}
+
+/// The server also refuses what the site has already, such as after a try whose end the panel never heard of.
+async fn refused(connection: &Connection, change: &SitePhpChange, site: &Site, reason: String) -> Result<(), String> {
+    let has = status(connection).await;
+    if !has.is_ok_and(|has| reached(change, site, &has)) {
+        return Err(reason);
+    }
+    let end = End::Done {
+        old: None,
+        answers: None,
+    };
+    Box::pin(settle(change.id, end)).await.map_err(|error| {
+        tracing::error!(change_id = change.id, %error, "could not save a change that the site has already");
+        reason
+    })
 }
 
 /// Puts the change back in the queue, so that the next look sends it again.
@@ -856,33 +873,36 @@ async fn wait_for_deploy(change: &SitePhpChange, server: &Server) -> Result<(), 
     Ok(())
 }
 
-async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server: &Server) -> laravel::Result<bool> {
+async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server: &Server) -> laravel::Result<Next> {
     let id = change.id;
     let Some(job) = change.job_id else {
-        return Ok(false);
+        return Ok(Next::Over);
     };
     let sent = change.sent_at.unwrap_or(change.updated_at);
-    let (connection, news) = Box::pin(ask(remote, server, job, sent)).await;
+    // The note about the silence was the last thing that changed.
+    let silent = change.error.is_some().then_some(change.updated_at);
+    let (connection, news) = Box::pin(ask(remote, server, job, sent, silent)).await;
     let status = match news {
         News::Job(status) => status,
-        News::NotYet => return Ok(true),
+        News::NotYet => return Ok(Next::Ask),
         News::NeverStarted(reason) => {
             Box::pin(ended(connection.as_ref(), &change, site, reason)).await?;
-            return Ok(false);
+            return Ok(Next::Over);
         }
         News::Lost => {
             let reason = format!(
-                "Sokmo could not reach {} for two hours, so it does not know how this ended. Check the site.",
+                "Sokmo could not reach {} for two hours, so it does not know how this ended. It looks again when the \
+                 server answers.",
                 server.name
             );
             Box::pin(settle(id, End::failed(reason))).await?;
-            return Ok(false);
+            return Ok(Next::Over);
         }
         News::Silent(note) => {
             if change.error.as_ref() != Some(&note) {
                 update!(running(&change) { error: Some(note) }).await?;
             }
-            return Ok(true);
+            return Ok(Next::Silent);
         }
     };
     let mut log = change.log.0.clone();
@@ -914,7 +934,7 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
                 answers: status.health,
             };
             Box::pin(settle(id, end)).await?;
-            return Ok(false);
+            return Ok(Next::Over);
         }
         JobState::Stopped => {
             Box::pin(ended(
@@ -924,7 +944,7 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
                 "It was stopped on the server.".into(),
             ))
             .await?;
-            return Ok(false);
+            return Ok(Next::Over);
         }
         JobState::Failed | JobState::Unknown => {
             let reason = if status.problem == Some(JobProblem::Interrupted) {
@@ -938,10 +958,10 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
                 explain_change(&status, &change)
             };
             Box::pin(ended(connection.as_ref(), &change, site, reason)).await?;
-            return Ok(false);
+            return Ok(Next::Over);
         }
     }
-    Ok(true)
+    Ok(Next::Ask)
 }
 
 /// Otherwise the page shows for some minutes that PHP does not load what it loads now.
@@ -973,13 +993,16 @@ pub(super) enum News {
     Lost,
 }
 
+/// `silent` is when the server began to be silent, if it did not answer the last question either. The time
+/// that the panel itself was off says nothing about the server.
 pub(super) async fn ask(
     remote: &dyn Remote,
     server: &Server,
     job: Uuid,
     sent: Timestamp,
+    silent: Option<Timestamp>,
 ) -> (Option<Connection>, News) {
-    let before = |minutes: i64| sent <= laravel::now().minus(minutes.minutes()).timestamp();
+    let ago = |minutes: i64| laravel::now().minus(minutes.minutes()).timestamp();
     let (connection, answer) = match remote.connect_for_poll(server).await {
         Ok(connection) => {
             let answer = jobs::status(&connection, &job.to_string()).await;
@@ -990,11 +1013,11 @@ pub(super) async fn ask(
     let name = &server.name;
     let news = match answer {
         Ok(JobAnswer::Job(status)) => News::Job(Box::new(status)),
-        Ok(_) if !before(ARRIVAL_MINUTES) => News::NotYet,
+        Ok(_) if sent > ago(ARRIVAL_MINUTES) => News::NotYet,
         Ok(_) => News::NeverStarted(format!("{name} does not know this job. It never started there.")),
         Err(error) => {
             tracing::warn!(%job, %error, "could not read a job");
-            if before(GIVE_UP_MINUTES) {
+            if silent.is_some_and(|since| since <= ago(GIVE_UP_MINUTES)) {
                 News::Lost
             } else {
                 News::Silent(format!(
@@ -1097,24 +1120,7 @@ async fn ended(
     let installed = status
         .as_ref()
         .and_then(|status| status.versions.iter().find(|one| Some(one.version) == version));
-    let moved = match (&change.to_settings, &change.to_extensions) {
-        // Without an entry it has the defaults.
-        (Some(wanted), _) => status.as_ref().is_some_and(|status| {
-            let has = status.settings.iter().find(|one| one.site == site.id);
-            has.map(|one| one.settings).unwrap_or_default() == wanted.0
-        }),
-        (_, Some(wanted)) => status.as_ref().is_some_and(|status| {
-            let has = status.site_extensions.iter().find(|one| one.site == site.id);
-            let until = |chosen: &ChosenExtensions| chosen.until.map(|until| until.as_second().unsigned_abs());
-            has.map(|one| one.on).unwrap_or_default() == wanted.on
-                && has.is_none_or(|one| !wanted.again.iter().any(|again| one.failing.iter().any(|id| id == again.id)))
-                // A new time alone leaves the same extensions.
-                && (change.longer().is_empty()
-                    || has.and_then(|one| one.until) > change.from_extensions.as_ref().and_then(|from| until(from)))
-        }),
-        _ => installed.is_some_and(|php| php.sites.contains(&site.id)),
-    };
-    let end = if moved {
+    let end = if status.as_ref().is_some_and(|status| reached(change, site, status)) {
         End::Done {
             old: None,
             answers: None,
@@ -1129,6 +1135,125 @@ async fn ended(
         }
     };
     settle(change.id, end).await
+}
+
+/// Whether the site has what the change asked for.
+fn reached(change: &SitePhpChange, site: &Site, status: &PhpStatus) -> bool {
+    match (&change.to_settings, &change.to_extensions) {
+        // Without an entry it has the defaults.
+        (Some(wanted), _) => {
+            let has = status.settings.iter().find(|one| one.site == site.id);
+            has.map(|one| one.settings).unwrap_or_default() == wanted.0
+        }
+        (_, Some(wanted)) => {
+            let has = status.site_extensions.iter().find(|one| one.site == site.id);
+            let until = |chosen: &ChosenExtensions| chosen.until.map(|until| until.as_second().unsigned_abs());
+            has.map(|one| one.on).unwrap_or_default() == wanted.on
+                && has.is_none_or(|one| !wanted.again.iter().any(|again| one.failing.iter().any(|id| id == again.id)))
+                // A new time alone leaves the same extensions.
+                && (change.longer().is_empty()
+                    || has.and_then(|one| one.until) > change.from_extensions.as_ref().and_then(|from| until(from)))
+        }
+        _ => {
+            let mut versions = status.versions.iter();
+            versions.any(|php| php.version.as_str() == change.to_version && php.sites.contains(&site.id))
+        }
+    }
+}
+
+/// The version and the values that the server names for a site. `None` when it does not say both for certain:
+/// in the middle of a change, a site can be under two versions.
+fn named(status: &PhpStatus, site: u64) -> Option<(PhpVersion, PhpSettings)> {
+    let mut on = status.versions.iter().filter(|php| php.sites.contains(&site));
+    let version = on.next().filter(|_| on.next().is_none())?.version;
+    let chosen = status.settings.iter().find(|one| one.site == site);
+    // Without an entry it has the defaults, unless this Sokmo could not read one.
+    let settings = match chosen {
+        None if status.settings.skipped() > 0 => return None,
+        chosen => chosen.map(|one| one.settings).unwrap_or_default(),
+    };
+    Some((version, settings))
+}
+
+/// The server decides when the two differ, such as after a change whose end the panel never heard of.
+pub(super) async fn correct(server_id: u64, status: &PhpStatus, asked_at: Timestamp) -> laravel::Result<()> {
+    let differs =
+        |site: &Site| named(status, site.id).filter(|has| Some(has.0) != site.php() || has.1 != site.chosen_php());
+    let own = Site::server_id.eq(server_id) & Site::runtime.eq(Runtime::Php);
+    let settled = Site::setup_status.eq(SetupStatus::Ok) & Site::removing_at.is_null();
+    let sites = Site::query().filter(own & settled.clone()).get().await?;
+    for id in sites.iter().filter(|site| differs(site).is_some()).map(|site| site.id) {
+        db::transaction(async |_| {
+            let site = Site::query().filter(settled.clone()).lock_for_update().find(id).await?;
+            // Somebody else can have been here since.
+            let Some((mut site, (version, settings))) = site.and_then(|site| differs(&site).map(|has| (site, has)))
+            else {
+                return Ok(());
+            };
+            if known_better(id, asked_at).await? {
+                return Ok(());
+            }
+            let reason = "The server had it already, and Sokmo had not heard of it.";
+            let note = async |action: &str, meta: serde_json::Value| {
+                create!(AuditLog {
+                    team_id: site.team_id,
+                    actor_type: ActorType::Sokmo,
+                    actor_name: "Sokmo",
+                    action,
+                    target: &site.domain,
+                    result: "succeeded",
+                    meta: Some(meta),
+                })
+                .await
+            };
+            if site.php() != Some(version) {
+                let meta = json!({ "from": site.php_version, "to": version, "reason": reason });
+                note("site.php", meta).await?;
+            }
+            if site.chosen_php() != settings {
+                let changed = php_settings::changed(site.chosen_php(), settings);
+                note("site.php_settings", json!({ "changed": changed, "reason": reason })).await?;
+            }
+            update!(site {
+                php_version: Some(version.as_str()),
+                php_settings: (!settings.is_default()).then_some(Json(settings)),
+            })
+            .await?;
+            worked_after_all(&site, status).await
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Whether a change of the site runs, or ran since the server was asked. It knows better than that answer.
+pub(super) async fn known_better(site_id: u64, asked_at: Timestamp) -> laravel::Result<bool> {
+    let newer = SitePhpChange::state.is_in(PhpChangeState::MOVING) | SitePhpChange::updated_at.ge(asked_at);
+    SitePhpChange::query()
+        .filter(SitePhpChange::site_id.eq(site_id) & newer)
+        .exists()
+        .await
+}
+
+/// The last change of a site that was just corrected is not a failed one when the server has it.
+pub(super) async fn worked_after_all(site: &Site, status: &PhpStatus) -> laravel::Result<()> {
+    let latest = SitePhpChange::latest(site.id).await?;
+    let given_up = |change: &SitePhpChange| change.state == PhpChangeState::Failed && reached(change, site, status);
+    let Some(mut change) = latest.filter(given_up) else {
+        return Ok(());
+    };
+    let mut log = change.log.0.clone();
+    log.push(PhpLine::new(
+        LineTone::Good,
+        "The server answers again. It had finished the change",
+    ));
+    update!(change {
+        state: PhpChangeState::Done,
+        error: None::<String>,
+        log: Json(log),
+        leftover: None::<PhpLeftover>,
+    })
+    .await
 }
 
 enum End {

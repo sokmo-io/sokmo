@@ -1,5 +1,7 @@
 //! Jobs that a server finishes without the panel. See [`sokmo_engine::job`].
 
+use std::time::Duration;
+
 use sokmo_engine::RemoteCommand;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobProblem, JobRequest, JobWork, Upload};
@@ -10,6 +12,38 @@ use sokmo_engine::restore::Download;
 
 use super::{commands, remote::Connection};
 use crate::models::Site;
+
+/// Someone watches, so [`watch`] looks often, up to the minute's check, which starts it again.
+const LOOKS: usize = 28;
+const PAUSE: Duration = Duration::from_secs(2);
+
+/// What is left to do after a look at a job on a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// It goes on.
+    Ask,
+    /// The server did not answer.
+    Silent,
+    Over,
+}
+
+/// Looks until the job is over. Two silent answers in a row end it too: every one costs seconds, in which
+/// the worker could do something for another server.
+pub async fn watch<F: Future<Output = laravel::Result<Next>>>(mut look: impl FnMut() -> F) -> laravel::Result<()> {
+    let mut last = look().await?;
+    for _ in 1..LOOKS {
+        if last == Next::Over {
+            break;
+        }
+        tokio::time::sleep(PAUSE).await;
+        let next = look().await?;
+        if (last, next) == (Next::Silent, Next::Silent) {
+            break;
+        }
+        last = next;
+    }
+    Ok(())
+}
 
 /// A new job that measures a dump of the site's database. Save its ID before sending it: after a
 /// lost connection the same request is safe to send again.
@@ -181,4 +215,26 @@ async fn send(connection: &Connection, command: RemoteCommand) -> laravel::Resul
     }
     JobAnswer::parse(&result.lines.join("\n"))
         .ok_or_else(|| laravel::Error::msg(format!("{} gave an answer Sokmo cannot read.", command.display)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_two_silent_answers_in_a_row_end_the_looking() {
+        use Next::{Ask, Over, Silent};
+
+        for (answers, looks) in [
+            (vec![Ask, Silent, Ask, Silent, Silent, Ask], 5),
+            (vec![Silent, Over, Ask], 2),
+            (vec![Over, Ask], 1),
+            (vec![Ask; 40], LOOKS),
+        ] {
+            let mut left = answers.iter();
+            let look = || std::future::ready(Ok(*left.next().unwrap()));
+            watch(look).await.unwrap();
+            assert_eq!(answers.len() - left.len(), looks);
+        }
+    }
 }

@@ -15,6 +15,7 @@ use app::models::{
 use app::notifications::{
     self, Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, EventType, SiteMonitor,
 };
+use app::services::jobs::Next;
 use laravel::model::create;
 use laravel::queue;
 use laravel::testing::prelude::*;
@@ -115,7 +116,7 @@ async fn a_php_version_is_removed_once(app: Application) -> laravel::Result<()> 
     let remote = support::backups::remote(&runner);
 
     proxy.lose_answer_of("update \"site_php_changes\"", "\"removal_job_id\"");
-    assert!(Box::pin(php_versions::advance(&remote, change.id)).await?);
+    assert_eq!(Box::pin(php_versions::advance(&remote, change.id)).await?, Next::Ask);
     proxy.assert_lost();
 
     assert_eq!(times(&runner, "job.start"), 1);
@@ -140,7 +141,10 @@ async fn a_database_program_is_installed_once(app: Application) -> laravel::Resu
     let remote = support::backups::remote(&runner);
 
     proxy.lose_answer_of("update \"server_databases\"", "\"job_id\"");
-    assert!(Box::pin(database_programs::advance(&remote, added.id)).await?);
+    assert_eq!(
+        Box::pin(database_programs::advance(&remote, added.id)).await?,
+        Next::Ask
+    );
     proxy.assert_lost();
 
     assert_eq!(times(&runner, "job.start"), 1);

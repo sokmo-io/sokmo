@@ -1,10 +1,8 @@
-use std::time::Duration;
-
 use laravel::container::Inject;
 use laravel::queue::{Queueable, job};
 
 use crate::actions::php_versions;
-use crate::services::remote::Remote;
+use crate::services::{jobs, remote::Remote};
 
 /// Moves a site to another PHP version, or removes the version that a failed try left: sends the job to
 /// the server, and asks how it is going. Every minute it gets another chance.
@@ -17,10 +15,6 @@ impl ChangeSitePhp {
     /// Updating an old agent takes most of it.
     pub const TIMEOUT_MINUTES: i64 = 30;
 }
-
-/// Someone watches, so it looks often, up to the next minute.
-const LOOKS: usize = 28;
-const PAUSE: Duration = Duration::from_secs(2);
 
 #[job(
     name = "sites.change_php",
@@ -35,14 +29,6 @@ impl ChangeSitePhp {
     }
 
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
-        for look in 0..LOOKS {
-            if look > 0 {
-                tokio::time::sleep(PAUSE).await;
-            }
-            if !Box::pin(php_versions::advance(&*remote, self.change_id)).await? {
-                break;
-            }
-        }
-        Ok(())
+        jobs::watch(|| Box::pin(php_versions::advance(&*remote, self.change_id))).await
     }
 }

@@ -7,6 +7,7 @@ use app::jobs::{InstallDatabase, SetUpSite};
 use app::models::{
     AuditLog, ProgramState, Server, ServerDatabase, ServerMetric, ServerRole, SetupStatus, Site, Team, TeamRole, User,
 };
+use app::services::jobs::Next;
 use app::services::ssh_keys;
 use laravel::db;
 use laravel::model::{create, update};
@@ -100,7 +101,8 @@ fn job(state: &str, more: Value) -> FakeResponse {
 async fn install(added: &ServerDatabase, end: FakeResponse) -> laravel::Result<()> {
     let runner = support::backups::server("0.15.0");
     runner.on_key("job.start", job("running", json!({})));
-    assert!(Box::pin(database_programs::advance(&support::backups::remote(&runner), added.id)).await?);
+    let next = Box::pin(database_programs::advance(&support::backups::remote(&runner), added.id)).await?;
+    assert_eq!(next, Next::Ask);
     let runner = FakeRunner::new();
     runner.on_key("job.status", end);
     Box::pin(database_programs::advance(&support::backups::remote(&runner), added.id)).await?;
@@ -346,7 +348,7 @@ async fn an_installation_waits_for_another_job_only_for_a_new_site(app: Applicat
         let id = the_program().await?.id;
         Box::pin(database_programs::advance(&remote, id)).await
     };
-    assert!(!busy().await?);
+    assert_eq!(busy().await?, Next::Over);
     let added = the_program().await?;
     assert_eq!((added.state, added.job_id), (ProgramState::Installing, None));
     assert!(added.error.unwrap_or_default().contains("finishes another job first"));

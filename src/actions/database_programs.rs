@@ -28,8 +28,9 @@ use crate::models::{
     ActorType, AuditLog, ConnectToken, LineTone, PhpLine, ProgramState, Server, ServerDatabase, ServerDatabaseReport,
     ServerMetric, ServerProgram, ServerStatus, SetupStatus, Site, User, second,
 };
+use crate::services::commands;
+use crate::services::jobs::{self, Next};
 use crate::services::remote::{Connection, Remote};
-use crate::services::{commands, jobs};
 use crate::support::writes::won;
 
 const ACTION: &str = "server.database_install";
@@ -389,14 +390,14 @@ async fn wake_sites() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Sends the installation to the server, or asks how it is going. Returns whether to ask again soon.
-pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<bool> {
+/// Sends the installation to the server, or asks how it is going.
+pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
     // The row goes with its server.
     let Some(added) = ServerDatabase::query().find(id).await? else {
-        return Ok(false);
+        return Ok(Next::Over);
     };
     if !added.installing() {
-        return Ok(false);
+        return Ok(Next::Over);
     }
     let server = Server::find_or_fail(added.server_id).await?;
     if added.job_id.is_some() {
@@ -408,8 +409,8 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<bool> {
     }
 }
 
-/// Returns whether to ask again soon. An error is the reason a person reads: nothing was changed then.
-async fn send(remote: &dyn Remote, added: &ServerDatabase, mut server: Server) -> Result<bool, String> {
+/// An error is the reason a person reads: nothing was changed then.
+async fn send(remote: &dyn Remote, added: &ServerDatabase, mut server: Server) -> Result<Next, String> {
     let id = added.id;
     let kind = added.program();
     let unexpected = |error: laravel::Error| {
@@ -451,12 +452,12 @@ async fn send(remote: &dyn Remote, added: &ServerDatabase, mut server: Server) -
     .await
     .map_err(unexpected)?
     {
-        return Ok(true);
+        return Ok(Next::Ask);
     }
     let job = job.to_string();
     match jobs::start(&connection, &jobs::install_database(&job, kind, &added.version)).await {
-        Ok(JobAnswer::Job(_)) => Ok(true),
-        Ok(JobAnswer::Busy { .. }) if stand_in_line(added, &server).await.map_err(unexpected)? => Ok(false),
+        Ok(JobAnswer::Job(_)) => Ok(Next::Ask),
+        Ok(JobAnswer::Busy { .. }) if stand_in_line(added, &server).await.map_err(unexpected)? => Ok(Next::Over),
         Ok(JobAnswer::Busy { .. }) => Err(format!(
             "{} is busy with another job. Nothing was changed. Try again when it is done.",
             server.name
@@ -467,7 +468,7 @@ async fn send(remote: &dyn Remote, added: &ServerDatabase, mut server: Server) -
             tracing::warn!(server_database_id = id, %error, "the server did not confirm an installation");
             match jobs::status(&connection, &job).await {
                 Ok(JobAnswer::Unknown) => Err(error.to_string()),
-                _ => Ok(true),
+                _ => Ok(Next::Ask),
             }
         }
     }
@@ -495,15 +496,16 @@ async fn stand_in_line(added: &ServerDatabase, server: &Server) -> laravel::Resu
     Ok(true)
 }
 
-async fn follow(remote: &dyn Remote, added: ServerDatabase, server: &Server) -> laravel::Result<bool> {
+async fn follow(remote: &dyn Remote, added: ServerDatabase, server: &Server) -> laravel::Result<Next> {
     let Some(job) = added.job_id else {
-        return Ok(false);
+        return Ok(Next::Over);
     };
     let sent = added.sent_at.unwrap_or(added.updated_at);
-    let (connection, news) = Box::pin(php_versions::ask(remote, server, job, sent)).await;
+    let silent = added.error.is_some().then_some(added.updated_at);
+    let (connection, news) = Box::pin(php_versions::ask(remote, server, job, sent, silent)).await;
     let status = match news {
         News::Job(status) => status,
-        News::NotYet => return Ok(true),
+        News::NotYet => return Ok(Next::Ask),
         News::NeverStarted(reason) => return over(&added, Some(reason)).await,
         News::Lost => {
             let reason = format!(
@@ -517,7 +519,7 @@ async fn follow(remote: &dyn Remote, added: ServerDatabase, server: &Server) -> 
             if added.error.as_ref() != Some(&note) {
                 update!(running(&added) { error: Some(note) }).await?;
             }
-            return Ok(true);
+            return Ok(Next::Silent);
         }
     };
     let mut log = added.log.0.clone();
@@ -539,8 +541,8 @@ async fn follow(remote: &dyn Remote, added: ServerDatabase, server: &Server) -> 
         .await?;
     }
     let reason = match status.state {
-        JobState::Running => return Ok(true),
-        JobState::Unknown if status.finished_at.is_none() => return Ok(true),
+        JobState::Running => return Ok(Next::Ask),
+        JobState::Unknown if status.finished_at.is_none() => return Ok(Next::Ask),
         JobState::Succeeded => None,
         JobState::Stopped => Some("It was stopped on the server. Try again: what is there already stays.".into()),
         JobState::Failed | JobState::Unknown => Some(explain(&status, added.program())),
@@ -595,8 +597,8 @@ fn explain(job: &JobStatus, kind: DatabaseKind) -> String {
     }
 }
 
-/// Saves how it ended, once, and only for the try that `added` is. Returns that nothing is left to ask.
-async fn over(added: &ServerDatabase, reason: Option<String>) -> laravel::Result<bool> {
+/// Saves how it ended, once, and only for the try that `added` is.
+async fn over(added: &ServerDatabase, reason: Option<String>) -> laravel::Result<Next> {
     let (id, job) = (added.id, added.job_id);
     db::transaction(async |_| {
         let Some(mut added) = ServerDatabase::query().lock_for_update().find(id).await? else {
@@ -671,7 +673,7 @@ async fn over(added: &ServerDatabase, reason: Option<String>) -> laravel::Result
         Ok(())
     })
     .await?;
-    Ok(false)
+    Ok(Next::Over)
 }
 
 /// Asks the server what its programs use, with the other care of a server. An older agent is not asked.

@@ -14,7 +14,7 @@ use sokmo_engine::php::PhpVersion;
 use super::php_versions::{self, News};
 use super::restore_tests;
 use crate::models::{ActorType, AuditLog, LineTone, PhpLeftover, PhpLine, Server, Site, SitePhpChange, User};
-use crate::services::jobs;
+use crate::services::jobs::{self, Next};
 use crate::services::remote::Remote;
 use crate::support::writes::won;
 
@@ -160,8 +160,8 @@ pub(super) async fn changing_on(server_id: u64) -> laravel::Result<bool> {
     Ok(found)
 }
 
-/// Sends the removal to the server, or asks how it is going. Returns whether to ask again soon.
-pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> laravel::Result<bool> {
+/// Sends the removal to the server, or asks how it is going.
+pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> laravel::Result<Next> {
     let site = Site::query()
         .filter(Site::id.eq(change.site_id))
         .first_or_fail()
@@ -169,15 +169,16 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
     let server = Server::find_or_fail(site.server_id).await?;
     let Some(job) = change.removal_job_id else {
         return match Box::pin(send(remote, &change, &site, &server)).await {
-            Ok(()) => Ok(true),
+            Ok(()) => Ok(Next::Ask),
             Err(reason) => over(change.id, Some(reason)).await,
         };
     };
     let sent = change.removal_sent_at.unwrap_or(change.updated_at);
-    let (_, news) = Box::pin(php_versions::ask(remote, &server, job, sent)).await;
+    let silent = change.removal_error.is_some().then_some(change.updated_at);
+    let (_, news) = Box::pin(php_versions::ask(remote, &server, job, sent, silent)).await;
     let status = match news {
         News::Job(status) => status,
-        News::NotYet => return Ok(true),
+        News::NotYet => return Ok(Next::Ask),
         News::NeverStarted(reason) => return over(change.id, Some(reason)).await,
         News::Lost => {
             let reason = format!(
@@ -190,7 +191,7 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
             if change.removal_error.as_ref() != Some(&note) {
                 update!(running(&change) { removal_error: Some(note) }).await?;
             }
-            return Ok(true);
+            return Ok(Next::Silent);
         }
     };
     let mut log = change.log.0.clone();
@@ -204,8 +205,8 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
         .await?;
     }
     let reason = match status.state {
-        JobState::Running => return Ok(true),
-        JobState::Unknown if status.finished_at.is_none() => return Ok(true),
+        JobState::Running => return Ok(Next::Ask),
+        JobState::Unknown if status.finished_at.is_none() => return Ok(Next::Ask),
         JobState::Succeeded => None,
         JobState::Stopped => Some("It was stopped on the server.".into()),
         JobState::Failed | JobState::Unknown => Some(php_versions::explain(&status)),
@@ -276,8 +277,8 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
     }
 }
 
-/// Saves how the removal ended, once. Returns that nothing is left to ask.
-async fn over(id: u64, reason: Option<String>) -> laravel::Result<bool> {
+/// Saves how the removal ended, once.
+async fn over(id: u64, reason: Option<String>) -> laravel::Result<Next> {
     db::transaction(async |_| {
         let known = SitePhpChange::find_or_fail(id).await?;
         let site = Site::query().lock_for_update().find_or_fail(known.site_id).await?;
@@ -336,5 +337,5 @@ async fn over(id: u64, reason: Option<String>) -> laravel::Result<bool> {
         Ok(())
     })
     .await?;
-    Ok(false)
+    Ok(Next::Over)
 }

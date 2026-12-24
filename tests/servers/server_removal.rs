@@ -1,7 +1,7 @@
 use crate::support;
 
 use crate::support::SignsIn as _;
-use app::jobs::{RemoveSite, RevokeDatabaseAccess};
+use app::jobs::{ProvisionServer, RemoveSite, RevokeDatabaseAccess, SwitchServerAgent};
 use app::models::{
     AuditLog, Deployment, DeploymentStatus, ProvisionStep, Release, Server, ServerMetric, ServerRole, ServerStatus,
     SetupStatus, Site, StepStatus, Team, TeamRole,
@@ -103,6 +103,90 @@ async fn a_server_with_sites_or_mid_setup_stays(app: Application) -> laravel::Re
         .assert_redirect_back_with_errors(&["server"]);
     assert!(Server::find(setting_up.id).await?.is_some());
 
+    Ok(())
+}
+
+/// Between two steps, and before the first one, no step runs.
+#[laravel::test]
+async fn a_server_that_a_setup_or_a_move_has_taken_stays_between_two_steps(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    for moves in [false, true] {
+        let mut server = Server::factory().recycle(&team).create().name("web-9").await?;
+        let long_ago = laravel::now().minus(4.hours());
+        if moves {
+            update!(server {
+                switching_agent: true,
+                agent_switch_started_at: &long_ago
+            })
+            .await?;
+        } else {
+            update!(server {
+                status: ServerStatus::Provisioning,
+                provision_started_at: &long_ago
+            })
+            .await?;
+        }
+        update!(server {
+            maintenance_id: Some(laravel::str::uuid7()),
+            maintenance_claimed: true,
+        })
+        .await?;
+        let remove = async || {
+            app.delete(format!("/servers/{}", server.public_id))
+                .signed_in_as(&user)
+                .json(json!({"confirmation": "web-9"}))
+                .await
+        };
+        let refused = remove().await;
+        refused.assert_invalid(&["server"]);
+        assert!(refused.text().contains("Sokmo is setting this server up right now."));
+        app.assert_model_exists(&server).await;
+
+        // Its worker died, and the recovery gives the server free.
+        app::actions::recovery::recover_lost_runs().await?;
+        remove().await.assert_redirect_to("/servers");
+        app.assert_model_missing(&server).await;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_setup_that_only_waits_goes_with_its_server(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let remote = support::FakeRemote::new();
+    let connections = remote.connections.clone();
+    remote.install(&app);
+    let (user, team) = support::owner().await?;
+    for moves in [false, true] {
+        let mut server = Server::factory().recycle(&team).create().name("web-9").await?;
+        if moves {
+            update!(server { switching_agent: true }).await?;
+        } else {
+            update!(server {
+                status: ServerStatus::Provisioning
+            })
+            .await?;
+        }
+        update!(server {
+            maintenance_id: Some(laravel::str::uuid7())
+        })
+        .await?;
+        app.delete(format!("/servers/{}", server.public_id))
+            .signed_in_as(&user)
+            .json(json!({"confirmation": "web-9"}))
+            .await
+            .assert_redirect_to("/servers");
+        app.assert_model_missing(&server).await;
+        // A worker that took the job in this moment finds no server.
+        if moves {
+            app.job(SwitchServerAgent::new(server)).await;
+        } else {
+            app.job(ProvisionServer::new(server)).await;
+        }
+    }
+    assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(ProvisionStep::query().count().await?, 0);
     Ok(())
 }
 

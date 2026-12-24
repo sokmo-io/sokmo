@@ -167,8 +167,8 @@ impl Drop for ProcessGroup {
     }
 }
 
-/// Sends each line of `pipe`. A line longer than [`MAX_LINE_BYTES`] is sent cut as soon as that
-/// much has arrived, and the rest of it is dropped, so memory stays bounded.
+/// Sends each line of `pipe`. A line longer than [`MAX_LINE_BYTES`] is sent cut, and marked, as soon
+/// as more than that has arrived. The rest of it is dropped, so memory stays bounded.
 async fn forward_lines(pipe: impl AsyncRead + Unpin, stream: OutputStream, lines: mpsc::Sender<OutputLine>) {
     let mut reader = BufReader::new(pipe);
     let mut line = Vec::new();
@@ -181,8 +181,9 @@ async fn forward_lines(pipe: impl AsyncRead + Unpin, stream: OutputStream, lines
         };
         let end = chunk.iter().position(|&b| b == b'\n');
         let part = &chunk[..end.unwrap_or(chunk.len())];
+        let room = MAX_LINE_BYTES - line.len();
+        let cut = !dropping && part.len() > room;
         if !dropping {
-            let room = MAX_LINE_BYTES - line.len();
             line.extend_from_slice(&part[..part.len().min(room)]);
         }
         let used = end.map_or(chunk.len(), |at| at + 1);
@@ -190,18 +191,16 @@ async fn forward_lines(pipe: impl AsyncRead + Unpin, stream: OutputStream, lines
 
         let complete = if end.is_some() {
             !std::mem::take(&mut dropping)
-        } else if !dropping && line.len() >= MAX_LINE_BYTES {
-            dropping = true;
-            true
         } else {
-            false
+            dropping |= cut;
+            cut
         };
-        if complete && send_line(&lines, stream, std::mem::take(&mut line)).await.is_err() {
+        if complete && send_line(&lines, stream, std::mem::take(&mut line), cut).await.is_err() {
             return;
         }
     }
     if !line.is_empty() && !dropping {
-        let _ = send_line(&lines, stream, line).await;
+        let _ = send_line(&lines, stream, line, false).await;
     }
 }
 
@@ -209,12 +208,13 @@ async fn send_line(
     lines: &mpsc::Sender<OutputLine>,
     stream: OutputStream,
     mut line: Vec<u8>,
+    cut: bool,
 ) -> Result<(), mpsc::error::SendError<OutputLine>> {
     while matches!(line.last(), Some(b'\r')) {
         line.pop();
     }
     let text = String::from_utf8_lossy(&line).into_owned();
-    lines.send(OutputLine { stream, text }).await
+    lines.send(OutputLine { stream, text, cut }).await
 }
 
 #[cfg(test)]
@@ -236,13 +236,92 @@ mod tests {
             .expect("the cut line arrives before the line ends")
             .unwrap();
         assert_eq!(line.text.len(), MAX_LINE_BYTES);
-        assert!(line.text.bytes().all(|b| b == b'a'));
+        assert!(line.text.bytes().all(|b| b == b'a') && line.cut);
 
         // The rest of that line is dropped; the next line arrives whole.
-        writer.write_all(b"aaa\r\nnext\r\nlast").await.unwrap();
+        writer.write_all(b"aaa\r\nnext\r\n").await.unwrap();
+        writer.write_all(&vec![b'b'; MAX_LINE_BYTES]).await.unwrap();
+        writer.write_all(b"\nlast").await.unwrap();
         drop(writer);
-        assert_eq!(rx.recv().await.unwrap().text, "next");
-        assert_eq!(rx.recv().await.unwrap().text, "last");
+        assert_eq!(rx.recv().await.unwrap(), OutputLine::stdout("next"));
+        // A line that just fits is whole.
+        assert_eq!(rx.recv().await.unwrap(), OutputLine::stdout("b".repeat(MAX_LINE_BYTES)));
+        assert_eq!(rx.recv().await.unwrap(), OutputLine::stdout("last"));
         assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_answers_about_400_php_sites_arrive_whole() {
+        use crate::php::extensions::PhpExtensions;
+        use crate::php::settings::PhpSettings;
+        use crate::php::usage::{self, Peak, PhpUsage, SiteUsage, Times};
+        use crate::php::{ChosenPhp, InstalledPhp, PhpStatus, PhpVersion, SiteExtensions};
+
+        async fn read(answer: &impl serde::Serialize) -> String {
+            let text = crate::agent::answer(answer).unwrap();
+            let (tx, mut rx) = mpsc::channel(8);
+            let reader = tokio::spawn(async move { forward_lines(text.as_bytes(), OutputStream::Stdout, tx).await });
+            let mut lines = Vec::new();
+            while let Some(line) = rx.recv().await {
+                lines.push(line.text);
+            }
+            reader.await.unwrap();
+            lines.join("\n")
+        }
+
+        let sites = 1_000..1_400;
+        let settings = PhpSettings {
+            memory: Some(512),
+            job_memory: Some(1024),
+            ..PhpSettings::default()
+        };
+        let status = PhpStatus {
+            terminal: Some(PhpVersion::V8_5),
+            suggested: Some(PhpVersion::V8_5),
+            other_php: None,
+            versions: vec![InstalledPhp {
+                version: PhpVersion::V8_5,
+                release: Some("8.5.1".into()),
+                ready: true,
+                sites: sites.clone().collect(),
+                in_use: true,
+                differences: None,
+            }]
+            .into(),
+            settings: sites
+                .clone()
+                .map(|site| ChosenPhp { site, settings })
+                .collect::<Vec<_>>()
+                .into(),
+            extensions: Vec::new().into(),
+            site_extensions: sites
+                .clone()
+                .map(|site| SiteExtensions {
+                    site,
+                    on: PhpExtensions::default(),
+                    until: Some(1_766_556_000),
+                    failing: vec!["redis".into()],
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        };
+        assert_eq!(PhpStatus::parse(&read(&status).await), Some(status));
+
+        let (peak, times) = (Peak { most: 1, at: 2 }, Times { count: 3, last: 4 });
+        let numbers: Vec<_> = sites
+            .map(|site| SiteUsage {
+                site,
+                read_at: 1_766_556_000,
+                running: Some(4),
+                usage: PhpUsage {
+                    memory: Some(peak),
+                    busy: Some(peak),
+                    slowest: Some(peak),
+                    full: Some(times),
+                    ..PhpUsage::default()
+                },
+            })
+            .collect();
+        assert_eq!(usage::parse(&read(&numbers).await), Some(numbers));
     }
 }

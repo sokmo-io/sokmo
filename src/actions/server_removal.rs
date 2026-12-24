@@ -40,10 +40,12 @@ pub async fn remove(user: &User, server: &Server, confirmation: Option<&str>) ->
         {
             invalid!(server => "Sokmo is asking DigitalOcean for this droplet right now. Wait until the page shows how that ended, then remove it.");
         }
-        let setting_up = ProvisionStep::query()
-            .filter(ProvisionStep::server_id.eq(server.id) & ProvisionStep::status.eq(StepStatus::Running))
-            .exists()
-            .await?;
+        // No step runs before the first one, between two of them, and while an old server moves to the agent.
+        let setting_up = server.maintenance_claimed
+            || ProvisionStep::query()
+                .filter(ProvisionStep::server_id.eq(server.id) & ProvisionStep::status.eq(StepStatus::Running))
+                .exists()
+                .await?;
         if setting_up {
             invalid!(server => "Sokmo is setting this server up right now. Wait for the step to finish, then remove it.");
         }

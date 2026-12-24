@@ -17,8 +17,8 @@
 # provision steps (packages, PostgreSQL 18, firewall, web server) from that release,
 # creates the `sokmo-panel` user and the panel's database, writes .env with a new
 # APP_KEY, migrates, and starts the panel under systemd behind the web server. An upgrade
-# saves the database in /var/backups/sokmo first. The last step installs the updater
-# (ops/update.sh), which lets the panel ask for a newer release.
+# saves the database in /var/backups/sokmo first. It also installs the updater (ops/update.sh),
+# which lets the panel ask for a newer release.
 #
 # Rerunning is safe and upgrades in place: .env, the database and storage are
 # kept, and the last five releases stay on disk. A run that stopped halfway
@@ -57,6 +57,9 @@ state_dir=/var/lib/sokmo-installer
 rollback_dir=$state_dir/previous
 # What the last good install used. The updater reads it as data.
 settings=$state_dir/settings
+# There while the web server may not have taken the panel's new site: the file, and the name that the old
+# one has now, or `none`.
+site_note=$state_dir/site-before
 # The web server of the first install. An installation from before there was a choice has no such file.
 web_server_file=$state_dir/web-server
 backup_dir=/var/backups/sokmo
@@ -588,6 +591,7 @@ roll_back() {
 # finding it here means this run, or one before it that was killed, did not finish.
 clean_up() {
     set +e
+    put_site_back
     if [[ -d $rollback_dir ]]; then
         # Not `( … ) ||`: bash would ignore set -e inside it.
         (
@@ -791,6 +795,8 @@ EOF
 [Unit]
 Description=Finish a Sokmo update that a restart cut off
 After=sokmo-web.service sokmo-worker.service sokmo-maintenance.service sokmo-background.service postgresql.service
+# When the web server refused the panel's new site, this puts the old one back and starts it again.
+After=caddy.service nginx.service
 
 [Service]
 Type=oneshot
@@ -991,17 +997,47 @@ web_server_problem() {
     fi
 }
 
+# Puts the panel's site back as it was before a run that ended before the web server took the new one.
+# Only the note in $state_dir says so: a file with another name beside the site can be somebody's own.
+# The old file needs no room on the disk: it is a second name, which the web server does not read.
+put_site_back() {
+    local file old service
+    rm -f /etc/caddy/sites/sokmo-panel.caddy.new /etc/nginx/sites/sokmo-panel.conf.new "$site_note.new"
+    [[ -f $site_note ]] || return 0
+    { read -r file && read -r old; } <"$site_note" || true
+    if [[ $old == none ]]; then
+        rm -f "$file"
+    elif [[ $old -ef $file ]]; then
+        # Cut off before the new file came: two names of one file, which mv refuses.
+        rm -f "$old"
+    elif [[ -f $old ]]; then
+        mv -fT "$old" "$file"
+    fi
+    if [[ $file == *.conf ]]; then service=nginx; else service=caddy; fi
+    # The run can have ended after the reload. After a power cut, the web server can have refused the new
+    # file at its start, and then it does not run.
+    systemctl reset-failed "$service.service" 2>/dev/null || true
+    systemctl reload-or-restart "$service.service" || warn "$service does not run. See: journalctl -u $service -n 50"
+    rm -f "$site_note"
+}
+
 configure_web_server() {
-    local name file previous='' problem_with
+    local name file old=none problem_with
     name=$(web_server_name "$web_server")
     if [[ $web_server == nginx ]]; then
         file=/etc/nginx/sites/sokmo-panel.conf
     else
         file=/etc/caddy/sites/sokmo-panel.caddy
     fi
-    if [[ -f $file ]]; then previous=$(<"$file"); fi
-    "${web_server}_site" >"$file"
-    chmod 644 "$file"
+    { "${web_server}_site" >"$file.new" && chmod 644 "$file.new" && sync "$file.new"; } ||
+        fail 3 "Could not write the panel's site for $name. Check the free disk space. The previous one stays."
+    if [[ -f $file ]]; then old=$(mktemp -u "$file.old.XXXXXX"); fi
+    { printf '%s\n' "$file" "$old" >"$site_note.new" && sync "$site_note.new"; } ||
+        fail 3 "Could not write to $state_dir. Check the free disk space. The panel's site stays as it was."
+    mv -fT "$site_note.new" "$site_note"
+    sync "$state_dir"
+    [[ $old == none ]] || ln "$file" "$old"
+    mv -fT "$file.new" "$file"
     problem_with=$(web_server_problem)
     if [[ -n $problem_with ]]; then
         problem_with="$name rejected the panel's site: $problem_with"
@@ -1010,9 +1046,13 @@ configure_web_server() {
         problem_with="$name could not load the panel's site. See: journalctl -u $web_server -n 50"
     fi
     if [[ -n $problem_with ]]; then
-        if [[ -n $previous ]]; then printf '%s\n' "$previous" >"$file"; else rm -f "$file"; fi
+        put_site_back
         fail 3 "The previous $name configuration is back. $problem_with"
     fi
+    # In this order: without the old file, the note asks for nothing.
+    [[ $old == none ]] || rm "$old"
+    rm "$site_note"
+    sync "${file%/*}"
     ok "$name serves https://$domain"
 }
 
@@ -1085,6 +1125,8 @@ main() {
     trap 'exit 141' PIPE
     trap 'exit 143' TERM
     trap on_exit EXIT
+    # The provision steps may load the web server's files.
+    put_site_back
     choose_web_server
     if [[ $version == latest ]]; then
         version=$(latest_tag)
@@ -1116,8 +1158,9 @@ main() {
     wait_until_up "$release" ||
         fail 3 "The panel was not healthy within 30 seconds: $problem. See: journalctl -u sokmo-web -n 100"
     forget_previous
-    configure_web_server
+    # First, so that after a power cut the boot unit of this release puts the panel's site back.
     install_updater
+    configure_web_server
     save_settings
     prune_releases
 
