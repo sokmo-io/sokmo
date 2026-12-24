@@ -2,7 +2,7 @@
 
 import type { BarDatum } from '@/components/charts';
 import { formatDuration, formatLatency, formatTime, plural } from '@/lib/format';
-import { passed } from '@/lib/health';
+import { median, passed } from '@/lib/health';
 import type { HealthCheck, SiteAnswerTimes, SiteChange, WhatChanged } from '@/types/models';
 
 import { siteTabHref } from './siteParts';
@@ -85,6 +85,9 @@ export interface ChangeStrip {
 
 const HOUR = 3_600_000;
 
+/** One very slow answer must not press all the others flat, so a bar ends at four usual ones. */
+const highest = (times: number[]) => 4 * (median(times) ?? 0) || Infinity;
+
 /**
  * The checks around the moment it went down. Sokmo keeps each check of the last hour and one number for every hour
  * before, so a site that is down for longer shows hours. After most of a day there is nothing left to compare.
@@ -97,6 +100,7 @@ export function changeStrip(changed: WhatChanged, pulse: HealthCheck[], day: Sit
             return at < 0 ? [] : [{ change, at: Math.min(at, 1) }];
         });
     const times = pulse.map((check) => Date.parse(check.checked_at));
+    const top = highest(pulse.flatMap((check) => (passed(check) ? (check.response_ms ?? []) : [])));
     if (pulse.some((check, i) => times[i] < since && passed(check))) {
         return {
             range: 'last hour',
@@ -113,10 +117,10 @@ export function changeStrip(changed: WhatChanged, pulse: HealthCheck[], day: Sit
                 fullHeight: !passed(check),
                 parts: [
                     {
-                        value: check.response_ms ?? 0,
+                        value: Math.min(check.response_ms ?? 0, top),
                         tone: passed(check) ? 'ok' : 'bad',
                         name: passed(check) ? 'OK' : 'Failed',
-                        display: check.response_ms == null ? 'time not known' : undefined,
+                        display: check.response_ms == null ? 'time not known' : formatLatency(check.response_ms),
                     },
                 ],
             })),
@@ -126,6 +130,7 @@ export function changeStrip(changed: WhatChanged, pulse: HealthCheck[], day: Sit
     const every = day.every * 1000;
     if (since - from < 2 * HOUR || !day.steps.some((step) => step.typical !== undefined)) return null;
     const until = from + every * day.steps.length;
+    const typical = highest(day.steps.flatMap((step) => step.typical ?? []));
     return {
         range: 'last 24 hours',
         ends: [day.from, day.at],
@@ -140,7 +145,7 @@ export function changeStrip(changed: WhatChanged, pulse: HealthCheck[], day: Sit
                 fullHeight: down,
                 parts: [
                     {
-                        value: step.typical ?? 0,
+                        value: Math.min(step.typical ?? 0, typical),
                         tone: step.failed > 0 ? 'bad' : 'ok',
                         name: down ? 'Failed' : 'Typical answer',
                         display: step.typical === undefined ? 'none' : formatLatency(step.typical),

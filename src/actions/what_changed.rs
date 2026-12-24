@@ -332,12 +332,19 @@ fn environment(entry: &AuditLog, request: Option<&AuditLog>) -> (ChangeKind, Str
         [first @ .., last] => (format!("{} and {last}", first.join(", ")), true),
     };
     let what = if removed { "removed" } else { "changed" };
-    let note = if entry.result == "failed" {
-        "The change did not end well."
-    } else if says("restarted") {
-        "The app was restarted at once."
-    } else {
-        "The app was not restarted after it."
+    let health = entry
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("health")?.as_i64())
+        .unwrap_or_default();
+    let note = match (says("restarted"), entry.result == "failed") {
+        (true, false) => "The app was restarted at once.".to_owned(),
+        (true, true) if health > 0 => {
+            format!("The app was restarted at once, and its health check answered {health}.")
+        }
+        (true, true) => "The app was restarted at once, and its health check got no answer.".to_owned(),
+        (false, true) => "It did not reach the app.".to_owned(),
+        (false, false) => "The app was not restarted after it.".to_owned(),
     };
     (
         ChangeKind::Environment,
@@ -378,7 +385,11 @@ fn other(entry: &AuditLog) -> Option<(ChangeKind, String, Option<String>)> {
                 .and_then(|meta| meta.get("changed")?.as_array())
                 .map(|list| list.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
-            let note = (!changed.is_empty()).then(|| changed.join(", "));
+            let mut note = changed.join(", ") + ".";
+            if let Some(first) = note.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            let note = (!changed.is_empty()).then_some(note);
             return Some((ChangeKind::Php, "The PHP settings changed".to_owned(), note));
         }
         "site.database_password" => (ChangeKind::Database, "The database got a new password".to_owned()),

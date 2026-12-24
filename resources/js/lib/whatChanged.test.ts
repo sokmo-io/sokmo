@@ -72,6 +72,13 @@ describe('the strip above the changes', () => {
         expect(strip?.bars.filter((bar) => bar.fullHeight)).toHaveLength(6);
     });
 
+    it('does not let one slow answer press the others flat', () => {
+        const slow = pulse.map((check, i) => (i === 20 ? { ...check, response_ms: 4900 } : check));
+        const parts = changeStrip(changed(), slow, day)!.bars.map(({ parts: [part] }) => part);
+        expect(parts[20]).toMatchObject({ value: 160, display: expect.stringMatching(/^4\.9/) });
+        expect(parts[21].value).toBe(40);
+    });
+
     it('shows hours once the last hour has no good check, and nothing after most of a day', () => {
         const allBad = pulse.map((check) => ({ ...check, status_code: 500 }));
         const later = { ...changed(change(120)), since: minutesFrom(-6 * 60) };
