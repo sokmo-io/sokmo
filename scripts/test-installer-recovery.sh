@@ -548,7 +548,9 @@ WEB=nginx install_panel good || die "an install with Nginx"
 [[ $(cat "$root/web-step") == "07-nginx.sh http://127.0.0.1:8000/internal/certificates" && $(cat "$root/first-step") == "nginx 1" ]] ||
     die "the Nginx steps: $(cat "$root/web-step"), $(cat "$root/first-step")"
 site=$root/etc/nginx/sites/sokmo-panel.conf
-[[ ! -e $root/etc/caddy/sites/sokmo-panel.caddy && $(grep -c '^    server_name panel\.example\.com;$' "$site") == 1 ]] || die "no Nginx site"
+# The panel's address has two servers: HTTPS, and port 80 that leads there.
+[[ ! -e $root/etc/caddy/sites/sokmo-panel.caddy && $(grep -c '^    server_name panel\.example\.com;$' "$site") == 2 ]] || die "no Nginx site"
+[[ $(grep -B3 '^    server_name panel\.example\.com;$' "$site") == *'listen 80;'* ]] || die "the panel's address has nothing on port 80"
 if grep -q "$root" <(sed "s#$root/var/lib/sokmo-certificates/www##" "$site"); then die "another path in the Nginx site"; fi
 grep -qF 'return 308 https://$host$request_uri;' "$site" || die "a variable of Nginx was filled in by the shell"
 printf 'server { listen 443; }\n' >"$work/old.conf"
