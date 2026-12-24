@@ -99,13 +99,9 @@ export function TeamSafety({
     const present = (['covered', ...siteGroups.slice(0, -1)] as SiteGroup[]).filter((group) => counts[group] > 0);
 
     return (
-        <Card as="section" aria-labelledby="safe-title" className="flex flex-col gap-3.5 pt-4">
+        <Card as="section" aria-labelledby="safe-title" className="flex flex-col gap-3 pt-3">
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 px-4">
-                <h2
-                    id="safe-title"
-                    role="status"
-                    className="display text-[19px] leading-7 text-balance text-fg max-sm:text-[17px] max-sm:leading-6"
-                >
+                <h2 id="safe-title" role="status" className="text-[14px] leading-5 font-medium text-pretty text-fg">
                     {sentence(sites.length, counts.covered, counts.other)}
                 </h2>
                 {summary && (

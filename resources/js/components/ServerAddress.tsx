@@ -4,8 +4,8 @@ import { cn } from '@/lib/cn';
 
 import { sshCommand, useCopy } from './Ident';
 
-/** A server that nobody has connected yet has this one. */
-export const knownAddress = (ip: string) => ip !== '0.0.0.0';
+/** A server that nobody has connected yet has none: its own page gets 0.0.0.0, and a list gets nothing. */
+export const knownAddress = (ip: string) => ip !== '' && ip !== '0.0.0.0';
 
 /** The address of a server. A click anywhere on it copies it, also inside a row or card that opens the server. */
 export function ServerAddress({ ip, className }: { ip: string; className?: string }) {

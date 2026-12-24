@@ -67,9 +67,9 @@ export function StateCard({
     );
 
     return (
-        <Card as="section" aria-labelledby="state-title" className="flex flex-col gap-3.5 px-5 py-4 max-sm:px-4">
+        <Card as="section" aria-labelledby="state-title" className="flex flex-col gap-3 px-4 py-3">
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1.5">
-                <h2 id="state-title" role="status" className="display text-[21px] leading-7 text-balance text-fg">
+                <h2 id="state-title" role="status" className="text-[14px] leading-5 font-medium text-pretty text-fg">
                     {sentence}
                 </h2>
                 {silent ? (
@@ -93,15 +93,12 @@ export function StateCard({
             {!listed && present.length > 1 && (
                 <>
                     <StateBar states={states} />
-                    <ul
-                        className="-mx-1.5 -my-1 flex flex-wrap gap-x-1.5 max-sm:grid max-sm:grid-cols-3 max-sm:-my-2"
-                        aria-label="Sites by state"
-                    >
+                    <ul className="-mx-1.5 -my-1 flex flex-wrap gap-x-1.5 max-sm:-my-2" aria-label="Sites by state">
                         {present.map((state) => (
                             <li key={state}>
                                 <Link
                                     href={inProject(`/sites?status=${state}`)}
-                                    className="tap-compact inline-flex h-7 items-center gap-2 rounded-md px-1.5 text-ui text-fg-muted hover:bg-hover hover:text-fg max-lg:h-9 pointer-coarse:h-11"
+                                    className="tap-compact inline-flex h-7 items-center gap-2 rounded-md px-1.5 text-ui whitespace-nowrap text-fg-muted hover:bg-hover hover:text-fg max-lg:h-9 pointer-coarse:h-11"
                                 >
                                     <StateShape state={state} />
                                     <span className="trim-text">

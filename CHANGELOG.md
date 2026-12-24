@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The sentence at the top of the Overview and of Backups is as small as the rest of the page. It was as large as the
+page's own title. A server that is not connected yet has no copy button without an address any more.
+
 Sokmo suggests **Nginx** for a new server, in every form, over MCP and in the panel's installer. In our measurements it
 answers more requests on one core and needs less memory than Caddy. Caddy stays a choice: it has HTTP/3 and certificates
 built in. Servers and panels that run keep the web server they have.

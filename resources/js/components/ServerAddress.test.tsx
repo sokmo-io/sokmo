@@ -40,8 +40,8 @@ test('a click on the address copies it and does not open what is around it', asy
     expect(document.querySelector('button')!.title).toBe('Copied');
 });
 
-test('a server that is not connected yet has no address to copy', async () => {
-    await show(<ServerAddress ip="0.0.0.0" />);
+test.each(['0.0.0.0', ''])('a server that is not connected yet has no address to copy (%j)', async (ip) => {
+    await show(<ServerAddress ip={ip} />);
     expect(document.querySelector('button')).toBeNull();
 });
 
