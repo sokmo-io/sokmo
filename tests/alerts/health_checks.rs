@@ -231,6 +231,7 @@ async fn silent_sites_do_not_hold_back_the_answers_of_the_others(_app: Applicati
 
 #[laravel::test]
 async fn a_site_without_checks_is_not_healthy(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
     let (user, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 1).await?;
     let server = Server::find_or_fail(site.server_id).await?;

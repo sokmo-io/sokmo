@@ -309,6 +309,7 @@ async fn a_site_that_is_down_for_days_has_a_log_that_was_read_in_part(app: Appli
 /// The mark in the log stands where visitors got the release, not where somebody asked for it.
 #[laravel::test]
 async fn a_deploy_says_when_it_went_live(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
     let shop = Shop::down().await?;
     let release = Release::factory().for_(Release::site, &shop.site).create().await?;
     let asked = laravel::now().timestamp();

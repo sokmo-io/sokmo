@@ -104,6 +104,7 @@ async fn a_database_server_is_asked_once_an_hour(app: Application) -> laravel::R
 /// The server says the sizes of PostgreSQL, and then that MySQL did not answer.
 #[laravel::test]
 async fn one_program_that_is_down_does_not_hide_the_sizes_of_the_other(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
     let _queue = laravel::queue::fake();
     let (owner, team) = support::owner().await?;
     let web = server(&team, ServerRole::App).await?;
