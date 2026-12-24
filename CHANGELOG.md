@@ -13,6 +13,9 @@ next update.
 
 When a setup step fails, the page shows the line that says what to do. Before, it could show a warning from just before it.
 
+The **PHP** page of a site on an app server says "System" for the memory that stays free, not "System and database". **Add a
+server** and the search say that a server can have MySQL too.
+
 The icon of the scheduler is a calendar with a clock now, so it is no longer taken for a plain date.
 
 **Deploy again** on the page of a site opens the review again. It always answered that the build was not found, because it

@@ -67,7 +67,7 @@ const values: PhpValues = {
             from_off: null,
         },
     ],
-    memory: { total: 3891, kept: 1152 },
+    memory: { total: 3891, kept: 1152, database: true },
     neighbours: 2,
 };
 const dirty = vi.fn();

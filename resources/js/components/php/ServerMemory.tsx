@@ -21,7 +21,7 @@ function layersOf(site: string, { memory, neighbours }: PhpValues, use: PhpUse):
         {
             key: 'kept',
             mb: memory!.kept,
-            label: 'System and database',
+            label: memory!.database ? 'System and database' : 'System',
             note: `${megabytes(memory!.kept)}, always kept`,
             look: 'php-kept',
         },
