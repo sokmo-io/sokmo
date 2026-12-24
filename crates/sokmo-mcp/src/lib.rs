@@ -41,14 +41,14 @@ pub use audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 pub use auth::{TokenVerifier, VerifyError};
 pub use http::{McpBody, McpConfig, McpService};
 pub use panel::{
-    AppCommand, AppLog, AppPhp, BackupState, Backups, BranchList, BuildState, BuildWorkflow, Caller, CommandResult,
-    ConnectCommand, Daemon, DaemonKind, DaemonRestarted, DatabaseChoice, DatabaseQueued, DeployLog, Deployment,
-    DeploymentStarted, DeploymentStatus, DeploymentStep, DnsRecord, DnsStatus, EnvKey, EnvList, EnvType, EnvValue,
-    FailedJob, FailureKind, FolderApp, Found, HealthCheck, JobRetried, MAX_APP_LOG_LINES, MeasurementStatus, Member,
-    MemberList, MemberRole, MetricPoint, MetricsSnapshot, MetricsWindow, NewServer, NewSite, PanelApi, PanelError,
-    Provider, QueueCounts, QueueState, QueueStatus, Release, Repository, RepositoryApp, RepositoryList, Runtime,
-    Server, ServerList, ServerMetrics, ServerStatus, SetEnv, Site, SiteCreated, SiteList, SiteState, SiteStatus,
-    StepStatus, Trigger, WebServer, WrongDnsRecord,
+    AppCommand, AppLog, AppPhp, BackupState, Backups, BranchList, BuildState, BuildWorkflow, Caller, ChangedBefore,
+    CommandResult, ConnectCommand, Daemon, DaemonKind, DaemonRestarted, DatabaseChoice, DatabaseQueued, DeployLog,
+    Deployment, DeploymentStarted, DeploymentStatus, DeploymentStep, DnsRecord, DnsStatus, EnvKey, EnvList, EnvType,
+    EnvValue, FailedJob, FailureKind, FolderApp, Found, HealthCheck, JobRetried, MAX_APP_LOG_LINES, MeasurementStatus,
+    Member, MemberList, MemberRole, MetricPoint, MetricsSnapshot, MetricsWindow, NewServer, NewSite, PanelApi,
+    PanelError, Provider, QueueCounts, QueueState, QueueStatus, Release, Repository, RepositoryApp, RepositoryList,
+    Runtime, Server, ServerList, ServerMetrics, ServerStatus, SetEnv, Site, SiteChange, SiteCreated, SiteList,
+    SiteState, SiteStatus, StepStatus, Trigger, WebServer, WrongDnsRecord,
 };
 pub use scope::{ParseScopeError, Scope, authorize};
 pub use server::{FORBIDDEN, SokmoMcp};

@@ -686,6 +686,52 @@ const testWeeks = {
     failed: ['passed', 'passed', 'not_run', 'passed', 'skipped', 'none', 'passed', 'failed'],
     overdue: ['passed', 'passed', 'passed', 'skipped', 'none', 'not_run', 'skipped', 'skipped'],
 };
+const minutesAgo = (minutes) => new Date(Date.now() - minutes * 6e4).toISOString();
+const change = (kind, ago, what, note, by, more = {}) => ({
+    kind,
+    what,
+    note,
+    by,
+    agent: false,
+    at: minutesAgo(ago),
+    good_minutes: null,
+    deployment: null,
+    server: null,
+    ...more,
+});
+const downChanges = [
+    change(
+        'environment',
+        7,
+        'WAREHOUSE_STOCK_SYNCHRONISATION_DATABASE_PASSWORD, DB_HOST and 4 more keys were changed',
+        'The app was restarted at once.',
+        'Alexandria Featherstonehaugh-Montgomery',
+    ),
+    change(
+        'deploy',
+        47,
+        '8c1f2ab went live: Ship the gift cards of the winter campaign to every shop',
+        null,
+        'claude',
+        {
+            agent: true,
+            deployment: 'a',
+            good_minutes: 41,
+        },
+    ),
+    change('server', 900, 'PostgreSQL was restarted on acme-logistics-europe-web-1', null, 'Jo', { server: 'a' }),
+    change('php', 2400, 'PHP changed from 8.4 to 8.5', null, 'Jo'),
+];
+const siteDown = (minutes, changes, more = 0) => ({
+    site: { status: 'down', server_unreachable: false },
+    pulse: Array.from({ length: 60 }, (_, i) => ({
+        status_code: 59 - i < minutes ? 500 : 200,
+        response_ms: 30 + ((i * 7) % 20),
+        checked_at: minutesAgo(59 - i),
+    })),
+    what_changed: { since: minutesAgo(minutes), hours: 48, more, changes },
+});
+
 /** A test passed this week, a week ago or, when none ran for long, five weeks ago. */
 const passedAt = (state) =>
     new Date(Date.now() - 9e6 - (state === 'passed' ? 0 : state === 'overdue' ? 35 : 7) * 864e5).toISOString();
@@ -1316,6 +1362,9 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                 app_news: { sha: 'a1b2c3d', live: true, php: null, extensions: [imagick], failing: [], queue: null },
             },
         },
+        { name: 'site-down', path: `/sites/${longSite}`, props: siteDown(6, downChanges) },
+        { name: 'site-down-hours', path: `/sites/${longSite}`, props: siteDown(400, downChanges.slice(1), 12) },
+        { name: 'site-down-unknown', path: `/sites/${longSite}`, props: siteDown(6, []) },
         {
             name: 'site-app-news',
             path: `/sites/${longSite}`,

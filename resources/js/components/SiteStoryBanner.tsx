@@ -7,6 +7,7 @@ import { cn } from '@/lib/cn';
 import { siteTabHref } from '@/lib/siteParts';
 import type { IconName } from '@/lib/status';
 import type { SiteStory, StoryStep } from '@/lib/siteStory';
+import { changeHref, changeIcon } from '@/lib/whatChanged';
 
 /** What a step does here, for the steps that are not a link. */
 export interface StoryActions {
@@ -68,6 +69,12 @@ function look(step: StoryStep, siteId: string, actions: StoryActions): StepLook 
             return { label: 'Deploy again', icon: 'rocket', onClick: actions.onRedeploy };
         case 'github':
             return { label: 'Set up GitHub', icon: 'github', href: '/github' };
+        case 'change':
+            return {
+                label: 'Review the change',
+                icon: changeIcon[step.change.kind],
+                href: changeHref(siteId, step.change) ?? '/audit',
+            };
         case 'log-line':
             return {
                 label: `See line ${step.line} of the log`,

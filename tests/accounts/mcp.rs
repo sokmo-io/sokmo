@@ -1,10 +1,11 @@
 use crate::support;
 
 use app::models::{
-    AccessToken, AuditLog, BackupEvery, BackupPlan, DaemonKind, Deployment, DeploymentStatus, DeploymentStep,
-    Membership, Provider, Runtime, Server, ServerMetric, ServerRole, SetupStatus, Site, SiteDatabase, StepStatus,
-    TeamRole, TokenScope, Trigger, WebServer,
+    AccessToken, ActorType, AuditLog, BackupEvery, BackupPlan, DaemonKind, Deployment, DeploymentStatus,
+    DeploymentStep, Membership, Provider, Runtime, Server, ServerMetric, ServerRole, SetupStatus, Site, SiteDatabase,
+    SiteStatus, StepStatus, TeamRole, TokenScope, Trigger, WebServer,
 };
+use app::notifications::SiteMonitor;
 use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::TestResponse;
@@ -140,6 +141,53 @@ async fn deployments_and_releases_say_what_built_them_when_known(app: Applicatio
         "{status}"
     );
     assert_eq!(ask("deploy_log").await["deployment"]["built_with"], "Go 1.27.1");
+    Ok(())
+}
+
+#[laravel::test]
+async fn site_status_says_what_changed_before_the_site_went_down(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (user, team) = support::member(TeamRole::Owner).await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let token = AccessToken::issue(&user, "status", TokenScope::Read).await?;
+    let changed = async || {
+        mcp(
+            &app,
+            Some(&token.plain_text),
+            call("site_status", json!({"site_id": site.id})),
+        )
+        .await
+        .json()["result"]["structuredContent"]["changed_before"]
+            .clone()
+    };
+    assert_eq!(changed().await, Value::Null);
+
+    let since = laravel::now().timestamp();
+    create!(AuditLog {
+        team_id: team.id,
+        actor_type: ActorType::User,
+        actor_name: "Jo",
+        action: "env.update",
+        target: &site.domain,
+        result: "succeeded",
+        meta: json!({ "keys": ["DB_PASSWORD"], "restarted": true }),
+        created_at: since,
+    })
+    .await?;
+    create!(SiteMonitor {
+        site_id: site.id,
+        failing_since: since,
+    })
+    .await?;
+    update!(Site::query().filter(Site::id.eq(site.id)) {
+        status: SiteStatus::Down
+    })
+    .await?;
+
+    let changed = changed().await;
+    assert_eq!(changed["since"], since.to_string());
+    assert_eq!(changed["changes"][0]["what"], "DB_PASSWORD was changed");
+    assert_eq!(changed["changes"][0]["by"], "Jo");
     Ok(())
 }
 

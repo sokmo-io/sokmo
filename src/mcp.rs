@@ -21,6 +21,7 @@ use sokmo_mcp::{
 
 use crate::actions;
 use crate::actions::deployments::{Actor, NotSetUp, SiteBusy};
+use crate::actions::what_changed::WhatChanged;
 use crate::http::handlers::backups::{Coverage, Of, SiteCoverage};
 use crate::models::{
     AccessToken, ActorType, AuditLog, BackupEvery, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
@@ -1043,6 +1044,7 @@ impl PanelApi for Panel {
                 let daemons = site.daemons().order_by(Daemon::id).get().await.map_err(internal)?;
                 let kept = kept_releases(&site).await?;
                 let coverage = SiteCoverage::load(Of::Site(site.id)).await.map_err(internal)?;
+                let changed = WhatChanged::load(&site).await.map_err(internal)?;
 
                 Ok(sokmo_mcp::SiteStatus {
                     backups: coverage.into_iter().next().map(backups),
@@ -1077,6 +1079,20 @@ impl PanelApi for Panel {
                         })
                         .collect(),
                     releases_kept: kept.iter().map(release).collect(),
+                    changed_before: changed.map(|changed| sokmo_mcp::ChangedBefore {
+                        since: time(changed.since),
+                        hours: changed.hours,
+                        changes: changed
+                            .changes
+                            .into_iter()
+                            .map(|change| sokmo_mcp::SiteChange {
+                                at: time(change.at),
+                                what: change.what,
+                                note: change.note,
+                                by: change.by,
+                            })
+                            .collect(),
+                    }),
                 })
             })
             .await

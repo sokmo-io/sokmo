@@ -6,6 +6,7 @@ use laravel::model::{BelongsTo, create, model, update};
 use laravel::time::Timestamp;
 
 use crate::actions::server_alerts;
+use crate::actions::what_changed::WhatChanged;
 use crate::models::Site;
 use crate::notifications::{
     NotificationSettings, Subject, notify, notify_with, outage_ended, outage_failed, site_down, site_recovered,
@@ -108,6 +109,11 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     if failures < threshold || server_alerts::explains(site, failing_since).await? {
         return Ok(());
     }
+    // The alert goes out without it when it cannot be read.
+    let changed = WhatChanged::before(site, failing_since)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, site.id = site.id, "could not read what changed on the site"))
+        .ok();
     db::transaction(async |_| {
         keep(site).await?;
         let opened = update!(this_site
@@ -119,7 +125,7 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         if opened == 1 {
             outage_failed(Subject::Site(site), failing_since).await?;
             let failures = u32::try_from(failures).unwrap_or(u32::MAX);
-            Box::pin(notify(site_down(site, failures, status_code))).await?;
+            Box::pin(notify(site_down(site, failures, status_code, changed.as_ref()))).await?;
         }
         Ok(())
     })

@@ -1,0 +1,506 @@
+//! What changed on a site and its servers before the site went down, read from the diary. It says
+//! what came before and never that it was the cause.
+
+use std::collections::HashMap;
+
+use laravel::str::Uuid;
+use laravel::time::{Dates, Timestamp, ToSpan};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::models::{
+    ActorType, AuditLog, Deployment, DeploymentStatus, DomainChangeState, HealthCheck, Server, ServerMetric, Site,
+    SiteDomainChange, SiteStatus, short_sha,
+};
+use crate::notifications::SiteMonitor;
+
+/// How far back it looks.
+const HOURS: i64 = 48;
+/// How many changes the page lists.
+const LISTED: usize = 5;
+/// The newest diary entries it reads. Most changes write two.
+const READ: u64 = 100;
+/// The job that makes a change writes its end after the app has restarted, so the first failed
+/// check can come before that entry.
+const LATE_MINUTES: i64 = 5;
+/// A backup only counts when it ran at that moment.
+const BACKUP_MINUTES: i64 = 5;
+/// A shorter good time after a deploy says nothing.
+const GOOD_MINUTES: i64 = 5;
+const NAMED_KEYS: usize = 3;
+
+const ON_THE_SITE: [&str; 21] = [
+    "deploy",
+    "rollback",
+    "env.update",
+    "set_env",
+    "site.php",
+    "site.php_settings",
+    "site.php_extensions",
+    "site.database_password",
+    "site.main_domain",
+    "site.domain.add",
+    "site.domain.remove",
+    "site.domain.update",
+    "site.health_path",
+    "site.update",
+    "site.setup",
+    "daemon.restart",
+    "restart_daemon",
+    "restore.switched",
+    "restore.returned",
+    "backup.start",
+    "backup.finish",
+];
+
+const ON_THE_SERVER: [&str; 7] = [
+    "agent.update",
+    "server.agent",
+    "server.address",
+    "server.php_remove",
+    "server.postgres_restart",
+    "server.provision",
+    "server.restart_services",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Deploy,
+    Rollback,
+    Environment,
+    Php,
+    Domain,
+    Settings,
+    Database,
+    Restart,
+    Backup,
+    Server,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Change {
+    pub kind: ChangeKind,
+    /// "DB_PASSWORD was changed". Names, never a value.
+    pub what: String,
+    pub note: Option<String>,
+    /// Who did it. `None` when nobody in Sokmo did.
+    pub by: Option<String>,
+    /// An AI agent did it over MCP.
+    pub agent: bool,
+    pub at: Timestamp,
+    /// For a deploy: how many minutes every check passed between it and the first failed one.
+    pub good_minutes: Option<i64>,
+    pub deployment: Option<Uuid>,
+    /// For a change on a server.
+    pub server: Option<Uuid>,
+}
+
+/// The changes before a site went down, the nearest first.
+#[derive(Debug, Serialize)]
+pub struct WhatChanged {
+    /// When the checks began to fail.
+    pub since: Timestamp,
+    pub hours: i64,
+    pub changes: Vec<Change>,
+    /// Older ones that are not in the list.
+    pub more: usize,
+}
+
+impl WhatChanged {
+    /// `None` for a site that is not down.
+    pub async fn load(site: &Site) -> laravel::Result<Option<Self>> {
+        if site.status != SiteStatus::Down {
+            return Ok(None);
+        }
+        let since = SiteMonitor::query()
+            .filter(SiteMonitor::site_id.eq(site.id))
+            .value(SiteMonitor::failing_since)
+            .await?
+            .flatten();
+        match since {
+            Some(since) => Ok(Some(Self::before(site, since).await?)),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn before(site: &Site, since: Timestamp) -> laravel::Result<Self> {
+        let servers = servers(site).await?;
+        let mut changes = diary(site, &servers, since).await?;
+        changes.extend(starts(&servers, since).await?);
+        changes.sort_by_key(|change| std::cmp::Reverse(change.at));
+        good_times(site, since, &mut changes).await?;
+        let more = changes.len().saturating_sub(LISTED);
+        changes.truncate(LISTED);
+        Ok(Self {
+            since,
+            hours: HOURS,
+            changes,
+            more,
+        })
+    }
+
+    /// The nearest change, when it was at most `minutes` before.
+    pub fn nearest(&self, minutes: i64) -> Option<&Change> {
+        self.changes
+            .first()
+            .filter(|change| change.at >= self.since.minus(minutes.minutes()))
+    }
+}
+
+async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Result<Vec<Change>> {
+    let mut domains = SiteDomainChange::query()
+        .filter(SiteDomainChange::site_id.eq(site.id) & SiteDomainChange::state.eq(DomainChangeState::Done))
+        .pluck(SiteDomainChange::from_domain)
+        .await?;
+    domains.push(site.domain.clone());
+    let names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
+    let mut entries = AuditLog::query()
+        .filter(AuditLog::team_id.eq(site.team_id))
+        .filter(
+            (AuditLog::target.is_in(domains) & AuditLog::action.is_in(ON_THE_SITE))
+                | (AuditLog::target.is_in(names) & AuditLog::action.is_in(ON_THE_SERVER)),
+        )
+        .filter(AuditLog::created_at.ge(since.minus(HOURS.hours())))
+        .filter(AuditLog::created_at.le(since.plus(LATE_MINUTES.minutes())))
+        .order_by(AuditLog::created_at.desc())
+        .order_by(AuditLog::id.desc())
+        .limit(READ)
+        .get()
+        .await?;
+    entries.reverse();
+    let deployments = deployments(site, &entries).await?;
+
+    // What somebody asked for, until the entry that says how it ended.
+    let mut asked: HashMap<(&str, Option<u64>), &AuditLog> = HashMap::new();
+    let mut changes = Vec::new();
+    for entry in &entries {
+        let key = (about(&entry.action), deployment_id(entry));
+        if matches!(entry.result.as_str(), "queued" | "started") || entry.action == "set_env" {
+            // The app may have restarted before the entry of an AI agent's own call was saved.
+            if entry.created_at <= since || entry.action == "set_env" {
+                asked.insert(key, entry);
+            }
+            continue;
+        }
+        let request = asked.remove(&key);
+        let at = if entry.created_at <= since {
+            entry.created_at
+        } else if let Some(request) = request {
+            request.created_at.min(since)
+        } else {
+            continue;
+        };
+        let server = servers
+            .iter()
+            .find(|server| server.name == entry.target && ON_THE_SERVER.contains(&entry.action.as_str()))
+            .map(|server| server.public_id);
+        changes.extend(change(entry, request, at, since, &deployments).map(|change| Change { server, ..change }));
+    }
+    // Still at work when the checks began to fail.
+    for entry in asked.into_values().filter(|entry| entry.created_at <= since) {
+        changes.extend(under_way(entry, &deployments));
+    }
+    Ok(changes)
+}
+
+/// The site's server, and the one with its database when that is another.
+async fn servers(site: &Site) -> laravel::Result<Vec<Server>> {
+    let ids: Vec<u64> = [Some(site.server_id), site.database_server_id]
+        .into_iter()
+        .flatten()
+        .collect();
+    Server::query().filter(Server::id.is_in(ids)).get().await
+}
+
+/// What two entries of one change have in common.
+fn about(action: &str) -> &str {
+    match action {
+        "set_env" => "env.update",
+        "restart_daemon" => "daemon.restart",
+        "backup.start" => "backup.finish",
+        action => action,
+    }
+}
+
+fn deployment_id(entry: &AuditLog) -> Option<u64> {
+    entry.meta.as_ref()?.get("deployment_id")?.as_u64()
+}
+
+async fn deployments(site: &Site, entries: &[AuditLog]) -> laravel::Result<HashMap<u64, Deployment>> {
+    let ids: Vec<u64> = entries.iter().filter_map(deployment_id).collect();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let found = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id) & Deployment::id.is_in(ids))
+        .with(Deployment::release)
+        .get()
+        .await?;
+    Ok(found
+        .into_iter()
+        .map(|deployment| (deployment.id, deployment))
+        .collect())
+}
+
+fn text<'a>(entry: &'a AuditLog, key: &str) -> Option<&'a str> {
+    entry.meta.as_ref()?.get(key)?.as_str()
+}
+
+fn change(
+    entry: &AuditLog,
+    request: Option<&AuditLog>,
+    at: Timestamp,
+    since: Timestamp,
+    deployments: &HashMap<u64, Deployment>,
+) -> Option<Change> {
+    let deployment = deployment_id(entry).and_then(|id| deployments.get(&id));
+    let (kind, what, note) = match entry.action.as_str() {
+        "deploy" | "rollback" => went_live(entry, deployment?)?,
+        "env.update" => environment(entry, request),
+        // The rest leaves everything as it was when it fails.
+        "daemon.restart" | "restart_daemon" => (ChangeKind::Restart, restarted(entry), None),
+        _ if entry.result != "succeeded" => return None,
+        "backup.finish" if at < since.minus(BACKUP_MINUTES.minutes()) => return None,
+        _ => other(entry)?,
+    };
+    let who = request.unwrap_or(entry);
+    Some(Change {
+        kind,
+        what,
+        note,
+        by: deployment
+            .map(|deployment| deployment.actor.clone())
+            .or_else(|| Some(who.actor_name.clone())),
+        agent: who.actor_type == ActorType::Agent,
+        at,
+        good_minutes: None,
+        deployment: deployment.map(|deployment| deployment.public_id),
+        server: None,
+    })
+}
+
+/// A deploy that failed before its release went live changed nothing for visitors.
+fn went_live(entry: &AuditLog, deployment: &Deployment) -> Option<(ChangeKind, String, Option<String>)> {
+    let sha = short_sha(&deployment.release.sha);
+    let message = deployment.release.message.lines().next().unwrap_or_default().trim();
+    let went = |what: String| {
+        if message.is_empty() {
+            what
+        } else {
+            format!("{what}: {message}")
+        }
+    };
+    let back = deployment.status == DeploymentStatus::RolledBack || deployment.restored_healthy.is_some();
+    match (entry.action.as_str(), entry.result.as_str()) {
+        ("rollback", "succeeded") => Some((ChangeKind::Rollback, went(format!("The site went back to {sha}")), None)),
+        ("deploy", "succeeded") => Some((ChangeKind::Deploy, went(format!("{sha} went live")), None)),
+        _ if back => Some((
+            ChangeKind::Deploy,
+            went(format!("{sha} went live")),
+            Some("It failed, and Sokmo put the release before it back.".to_owned()),
+        )),
+        _ => None,
+    }
+}
+
+fn environment(entry: &AuditLog, request: Option<&AuditLog>) -> (ChangeKind, String, Option<String>) {
+    let says = |key: &str| {
+        let meta = entry.meta.as_ref();
+        meta.is_some_and(|meta| meta[key] == true)
+    };
+    let removed = [Some(entry), request]
+        .into_iter()
+        .flatten()
+        .any(|entry| entry.meta.as_ref().is_some_and(|meta| meta["removed"] == true));
+    let keys: Vec<&str> = entry
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("keys")?.as_array())
+        .map(|keys| keys.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let (names, many) = match keys.as_slice() {
+        [] => (text(entry, "key").unwrap_or("The environment").to_owned(), false),
+        [one] => ((*one).to_owned(), false),
+        keys if keys.len() > NAMED_KEYS => {
+            let rest = keys.len() - (NAMED_KEYS - 1);
+            (
+                format!("{} and {rest} more keys", keys[..NAMED_KEYS - 1].join(", ")),
+                true,
+            )
+        }
+        [first @ .., last] => (format!("{} and {last}", first.join(", ")), true),
+    };
+    let what = if removed { "removed" } else { "changed" };
+    let note = if entry.result == "failed" {
+        "The change did not end well."
+    } else if says("restarted") {
+        "The app was restarted at once."
+    } else {
+        "The app was not restarted after it."
+    };
+    (
+        ChangeKind::Environment,
+        format!("{names} {} {what}", if many { "were" } else { "was" }),
+        Some(note.to_owned()),
+    )
+}
+
+fn restarted(entry: &AuditLog) -> String {
+    let what = match text(entry, "daemon") {
+        Some("web") => "The web process",
+        Some("worker") => "The queue worker",
+        Some("scheduler") => "The scheduler",
+        _ => "The app",
+    };
+    if entry.result == "succeeded" {
+        format!("{what} was restarted")
+    } else {
+        format!("{what} could not be restarted")
+    }
+}
+
+fn other(entry: &AuditLog) -> Option<(ChangeKind, String, Option<String>)> {
+    let (from, to) = (text(entry, "from"), text(entry, "to"));
+    let moved = |what: &str| match (from, to) {
+        (Some(from), Some(to)) => format!("{what} changed from {from} to {to}"),
+        _ => format!("{what} changed"),
+    };
+    let domain = text(entry, "domain").unwrap_or("A domain");
+    let target = &entry.target;
+    let (kind, what) = match entry.action.as_str() {
+        "site.php" => (ChangeKind::Php, moved("PHP")),
+        "site.php_extensions" => (ChangeKind::Php, "The PHP extensions changed".to_owned()),
+        "site.php_settings" => {
+            let changed: Vec<&str> = entry
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("changed")?.as_array())
+                .map(|list| list.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let note = (!changed.is_empty()).then(|| changed.join(", "));
+            return Some((ChangeKind::Php, "The PHP settings changed".to_owned(), note));
+        }
+        "site.database_password" => (ChangeKind::Database, "The database got a new password".to_owned()),
+        "restore.switched" => (
+            ChangeKind::Database,
+            "The site changed to the restored database".to_owned(),
+        ),
+        "restore.returned" => (
+            ChangeKind::Database,
+            "The site went back to the database from before".to_owned(),
+        ),
+        "site.main_domain" => (ChangeKind::Domain, moved("The main domain")),
+        "site.domain.add" => (ChangeKind::Domain, format!("{domain} was added")),
+        "site.domain.remove" => (ChangeKind::Domain, format!("{domain} was removed")),
+        "site.domain.update" => (ChangeKind::Domain, format!("{domain} was changed")),
+        "site.health_path" => (ChangeKind::Settings, moved("The address of the health check")),
+        "site.update" => (ChangeKind::Settings, "The settings of the site changed".to_owned()),
+        "site.setup" => (ChangeKind::Settings, "The site was set up on its server".to_owned()),
+        "backup.finish" => (ChangeKind::Backup, "The database was backed up".to_owned()),
+        "agent.update" => (ChangeKind::Server, moved(&format!("The Sokmo agent on {target}"))),
+        "server.agent" => (ChangeKind::Server, format!("The Sokmo agent was installed on {target}")),
+        "server.provision" => (ChangeKind::Server, format!("{target} was set up")),
+        "server.address" => (ChangeKind::Server, format!("The second address of {target} changed")),
+        "server.postgres_restart" => (ChangeKind::Server, format!("PostgreSQL was restarted on {target}")),
+        "server.restart_services" => (
+            ChangeKind::Server,
+            format!("Services were restarted on {target} after updates"),
+        ),
+        "server.php_remove" => (
+            ChangeKind::Server,
+            format!(
+                "PHP {} was removed from {target}",
+                text(entry, "version").unwrap_or_default()
+            ),
+        ),
+        _ => return None,
+    };
+    Some((kind, what, None))
+}
+
+/// A change somebody asked for that had not ended when the checks began to fail.
+fn under_way(entry: &AuditLog, deployments: &HashMap<u64, Deployment>) -> Option<Change> {
+    let deployment = deployment_id(entry).and_then(|id| deployments.get(&id));
+    let (kind, what) = match entry.action.as_str() {
+        "deploy" | "rollback" => {
+            let sha = short_sha(&deployment?.release.sha);
+            (ChangeKind::Deploy, format!("A deploy of {sha} began"))
+        }
+        "env.update" => (ChangeKind::Environment, "A change of the environment began".to_owned()),
+        "site.php" | "site.php_settings" | "site.php_extensions" => {
+            (ChangeKind::Php, "A change of PHP began".to_owned())
+        }
+        "site.main_domain" => (ChangeKind::Domain, "A change of the main domain began".to_owned()),
+        "site.database_password" => (ChangeKind::Database, "A new database password was asked for".to_owned()),
+        "site.setup" => (ChangeKind::Settings, "A set-up of the site began".to_owned()),
+        "server.provision" => (ChangeKind::Server, format!("A set-up of {} began", entry.target)),
+        _ => return None,
+    };
+    Some(Change {
+        kind,
+        what,
+        note: None,
+        by: Some(entry.actor_name.clone()),
+        agent: entry.actor_type == ActorType::Agent,
+        at: entry.created_at,
+        good_minutes: None,
+        deployment: deployment.map(|deployment| deployment.public_id),
+        server: None,
+    })
+}
+
+/// The servers that started again, from how long they say they run.
+async fn starts(servers: &[Server], since: Timestamp) -> laravel::Result<Vec<Change>> {
+    let mut starts = Vec::new();
+    for server in servers {
+        let last = ServerMetric::query()
+            .filter(ServerMetric::server_id.eq(server.id) & ServerMetric::uptime_seconds.is_not_null())
+            .order_by(ServerMetric::captured_at.desc())
+            .first()
+            .await?;
+        let Some((metric, uptime)) = last.and_then(|metric| Some((metric.captured_at, metric.uptime_seconds?))) else {
+            continue;
+        };
+        let started = metric.minus(uptime.seconds());
+        // The checks fail while it is off, so it may be on again a little later.
+        if started < since.minus(HOURS.hours()) || started > since.plus(LATE_MINUTES.minutes()) {
+            continue;
+        }
+        starts.push(Change {
+            kind: ChangeKind::Server,
+            what: format!("{} was started again", server.name),
+            note: Some("Seen from how long it has been running.".to_owned()),
+            by: None,
+            agent: false,
+            at: started.min(since),
+            good_minutes: None,
+            deployment: None,
+            server: Some(server.public_id),
+        });
+    }
+    Ok(starts)
+}
+
+/// Sokmo keeps the checks of one hour, so an older deploy says nothing about them.
+async fn good_times(site: &Site, since: Timestamp, changes: &mut [Change]) -> laravel::Result<()> {
+    if !changes.iter().any(|change| change.kind == ChangeKind::Deploy) {
+        return Ok(());
+    }
+    let checks = HealthCheck::query()
+        .filter(HealthCheck::site_id.eq(site.id) & HealthCheck::checked_at.lt(since))
+        .order_by(HealthCheck::checked_at)
+        .get()
+        .await?;
+    for change in changes.iter_mut().filter(|change| change.kind == ChangeKind::Deploy) {
+        let minutes = since.duration_since(change.at).as_mins();
+        let covered = checks.first().is_some_and(|first| first.checked_at <= change.at);
+        let passed = checks
+            .iter()
+            .all(|check| check.checked_at < change.at || check.status_code == 200);
+        if change.note.is_none() && minutes >= GOOD_MINUTES && covered && passed {
+            change.good_minutes = Some(minutes);
+        }
+    }
+    Ok(())
+}
