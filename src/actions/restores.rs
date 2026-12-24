@@ -52,13 +52,7 @@ const WAIT_MINUTES: i64 = 2;
 pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, BackupRestore)> {
     let (site, restore) = db::transaction(async |_| {
         let site = match backup.site_id {
-            Some(site_id) => {
-                Site::query()
-                    .filter(Site::id.eq(site_id))
-                    .lock_for_update()
-                    .first()
-                    .await?
-            }
+            Some(site_id) => backups::lock_sites(&[site_id]).await?.pop(),
             None => None,
         };
         let Some(site) = site.filter(|site| !site.removing()) else {

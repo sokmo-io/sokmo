@@ -9,8 +9,8 @@ use crate::support::lost_answers::{app_that_loses_answers, app_without_a_queue, 
 use app::actions::{backup_plans, database_people, database_programs, php_versions, recovery};
 use app::jobs::RunDeployment;
 use app::models::{
-    AuditLog, BackupDefault, BackupEvery, BackupPlan, BackupStatus, Deployment, DeploymentStatus, LoginAccess,
-    OpenDatabaseLogin, PhpChangeState, PhpLeftover, ServerDatabase, Site, SitePhpChange, Team,
+    AuditLog, BackupDefault, BackupEvery, BackupPlan, BackupRestore, BackupStatus, Deployment, DeploymentStatus,
+    LoginAccess, OpenDatabaseLogin, PhpChangeState, PhpLeftover, Server, ServerDatabase, Site, SitePhpChange, Team,
 };
 use app::notifications::{
     self, Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, EventType, SiteMonitor,
@@ -385,6 +385,64 @@ async fn a_bucket_is_for_a_site_or_for_backups_and_never_for_both(app: Applicati
             .await?
             .environment
             .is_none_or(|env| !env.contains("AWS_BUCKET"))
+    );
+    Ok(())
+}
+
+/// A deploy takes the server and then the site. A restore that gets in line at that moment waits for it,
+/// and neither of them waits for the other one.
+#[laravel::test(app = app_that_loses_answers)]
+async fn a_restore_and_a_deploy_never_wait_for_each_other(app: Application) -> laravel::Result<()> {
+    ready(&app).await;
+    let world = Box::pin(World::ready(app)).await?;
+    let (backup, _) = Box::pin(world.finished()).await?;
+    let server = tokio::sync::Notify::new();
+    let deploy = laravel::db::transaction(async |_| {
+        Server::query()
+            .filter(Server::id.eq(world.site.server_id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        server.notify_one();
+        // Until the restore has taken what it can get, and waits for this.
+        let blocked = async || {
+            laravel::db::query!(
+                "SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            )
+            .select_as::<(i64,)>()
+            .await
+        };
+        while blocked().await?[0].0 == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Site::query()
+            .filter(Site::id.eq(world.site.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        Ok(())
+    });
+    let restore = async {
+        server.notified().await;
+        world
+            .app
+            .post(format!("/backups/{}/restore", backup.public_id))
+            .acting_as(&world.owner)
+            .json(json!({}))
+            .await
+    };
+    let both = async { tokio::join!(deploy, restore) };
+    let (deployed, answer) = tokio::time::timeout(std::time::Duration::from_secs(20), both)
+        .await
+        .expect("both end");
+    deployed?;
+    answer.assert_redirect();
+    assert_eq!(
+        BackupRestore::query()
+            .filter(BackupRestore::backup_id.eq(backup.id))
+            .count()
+            .await?,
+        1
     );
     Ok(())
 }

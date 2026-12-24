@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A page that was open before a deploy still finds its scripts and styles. Until now they were gone with the old release, so
+the next click in a React or Vue app could fail. A release that goes live now also gets the built files of the releases that
+Sokmo keeps, when their name has a hash. They are links and take no space. This works with the agent that your servers have.
+
+Asking for a restore while a deploy of the same site starts no longer ends in an error page. Both waited for each other,
+until PostgreSQL ended one of them. No data was lost.
+
 A site now says how its visitors arrive: straight to the server, through Cloudflare, or through your own proxies. Your app
 then gets each visitor's own address, without a change in its code, and no longer locks everybody out when it limits
 logins. A header that somebody makes up and sends straight to the server changes nothing. In the settings of the site,
