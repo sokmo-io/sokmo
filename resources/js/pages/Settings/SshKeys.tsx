@@ -160,7 +160,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                     title={`Remove ${removing?.name ?? 'this key'}?`}
                     description={
                         removing && removing.sites > 0
-                            ? `It stops working on ${pluralWord(removing.sites, 'the', 'all')} ${plural(removing.sites, 'site')} it can log in to at once, and open sessions there are closed.`
+                            ? `Sokmo takes it off ${pluralWord(removing.sites, 'the', 'all')} ${plural(removing.sites, 'site')} it can log in to, and closes open sessions there. While a server does not answer, Sokmo keeps trying.`
                             : 'No site uses it yet.'
                     }
                 >

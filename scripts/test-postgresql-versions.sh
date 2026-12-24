@@ -4,15 +4,16 @@
 # each step. It installs all versions and makes and removes clusters on port 5432, so run
 # it only on a throwaway Ubuntu server or in CI, as a user who may use sudo.
 #
-#   scripts/test-postgresql-versions.sh [version...]
+#   scripts/test-postgresql-versions.sh --throwaway [version...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-[ -n "${CI:-}" ] || [ "${1:-}" = --throwaway ] || {
-    echo "This changes the PostgreSQL of this machine. Say --throwaway first." >&2
+# Some tools set CI on a normal computer, so that alone is no yes.
+[ "${1:-}" = --throwaway ] || {
+    echo "This removes every PostgreSQL of this machine with its data. Say --throwaway first." >&2
     exit 1
 }
-[ "${1:-}" != --throwaway ] || shift
+shift
 versions=("$@")
 [ ${#versions[@]} -gt 0 ] || versions=(15 16 17 18 19)
 

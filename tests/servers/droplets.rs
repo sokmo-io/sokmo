@@ -374,6 +374,13 @@ async fn a_new_droplet_connects_itself_and_setup_starts(app: Application) -> lar
     assert_eq!(server.host_key.as_deref(), facts["host_key"].as_str());
     queue.assert_pushed_times::<ProvisionServer>(1);
     send_report(&app, &path, ADDRESS, &facts).await.assert_status(404);
+    // Nobody can have signed in on a server that Sokmo made a moment ago, and its setup goes on.
+    let runner = support::FakeRemote::new().install(&app);
+    let on_root = format!("sokmo:root-key {}", facts["root_keys"][0].as_str().unwrap());
+    runner.on_key("provision.connect", sokmo_engine::FakeResponse::ok().stdout(on_root));
+    runner.on_key("provision.packages", sokmo_engine::FakeResponse::exit(3));
+    app.job(ProvisionServer::new(server)).await.assert_succeeded();
+    assert_eq!(runner.keys(), ["provision.connect", "provision.packages"]);
 
     app.get(&page)
         .acting_as(&user)

@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vite-plus/test';
 
 import Show from '@/pages/Servers/Show';
 import { serverParts } from '@/lib/serverParts';
+import { listedLook } from '@/lib/serverState';
 import type { ServerDetail, ServerSummary, ServerUpdates, SiteUnit } from '@/types/models';
 import type { ServerBackups, ServerShowPageProps, ServerTab } from '@/types/pages';
 import type { SecurityReport } from '@/types/security';
@@ -53,6 +54,7 @@ const server: ServerDetail = {
     reboot_window: false,
     postgres_restart_pending: false,
 };
+const noMarks = { down: 0, slow: 0, failed: 0, disk_almost_full: false };
 const site = (i: number): SiteUnit => ({
     id: `s${i}`,
     name: `site-${i}`,
@@ -81,7 +83,7 @@ const coverage = (i: number): ServerBackups['sites'][number] => ({
 });
 const backups: ServerBackups = {
     sites: [coverage(1), coverage(2)],
-    nights: { dates: [], reasons: [] },
+    nights: { zone: 'UTC', dates: [], reasons: [] },
     summary: null,
     without_database: 1,
     storage: [{ id: 'b', name: 'Backups', bucket: 'acme', prefix: null }],
@@ -208,6 +210,25 @@ it('lists the databases with their sites, and adds one where it belongs', () => 
     expect(left.querySelector('[aria-labelledby="kept-title"]')?.textContent).toContain(
         'shop_2From old.example.com, kept',
     );
+});
+
+it('says which access of removed sites is still open, one line each', () => {
+    const lines = (count: number) => {
+        const open_logins = Array.from({ length: count }, (_, i) => ({
+            name: `shop_${i}`,
+            domain: `s${i}.example.com`,
+        }));
+        const box = page('databases', 1, { databases: [], ...(count > 0 && { open_logins }) });
+        return box.querySelector('[aria-labelledby="open-title"]');
+    };
+    expect(lines(0)).toBeNull();
+    expect(lines(1)?.querySelector('li')?.textContent).toBe(
+        'shop_0May still be open for s0.example.com, which was removed',
+    );
+    const many = lines(20)!;
+    expect(many.querySelectorAll('li')).toHaveLength(10);
+    expect(many.textContent).toContain('Show all 20 logins');
+    expect(many.querySelector('input[type="search"]')).not.toBeNull();
 });
 
 it('shows the first databases of a database server on its overview, and leads to the rest', () => {
@@ -555,6 +576,26 @@ it('names a database program that stopped, who needs it, and starts it', () => {
     act(() => root.unmount());
 });
 
+it('names the address where a database program does not listen, and leads to its restart', () => {
+    const mysql = { kind: 'mysql', version: '9.7', state: 'ready', restart_pending: true } as const;
+    const away = { ...server, programs: [{ ...mysql, unreachable_on: ['10.0.0.5'] }] };
+    const answer = page('overview', 0, { server: away }).querySelector('[aria-labelledby="answer-title"]')!;
+    expect(answer.querySelector('h2')!.textContent).toBe('MySQL does not listen on 10.0.0.5');
+    expect(answer.querySelector('p')!.textContent).toBe(
+        'Sites that use this address cannot connect. A restart of MySQL helps.',
+    );
+    expect(answer.querySelector('a[href="/servers/one/updates"]')!.textContent).toBe('See the restart');
+
+    const updates = page('updates', 0, { server: away });
+    expect(updates.textContent).toContain(
+        'MySQL does not listen on 10.0.0.5. Sites that use this address cannot connect.',
+    );
+    expect(updates.textContent).not.toContain('to use its new settings');
+    expect([...updates.querySelectorAll('button')].some((one) => one.textContent === 'Restart MySQL')).toBe(true);
+    const listed = { id: 'one', status: 'ready' as const, marks: { ...noMarks, unreachable: ['mysql' as const] } };
+    expect(listedLook(listed)).toMatchObject({ label: 'Database not reachable', tone: 'bad' });
+});
+
 it('says why a restart helps, and leads to what is still on old files', () => {
     const about = 'What was running during an update keeps the old version until it restarts.';
     const answer = (box: Element) => box.querySelector('section[aria-labelledby="answer-title"]')!;
@@ -580,6 +621,11 @@ it('says why a restart helps, and leads to what is still on old files', () => {
     const list = page('updates', 0, { reading: fine, updates }).textContent;
     expect(list).toContain(about);
     expect(list).toContain('Services: redis-server, to use the last updates');
+    const mariadb = { ...updates, old_files: [{ kind: 'mysql', name: 'mariadb.service', php: false } as const] };
+    const foreign = page('updates', 0, { reading: fine, updates: mariadb });
+    expect(foreign.textContent).toContain('mariadb, to use the last updates');
+    expect(foreign.textContent).toContain('Restart it yourself when it suits you.');
+    expect([...foreign.querySelectorAll('button')].some((one) => one.textContent?.startsWith('Restart'))).toBe(false);
 
     // New settings of a database are not an update.
     const settings = { reading: fine, server: { ...server, postgres_restart_pending: true } };

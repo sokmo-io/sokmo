@@ -11,21 +11,47 @@ use crate::php::APT_GET;
 
 const FIRST_DATA: &[&str] = &[
     "#innodb_redo",
+    "#innodb_redo/#ib_redo10",
+    "#innodb_redo/#ib_redo11_tmp",
+    "#innodb_temp",
+    "#innodb_temp/temp_1.ibt",
     "auto.cnf",
     "ibdata1",
     "mysql",
     "mysql.ibd",
+    "mysql/general_log.CSM",
+    "mysql/general_log.CSV",
+    "mysql/general_log_213.sdi",
+    "mysql/slow_log_214.sdi",
+    "performance_schema",
+    "performance_schema/accounts_145.sdi",
     "sys",
+    "sys/sys_config.ibd",
     "undo_001",
 ];
 const LISTEN: &str = "/etc/mysql/conf.d/sokmo-listen.cnf";
 const SETTINGS: &str = "/etc/mysql/mysql.conf.d/sokmo.cnf";
+
+/// What Ubuntu and the packages make. Nothing can be written to another folder before the agent makes it.
+const FOLDERS: &[&str] = &[
+    "/etc",
+    "/etc/apt/apt.conf.d",
+    "/etc/apt/preferences.d",
+    "/etc/apt/sources.list.d",
+    "/etc/systemd/system",
+    "/run",
+    "/usr/share/keyrings",
+    "/var/lib/sokmo",
+    "/var/lib/sokmo/sites",
+];
 
 /// Stands in for apt, dpkg, systemd, gpg and MySQL itself.
 struct Server {
     files: RefCell<HashMap<String, String>>,
     packages: RefCell<BTreeMap<String, &'static str>>,
     data: RefCell<BTreeSet<String>>,
+    /// The path that is a link.
+    linked: Cell<&'static str>,
     processor: Cell<&'static str>,
     memory: Cell<u64>,
     free: Cell<u64>,
@@ -51,6 +77,10 @@ struct Server {
     /// What MySQL uses now, from its last start.
     live: RefCell<BTreeMap<String, String>>,
     calls: RefCell<Vec<String>>,
+    /// The folders that the agent made. The others are [`FOLDERS`].
+    made: RefCell<BTreeSet<String>>,
+    /// How many seconds each question to MySQL may take.
+    limits: RefCell<Vec<u64>>,
     locks: tempfile::TempDir,
 }
 
@@ -64,6 +94,7 @@ impl Server {
             files: RefCell::new(files.map(|(path, text)| (path.into(), text.into())).into()),
             packages: RefCell::default(),
             data: RefCell::default(),
+            linked: Cell::new(""),
             processor: Cell::new("amd64\n"),
             memory: Cell::new(3915),
             free: Cell::new(20 << 30),
@@ -83,6 +114,8 @@ impl Server {
             restarts: Cell::new(0),
             live: RefCell::default(),
             calls: RefCell::default(),
+            made: RefCell::default(),
+            limits: RefCell::default(),
             locks: tempfile::tempdir().unwrap(),
         }
     }
@@ -107,6 +140,9 @@ impl Server {
             return;
         }
         assert!(self.root_has_a_password.get(), "anybody could be root of the database");
+        if text.contains("ExecStartPre=-+/usr/sbin/sokmo-agent database listen\n") {
+            listen::refresh(self).unwrap();
+        }
         let read = |path: &str| self.file(path).expect("its settings are there before its first start");
         let mut live = BTreeMap::new();
         for line in (read(LISTEN) + &read(SETTINGS)).lines() {
@@ -289,13 +325,28 @@ impl Host for Server {
     }
 
     fn names(&self, folder: &str) -> Result<Vec<String>> {
-        assert_eq!(folder, DATA);
-        Ok(self.data.borrow().iter().cloned().collect())
+        let data = self.data.borrow();
+        let inside = data.iter().filter_map(|path| match folder.strip_prefix(DATA)? {
+            "" => Some(path.as_str()),
+            folder => path.strip_prefix(&folder[1..])?.strip_prefix('/'),
+        });
+        Ok(inside.filter(|name| !name.contains('/')).map(str::to_owned).collect())
+    }
+
+    fn is_plain(&self, path: &str, folder: bool) -> Result<bool> {
+        let name = path.strip_prefix(DATA).unwrap().trim_start_matches('/');
+        assert_eq!(folder, name.is_empty() || FIRST_FOLDERS.contains(&name), "{path}");
+        Ok(path != self.linked.get())
     }
 
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
         let verb = if content.is_some() { "write" } else { "remove" };
         self.calls.borrow_mut().push(format!("{verb} {path}"));
+        let (folder, _) = path.rsplit_once('/').unwrap();
+        ensure!(
+            FOLDERS.contains(&folder) || self.made.borrow().contains(folder),
+            "No such file or directory: {folder}"
+        );
         match content {
             Some(text) => self.files.borrow_mut().insert(path.into(), text.into()),
             None => self.files.borrow_mut().remove(path),
@@ -311,6 +362,7 @@ impl Host for Server {
         let call = match program {
             "/usr/bin/timeout" if args.contains(&"/usr/bin/mysql") => {
                 assert!(args.contains(&"--no-defaults") && args.contains(&"--protocol=socket"));
+                self.limits.borrow_mut().push(args[1].parse()?);
                 format!("sql {}", std::str::from_utf8(input)?)
             }
             "/usr/bin/dash" if args[0] == "-ec" => "first data".into(),
@@ -346,13 +398,31 @@ impl Host for Server {
                 let found = packages.keys().filter(asked);
                 found.map(|name| format!("{name} {}\n", packages[name])).collect()
             }
+            ("/usr/bin/ss", _) if self.runs.get() => {
+                let bound = &self.live.borrow()["bind_address"];
+                let lines = bound
+                    .split(',')
+                    .map(|address| format!("LISTEN 0 151 {address}:3306 0.0.0.0:*\n"));
+                lines.collect()
+            }
             ("/usr/bin/ss", _) => self.listens.get().into(),
             ("/usr/bin/cat", "/proc/meminfo") => format!("MemTotal: {} kB\n", self.memory.get() * 1024),
             ("/usr/bin/df", _) => format!("Avail\n{}\n", self.free.get()),
-            ("/usr/bin/apt-cache", "policy") | ("/usr/bin/install", "-d") => String::new(),
-            ("/usr/bin/find", DATA) => {
-                assert!(!self.runs.get());
-                self.data.borrow_mut().clear();
+            ("/usr/bin/apt-cache", "policy") => String::new(),
+            ("/usr/bin/install", "-d") => {
+                self.made.borrow_mut().insert(args[args.len() - 1].into());
+                String::new()
+            }
+            ("/usr/bin/find", _) => {
+                assert!(!self.runs.get() && args.last() == Some(&"-delete"));
+                let named = |path: &str| args.contains(&format!("{DATA}/{path}").as_str());
+                let mut data = self.data.borrow_mut();
+                data.retain(|path| !named(path));
+                let left = data.iter().filter_map(|path| path.split_once('/'));
+                for (folder, _) in left {
+                    ensure!(!named(folder), "Directory not empty");
+                }
+                drop(data);
                 self.root_has_a_password.set(false);
                 String::new()
             }
@@ -681,13 +751,82 @@ fn half_made_data_with_an_open_root_is_never_used() -> Result<()> {
     Php::new(&server, Duration::ZERO).repair()?;
     assert!(server.root_has_a_password.get() && !server.runs.get());
 
-    // Data that MySQL does not make by itself is never removed.
-    let server = Server::new();
-    server.cut.set(true);
-    assert!(server.install("9.7").is_err());
-    server.data.borrow_mut().insert("shop".into());
-    assert_eq!(reason(server.install("9.7")), JobProblem::ForeignDatabase);
-    assert!(server.data.borrow().contains("shop"));
+    // Data that MySQL does not make by itself is never removed. The last one is no UTF-8.
+    for name in [
+        "shop",
+        "shop.sql",
+        "old.data",
+        "#mine",
+        "mysql.sql",
+        "caf\u{fffd}.sql",
+        "mysql/shop.sql",
+        "mysql/general_log.CSV.gz",
+        "sys/shop.ibd",
+        "performance_schema/shop.sql",
+        "#innodb_redo/shop",
+        "#innodb_temp/shop.sql",
+        // Nearly a name of MySQL.
+        "mysql/general_log_backup.CSV",
+        "mysql/general_log_backup.sdi",
+        "mysql/slow_log_213.CSV",
+        "mysql/shop_213.sdi",
+        "performance_schema/shop.sdi",
+        "performance_schema/Shop copy_12.sdi",
+        "performance_schema/shop_backup_12.sdi",
+        "performance_schema/accounts_backup_12.sdi",
+        "performance_schema/_12.sdi",
+        "#innodb_redo/#ib_redo_backup",
+        "#innodb_redo/#ib_redo",
+        "#innodb_temp/temp_shop.ibt",
+    ] {
+        let server = Server::new();
+        server.cut.set(true);
+        assert!(server.install("9.7").is_err());
+        server.data.borrow_mut().insert(name.into());
+        let data = server.data.borrow().clone();
+        assert_eq!(reason(repair(&server)), JobProblem::ForeignDatabase, "{name}");
+        assert_eq!(reason(server.install("9.7")), JobProblem::ForeignDatabase, "{name}");
+        assert_eq!(*server.data.borrow(), data, "{name}");
+        let path = in_the_way(&server)?.unwrap();
+        assert_eq!(path, format!("/var/lib/mysql/{name}"));
+    }
+    for name in [
+        "mysql/general_log.CSM",
+        "mysql/general_log_213.sdi",
+        "mysql/slow_log.CSV",
+        // MySQL cuts the name of the table after 16 characters.
+        "performance_schema/events_waits_cur_83.sdi",
+        "performance_schema/file_summary_by__100.sdi",
+        "performance_schema/global_variable__197.sdi",
+        "performance_schema/temporary_accoun_167.sdi",
+        "#innodb_redo/#ib_redo0",
+        "#innodb_redo/#ib_redo31_tmp",
+        "#innodb_temp/temp_10.ibt",
+        "sys/sys_config.ibd",
+    ] {
+        let server = Server::new();
+        server.cut.set(true);
+        assert!(server.install("9.7").is_err());
+        server.data.borrow_mut().insert(name.into());
+        assert_eq!(in_the_way(&server)?, None, "{name}");
+        server.install("9.7")?;
+    }
+    // Behind a link is something that a person put elsewhere.
+    for path in [DATA, "/var/lib/mysql/sys", "/var/lib/mysql/ibdata1"] {
+        let server = Server::new();
+        server.cut.set(true);
+        assert!(server.install("9.7").is_err());
+        server.linked.set(path);
+        let data = server.data.borrow().clone();
+        assert_eq!(reason(server.install("9.7")), JobProblem::ForeignDatabase, "{path}");
+        assert_eq!(*server.data.borrow(), data, "{path}");
+        assert_eq!(in_the_way(&server)?.as_deref(), Some(path));
+    }
+    // Nobody can find a file by a name with a `?` in it, or by half of it.
+    let long = format!("/var/lib/mysql/{}.sql", "a".repeat(250));
+    assert_eq!(shown(&long), long);
+    assert_eq!(shown("caf\u{e9} 'x'\\xff"), "caf\u{e9} 'x'\\xff");
+    assert_eq!(shown("a\u{202e}b\u{1b}[2J\n"), "a\\u{202e}b\\u{1b}[2J\\n");
 
     // Once it is ready, nothing here can remove its data.
     let server = Server::installed();
@@ -695,6 +834,50 @@ fn half_made_data_with_an_open_root_is_never_used() -> Result<()> {
     server.install("9.7")?;
     assert!(!server.calls.borrow().iter().any(|call| call.contains("find ")));
     Ok(())
+}
+
+/// With the real program: a folder can become a link after the agent looked at it.
+#[test]
+fn the_first_data_is_never_removed_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    let (data, saved) = (path("data"), path("saved"));
+    for folder in [&data, &saved, &path("data/mysql")] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    for file in [
+        "data/#ib_16384_0.dblwr",
+        "data/mysql/slow_log.CSV",
+        "data/mysql/shop.sql",
+        "saved/sys_config.ibd",
+    ] {
+        std::fs::write(path(file), "x").unwrap();
+    }
+    std::os::unix::fs::symlink(&saved, path("data/sys")).unwrap();
+    let remove = |names: &[&str]| {
+        let paths: Vec<_> = names.iter().map(|name| path(name)).collect();
+        let args = removal(&data, &paths);
+        std::process::Command::new("/usr/bin/find").args(args).output().unwrap()
+    };
+    let there = |name: &str| std::fs::symlink_metadata(path(name)).is_ok();
+    remove(&[
+        "data/sys/sys_config.ibd",
+        "data/#ib_16384_0.dblwr",
+        "data/mysql/slow_log.CSV",
+    ]);
+    assert!(there("saved/sys_config.ibd") && there("data/mysql/shop.sql"));
+    assert!(!there("data/#ib_16384_0.dblwr") && !there("data/mysql/slow_log.CSV"));
+    // Nor a folder that got something else meanwhile.
+    remove(&["data/mysql"]);
+    assert!(there("data/mysql/shop.sql"));
+
+    std::os::unix::fs::symlink(&data, path("link")).unwrap();
+    let (link, inside) = (path("link"), [path("link/mysql/shop.sql")]);
+    std::process::Command::new("/usr/bin/find")
+        .args(removal(&link, &inside))
+        .output()
+        .unwrap();
+    assert!(there("data/mysql/shop.sql"));
 }
 
 #[test]
@@ -965,7 +1148,11 @@ fn a_database_server_opens_mysql_for_one_address_and_closes_it_again() -> Result
     remote(&server, &grant("shop", NEAR, HERE, false))?;
     remote(&server, &grant("blog", NEAR, HERE, false))?;
     assert_eq!(server.restarts.get(), 1);
+    server.limits.take();
     remote(&server, &serde_json::json!({ "operation": "sizes" }))?;
+    // PostgreSQL has its turn after a MySQL that does not answer.
+    let limits = server.limits.take();
+    assert!(limits.len() == 1 && limits[0] <= 15, "{limits:?}");
     let state = server.file("/var/lib/sokmo/databases.json").unwrap();
     assert!(state.contains("\"kind\":\"mysql\"") && !state.contains(PASSWORD));
     let calls = server.calls.borrow().clone();
@@ -1200,6 +1387,43 @@ fn mysql_never_restarts_under_other_apps() -> Result<()> {
     Ok(())
 }
 
+/// The private network of the server came up after MySQL.
+#[test]
+fn mysql_without_an_address_that_came_later_waits_for_a_restart() -> Result<()> {
+    let server = database_server();
+    remote(&server, &grant("shop", NEAR, HERE, false))?;
+    server.apps.set(1);
+    assert!(listen::missing(&server, DatabaseKind::Mysql)?.is_empty());
+
+    server.addresses.set("127.0.0.1");
+    server.start();
+    assert_eq!(server.live.borrow()["bind_address"], "127.0.0.1");
+    // A restart does not help before the address is there.
+    assert_eq!(
+        (listen::missing(&server, DatabaseKind::Mysql)?, pending(&server)?),
+        (vec![], Some(false))
+    );
+
+    server.addresses.set("127.0.0.1 10.8.2.8");
+    let before = server.restarts.get();
+    assert_eq!(
+        (listen::missing(&server, DatabaseKind::Mysql)?, pending(&server)?),
+        (vec![HERE.parse::<IpAddr>()?], Some(true))
+    );
+    assert_eq!(server.restarts.get(), before);
+    restart(&server, DatabaseKind::Mysql)?;
+    assert_eq!(
+        (listen::missing(&server, DatabaseKind::Mysql)?, pending(&server)?),
+        (vec![], Some(false))
+    );
+    assert_eq!(server.live.borrow()["bind_address"], "127.0.0.1,10.8.2.8");
+
+    // One that goes while MySQL runs is no reason to restart it.
+    server.addresses.set("127.0.0.1");
+    assert_eq!(pending(&server)?, Some(false));
+    Ok(())
+}
+
 #[test]
 fn public_access_to_mysql_needs_tls_with_our_authority() -> Result<()> {
     let server = database_server();
@@ -1259,6 +1483,22 @@ fn a_grant_that_cannot_work_leaves_nothing_open() -> Result<()> {
     server.broken.set("");
     remote(&server, &body)?;
     assert_eq!(server.accounts(), ["shop@10.8.1.4", "shop@localhost"]);
+
+    // A live site keeps its way in when a new password fails.
+    server.broken.set("proto tcp comment");
+    let new = "AnotherExample0123456789abcdefgh";
+    let mut change = body.clone();
+    change["password"] = new.into();
+    assert!(remote(&server, &change).is_err());
+    assert_eq!(server.accounts(), ["shop@10.8.1.4", "shop@localhost"]);
+    assert_eq!(server.called(new), 0, "the app has the old one");
+    // A new one is closed, also when that works only later.
+    let blog = grant("blog", "10.8.1.5", HERE, false);
+    assert!(remote(&server, &blog).is_err());
+    assert!(server.accounts().contains(&"blog@10.8.1.5 locked".into()));
+    server.broken.set("");
+    remote(&server, &blog)?;
+    assert!(server.accounts().contains(&"blog@10.8.1.5".into()));
 
     let login = serde_json::json!({ "operation": "add_login", "site": site("shop"),
         "login": { "name": "shop_report", "access": "read", "password": PASSWORD } });

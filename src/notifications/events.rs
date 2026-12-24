@@ -6,6 +6,7 @@ use std::time::Duration;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use sokmo_engine::ProvisionOutcome;
+use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS};
 use crate::actions::server_changes;
@@ -17,11 +18,6 @@ use crate::models::{
 use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate};
 use crate::support::redact::Redactor;
 
-pub async fn environment_failed(site: &Site, reason: &str) {
-    notify_quietly(environment_failure(site, reason)).await;
-}
-
-/// The same alert, for code that saves it together with its cause.
 pub fn environment_failure(site: &Site, reason: &str) -> Notice {
     Notice {
         team_id: site.team_id,
@@ -53,8 +49,8 @@ pub fn database_password_stuck(site: &Site, reason: &str) -> Notice {
     }
 }
 
-pub async fn site_removal_failed(site: &Site, reason: &str) {
-    notify_quietly(Notice {
+pub fn site_removal_failure(site: &Site, reason: &str) -> Notice {
+    Notice {
         team_id: site.team_id,
         event: EventType::SiteRemovalFailed,
         also: None,
@@ -65,8 +61,7 @@ pub async fn site_removal_failed(site: &Site, reason: &str) {
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain)],
         },
-    })
-    .await;
+    }
 }
 
 pub async fn deploy_start_failed(site: &Site, sha: &str, reason: &str) {
@@ -296,12 +291,32 @@ pub fn site_down(site: &Site, failures: u32, status_code: i32, changed: Option<&
     }
 }
 
+/// What the checks saw of an outage that is over.
+pub struct SeenOutage {
+    /// Its last run of failed checks.
+    pub lasted: Option<Duration>,
+    /// The last failed check, when nobody checked for a while after it.
+    pub seen_until: Option<Timestamp>,
+    /// The site also failed before a time without checks.
+    pub before: bool,
+}
+
 /// The message when a site that was down answers `200` again.
-pub fn site_recovered(site: &Site, down_for: Option<Duration>) -> Notice {
-    let text = match down_for {
-        Some(down_for) => format!("/up answers 200 again after {}.", minutes(down_for)),
-        None => "/up answers 200 again.".to_owned(),
+pub fn site_recovered(site: &Site, outage: &SeenOutage) -> Notice {
+    let path = &site.health_path;
+    let now = laravel::now().timestamp();
+    let mut text = match (outage.seen_until, outage.lasted) {
+        (Some(until), _) => format!(
+            "{path} failed until {} and answers 200 again since {}. Not checked in between.",
+            clock_or_day(until, now),
+            clock(now)
+        ),
+        (None, Some(lasted)) => format!("{path} answers 200 again after {}.", minutes(lasted)),
+        (None, None) => format!("{path} answers 200 again."),
     };
+    if outage.before && outage.seen_until.is_none() {
+        text.push_str(" It was down before that too, with a time without checks in between.");
+    }
 
     Notice {
         team_id: site.team_id,
@@ -530,13 +545,15 @@ pub(crate) fn database_down(
     }
 }
 
-pub(crate) fn database_recovered(server: &Server, monitor: &DatabaseMonitor, sites: &[Site]) -> Notice {
+/// `lasted` is in words. Without it, nobody knows how long that was.
+pub(crate) fn database_recovered(
+    server: &Server,
+    monitor: &DatabaseMonitor,
+    lasted: Option<&str>,
+    sites: &[Site],
+) -> Notice {
     let name = monitor.program().name();
-    let lasted = laravel::now()
-        .timestamp()
-        .duration_since(monitor.failing_since)
-        .unsigned_abs();
-    let mut text = format!("It takes connections again after {}.", minutes(lasted));
+    let mut text = again("It takes connections again", lasted);
     let mut facts = vec![Fact::new("Server", &server.name)];
     if !sites.is_empty() {
         text.push_str(" A site that stays down gets its own alert in a few minutes.");
@@ -575,7 +592,10 @@ fn about_change(change: &ServerChange) -> Vec<Fact> {
             format!("{} {from} → {to}", program.name())
         })
         .collect();
-    let services: Vec<String> = change.services.0.iter().map(LostService::name).collect();
+    // A message shows only the first ones, and nobody else tells about a database that it names.
+    let database = |service: &&LostService| DatabaseKind::ALL.into_iter().any(|kind| service.is(kind));
+    let (databases, others): (Vec<_>, Vec<_>) = change.services.0.iter().partition(database);
+    let services: Vec<String> = databases.into_iter().chain(others).map(LostService::name).collect();
     [("Updated", updated), ("Did not come back", services)]
         .into_iter()
         .filter(|(_, names)| !names.is_empty())
@@ -587,10 +607,23 @@ fn clock(at: Timestamp) -> String {
     at.strftime("%H:%M UTC").to_string()
 }
 
+/// With the day, when it is not the day of `now`.
+fn clock_or_day(at: Timestamp, now: Timestamp) -> String {
+    let day = |at: Timestamp| at.strftime("%Y-%m-%d").to_string();
+    if day(at) == day(now) {
+        clock(at)
+    } else {
+        format!("{} on {}", clock(at), day(at))
+    }
+}
+
+fn again(what: &str, lasted: Option<&str>) -> String {
+    lasted.map_or_else(|| format!("{what}."), |lasted| format!("{what} after {lasted}."))
+}
+
 /// The message when Sokmo reaches a server again. `with_sites` says the alert spoke for its sites too.
-pub(crate) fn server_recovered(server: &Server, since: Timestamp, with_sites: bool) -> Notice {
-    let down_for = laravel::now().timestamp().duration_since(since).unsigned_abs();
-    let mut text = format!("SSH works again after {}.", minutes(down_for));
+pub(crate) fn server_recovered(server: &Server, lasted: Option<&str>, with_sites: bool) -> Notice {
+    let mut text = again("SSH works again", lasted);
     if with_sites {
         text.push_str(" A site that stays down gets its own alert in a few minutes.");
     }

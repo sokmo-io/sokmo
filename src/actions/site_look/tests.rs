@@ -21,6 +21,7 @@ fn works() -> SiteLook {
         login: Some(LoginLook::Ok),
         database: None,
         log_read: true,
+        log_cut: false,
         error: None,
     }
 }

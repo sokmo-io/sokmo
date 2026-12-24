@@ -339,6 +339,15 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                 })
                 .await?;
             }
+            // The app left the site's own database before, and this update closes the login that is still open.
+            if ready && latest.database_login_open && latest.pending_database_url.is_none() && !latest.release_unknown()
+            {
+                let current = last_value(contents(&latest), "DATABASE_URL").flatten();
+                update!(latest {
+                    pending_database_url: Some(current.unwrap_or_default())
+                })
+                .await?;
+            }
             let mut kinds = BTreeMap::new();
             for input in changes {
                 let known = contents(&latest)
@@ -562,6 +571,7 @@ async fn keep_own_database(site: &mut Site) -> laravel::Result<bool> {
         environment_config_keys: config,
         pending_database_url: None::<String>,
         database_switch_open: false,
+        database_login_open: false,
     })
     .await?;
     Ok(true)
@@ -574,13 +584,13 @@ pub(crate) fn switches_database(site: &Site) -> bool {
 
 /// The environment with the address of another database. Doing it twice changes nothing.
 fn with_database_url(environment: &str, config: &mut Vec<String>, value: &str) -> String {
-    let environment = with_url(environment, config, value);
-    // The other database has another authority, or none.
-    if !config.iter().any(|key| key == MYSQL_AUTHORITY) {
-        return environment;
+    let changed = with_url(environment, config, value);
+    // The other database has another authority, or none. With the same address it is already the right one.
+    if changed == environment || !config.iter().any(|key| key == MYSQL_AUTHORITY) {
+        return changed;
     }
     config.retain(|key| key != MYSQL_AUTHORITY);
-    without_key(&environment, MYSQL_AUTHORITY)
+    without_key(&changed, MYSQL_AUTHORITY)
 }
 
 fn with_url(environment: &str, config: &mut Vec<String>, value: &str) -> String {
@@ -627,7 +637,12 @@ pub(crate) async fn set_switch_open(site: &mut Site, open: bool) -> laravel::Res
 pub(crate) async fn keep_pending_url(site: &mut Site) -> laravel::Result<()> {
     let value = site.pending_database_url.as_deref().cloned().unwrap_or_default();
     modify(site, |current, config| Ok(with_database_url(current, config, &value))).await?;
-    set_switch_open(site, false).await
+    once(update!(site {
+        database_switch_open: false,
+        database_login_open: true,
+    }))
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
@@ -703,10 +718,15 @@ const PHP_DATABASE_URL: &str = r#""${DATABASE_URL}""#;
 const MYSQL_AUTHORITY: &str = "MYSQL_ATTR_SSL_CA";
 
 pub async fn set_database_url(site: &mut Site, url: &str) -> laravel::Result<()> {
+    set_address(site, "DATABASE_URL", url).await
+}
+
+/// Writes the address of the site's own database into `key`.
+pub(super) async fn set_address(site: &mut Site, key: &str, url: &str) -> laravel::Result<()> {
     let php = site.runtime == Runtime::Php;
     modify(site, |current, config| {
-        config.retain(|name| name != "DATABASE_URL");
-        let mut environment = with_key(current, "DATABASE_URL", url);
+        config.retain(|name| name != key);
+        let mut environment = with_key(current, key, url);
         if php {
             // PHP reads the authority of MySQL from a line of its own and not from the address.
             let authority = url

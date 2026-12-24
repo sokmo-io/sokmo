@@ -89,6 +89,9 @@ impl ProvisionServer {
                                 .and_then(crate::services::ssh_keys::fingerprint);
                             let keys = crate::actions::connect::owner_keys(&server).await?;
                             plan = plan.require_owner_key(keys, panel.as_deref());
+                            if !crate::actions::connect::made_here(&server).await? {
+                                plan = plan.require_sign_in();
+                            }
                         }
                         plan = plan.with_restart_wait(remote.restart_wait());
                         if sink.step(2).is_some_and(|step| step.restarts) {

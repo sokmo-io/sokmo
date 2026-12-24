@@ -1,7 +1,5 @@
 //! Takes servers off the panel. Only the panel's records go; nothing connects to the machine.
 
-use std::collections::HashMap;
-
 use laravel::db;
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -9,8 +7,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 
-use super::{database_programs, kept_databases, server_pairs};
-use crate::jobs::RevokeDatabaseAccess;
+use super::{database_programs, kept_databases, open_logins, restores, server_pairs};
 use crate::models::{AuditLog, Droplet, ProvisionStep, Server, ServerStatus, Site, StepStatus, User};
 
 const NAMED: usize = 3;
@@ -27,7 +24,7 @@ pub async fn remove(
     confirmation: Option<&str>,
     logins: Option<&[LoginElsewhere]>,
 ) -> laravel::Result<usize> {
-    let (count, revokes) = db::transaction(async |_| {
+    let (count, open) = db::transaction(async |_| {
         let mut ids: Vec<_> = Site::query()
             .filter(Site::server_id.eq(server.id))
             .get()
@@ -89,14 +86,14 @@ pub async fn remove(
         }
 
         let count = sites.len();
-        let revokes = Box::pin(forget(user, &servers, sites, logins)).await?;
+        let open = Box::pin(forget(user, &servers, sites, logins)).await?;
         let meta = (count > 0).then(|| json!({"panel_only": true, "sites": count}));
         AuditLog::for_team(user, server.team_id, "server.delete", &server.name, "succeeded", meta).await?;
         server.delete().await?;
-        Ok((count, revokes))
+        Ok((count, open))
     })
     .await?;
-    queue(revokes).await?;
+    Box::pin(open_logins::close(open)).await;
     Ok(count)
 }
 
@@ -156,11 +153,12 @@ pub async fn logins_elsewhere(server: &Server) -> laravel::Result<Vec<LoginElsew
         .order_by(Site::domain)
         .get()
         .await?;
-    let hosts = answering_hosts(&sites).await?;
+    let ids: Vec<_> = sites.iter().filter_map(|site| site.database_server_id).collect();
+    let hosts = Server::query().filter(Server::id.is_in(ids)).get().await?;
     Ok(sites
         .into_iter()
         .filter_map(|site| {
-            let host = hosts.get(&site.database_server_id?)?;
+            let host = hosts.iter().find(|host| Some(host.id) == site.database_server_id)?;
             Some(LoginElsewhere {
                 site: site.public_id,
                 domain: site.domain,
@@ -170,31 +168,25 @@ pub async fn logins_elsewhere(server: &Server) -> laravel::Result<Vec<LoginElsew
         .collect())
 }
 
-/// The database servers of these sites that Sokmo reaches.
-async fn answering_hosts(sites: &[Site]) -> laravel::Result<HashMap<u64, Server>> {
-    let ids: Vec<_> = sites.iter().filter_map(|site| site.database_server_id).collect();
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let hosts = Server::query().filter(Server::id.is_in(ids)).get().await?;
-    Ok(hosts
-        .into_iter()
-        .filter(|host| host.unreachable_since().is_none())
-        .map(|host| (host.id, host))
-        .collect())
-}
-
 /// Deletes sites whose app server is gone. `servers` are theirs and those of their databases, locked.
-/// Returns the database access to close on servers that still answer: pass it to [`queue`] after the
-/// transaction.
+/// Their logins there stay saved until they are closed: `open_logins::close` comes after the
+/// transaction, with the IDs this returns.
 pub(super) async fn forget(
     user: &User,
     servers: &[Server],
     sites: Vec<Site>,
     logins: Option<&[LoginElsewhere]>,
-) -> laravel::Result<Vec<RevokeDatabaseAccess>> {
-    let revokes = closes(servers, &sites, logins)?;
+) -> laravel::Result<Vec<u64>> {
+    check_logins(servers, &sites, logins)?;
+    let mut open = Vec::new();
     for site in sites {
+        // Its database server answers, so the list of databases that stay there can be whole.
+        if let Some(restore) = restores::before_removal(&site, false).await? {
+            invalid!(confirmation => format!("{}: {}", site.domain, restores::removal_waits(&restore)));
+        }
+        if let Some(host) = site.database_server_id {
+            open.push(open_logins::remember(host, &site).await?);
+        }
         if site.uses_program() && site.databases().exists().await? {
             let keeper = site.database_server_id.unwrap_or(site.server_id);
             kept_databases::remember(keeper, &site).await?;
@@ -203,16 +195,17 @@ pub(super) async fn forget(
         AuditLog::for_team(user, site.team_id, "site.delete", &site.domain, "succeeded", Some(meta)).await?;
         site.delete().await?;
     }
-    Ok(revokes)
+    Ok(open)
 }
 
-/// The logins that go with these sites on database servers that answer. The dialog must have named each.
-pub(super) fn closes(
+/// The logins of these sites on other servers go too, at once or when that server answers again. A site
+/// that still runs stops then, so the dialog must have named each.
+pub(super) fn check_logins(
     servers: &[Server],
     sites: &[Site],
-    logins: Option<&[LoginElsewhere]>,
-) -> laravel::Result<Vec<RevokeDatabaseAccess>> {
-    let mut revokes = Vec::new();
+    named: Option<&[LoginElsewhere]>,
+) -> laravel::Result<()> {
+    let mut unnamed = Vec::new();
     for site in sites {
         let Some(id) = site.database_server_id else {
             continue;
@@ -220,51 +213,27 @@ pub(super) fn closes(
         let Some(host) = servers.iter().find(|server| server.id == id) else {
             invalid!(confirmation => format!("The database of {} moved just now. Try again.", site.domain));
         };
-        if host.unreachable_since().is_none() {
-            revokes.push(RevokeDatabaseAccess {
-                team_id: site.team_id,
-                server_id: host.id,
-                server: host.name.clone(),
-                domain: site.domain.clone(),
-                database: site.database_identity(),
-            });
+        let known = named
+            .unwrap_or_default()
+            .iter()
+            .any(|login| login.site == site.public_id && login.domain == site.domain && login.server == host.name);
+        if !known {
+            unnamed.push((host, site));
         }
     }
-    check_logins(&revokes, logins)?;
-    Ok(revokes)
-}
-
-/// A site that still runs stops when its login is closed, so the dialog must have named it.
-fn check_logins(revokes: &[RevokeDatabaseAccess], named: Option<&[LoginElsewhere]>) -> laravel::Result<()> {
-    let mut unnamed = revokes.iter().filter(|job| {
-        !named.unwrap_or_default().iter().any(|login| {
-            login.site.to_string() == job.database.owner && login.domain == job.domain && login.server == job.server
-        })
-    });
-    let Some(first) = unnamed.next() else {
+    let Some((host, site)) = unnamed.first() else {
         return Ok(());
     };
     if named.is_none() {
         invalid!(confirmation => OLD_PAGE);
     }
-    let others = match unnamed.filter(|job| job.server_id == first.server_id).count() {
+    let others = match unnamed.iter().filter(|(other, _)| other.id == host.id).count() - 1 {
         0 => String::new(),
         1 => " and 1 other site".to_owned(),
         count => format!(" and {count} other sites"),
     };
     invalid!(logins => format!(
-        "{} answers, so this would close the database login of {}{others} there. Look at the dialog once more.",
-        first.server, first.domain
+        "This would also close the database login of {}{others} on {}. Look at the dialog once more.",
+        site.domain, host.name
     ));
-}
-
-/// The sites are gone, so a job that cannot be queued is recorded and never blocks the removal.
-pub(super) async fn queue(revokes: Vec<RevokeDatabaseAccess>) -> laravel::Result<()> {
-    for job in revokes {
-        if let Err(error) = job.clone().dispatch().await {
-            tracing::error!(server_id = job.server_id, %error, "could not queue closing the database access");
-            job.record("failed").await?;
-        }
-    }
-    Ok(())
 }

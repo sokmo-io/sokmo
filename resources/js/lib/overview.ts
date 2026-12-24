@@ -11,7 +11,7 @@ import type {
 } from '@/types/pages';
 
 /** The worst first, as the bar and the marks have them. */
-export const siteStates: OverviewSiteState[] = ['down', 'slow', 'deploying', 'waiting', 'up'];
+export const siteStates: OverviewSiteState[] = ['down', 'slow', 'deploying', 'unchecked', 'waiting', 'up'];
 
 /** Checks run every minute. After this long without one, nobody knows how the sites are. */
 const SILENT_AFTER = 5 * 60;
@@ -294,6 +294,7 @@ export const stateFill: Record<OverviewSiteState, string> = {
     down: 'bg-cell-bad',
     slow: 'bg-cell-warn',
     deploying: 'bg-cell-info',
+    unchecked: 'cell-hollow',
     waiting: 'cell-hollow',
     up: 'bg-cell-ok',
 };
@@ -331,6 +332,7 @@ export function serverWord(
     if (server.status === 'provisioning') return { text: 'setting up' };
     if (server.status === 'waiting') return { text: 'not connected' };
     if (states.deploying > 0) return counted('deploying');
+    if (states.unchecked > 0) return counted('unchecked');
     if (states.waiting > 0) return counted('waiting');
     if (states.up > 0) return { ...counted('up'), settled: true };
     return { text: server.role === 'database' ? 'databases' : 'no sites', settled: true };

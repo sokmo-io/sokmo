@@ -23,8 +23,18 @@ export interface FleetCounts {
     tone: Tone;
 }
 
-const overallTone: Record<FleetOverall, Tone> = { ok: 'ok', deploying: 'info', failing: 'bad', recovered: 'warn' };
+const overallTone: Record<FleetOverall, Tone> = {
+    ok: 'ok',
+    deploying: 'info',
+    failing: 'bad',
+    recovered: 'warn',
+    unchecked: 'neutral',
+};
 const rank: Record<Tone, number> = { bad: 0, warn: 1, info: 2, done: 3, neutral: 4, ok: 5 };
+
+/** Every site has one of these states. */
+export const siteTotal = (counts: FleetCountsProp) =>
+    counts.sites_up + counts.sites_down + counts.sites_deploying + counts.sites_waiting + (counts.sites_unchecked ?? 0);
 
 /** The worse of two tones: bad beats warn beats info beats done beats ok. */
 export function worseTone(a: Tone, b: Tone): Tone {
@@ -46,7 +56,7 @@ export function useFleetCounts(): FleetCounts {
         const derived: Tone = down > 0 || serversFailed > 0 ? 'bad' : deploying > 0 ? 'info' : 'ok';
         return {
             known: sent !== null,
-            sites: up + down + deploying + waiting,
+            sites: sent ? siteTotal(sent) : 0,
             up,
             down,
             deploying,

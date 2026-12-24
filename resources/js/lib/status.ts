@@ -144,6 +144,7 @@ export const siteStatus: Record<SiteStatus, StatusLook> = {
     deploying: { label: 'Deploying', tone: 'info', icon: 'badge-deploying' },
     down: { label: 'Down', tone: 'bad', icon: 'badge-failed' },
     waiting: { label: 'Waiting', tone: 'neutral', icon: 'pending' },
+    unchecked: { label: 'Not checked', tone: 'neutral', icon: 'clock' },
 };
 
 export const serverStatus: Record<ServerStatus, StatusLook> = {

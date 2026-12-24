@@ -9,6 +9,7 @@ import {
     lastNight,
     nightsWithout,
     olderCopy,
+    reasonOf,
     sizeChange,
     sizesUpTo,
     troubled,
@@ -97,13 +98,28 @@ it('puts every site into one group, so that all numbers of a night agree', () =>
     ];
     const counts = countGroups(sites);
     expect(counts).toEqual({ other: 1, failed: 2, missed: 3, agent: 1, unplanned: 1, first: 1, covered: 1 });
-    const causes = causesOf(sites, { dates: [], reasons: [] });
+    const causes = causesOf(sites, { zone: 'UTC', dates: [], reasons: [] });
     const inCauses = (kind: string) =>
         causes.filter((cause) => cause.kind === kind).reduce((sum, cause) => sum + cause.sites.length, 0);
     for (const kind of ['other', 'failed', 'missed', 'agent', 'unplanned', 'first'] as const) {
         expect(inCauses(kind)).toBe(counts[kind]);
     }
     expect(troubled(all('sfmd'))).toBe(2);
+});
+
+it('knows the reason of a night by its place, or from a row that came later', () => {
+    const nights = { zone: 'UTC', dates: [], reasons: ['The disk is full.'] };
+    const site = {
+        night_reasons: [
+            [3, 0],
+            [13, 'The server is away.'],
+        ],
+    } as BackupSite;
+    expect([3, 13, 5].map((night) => reasonOf(site, night, nights))).toEqual([
+        'The disk is full.',
+        'The server is away.',
+        null,
+    ]);
 });
 
 it('names a near night, and says how long a part of the data is', () => {

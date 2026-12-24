@@ -10,7 +10,7 @@ use sokmo_engine::mysql::{
 };
 use std::net::IpAddr;
 
-use super::{ask, ask_as, other};
+use super::{SIZES, ask, ask_as, ask_for, other};
 use crate::host::Host;
 
 /// How often it looks for connections that are still there.
@@ -148,5 +148,5 @@ fn in_lines(report: &str) -> String {
 /// The size of every database, one on each line, in the words of PostgreSQL's answer.
 pub fn sizes(host: &impl Host, names: &[&str]) -> Result<String> {
     let sql = sizes_sql(names).map_err(anyhow::Error::msg)?;
-    Ok(ask(host, &sql)?.replace('\t', "|"))
+    Ok(ask_for(host, &sql, SIZES)?.replace('\t', "|"))
 }

@@ -791,6 +791,8 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
         old_php: _,  // `OldPhp` is `Copy`: four numbers
         restored: _, // `Copy` too
         space: _,
+        // One name in the folder of MySQL, as a plain line. Without it nobody knows what to move away.
+        in_the_way: _,
         // Only a PHP job fills it, with lines of apt that `php::said` knows by their shape, at most 100
         // short ones. Without them a person looks at one sentence for a minute.
         output: _,

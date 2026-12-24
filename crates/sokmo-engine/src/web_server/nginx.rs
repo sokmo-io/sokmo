@@ -29,16 +29,10 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
         .join(" ");
     let mut redirects = to_https(&site.hostnames().join(" "));
     if let Some(from) = site.redirect_from() {
-        redirects.push_str(&redirect(&from, &site.domain, ""));
+        redirects.push_str(&redirect(&from, &site.domain));
     }
     if !site.redirects.is_empty() {
-        // Browsers may keep a 301 forever. After the main domain changes back, one that did would
-        // go round in circles between the two names.
-        redirects.push_str(&redirect(
-            &site.redirects.join(" "),
-            &site.domain,
-            "        add_header Cache-Control no-cache;\n",
-        ));
+        redirects.push_str(&redirect(&site.redirects.join(" "), &site.domain));
     }
     vec![("names", names), ("redirects", redirects)]
 }
@@ -201,11 +195,13 @@ fn site_block(answer: &SiteAnswer<'_>) -> Result<(String, String), VisitorsError
     Ok((top, format!("    location {places}")))
 }
 
-fn redirect(from: &str, domain: &str, header: &str) -> String {
+/// Browsers may keep a 301 forever. After the main domain changes, one that did would go round in
+/// circles between the two names.
+fn redirect(from: &str, domain: &str) -> String {
     format!(
         "\n# To {domain}, keeping the path and query.\nserver {{\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    \
-         server_name {from};\n\n    location / {{\n        js_header_filter sokmo.quiet;\n{header}        \
-         return 301 https://{domain}$request_uri;\n    }}\n}}\n"
+         server_name {from};\n\n    location / {{\n        js_header_filter sokmo.quiet;\n        \
+         add_header Cache-Control no-cache;\n        return 301 https://{domain}$request_uri;\n    }}\n}}\n"
     )
 }
 

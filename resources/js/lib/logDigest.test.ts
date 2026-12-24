@@ -85,6 +85,29 @@ describe('digestOf', () => {
         expect(digest.levels).toEqual(['err', null, null, 'other']);
     });
 
+    it('keeps the messages of two workers apart', () => {
+        const lines = [
+            line(0, "@1 thread 'main' panicked at src/jobs.rs:12:5:", 'err'),
+            line(0, '@2 ERROR Payment could not be saved', 'err'),
+            line(0, '@1 missing order number'),
+            line(0, '@2 #0 /app/Pay.php(12): save()'),
+            line(0, '@1 #0 /app/Jobs.php(12): run()'),
+        ];
+        const digest = digestOf(lines);
+        expect(digest.errors).toBe(2);
+        const [first, second] = [digest.owners[0]!, digest.owners[1]!];
+        expect(digest.owners).toEqual([first, second, first, second, first]);
+        expect([...linesIn({ type: 'message', key: first }, lines, digest).only]).toEqual([1, 3, 5]);
+    });
+
+    it('starts a new message at a line with its own level, also after a panic', () => {
+        const lines = [
+            line(0, "thread 'main' panicked at src/jobs.rs:12:5:", 'err'),
+            line(0, '2026-12-24T13:00:00Z ERROR shop::pay: Payment could not be saved', 'err'),
+        ];
+        expect(digestOf(lines).errors).toBe(2);
+    });
+
     it('does not count what the page says about lines it left out', () => {
         expect(digestOf([line(0, '… 12 lines skipped here …', 'warn')])).toMatchObject({ warnings: 0, kinds: [] });
     });
@@ -185,12 +208,22 @@ describe('deploys', () => {
     const deploy = (status: 'succeeded' | 'failed', minutes: number, sha: string) => ({
         status,
         sha,
-        created_at: new Date(start + minutes * minute).toISOString(),
+        // Asked for 12 minutes before.
+        created_at: new Date(start + (minutes - 12) * minute).toISOString(),
         duration_ms: minute,
+        live_at: status === 'succeeded' ? new Date(start + minutes * minute).toISOString() : undefined,
     });
     it('marks the moment they went live, and only then', () => {
-        const marks = deployMarks([deploy('succeeded', 10, 'b7e21d0'), deploy('failed', 20, 'aaaaaaa')]);
+        const marks = deployMarks([deploy('succeeded', 11, 'b7e21d0'), deploy('failed', 20, 'aaaaaaa')]);
         expect(marks).toEqual([{ at: start + 11 * minute, sha: 'b7e21d0' }]);
+    });
+    it('names a deploy that went live before the error, and not one that still waited', () => {
+        const lines = [...quiet(54), ...Array.from({ length: 6 }, (_, i) => line(54 + i, 'ERROR no table', 'err'))];
+        const digest = digestOf(lines);
+        const said = (minutes: number) =>
+            newsOf(digest, newError(digest)!, deployMarks([deploy('succeeded', minutes, 'b7e21d0')])).text;
+        expect(said(54 - 2 / 60)).toContain('A deploy went live');
+        expect(said(56)).not.toContain('deploy');
     });
     it('keeps the newest of two that would lie on each other', () => {
         const strip = stripOf(digestOf(quiet(60)), 60)!;

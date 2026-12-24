@@ -54,7 +54,7 @@ async fn report(user: &User, programs: Value) -> laravel::Result<Value> {
     .await?;
     let host_key = ssh_keys::generate("")?.public_key;
     Ok(json!({"hostname":"node1","ipv4":"203.0.113.4","ipv6":null,"ports":[22],
-        "host_key":host_key.trim(),"root_keys":[fingerprint],"ram_mb":2048,"cpus":2,"disk_mb":20480,"free_mb":4096,
+        "host_key":host_key.trim(),"root_keys":[fingerprint],"signed_in_keys":[fingerprint],"ram_mb":2048,"cpus":2,"disk_mb":20480,"free_mb":4096,
         "ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,"mirrors":true,
         "root_login":true,"installed":true,"programs":programs}))
 }
@@ -491,4 +491,42 @@ fn step_five_does_not_take_over_a_postgresql_of_somebody_else() {
 
     std::fs::write(cluster.join("pg_ident.conf"), "sokmo postgres postgres\n").unwrap();
     assert_eq!(bash(dir.path(), &program), (Some(0), "on".into()));
+}
+
+#[laravel::test(app=panel)]
+async fn the_sign_in_still_counts_when_the_first_step_meets_a_program(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let (server, url) = draft(&app, &user, "database", "caddy").await?;
+    let mut body = report(&user, json!([])).await?;
+    let key = body["root_keys"][0].as_str().unwrap().to_owned();
+    body["signed_in_keys"] = json!([]);
+    send(&app, &url, &body).await;
+    let path = format!("/servers/{}", server.public_id);
+
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("server.signed_in_keys", FakeResponse::ok().stdout(&key));
+    app.post(format!("{path}/sign-in"))
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_redirect_to(&path);
+    queue.assert_pushed_times::<ProvisionServer>(1);
+    runner.on_key(
+        "provision.connect",
+        FakeResponse::exit(3)
+            .stderr("[err] Programs run here already: nginx web running 80. Nothing was changed on this server."),
+    );
+    let started = Server::find_or_fail(server.id).await?;
+    app.job(ProvisionServer::new(started)).await.assert_succeeded();
+    assert!(Server::find_or_fail(server.id).await?.needs_an_answer());
+
+    // Nginx is stopped now.
+    app.post(format!("{path}/found"))
+        .acting_as(&user)
+        .json(json!({"seen": ["nginx"], "again": true}))
+        .await
+        .assert_redirect_to(&path);
+    queue.assert_pushed_times::<ProvisionServer>(2);
+    Ok(())
 }

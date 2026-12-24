@@ -1,5 +1,5 @@
 use super::{Tuning, start_again::clear_tries};
-use crate::{host::Host, registry};
+use crate::{database::listen::missing, host::Host, registry};
 use anyhow::{Context, Result, ensure};
 use sokmo_engine::database::{DatabaseKind, POSTGRES_VERSIONS};
 
@@ -169,12 +169,14 @@ pub fn configure(host: &impl Host, t: &Tuning) -> Result<()> {
     Ok(())
 }
 
+/// Settings that wait, or an address that the server got after the last start. PostgreSQL starts
+/// without one that is not there, and its settings still name it.
 pub fn pending(host: &impl Host) -> Result<bool> {
-    ask(
+    Ok(ask(
         host,
         "SELECT EXISTS (SELECT FROM pg_settings WHERE pending_restart
         AND name IN ('listen_addresses','shared_buffers','max_connections','shared_preload_libraries'))",
-    )
+    )? || !missing(host, DatabaseKind::Postgresql)?.is_empty())
 }
 
 /// Whether PostgreSQL has no database of an app and nobody is connected.

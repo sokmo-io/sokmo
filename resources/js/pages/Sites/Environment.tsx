@@ -634,6 +634,7 @@ export function EnvironmentPanel({
                     healthPath={healthPath}
                     locked={locked}
                     remoteDatabase={remoteDatabase}
+                    php={site.runtime === 'php'}
                     onClose={() => setPasting(null)}
                 />
             )}
@@ -684,7 +685,9 @@ export function EnvironmentPanel({
                                     )}
                                 </Field>
                             )}
-                            {managedUrl && <MovesDatabase live={live} healthPath={healthPath} />}
+                            {managedUrl && (
+                                <MovesDatabase live={live} healthPath={healthPath} php={site.runtime === 'php'} />
+                            )}
                             {backedUp && leadsToDatabase && (
                                 <p className="text-ui text-fg-2">
                                     Sokmo backs up only the database that it made for this site. If the app uses another

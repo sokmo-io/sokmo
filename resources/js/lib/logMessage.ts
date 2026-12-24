@@ -52,6 +52,10 @@ const postgres = new RegExp(String.raw`^\[\d+\] (?:\S{1,80}@\S{1,80} )?(?=${LEVE
 const level = new RegExp(
     String.raw`^(?:${LEVEL}(?::\s*|\s+)|\[${LEVEL}\]:?\s*|(?:error|warning|warn|err|fatal): |\[(?:error|warn|crit|alert|emerg)\] )`,
 );
+/** A small "error: " can also be what a panic says. */
+const ownLevel = new RegExp(
+    String.raw`^(?:${LEVEL}[:\s]|\[${LEVEL}\]|\{.*"(?:level|level_name|severity)"|(?:.*\s)?(?:level|lvl)=)`,
+);
 /** "1234#1234: *99 " of Nginx. */
 const nginx = /^\d+#\d+: (?:\*\d+ )?/;
 const span = /^[\w.-]{1,80}\{[^{}]{0,600}\}:\s?/;
@@ -192,6 +196,15 @@ const FRAMES = [
 export function goesOn(msg: string): boolean {
     const text = stripAnsi(msg.slice(0, 400)).replace(/^@\d+ /, '');
     return FRAMES.some((frame) => frame.test(text));
+}
+
+/** Whether the line says its level itself, as a logger writes it. */
+export function hasLevel(msg: string): boolean {
+    const text = stripAnsi(msg.slice(0, 400))
+        .replace(/^@\d+ /, '')
+        .trim()
+        .replace(time, '');
+    return ownLevel.test(text) || channel.test(text);
 }
 
 /** What the page itself writes where it left lines out. */

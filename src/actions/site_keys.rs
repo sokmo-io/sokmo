@@ -6,13 +6,104 @@
 //! it. A sync that fails, or one that lost a race with a newer change, leaves the versions apart,
 //! and [`reconcile`] (run after a metrics poll) tries again until they match. So
 //! a revoke always reaches the server in the end, even if it could not right away.
+//!
+//! So a change of the grants and the new version of its site are saved together.
 
+use laravel::db;
 use laravel::model::update;
+use serde_json::json;
 use sokmo_engine::agent;
 
-use crate::models::{Server, Site, SiteSshKey, SshKey};
+use crate::jobs::SyncSiteKeys;
+use crate::models::{AuditLog, Server, Site, SiteSshKey, SshKey, User};
 use crate::services::commands::require;
 use crate::services::remote::{Connection, Remote};
+
+/// Deadlocks with writers that hold a grant first are rare and safe to run again.
+const ATTEMPTS: u32 = 3;
+
+/// Deletes a key of `user` and takes it off its sites. A job for each site tells its server. Returns
+/// how many sites had it.
+pub async fn delete_key(user: &User, key: &SshKey) -> laravel::Result<usize> {
+    let sites = db::transaction_with_attempts(ATTEMPTS, async |_| {
+        let mut sites = lock_granted(key.id, &[]).await?;
+        let key = SshKey::query().lock_for_update().find_or_fail(key.id).await?;
+        // One that was granted before the key was locked. No other can come now.
+        let known: Vec<_> = sites.iter().map(|site| site.id).collect();
+        sites.extend(lock_granted(key.id, &known).await?);
+        for site in &mut sites {
+            changed(site).await?;
+            let meta = json!({ "key": key.name, "fingerprint": key.fingerprint });
+            AuditLog::for_team(
+                user,
+                site.team_id,
+                "ssh_key.delete",
+                &site.domain,
+                "succeeded",
+                Some(meta),
+            )
+            .await?;
+        }
+        key.delete().await?;
+        Ok(sites)
+    })
+    .await?;
+    for site in &sites {
+        send_later(site).await;
+    }
+    Ok(sites.len())
+}
+
+async fn lock_granted(key_id: u64, known: &[u64]) -> laravel::Result<Vec<Site>> {
+    let granted = SiteSshKey::query()
+        .filter(SiteSshKey::ssh_key_id.eq(key_id) & SiteSshKey::site_id.is_not_in(known.to_vec()))
+        .pluck(SiteSshKey::site_id)
+        .await?;
+    Site::query()
+        .filter(Site::id.is_in(granted))
+        .order_by(Site::id)
+        .lock_for_update()
+        .get()
+        .await
+}
+
+/// Takes a key off one site, and a job tells its server. Returns whether the site had it.
+pub async fn revoke(user: &User, site: &Site, key: &SshKey) -> laravel::Result<bool> {
+    let had = db::transaction_with_attempts(ATTEMPTS, async |_| {
+        let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        let removed = SiteSshKey::query()
+            .filter(SiteSshKey::site_id.eq(site.id) & SiteSshKey::ssh_key_id.eq(key.id))
+            .delete()
+            .await?;
+        if removed == 0 {
+            return Ok(false);
+        }
+        changed(&mut site).await?;
+        let meta = json!({ "key": key.name, "fingerprint": key.fingerprint });
+        AuditLog::for_team(
+            user,
+            site.team_id,
+            "ssh_access.revoke",
+            &site.domain,
+            "succeeded",
+            Some(meta),
+        )
+        .await?;
+        Ok(true)
+    })
+    .await?;
+    if had {
+        send_later(site).await;
+    }
+    Ok(had)
+}
+
+/// The version says that the server has to hear of it, so [`reconcile`] does what this job cannot.
+async fn send_later(site: &Site) {
+    if let Err(error) = (SyncSiteKeys { site_id: site.id }).dispatch().await {
+        tracing::warn!(site_id = site.id, %error, "could not send the SSH keys now");
+    }
+}
 
 /// The public key lines granted to `site`, oldest grant first.
 pub async fn granted_lines(site: &Site) -> laravel::Result<Vec<String>> {

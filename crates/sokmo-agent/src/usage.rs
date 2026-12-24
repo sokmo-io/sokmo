@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::php::usage::{DAYS, Peak, PhpUsage, SiteUsage, Times};
 
 use crate::host::{self, Host};
@@ -86,6 +87,9 @@ struct Kept {
     /// before the first count.
     #[serde(default)]
     run: Option<(u64, Peak)>,
+    /// The values that the failures ran into, and since when the site has them.
+    #[serde(default)]
+    values: Option<(PhpSettings, u64)>,
     /// By days since 1970.
     days: BTreeMap<u64, PhpUsage>,
 }
@@ -119,11 +123,46 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
         return Ok(Vec::new());
     }
 
+    // The first time, what the journal has from before says nothing about these days.
+    let since = match state.read_at {
+        0 => now,
+        read_at => read_at.max(now.saturating_sub(DAY)).min(now),
+    };
+    let hits = limits(host, &sites, since, now);
+    if hits.is_ok() && state.read_at != 0 && since > state.read_at {
+        // Nobody read the time in between, so the failures count from where this question starts.
+        for kept in state.sites.values_mut() {
+            for day in kept.days.values_mut() {
+                *day = day.without_failures();
+            }
+            if let Some((_, counted_since)) = &mut kept.values {
+                *counted_since = since.max(*counted_since);
+            }
+        }
+    }
+
     let today = now / DAY;
     let mut answer = Vec::new();
     for (record, slug) in &sites {
         let kept = state.sites.entry(record.site.id).or_default();
         kept.days.retain(|day, _| *day <= today && day + DAYS > today);
+        // Nobody answers before the first deploy.
+        let fpm = fpm(host, slug, record);
+        let values = record.site.php_settings.for_pages();
+        if kept.values.is_none_or(|(before, _)| before != values) {
+            if kept.values.is_some() {
+                for day in kept.days.values_mut() {
+                    *day = day.without_failures();
+                }
+            }
+            // PHP-FPM starts again with new values. Before the first count, nothing is known.
+            let since = match (&kept.values, &fpm) {
+                (None, _) => 0,
+                (Some(_), Some(fpm)) if fpm.start >= state.read_at => fpm.start.min(now),
+                _ => now,
+            };
+            kept.values = Some((values, since));
+        }
         let day = kept.days.entry(today).or_insert(PhpUsage {
             since: now,
             ..PhpUsage::default()
@@ -132,8 +171,6 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
             Ok(requests) => add(day, requests, now),
             Err(error) => eprintln!("Cannot count the requests of {slug}: {error:#}"),
         }
-        // Nobody answers before the first deploy.
-        let fpm = fpm(host, slug, record);
         if let Some(fpm) = &fpm {
             let mut seen = fpm.active;
             if kept.run.is_none() && (state.read_at == 0 || fpm.start < state.read_at) {
@@ -164,28 +201,29 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
             site: record.site.id,
             read_at: now,
             running: fpm.as_ref().map(|fpm| fpm.total),
+            log_read_at: None,
+            failures_since: None,
             usage: PhpUsage::default(),
         });
     }
 
-    // The first time, what the journal has from before says nothing about these days.
-    let since = match state.read_at {
-        0 => now,
-        read_at => read_at.max(now.saturating_sub(DAY)).min(now),
-    };
-    match limits(host, &sites, since, now) {
+    match hits {
         Ok(hits) => {
             for (id, at, limit) in hits {
                 let Some(kept) = state.sites.get_mut(&id) else {
                     continue;
                 };
                 // An earlier site can have had the same name.
-                if kept.days.values().next().is_none_or(|first| at < first.since) {
+                if kept.days.values().next().is_none_or(|first| at < first.since)
+                    || kept.values.is_some_and(|(_, since)| at < since)
+                {
                     continue;
                 }
-                if let Some(day) = kept.days.get_mut(&today) {
-                    Times::add(limit(day), at);
-                }
+                let day = kept.days.entry(at / DAY).or_insert(PhpUsage {
+                    since: at,
+                    ..PhpUsage::default()
+                });
+                Times::add(limit(day), at);
             }
             state.read_at = now;
         }
@@ -199,6 +237,11 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
             // It can be from before the days that are kept, and still be the most that is known.
             let most = kept.run.map(|(_, peak)| peak).filter(|peak| peak.at > 0);
             site.usage.busy = Peak::higher(site.usage.busy, most);
+            site.log_read_at = Some(match state.read_at {
+                0 => site.usage.since,
+                read_at => read_at,
+            });
+            site.failures_since = kept.values.map(|(_, since)| since.max(site.usage.since));
         }
     }
     Ok(answer)
@@ -410,6 +453,8 @@ mod tests {
         manager: Cell<&'static str>,
         journal: RefCell<Option<String>>,
         asked: RefCell<Vec<String>>,
+        /// The values of the first site.
+        settings: Cell<PhpSettings>,
     }
 
     impl Host for Server {
@@ -434,8 +479,10 @@ mod tests {
                 installed: BTreeMap::new(),
                 coming: BTreeMap::new(),
             };
+            let mut shop = record(1, "shop", Some(PhpVersion::V8_5));
+            shop.site.php_settings = self.settings.get();
             Ok(vec![
-                record(1, "shop", Some(PhpVersion::V8_5)),
+                shop,
                 record(2, "blog", Some(PhpVersion::V8_4)),
                 Record {
                     site: SiteSpec {
@@ -653,6 +700,161 @@ mod tests {
             assert!(asked.contains(&part), "{part} is not in {asked:?}");
         }
         assert!(!asked.iter().any(|arg| arg.contains("api")));
+    }
+
+    /// Lines about memory from the first site, at these times.
+    fn out_of_memory(at: impl IntoIterator<Item = u64>) -> Option<String> {
+        let line = |second: u64| {
+            json!({
+                "_SYSTEMD_UNIT": "shop-web.service",
+                "__REALTIME_TIMESTAMP": (second * 1_000_000).to_string(),
+                "MESSAGE": "PHP Fatal error:  Allowed memory size of 134217728 bytes exhausted",
+            })
+            .to_string()
+        };
+        Some(at.into_iter().map(line).collect::<Vec<_>>().join("\n"))
+    }
+
+    #[test]
+    fn new_values_start_the_count_of_failures_again() {
+        let server = Server::new();
+        let seen = |now, at: Vec<u64>| {
+            server.journal.replace(out_of_memory(at));
+            server.shop(now).usage.out_of_memory
+        };
+        seen(MONDAY, vec![]);
+        server.requests.set(Requests {
+            count: 500,
+            ..Requests::default()
+        });
+        let twenty = Times {
+            count: 20,
+            last: MONDAY + 120,
+        };
+        assert_eq!(
+            seen(MONDAY + 300, (101..=120).map(|i| MONDAY + i).collect()),
+            Some(twenty)
+        );
+
+        // The limit of background work is not about these requests.
+        server.settings.set(PhpSettings {
+            job_memory: Some(512),
+            ..PhpSettings::default()
+        });
+        assert_eq!(seen(MONDAY + 600, vec![]), Some(twenty));
+
+        // PHP starts again with the new values. One failure came before that, and one after it.
+        server.settings.set(PhpSettings {
+            memory: Some(256),
+            ..PhpSettings::default()
+        });
+        server.fpm.set(Some((MONDAY + 700, 0, 1)));
+        let one = Some(Times {
+            count: 1,
+            last: MONDAY + 800,
+        });
+        assert_eq!(seen(MONDAY + 900, vec![MONDAY + 650, MONDAY + 800]), one);
+        let usage = server.shop(MONDAY + 1200).usage;
+        assert_eq!((usage.requests, usage.since), (500, MONDAY));
+    }
+
+    #[test]
+    fn the_answer_says_since_when_the_failures_count() {
+        let server = Server::new();
+        let since = |now| serde_json::to_value(server.shop(now)).unwrap()["failures_since"].clone();
+        let set = |memory| {
+            server.settings.set(PhpSettings {
+                memory,
+                ..PhpSettings::default()
+            });
+        };
+        assert_eq!(since(MONDAY), MONDAY);
+        // Changed and changed back between two counts: nothing here knows of it.
+        set(Some(256));
+        set(None);
+        assert_eq!(since(MONDAY + 300), MONDAY);
+        set(Some(256));
+        server.fpm.set(Some((MONDAY + 400, 0, 1)));
+        assert_eq!(since(MONDAY + 600), MONDAY + 400);
+        // Nobody says when the new values came, so the failures before this count are lost.
+        set(Some(512));
+        server.fpm.set(None);
+        server.journal.replace(out_of_memory([MONDAY + 700]));
+        assert_eq!(since(MONDAY + 900), MONDAY + 900);
+    }
+
+    #[test]
+    fn a_failure_counts_on_the_day_it_happened() {
+        let server = Server::new();
+        let evening = MONDAY + 13 * 60 * 60 + 58 * 60;
+        server.shop(evening);
+        server.journal.replace(out_of_memory([evening + 60]));
+        let next_day = evening + 300;
+        assert_eq!(server.shop(next_day).usage.out_of_memory.unwrap().count, 1);
+        server.journal.replace(out_of_memory([]));
+        // Seven days after that evening, but not after the morning it was read.
+        assert_eq!(server.shop(evening + 7 * DAY - 300).usage.out_of_memory, None);
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_read_says_until_when_it_was() {
+        let server = Server::new();
+        assert_eq!(server.shop(MONDAY).log_read_at, Some(MONDAY));
+        server.journal.replace(None);
+        assert_eq!(server.shop(MONDAY + 1200).log_read_at, Some(MONDAY));
+        server.journal.replace(out_of_memory([MONDAY + 400]));
+        let shop = server.shop(MONDAY + 1500);
+        assert_eq!(shop.log_read_at, Some(MONDAY + 1500));
+        assert_eq!(shop.usage.out_of_memory.unwrap().count, 1);
+
+        // It never could be read.
+        let server = Server::new();
+        server.journal.replace(None);
+        server.shop(MONDAY);
+        assert_eq!(server.shop(MONDAY + 1200).log_read_at, Some(MONDAY));
+    }
+
+    /// The journal is asked for one day at most.
+    #[test]
+    fn days_that_nobody_read_are_not_days_without_failures() {
+        let server = Server::new();
+        server.shop(MONDAY);
+        server.journal.replace(out_of_memory([MONDAY + 100]));
+        assert_eq!(server.shop(MONDAY + 300).usage.out_of_memory.unwrap().count, 1);
+
+        // A day without an answer can still be read as a whole.
+        server.journal.replace(None);
+        server.shop(MONDAY + 600);
+        server.journal.replace(out_of_memory([]));
+        let shop = server.shop(MONDAY + 300 + DAY);
+        assert_eq!(shop.failures_since, Some(MONDAY));
+        assert_eq!(shop.usage.out_of_memory.unwrap().count, 1);
+
+        // Two days cannot. While the log does not answer, what is known stays.
+        server.journal.replace(None);
+        let now = MONDAY + 300 + 3 * DAY;
+        let shop = server.shop(now - 300);
+        assert_eq!(
+            (shop.failures_since, shop.log_read_at),
+            (Some(MONDAY), Some(MONDAY + 300 + DAY))
+        );
+        assert_eq!(shop.usage.out_of_memory.unwrap().count, 1);
+        server.manager.set("static");
+        server.fpm.set(Some((now - 100, 2, 3)));
+        server.journal.replace(out_of_memory([now - 200]));
+        let shop = server.shop(now);
+        assert!(server.asked.borrow().contains(&format!("--since=@{}", now - DAY)));
+        assert_eq!((shop.failures_since, shop.log_read_at), (Some(now - DAY), Some(now)));
+        let once = |last| Some(Times { count: 1, last });
+        assert_eq!(
+            (shop.usage.out_of_memory, shop.usage.full),
+            (once(now - 200), once(now))
+        );
+        assert_eq!(shop.usage.since, MONDAY);
+
+        // The next reading has no hole.
+        server.journal.replace(out_of_memory([]));
+        assert_eq!(server.shop(now + 300).failures_since, Some(now - DAY));
     }
 
     #[test]

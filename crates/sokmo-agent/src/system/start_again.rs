@@ -76,10 +76,7 @@ pub(super) fn web_server(host: &impl Host, web_server: WebServer) -> Result<()> 
 fn write(host: &impl Host, unit: &str, text: &str) -> Result<()> {
     let folder = format!("/etc/systemd/system/{unit}.service.d");
     let path = format!("{folder}/50-sokmo-restart.conf");
-    if host.config(&path)?.is_none() {
-        host.exec("/usr/bin/install", &["-d", "-m", "0755", &folder])?;
-        host.check_directory(&folder)?;
-    }
+    host.folder(&folder)?;
     change_unit(host, &path, text)
 }
 

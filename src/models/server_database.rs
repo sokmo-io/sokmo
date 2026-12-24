@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use laravel::db::Json;
 use laravel::model::model;
@@ -73,6 +74,9 @@ pub struct ServerProgram {
     /// New settings wait for its restart.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub restart_pending: bool,
+    /// Sites on other servers use these addresses, and it does not listen there until its restart.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreachable_on: Vec<IpAddr>,
 }
 
 impl ServerDatabase {
@@ -126,17 +130,25 @@ impl Server {
 
     /// The same when the row of this server is known.
     pub(crate) fn programs_with(&self, added: Option<&ServerDatabase>) -> Vec<ServerProgram> {
+        let unreachable_on = |kind| {
+            let all = self.database_unreachable.iter();
+            all.filter(|(one, _)| *one == kind)
+                .map(|(_, address)| *address)
+                .collect()
+        };
         let own = self.role.provisioning().needs("postgresql").then(|| ServerProgram {
             kind: DatabaseKind::Postgresql,
             version: self.postgres_version.to_string(),
             state: ProgramState::Ready,
             restart_pending: self.postgres_restart_pending,
+            unreachable_on: unreachable_on(DatabaseKind::Postgresql),
         });
         let added = added.map(|added| ServerProgram {
             kind: added.program(),
             version: added.version.clone(),
             state: added.state,
             restart_pending: added.restart_pending,
+            unreachable_on: unreachable_on(added.program()),
         });
         own.into_iter().chain(added).collect()
     }

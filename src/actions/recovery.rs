@@ -56,6 +56,7 @@ pub struct Recovered {
 pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     // Each pass builds a large future (transactions and notifications). Box them so debug
     // builds of the scheduler do not overflow the worker thread's stack.
+    Box::pin(super::open_logins::close_due()).await;
     Box::pin(crate::notifications::retry_unqueued()).await?;
     Box::pin(interrupted_revocations()).await?;
     Box::pin(super::database_passwords::move_along()).await?;
@@ -63,14 +64,16 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     Box::pin(super::deploy_news::tell_late()).await?;
     Box::pin(send_waiting_changes()).await?;
     let (provisions, agent_switches) = Box::pin(lost_server_operations()).await?;
-    Ok(Recovered {
+    let recovered = Recovered {
         deployments: Box::pin(lost_deployments()).await?,
         setups: Box::pin(lost_setups()).await?,
         environments: Box::pin(lost_environments()).await?,
         removals: Box::pin(lost_removals()).await?,
         provisions,
         agent_switches,
-    })
+    };
+    Box::pin(super::site_alerts::tell()).await;
+    Ok(recovered)
 }
 
 type Message = (&'static str, u64, Option<Uuid>);
@@ -307,7 +310,7 @@ async fn lost_setups() -> laravel::Result<usize> {
 
 async fn lost_environments() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(ENVIRONMENT_LOST_AFTER_MINUTES.minutes());
-    let lost = db::transaction(async |_| {
+    db::transaction(async |_| {
         // A new database password holds the same lock, and ends by itself.
         let held = SitePasswordChange::open()
             .filter(SitePasswordChange::holds_site.eq(true))
@@ -329,20 +332,16 @@ async fn lost_environments() -> laravel::Result<usize> {
         .await?;
         lost.retain(|site| site.environment_claimed || missing.contains(&message(site)));
         for site in &mut lost {
-            crate::jobs::PushEnvironment::record_failure(site, LOST).await?;
+            Box::pin(crate::jobs::PushEnvironment::record_failure(site, LOST)).await?;
         }
-        Ok(lost)
+        Ok(lost.len())
     })
-    .await?;
-    for site in &lost {
-        crate::notifications::environment_failed(site, LOST).await;
-    }
-    Ok(lost.len())
+    .await
 }
 
 async fn lost_removals() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(REMOVAL_LOST_AFTER_MINUTES.minutes());
-    let lost = db::transaction(async |_| {
+    db::transaction(async |_| {
         let mut lost = Site::query()
             .filter(Site::removing_at.lt(cutoff))
             .lock_for_update()
@@ -353,15 +352,11 @@ async fn lost_removals() -> laravel::Result<usize> {
         let missing = missing_messages(lost.iter().filter(|site| !site.removal_claimed).map(message).collect()).await?;
         lost.retain(|site| site.removal_claimed || missing.contains(&message(site)));
         for site in &mut lost {
-            crate::jobs::RemoveSite::record_failure(site, LOST).await?;
+            Box::pin(crate::jobs::RemoveSite::record_failure(site, LOST)).await?;
         }
-        Ok(lost)
+        Ok(lost.len())
     })
-    .await?;
-    for site in &lost {
-        crate::notifications::site_removal_failed(site, LOST).await;
-    }
-    Ok(lost.len())
+    .await
 }
 
 async fn interrupted_revocations() -> laravel::Result<()> {

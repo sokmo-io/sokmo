@@ -5,6 +5,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::room::{MEASURES_ITSELF, PhpRoom, database_beside_cache, database_cache};
 
 use super::install_files;
+use crate::database::listen::missing;
 use crate::database::{ask, look};
 use crate::host::Host;
 
@@ -168,7 +169,8 @@ pub fn check(host: &impl Host) -> Result<()> {
     Ok(())
 }
 
-/// Whether something in the files works only after a restart.
+/// Whether something works only after a restart: a setting in the files, or an address that the server
+/// got after the last start, which took it out of the file.
 pub fn pending(host: &impl Host) -> Result<bool> {
     let value = |path: &str, name: &str| -> Result<String> {
         let text = host.config(path)?.with_context(|| format!("Missing {path}"))?;
@@ -185,7 +187,10 @@ pub fn pending(host: &impl Host) -> Result<bool> {
             (SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_name = 'mysqlx' AND plugin_status = 'ACTIVE'),
             @@skip_name_resolve;",
     )?;
-    Ok(now.trim_end() != format!("{measures}\t0\tstderr\t{TEMPORARY}\t{address}\t0\t1"))
+    Ok(
+        now.trim_end() != format!("{measures}\t0\tstderr\t{TEMPORARY}\t{address}\t0\t1")
+            || !missing(host, DatabaseKind::Mysql)?.is_empty(),
+    )
 }
 
 /// Whether no app has data here and none is connected. The database of a site that is being set up is

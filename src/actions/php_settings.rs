@@ -230,7 +230,7 @@ impl PhpValues {
             return Ok(None);
         };
         let others = Site::query().filter(Site::server_id.eq(site.server_id) & Site::id.ne(site.id));
-        let (memory, other, neighbours, php_neighbours, changes, used) = laravel::task::try_join!(
+        let (memory, other, neighbours, php_neighbours, changes, mut used) = laravel::task::try_join!(
             total_memory(&site.server),
             site.server.second_program(),
             others.clone().count(),
@@ -238,6 +238,11 @@ impl PhpValues {
             last_changes(site.id),
             PhpUsed::load(site.id),
         )?;
+        let change = pages_change(&changes);
+        let changed_at = change.and_then(|change| change.finished_at);
+        if let Some(used) = &mut used {
+            used.changed(change);
+        }
         let pool = memory.map(|total| PhpRoom::beside(total, other).pool(php_neighbours + 1));
         let chosen = site.chosen_php();
         Ok(Some(Self {
@@ -270,7 +275,7 @@ impl PhpValues {
             neighbours,
             problem: php_versions::cannot_choose(&site.server, site),
             used,
-            changed_at: pages_changed_at(&changes),
+            changed_at,
             before: changes.into_iter().next().and_then(|change| {
                 let settings = change.from_settings?.0;
                 (settings != chosen).then_some(Before {
@@ -305,8 +310,8 @@ pub(super) async fn last_changes(site_id: u64) -> laravel::Result<Vec<SitePhpCha
 }
 
 /// A limit for background work is no change for web pages.
-pub(super) fn pages_changed_at(changes: &[SitePhpChange]) -> Option<Timestamp> {
-    changes.iter().find(|change| !change.only_jobs())?.finished_at
+pub(super) fn pages_change(changes: &[SitePhpChange]) -> Option<&SitePhpChange> {
+    changes.iter().find(|change| !change.only_jobs())
 }
 
 #[cfg(test)]

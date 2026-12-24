@@ -416,6 +416,7 @@ server {
 
     location / {
         js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
         return 301 https://apex.example.com$request_uri;
     }
 }
@@ -496,6 +497,7 @@ server {
 
     location / {
         js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
         return 301 https://www.main.example.com$request_uri;
     }
 }
@@ -657,6 +659,7 @@ server {
 
     location / {
         js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
         return 301 https://everything.example.com$request_uri;
     }
 }
@@ -954,6 +957,7 @@ server {
 
     location / {
         js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
         return 301 https://apex.example.net$request_uri;
     }
 }
@@ -1034,6 +1038,7 @@ server {
 
     location / {
         js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
         return 301 https://www.main.example.net$request_uri;
     }
 }
@@ -1195,6 +1200,7 @@ server {
 
     location / {
         js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
         return 301 https://everything.example.net$request_uri;
     }
 }
@@ -1833,6 +1839,7 @@ server {
 
     location / {
         js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
         return 301 https://apex.example.org$request_uri;
     }
 }
@@ -1956,6 +1963,7 @@ server {
 
     location / {
         js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
         return 301 https://www.main.example.org$request_uri;
     }
 }
@@ -2203,6 +2211,7 @@ server {
 
     location / {
         js_header_filter sokmo.quiet;
+        add_header Cache-Control no-cache;
         return 301 https://everything.example.org$request_uri;
     }
 }

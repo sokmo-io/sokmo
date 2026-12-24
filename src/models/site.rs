@@ -110,6 +110,10 @@ pub struct Site {
     #[default]
     #[serde(skip)]
     pub database_switch_open: bool,
+    /// The app has another database now, and the login of the old one on another server is still to close.
+    #[default]
+    #[serde(skip)]
+    pub database_login_open: bool,
     /// Whether the units, web server file, timer and database are on the server yet...
     #[default]
     pub setup_status: SetupStatus,
@@ -198,6 +202,8 @@ pub enum SiteStatus {
     Down,
     Deploying,
     Waiting,
+    /// Up at its last check, but that is too long ago. People see it; it is never saved.
+    Unchecked,
 }
 
 impl SiteStatus {

@@ -12,13 +12,19 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Known<T> {
     items: Vec<T>,
-    skipped: usize,
+    skipped: Vec<serde_json::Value>,
 }
 
 impl<T> Known<T> {
     /// How many entries were left out. The reader has to say so.
     pub fn skipped(&self) -> usize {
-        self.skipped
+        self.skipped.len()
+    }
+
+    /// Whether an entry that was left out can be about this site.
+    pub fn hides(&self, site: u64) -> bool {
+        let of = |entry: &serde_json::Value| entry.get("site").and_then(serde_json::Value::as_u64);
+        self.skipped.iter().any(|entry| of(entry).is_none_or(|of| of == site))
     }
 }
 
@@ -30,7 +36,10 @@ impl<T> Default for Known<T> {
 
 impl<T> From<Vec<T>> for Known<T> {
     fn from(items: Vec<T>) -> Self {
-        Self { items, skipped: 0 }
+        Self {
+            items,
+            skipped: Vec::new(),
+        }
     }
 }
 
@@ -59,16 +68,14 @@ impl<T: Serialize> Serialize for Known<T> {
 
 impl<'de, T: DeserializeOwned> Deserialize<'de> for Known<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let values = Vec::<serde_json::Value>::deserialize(deserializer)?;
-        let count = values.len();
-        let items: Vec<T> = values
-            .into_iter()
-            .filter_map(|value| serde_json::from_value(value).ok())
-            .collect();
-        Ok(Self {
-            skipped: count - items.len(),
-            items,
-        })
+        let mut known = Self::default();
+        for value in Vec::<serde_json::Value>::deserialize(deserializer)? {
+            match T::deserialize(&value) {
+                Ok(item) => known.items.push(item),
+                Err(_) => known.skipped.push(value),
+            }
+        }
+        Ok(known)
     }
 }
 
@@ -90,5 +97,16 @@ mod tests {
         assert_eq!(list.skipped(), 2);
         assert_eq!(serde_json::to_string(&list).unwrap(), r#"["8.4","8.5"]"#);
         assert!(serde_json::from_str::<Known<PhpVersion>>(r#"{"not":"a list"}"#).is_err());
+    }
+
+    #[test]
+    fn an_entry_that_was_left_out_counts_for_its_own_site() {
+        let hidden = |json: &str| {
+            let list: Known<crate::php::SiteExtensions> = serde_json::from_str(json).unwrap();
+            (list.len(), list.hides(1), list.hides(2))
+        };
+        assert_eq!(hidden(r#"[{"site":1,"on":["gmp"]}]"#), (1, false, false));
+        assert_eq!(hidden(r#"[{"site":1,"on":["new"]}]"#), (0, true, false));
+        assert_eq!(hidden(r#"[{"site":"shop","on":[]}]"#), (0, true, true));
     }
 }

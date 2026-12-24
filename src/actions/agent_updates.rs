@@ -5,10 +5,13 @@
 //! minutes with the metrics, and updates the server itself when it is older than
 //! the minimum for its role. A failed update is retried at most once an hour.
 
+use std::net::IpAddr;
+
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde_json::json;
 use sokmo_engine::agent;
+use sokmo_engine::database::DatabaseKind;
 
 use crate::models::{ActorType, AuditLog, Runtime, Server, ServerDatabase, Site};
 use crate::services::commands::capture;
@@ -18,21 +21,30 @@ use crate::support::writes::once;
 /// How long after a failed update the panel tries again.
 const RETRY_AFTER_MINUTES: i64 = 60;
 
+/// In the error of an installation that Ubuntu did not finish, and in no other one.
+const UNFINISHED: &str = "is installed, but Ubuntu did not finish its installation.";
+
 fn label(version: (u64, u64, u64)) -> String {
     format!("{}.{}.{}", version.0, version.1, version.2)
 }
 
 /// What the server's agent reports about itself.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Reported {
     version: (u64, u64, u64),
     /// Whether security setup finished for this version (its postinst, or a later run).
     configured: bool,
     tuning_errors: Option<usize>,
+    /// Ubuntu did not finish the installation of the package. Only agents since 0.15.0 say it.
+    unfinished: Option<bool>,
+    /// The agent asked Ubuntu and got no answer.
+    unfinished_unknown: bool,
     reboot_window: Option<bool>,
     postgres_restart_pending: Option<bool>,
     /// Of the program beside PostgreSQL.
     database_restart_pending: Option<bool>,
+    /// Where a program does not listen although sites need it. An older agent says nothing of it.
+    database_unreachable: Vec<(DatabaseKind, IpAddr)>,
 }
 
 async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
@@ -48,9 +60,18 @@ async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
         tuning_errors: text
             .lines()
             .find_map(|line| line.strip_prefix("tuning_errors=")?.parse().ok()),
+        unfinished: flag("package_unfinished="),
+        unfinished_unknown: text.lines().any(|line| line == "package_unfinished=unknown"),
         reboot_window: flag("reboot_window="),
         postgres_restart_pending: flag("postgres_restart_pending="),
         database_restart_pending: flag("database_restart_pending="),
+        database_unreachable: text
+            .lines()
+            .filter_map(|line| {
+                let (kind, address) = line.strip_prefix("database_unreachable=")?.split_once(' ')?;
+                Some((DatabaseKind::from_key(kind)?, address.parse().ok()?))
+            })
+            .collect(),
     }))
 }
 
@@ -134,7 +155,7 @@ pub async fn ready_to_migrate_live(connection: &Connection, server: &mut Server)
 }
 
 /// Reads the server's agent version and updates the agent when it is older than the panel
-/// needs, or retries `configure` after a security failure or tuning warning.
+/// needs or its installation did not finish, or retries `configure` after a security failure or tuning warning.
 /// Returns the version the server runs afterwards. Servers still on root are left alone.
 pub async fn keep_current(connection: &Connection, server: &mut Server) -> laravel::Result<Option<(u64, u64, u64)>> {
     reconcile(connection, server, agent::REQUIRED_AGENT).await
@@ -148,13 +169,23 @@ async fn reconcile(
     if server.ssh_user != agent::USER {
         return Ok(None);
     }
+    // It stays true until the server says otherwise.
+    let was_unfinished = server
+        .agent_update_error
+        .as_deref()
+        .is_some_and(|error| error.contains(UNFINISHED));
     let Some(mut helper) = read(connection).await? else {
-        update!(server {
-            agent_update_error: Some("The server did not report its sokmo-agent version.")
-        })
-        .await?;
+        if !was_unfinished {
+            update!(server {
+                agent_update_error: Some("The server did not report its sokmo-agent version.")
+            })
+            .await?;
+        }
         return Ok(None);
     };
+    if helper.unfinished_unknown {
+        helper.unfinished = Some(was_unfinished);
+    }
     let required = server.required_agent().await?.max(minimum);
     let due = server
         .agent_update_tried_at
@@ -162,7 +193,8 @@ async fn reconcile(
     let mut failure: Option<String> = None;
     let mut updated_now = false;
 
-    if helper.version < required && due {
+    // `configure` alone would not finish the installation of the package. The package manager does both.
+    if (helper.version < required || helper.unfinished == Some(true)) && due {
         update!(server {
             agent_update_tried_at: Some(laravel::now())
         })
@@ -172,7 +204,8 @@ async fn reconcile(
         if let Some(after) = read(connection).await? {
             helper = after;
         }
-        let current = helper.version >= required;
+        helper.unfinished.get_or_insert(!ran.succeeded);
+        let current = helper.version >= required && helper.unfinished == Some(false);
         updated_now = current;
         if !current {
             failure = Some(last_words(&ran.lines));
@@ -186,8 +219,9 @@ async fn reconcile(
         .await?;
     }
     // Postinst just tried tuning on an update. Only security failures need an immediate retry.
+    let unfinished = helper.unfinished == Some(true);
     let retry_security = !helper.configured && (due || updated_now);
-    let retry_tuning = helper.tuning_errors.is_some_and(|count| count > 0) && due && !updated_now;
+    let retry_tuning = helper.tuning_errors.is_some_and(|count| count > 0) && due && !updated_now && !unfinished;
     if helper.version >= required && (retry_security || retry_tuning) {
         update!(server {
             agent_update_tried_at: Some(laravel::now())
@@ -217,6 +251,15 @@ async fn reconcile(
             match &failure {
                 Some(reason) => format!("Updating it failed: {reason}"),
                 None => "Sokmo updates it automatically and retries every hour.".to_owned(),
+            }
+        ))
+    } else if unfinished {
+        Some(format!(
+            "sokmo-agent {} {UNFINISHED} {}",
+            label(helper.version),
+            match &failure {
+                Some(reason) => format!("The last try ended with: {reason}"),
+                None => "Sokmo tries again every hour.".to_owned(),
             }
         ))
     } else if !helper.configured {
@@ -257,6 +300,7 @@ async fn reconcile(
         .unwrap_or(server.postgres_restart_pending);
     if reboot_window != server.reboot_window
         || postgres_restart_pending != server.postgres_restart_pending
+        || helper.database_unreachable != server.database_unreachable.0
         || server.agent_version.as_deref() != Some(label(helper.version).as_str())
         || server.agent_update_error != error
         || server.tuning_error != tuning_error
@@ -267,6 +311,7 @@ async fn reconcile(
             tuning_error,
             reboot_window,
             postgres_restart_pending,
+            database_unreachable: helper.database_unreachable,
         })
         .await?;
     }

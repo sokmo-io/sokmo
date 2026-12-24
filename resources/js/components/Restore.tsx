@@ -192,6 +192,17 @@ export function RestoreCard({
                     {sentence(restore)}
                 </p>
                 {!over.includes(status) && <Databases restore={restore} siteName={siteName} />}
+                {status === 'ready' && restore.deploy_again && (
+                    <p
+                        role="alert"
+                        className="rounded-md border border-attention-line bg-attention-muted px-3 py-2 text-[12.5px] leading-relaxed text-fg-2"
+                    >
+                        <b className="font-medium text-attention-fg">
+                            The live release ran its migrations only in the restored database.
+                        </b>{' '}
+                        Deploy the site again, so they run here too.
+                    </p>
+                )}
                 {status === 'ready' && <Complete restore={restore} />}
                 <Steps restore={restore} />
                 {restore.error && (
@@ -287,7 +298,9 @@ function sentence(restore: Restore): ReactNode {
         case 'restoring':
             return 'The server fills a new database. The site keeps using its own.';
         case 'ready':
-            return 'The backup is restored beside the site’s database. Nothing has changed for the site.';
+            return restore.deploy_again
+                ? 'The site uses its own database again. The restored one is still beside it.'
+                : 'The backup is restored beside the site’s database. Nothing has changed for the site.';
         case 'switching':
             return 'The two databases change places. The site loses its database for a few seconds.';
         case 'returning':
@@ -549,14 +562,11 @@ function SwitchDialog({
                     used={0}
                     next={1}
                 />
-                <ul className="flex list-disc flex-col gap-1 pl-4 text-[12.5px] leading-relaxed text-fg-2 marker:text-fg-subtle">
+                <Points deployed={restore.deploys.length > 0}>
                     <li>The restored database takes the name of the current one, so the app needs no new setting.</li>
                     <li>The site has no database for a few seconds.</li>
                     <li>Jobs that waited at the time of the backup run again, such as emails.</li>
-                    {restore.deploys.length > 0 && (
-                        <li className="text-attention-fg">Deploy the site again after that, so its migrations run.</li>
-                    )}
-                </ul>
+                </Points>
                 <Field label={`Type ${siteName} to confirm`} error={errors.confirmation}>
                     {({ id, describedBy, invalid }) => (
                         <TextInput
@@ -590,6 +600,18 @@ function SwitchDialog({
     );
 }
 
+/** What to know before the databases change places. The one that the site gets has not seen the later deploys. */
+function Points({ deployed, children }: { deployed: boolean; children: ReactNode }) {
+    return (
+        <ul className="flex list-disc flex-col gap-1 pl-4 text-[12.5px] leading-relaxed text-fg-2 marker:text-fg-subtle">
+            {children}
+            {deployed && (
+                <li className="text-attention-fg">Deploy the site again after that, so its migrations run.</li>
+            )}
+        </ul>
+    );
+}
+
 /** The boxes of a dialog. The times and numbers stay on the card, so that the tags have room. */
 function asked(restore: Restore, place: 0 | 1, tag: ReactNode, look?: 'going'): [DatabaseBox, DatabaseBox] {
     const titles = [isLive(restore) ? 'Its old data' : 'Its data of today', 'From the backup'];
@@ -612,6 +634,9 @@ function GoBackDialog({
     siteName: string;
 }) {
     const { busy, error, clear, visit } = useAsk();
+    const { switched_at } = restore;
+    // The list begins at the backup.
+    const deploys = restore.deploys.filter((at) => switched_at && Date.parse(at) > Date.parse(switched_at));
 
     function close() {
         clear();
@@ -620,10 +645,11 @@ function GoBackDialog({
 
     return (
         <Dialog open={open} onClose={close} locked={busy} className={wide} title="Go back to the old data?">
-            {restore.switched_at && (
+            {switched_at && (
                 <MissingTime
-                    from={restore.switched_at}
+                    from={switched_at}
                     fromLabel="Switch"
+                    deploys={deploys}
                     holder="the old data"
                     what="will be missing from the site. It stays in the restored database."
                 />
@@ -635,7 +661,9 @@ function GoBackDialog({
                 used={1}
                 next={0}
             />
-            <p className="text-[12.5px] leading-relaxed text-fg-2">The site has no database for a few seconds.</p>
+            <Points deployed={deploys.length > 0}>
+                <li>The site has no database for a few seconds.</li>
+            </Points>
             <FormAlert messages={[error]} />
             <ActionBar cancel={close} busy={busy}>
                 <Button

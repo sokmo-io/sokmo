@@ -18,16 +18,16 @@ import { StatusMark } from '@/components/StatusLed';
 import { Unknown } from '@/components/Unknown';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
-import { NO_BACKUPS } from '@/lib/databaseChoice';
+import { NO_BACKUPS, TABLE_LOCKED } from '@/lib/databaseChoice';
 import { exactBytes, formatBytes, plural } from '@/lib/format';
 import type { SiteDetail } from '@/types/models';
-import type { SiteDatabase, SiteShowPageProps, SshAccess } from '@/types/pages';
+import type { Locked, SiteDatabase, SiteShowPageProps, SshAccess } from '@/types/pages';
 
 type Host = SiteShowPageProps['database_host'];
 
 export function DatabasePanel({
     site,
-    database,
+    database: read,
     disk,
     access,
     host,
@@ -35,7 +35,7 @@ export function DatabasePanel({
     canManage = false,
 }: {
     site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name' | 'database_kind'>;
-    database?: SiteDatabase | null;
+    database?: SiteDatabase | Locked | null;
     disk?: [number, number] | null;
     access?: SshAccess;
     host?: Host;
@@ -52,6 +52,8 @@ export function DatabasePanel({
         });
     }
     useEffect(() => load(false), [site.id, host?.network]);
+    const locked = read === 'locked';
+    const database = locked ? null : read;
     const loading = database === undefined;
     const facts = database?.facts;
     const name = host?.database ?? database?.name;
@@ -87,7 +89,9 @@ export function DatabasePanel({
                 ) : (
                     <div className="min-w-0 flex-1" role="status">
                         <Banner tone="warning">
-                            Sokmo cannot read the database now. Check site setup and the server connection.
+                            {locked
+                                ? TABLE_LOCKED
+                                : 'Sokmo cannot read the database now. Check site setup and the server connection.'}
                         </Banner>
                     </div>
                 )}

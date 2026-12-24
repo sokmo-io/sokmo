@@ -536,6 +536,39 @@ async fn a_first_push_waits_for_the_setup_and_then_deploys(app: Application) -> 
     Ok(())
 }
 
+/// Nothing starts this push again after that, so the message must say what to do.
+#[laravel::test]
+async fn a_push_that_waited_too_long_for_a_switch_says_so(_app: Application) -> laravel::Result<()> {
+    use app::models::{AuditLog, BackupRestore, RestoreStatus};
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    laravel::model::create!(BackupRestore {
+        team_id: site.team_id,
+        site_id: Some(site.id),
+        server_id: Some(site.server_id),
+        site_name: &site.name,
+        domain: &site.domain,
+        database_name: "shop",
+        restored_name: "shop_restored_20261223_040506",
+        actor: "Test",
+        status: RestoreStatus::Switching,
+        backup_at: laravel::now().timestamp(),
+        backup_bytes: 4096,
+    })
+    .await?;
+    let error = laravel::Error::msg("`github.deploy_run` has been attempted more than its 480 `tries` allow");
+    deploy_run(&site, 555).failed(&error).await?;
+    let row = AuditLog::query().order_by(AuditLog::id.desc()).first_or_fail().await?;
+    let reason = row.meta.unwrap()["reason"].as_str().unwrap().to_owned();
+    assert!(reason.contains("databases of the site"), "{reason}");
+    assert!(
+        reason.contains("was not deployed") && reason.contains("Deploy now"),
+        "{reason}"
+    );
+    Ok(())
+}
+
 #[laravel::test]
 async fn giving_up_on_a_run_records_and_notifies_once_without_the_raw_error(app: Application) -> laravel::Result<()> {
     use app::notifications::{Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, EventType};
@@ -563,7 +596,7 @@ async fn giving_up_on_a_run_records_and_notifies_once_without_the_raw_error(app:
         (
             555,
             "`github.deploy_run` has been attempted more than its 480 `tries` allow",
-            "stayed busy",
+            "stayed busy for too long, so this push was not deployed",
         ),
         (556, "GitHub: {\"token\":\"ghs_private\"}", "repeated errors"),
     ] {

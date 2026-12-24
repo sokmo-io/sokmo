@@ -28,6 +28,7 @@ export default function SitesIndex({
     const roomy = useRoomy();
     const { projects = [] } = usePage().props;
     const up = sites.filter((site) => site.status === 'up').length;
+    const unchecked = sites.filter((site) => site.status === 'unchecked').length;
     const php = usePhpSites(php_filter, php_choices);
     const none = sites.length === 0 && !php.filter;
     const selection = useSelection(useMemo(() => sites.map((site) => site.id), [sites]));
@@ -44,7 +45,7 @@ export default function SitesIndex({
                             ? phpSentence(php.filter, sites.length)
                             : `${plural(sites.length, 'site')} found.`
                         : sites.length > 0
-                          ? `${formatNumber(up)} of ${plural(sites.length, 'site')} up.${roomy ? ' Pick one to view its releases and logs.' : ''}`
+                          ? `${formatNumber(up)} of ${plural(sites.length, 'site')} up${unchecked > 0 ? `, ${formatNumber(unchecked)} not checked` : ''}.${roomy ? ' Pick one to view its releases and logs.' : ''}`
                           : undefined
                 }
                 actionsClassName="max-sm:w-auto"

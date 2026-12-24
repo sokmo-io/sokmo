@@ -3,14 +3,15 @@ use crate::support;
 use crate::support::SignsIn as _;
 use app::jobs::{ProvisionServer, RemoveSite, RevokeDatabaseAccess, SwitchServerAgent};
 use app::models::{
-    AuditLog, Deployment, DeploymentStatus, KeptDatabase, ProvisionStep, Release, Server, ServerMetric, ServerRole,
-    ServerStatus, SetupStatus, Site, SiteDatabase, StepStatus, Team, TeamRole,
+    AuditLog, Deployment, DeploymentStatus, KeptDatabase, OpenDatabaseLogin, ProvisionStep, Release, Server,
+    ServerMetric, ServerRole, ServerStatus, SetupStatus, Site, SiteDatabase, StepStatus, Team, TeamRole,
 };
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use serde_json::json;
 use sokmo_engine::FakeResponse;
+use sokmo_engine::agent::DatabaseIdentity;
 
 #[laravel::test]
 async fn owners_take_a_server_without_sites_off_the_panel(app: Application) -> laravel::Result<()> {
@@ -579,6 +580,7 @@ async fn the_page_lists_the_logins_that_a_removal_closes(app: Application) -> la
     // Its sites have to go first while it answers, so there is nothing to say.
     assert_eq!(listed().await, Some(json!([])));
 
+    // The login on the silent one is closed later, so it is named too.
     stop_answering(&server).await?;
     let said = listed().await.unwrap();
     app.delete(&path)
@@ -588,12 +590,14 @@ async fn the_page_lists_the_logins_that_a_removal_closes(app: Application) -> la
         .assert_redirect_to("/servers");
     queue.assert_pushed_times::<RevokeDatabaseAccess>(2);
     let said = said.as_array().unwrap();
-    assert_eq!(said.len(), 2);
-    for login in said {
+    assert_eq!(said.len(), 3);
+    for login in said.iter().filter(|login| login["server"] == json!("db-1")) {
         queue.assert_pushed_where::<RevokeDatabaseAccess>(|job| {
             login["domain"] == json!(job.domain) && login["server"] == json!(job.server)
         });
     }
+    let waiting = OpenDatabaseLogin::query().filter(OpenDatabaseLogin::server_id.eq(silent.id));
+    assert_eq!(waiting.count().await?, 1);
     Ok(())
 }
 
@@ -611,11 +615,10 @@ async fn a_login_is_closed_only_when_the_dialog_named_it(app: Application) -> la
     );
     let ask = async |path: &str, body: serde_json::Value| app.delete(path).signed_in_as(&owner).json(body).await;
 
-    // Both are silent while the dialog opens, so it names no login. Then the database server answers again.
+    // It is closed later when its server is silent now, so that makes no difference.
     stop_answering(&server).await?;
     stop_answering(&host).await?;
-    answer_again(&host).await?;
-    let words = format!("the database login of {} there", site.domain);
+    let words = format!("the database login of {} on db-1", site.domain);
     let named = json!([{"site": site.public_id, "domain": site.domain, "server": "db-1"}]);
     let elsewhere = json!([{"site": site.public_id, "domain": site.domain, "server": "db-2"}]);
     for (path, body, field) in [
@@ -656,7 +659,9 @@ async fn a_login_is_closed_only_when_the_dialog_named_it(app: Application) -> la
     app.assert_model_exists(&site).await;
     app.assert_model_exists(&server).await;
     queue.assert_not_pushed::<RevokeDatabaseAccess>();
+    assert_eq!(OpenDatabaseLogin::query().count().await?, 0);
 
+    answer_again(&host).await?;
     ask(
         &site_path,
         json!({"confirmation": site.name, "forget": true, "logins": named}),
@@ -714,7 +719,7 @@ async fn a_new_site_with_the_old_domain_is_not_the_one_that_the_dialog_named(app
     Ok(())
 }
 
-/// The app server answers all the time. Its database server was silent while the dialog was open.
+/// The app server answers all the time.
 #[laravel::test]
 async fn deleting_a_site_closes_only_a_login_that_the_dialog_named(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
@@ -738,11 +743,16 @@ async fn deleting_a_site_closes_only_a_login_that_the_dialog_named(app: Applicat
         ask(body).await.assert_status(422).assert_invalid(&[field]);
         assert!(!Site::find_or_fail(site.id).await?.removing());
     }
-    queue.assert_not_pushed::<RemoveSite>();
-
-    // Nothing is closed while it is still silent.
+    // A silent server closes it later.
     stop_answering(&host).await?;
     ask(json!({"confirmation": site.name, "forget": false, "logins": []}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["logins"]);
+    queue.assert_not_pushed::<RemoveSite>();
+
+    let named = json!([{"site": site.public_id, "domain": site.domain, "server": "db-1"}]);
+    ask(json!({"confirmation": site.name, "forget": false, "logins": named}))
         .await
         .assert_redirect_to(&path);
     queue.assert_pushed_times::<RemoveSite>(1);
@@ -750,7 +760,7 @@ async fn deleting_a_site_closes_only_a_login_that_the_dialog_named(app: Applicat
 }
 
 #[laravel::test]
-async fn fewer_logins_than_the_dialog_named_need_no_second_look(app: Application) -> laravel::Result<()> {
+async fn a_login_on_a_server_that_just_went_silent_needs_no_second_look(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (owner, team) = support::owner().await?;
     let (mut site, _) = support::site_with_releases(&team, 0).await?;
@@ -882,9 +892,10 @@ async fn one_site_is_removed_without_its_dead_database_server(app: Application) 
         .await
         .assert_status(422)
         .assert_invalid(&["drop_database"]);
+    let named = json!([{"site": site.public_id, "domain": site.domain, "server": "db-1"}]);
     app.delete(&path)
         .signed_in_as(&owner)
-        .json(json!({"confirmation": site.name, "forget": false}))
+        .json(json!({"confirmation": site.name, "forget": false, "logins": named}))
         .await
         .assert_redirect_to(&path);
     let removal_id = Site::find_or_fail(site.id).await?.removal_id.unwrap();
@@ -901,6 +912,83 @@ async fn one_site_is_removed_without_its_dead_database_server(app: Application) 
     app.assert_model_missing(&site).await;
     let entry = diary("site.delete").await?.pop().unwrap();
     assert_eq!(entry.2, Some(json!({"database": "left", "drop_database": false})));
+
+    // Its page says it until the server closed it.
+    update!(Server::query().filter(Server::id.eq(host.id)) {
+        host_key: "ssh-ed25519 AAAAexample",
+        host_key_fingerprint: "SHA256:example"
+    })
+    .await?;
+    let page = format!("/servers/{}/databases", host.public_id);
+    let line = json!([{"name": site.database_name(), "domain": site.domain}]);
+    app.get(&page)
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("open_logins", line);
+    OpenDatabaseLogin::query().delete().await?;
+    // Nothing else is on that page.
+    app.get(&page).acting_as(&owner).await.assert_redirect();
+    Ok(())
+}
+
+/// An app server that is gone, with one site whose database is on `db-1`.
+async fn gone_with_a_database_elsewhere(team: &Team) -> laravel::Result<(Server, Site, Server)> {
+    let (mut site, _) = support::site_with_releases(team, 0).await?;
+    let host = database_server(team).await?;
+    use_database(&mut site, &host).await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    stop_answering(&server).await?;
+    Ok((server, site, host))
+}
+
+/// Which owners the server was told to close, by the minute's check.
+async fn closed_by_the_check(app: &Application) -> laravel::Result<Vec<String>> {
+    let runner = support::FakeRemote::new().install(app);
+    Box::pin(app::console::recover_lost_runs()).await?;
+    Ok(runner
+        .history()
+        .iter()
+        .filter(|command| command.key == "database.revoke")
+        .map(|command| {
+            let request: serde_json::Value = serde_json::from_slice(command.stdin.as_ref().unwrap()).unwrap();
+            assert_eq!(request["drop_database"], json!(false), "the database stays");
+            request["site"]["owner"].as_str().unwrap_or_default().to_owned()
+        })
+        .collect())
+}
+
+#[laravel::test]
+async fn access_on_a_silent_database_server_is_closed_when_it_answers(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    for whole_server in [true, false] {
+        let (server, site, host) = gone_with_a_database_elsewhere(&team).await?;
+        stop_answering(&host).await?;
+        let named = json!([{"site": site.public_id, "domain": site.domain, "server": "db-1"}]);
+        let (path, name) = if whole_server {
+            (format!("/servers/{}", server.public_id), &server.name)
+        } else {
+            (format!("/sites/{}", site.public_id), &site.name)
+        };
+        app.delete(path)
+            .signed_in_as(&owner)
+            .json(json!({"confirmation": name, "forget": true, "logins": named}))
+            .await
+            .assert_redirect();
+        app.assert_model_missing(&site).await;
+        assert!(closed_by_the_check(&app).await?.is_empty(), "it is still silent");
+
+        answer_again(&host).await?;
+        assert_eq!(closed_by_the_check(&app).await?, [site.public_id.to_string()]);
+        assert!(closed_by_the_check(&app).await?.is_empty(), "it is closed");
+    }
+    let results: Vec<_> = diary("database.revoke")
+        .await?
+        .into_iter()
+        .map(|entry| entry.1)
+        .collect();
+    assert_eq!(results, ["succeeded", "succeeded"]);
     Ok(())
 }
 
@@ -915,6 +1003,8 @@ async fn closing_database_access_is_recorded_either_way(app: Application) -> lar
         server: host.name.clone(),
         domain: site.domain.clone(),
         database: site.database_identity(),
+        login: None,
+        attempt: 0,
     };
     let runner = support::FakeRemote::new().install(&app);
     app.job(job.clone()).await.assert_succeeded();
@@ -952,6 +1042,217 @@ async fn a_dead_queue_does_not_keep_the_server(app: Application) -> laravel::Res
         .await
         .assert_redirect_to("/servers");
     app.assert_model_missing(&site).await;
-    assert_eq!(diary("database.revoke").await?[0].1, "failed");
+
+    // Nobody asked the server, so this was no try, and the next minute sends it.
+    let mut login = OpenDatabaseLogin::first_where(OpenDatabaseLogin::server_id.eq(host.id))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(login.tries, 0);
+    assert!(login.next_try_at <= laravel::now().timestamp());
+    assert_eq!(login.database.owner, site.public_id.to_string());
+    assert!(diary("database.revoke").await?.is_empty());
+
+    Box::pin(app::console::recover_lost_runs()).await?;
+    login.refresh().await?;
+    assert_eq!(login.tries, 0);
+
+    // It goes with its server.
+    host.delete().await?;
+    app.assert_model_missing(&login).await;
+    Ok(())
+}
+
+/// A server that answers and still cannot close it is asked again, less often each time.
+#[laravel::test]
+async fn an_open_login_is_tried_again_with_longer_pauses(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 0).await?;
+    let host = database_server(&team).await?;
+    let login = create!(OpenDatabaseLogin {
+        team_id: team.id,
+        server_id: host.id,
+        domain: &site.domain,
+        database: laravel::db::Json(site.database_identity()),
+        next_try_at: laravel::now(),
+    })
+    .await?;
+    for (tries, minutes) in [(1, 5), (2, 10), (3, 30), (4, 60), (5, 60)] {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key("database.revoke", FakeResponse::exit(1));
+        // Twice: the second time it is not due.
+        for _ in 0..2 {
+            Box::pin(app::console::recover_lost_runs()).await?;
+        }
+        assert_eq!(runner.keys(), ["database.revoke"]);
+        let login = OpenDatabaseLogin::find_or_fail(login.id).await?;
+        assert_eq!(login.tries, tries);
+        let wait = login.next_try_at.as_second() - laravel::now().timestamp().as_second();
+        assert!((minutes * 60 - 5..=minutes * 60).contains(&wait), "{tries}: {wait}");
+        // The Diary says it once.
+        assert_eq!(diary("database.revoke").await?.len(), usize::from(tries >= 3));
+        app.travel(minutes.minutes());
+    }
+    assert_eq!(closed_by_the_check(&app).await?, [site.public_id.to_string()]);
+    let results: Vec<_> = diary("database.revoke")
+        .await?
+        .into_iter()
+        .map(|entry| entry.1)
+        .collect();
+    assert_eq!(results, ["failed", "succeeded"]);
+    app.assert_model_missing(&login).await;
+    Ok(())
+}
+
+async fn open_logins(team: &Team, host: &Server, count: usize) -> laravel::Result<()> {
+    for i in 0..count {
+        create!(OpenDatabaseLogin {
+            team_id: team.id,
+            server_id: host.id,
+            domain: format!("s{i}.example.com"),
+            database: laravel::db::Json(DatabaseIdentity {
+                name: format!("s{i}"),
+                owner: laravel::str::uuid().to_string(),
+                kind: Default::default(),
+            }),
+            next_try_at: laravel::now(),
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Four jobs wait in a busy queue and run one after another, long after they were sent.
+#[laravel::test]
+async fn the_diary_says_it_once_after_a_busy_queue(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let host = database_server(&team).await?;
+    open_logins(&team, &host, 1).await?;
+    for minutes in [5, 10, 30, 60] {
+        Box::pin(app::console::recover_lost_runs()).await?;
+        app.travel(minutes.minutes());
+    }
+    let sent = std::sync::Mutex::new(Vec::new());
+    queue.assert_pushed_where::<RevokeDatabaseAccess>(|job| {
+        sent.lock().unwrap().push(RevokeDatabaseAccess::clone(job));
+        // Goes on to the last one.
+        sent.lock().unwrap().len() == 4
+    });
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("database.revoke", FakeResponse::exit(1));
+    for job in sent.into_inner().unwrap() {
+        app.job(job).await.assert_succeeded();
+    }
+    assert_eq!(runner.keys().len(), 4);
+    let said: Vec<_> = diary("database.revoke")
+        .await?
+        .into_iter()
+        .map(|entry| entry.1)
+        .collect();
+    assert_eq!(said, ["failed"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_job_from_before_the_upgrade_leaves_its_login_to_the_check(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let host = database_server(&team).await?;
+    let (site, _) = support::site_with_releases(&team, 0).await?;
+    let old = || RevokeDatabaseAccess {
+        team_id: team.id,
+        server_id: host.id,
+        server: "db-1".to_owned(),
+        domain: site.domain.clone(),
+        database: site.database_identity(),
+        login: None,
+        attempt: 0,
+    };
+    let gave_up = laravel::Error::msg("ssh: timed out");
+    // The queue may say it twice.
+    for _ in 0..2 {
+        old().failed(&gave_up).await?;
+    }
+    assert_eq!(OpenDatabaseLogin::query().count().await?, 1);
+    assert_eq!(closed_by_the_check(&app).await?, [site.public_id.to_string()]);
+    let said: Vec<_> = diary("database.revoke")
+        .await?
+        .into_iter()
+        .map(|entry| entry.1)
+        .collect();
+    assert_eq!(said, ["failed", "succeeded"]);
+
+    let job = old();
+    host.delete().await?;
+    job.failed(&gave_up).await?;
+    assert_eq!(OpenDatabaseLogin::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_check_takes_some_logins_at_a_time_and_none_waits_for_a_silent_server(
+    _app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let silent = database_server(&team).await?;
+    stop_answering(&silent).await?;
+    open_logins(&team, &silent, 60).await?;
+    let host = database_server(&team).await?;
+    open_logins(&team, &host, 60).await?;
+    // The first ones fail again and again, and the last ones still have their turn.
+    for sent in [50, 60] {
+        Box::pin(app::console::recover_lost_runs()).await?;
+        queue.assert_pushed_times::<RevokeDatabaseAccess>(sent);
+    }
+    let tried = OpenDatabaseLogin::query().filter(OpenDatabaseLogin::tries.eq(1));
+    assert_eq!(
+        tried.filter(OpenDatabaseLogin::server_id.eq(host.id)).count().await?,
+        60
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_removal_closes_only_its_own_logins(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (_, other) = support::owner().await?;
+    open_logins(&other, &database_server(&other).await?, 3).await?;
+    let (server, site, _) = gone_with_a_database_elsewhere(&team).await?;
+    let named = json!([{"site": site.public_id, "domain": site.domain, "server": "db-1"}]);
+    app.delete(format!("/servers/{}", server.public_id))
+        .signed_in_as(&owner)
+        .json(json!({"confirmation": server.name, "logins": named}))
+        .await
+        .assert_redirect_to("/servers");
+    queue.assert_pushed_times::<RevokeDatabaseAccess>(1);
+    queue.assert_pushed_where::<RevokeDatabaseAccess>(|job| job.domain == site.domain);
+    Ok(())
+}
+
+/// The server knows a login by its name and the ID of its site.
+#[laravel::test]
+async fn a_new_site_with_the_same_name_keeps_its_own_login(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let (server, site, host) = gone_with_a_database_elsewhere(&team).await?;
+    stop_answering(&host).await?;
+    let named = json!([{"site": site.public_id, "domain": site.domain, "server": "db-1"}]);
+    app.delete(format!("/servers/{}", server.public_id))
+        .signed_in_as(&owner)
+        .json(json!({"confirmation": server.name, "logins": named}))
+        .await
+        .assert_redirect_to("/servers");
+
+    let mut again = Site::factory().recycle(&team).create().domain(&site.domain).await?;
+    use_database(&mut again, &host).await?;
+    update!(again {
+        database_role: Some(site.database_name())
+    })
+    .await?;
+    answer_again(&host).await?;
+    assert_eq!(closed_by_the_check(&app).await?, [site.public_id.to_string()]);
+    let kept = Site::find_or_fail(again.id).await?;
+    assert_eq!(kept.database_server_id, Some(host.id));
+    assert!(closed_by_the_check(&app).await?.is_empty());
     Ok(())
 }

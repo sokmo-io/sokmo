@@ -11,8 +11,9 @@ import type { AppNews as News, PhpLimit } from '@/types/pages';
 /** Visitors got an error page because PHP ended their request. The PHP page has the value that decides it. */
 export function RanOut({ siteId, limit: { of, count, last } }: { siteId: PublicId; limit: PhpLimit }) {
     const roomy = useRoomy();
-    const requests = plural(count, 'request');
-    const visitors = count > 1 ? 'their visitors' : 'the visitor';
+    const requests = count === undefined ? 'Requests' : plural(count, 'request');
+    const since = count === undefined ? ' since the values changed' : '';
+    const visitors = count === 1 ? 'the visitor' : 'their visitors';
     return (
         <Banner
             tone="danger"
@@ -25,8 +26,8 @@ export function RanOut({ siteId, limit: { of, count, last } }: { siteId: PublicI
             }
         >
             {of === 'memory'
-                ? `${requests} ran out of memory, and ${visitors} got an error page. Last `
-                : `${requests} took too long, so PHP stopped ${count > 1 ? 'them' : 'it'} and ${visitors} got an error page. Last `}
+                ? `${requests} ran out of memory${since}, and ${visitors} got an error page. Last `
+                : `${requests} took too long${since}, so PHP stopped ${count === 1 ? 'it' : 'them'} and ${visitors} got an error page. Last `}
             <Time at={last} />.
         </Banner>
     );

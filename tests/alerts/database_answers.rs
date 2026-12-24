@@ -348,6 +348,7 @@ async fn a_restart_that_it_did_not_survive_is_in_the_same_message(app: Applicati
         sites: 0,
         stopped: Json(Vec::new()),
         more_stopped: 0,
+        told_services: Some(Json(Vec::new())),
         told_sites: Json(Vec::new()),
         services: Json(serde_json::from_value(
             json!([{"unit": "mysql.service", "site": null}])
@@ -533,5 +534,21 @@ async fn an_agent_hears_the_same_over_mcp(app: Application) -> laravel::Result<(
     let status = call("site_status", site).await;
     assert_eq!(status["database_stopped"], said);
     assert_eq!(status["site"]["status"], "up");
+    Ok(())
+}
+
+/// Nobody knows how the program was while the panel was off.
+#[laravel::test]
+async fn a_database_that_is_back_was_not_down_for_the_hours_without_checks(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.15.0").await?;
+    shop.stopped(&app, 5).await?;
+    app.travel(6.hours());
+    shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+        .await?;
+    let messages = shop.sent().await?;
+    let back = messages.iter().find(|sent| sent.event == DatabaseRecovered).unwrap();
+    let said = "It takes connections again after 4 minutes or more, with a time without checks.";
+    assert!(back.message.text.starts_with(said), "{}", back.message.text);
     Ok(())
 }

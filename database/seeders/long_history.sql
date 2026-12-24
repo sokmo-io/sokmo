@@ -12,8 +12,8 @@ SELECT s.team_id, r.site_id, r.id, 'manual', 'x', CASE WHEN r.id % 20 = 0 THEN '
   r.created_at, r.created_at + interval '30 seconds', r.created_at + interval '30 seconds', r.created_at, r.created_at
 FROM releases r JOIN sites s ON s.id = r.site_id WHERE r.message LIKE 'Change %';
 
-INSERT INTO deployment_steps(deployment_id, position, key, label, command, status, created_at, updated_at)
-SELECT id, 1, 'download', 'Download', 'x', 'ok', created_at, created_at FROM deployments WHERE actor = 'x';
+INSERT INTO deployment_steps(deployment_id, position, key, label, command, status, duration_ms, created_at, updated_at)
+SELECT id, 1, 'download', 'Download', 'x', 'ok', 900, created_at, created_at FROM deployments WHERE actor = 'x';
 
 INSERT INTO audit_logs(team_id, actor_type, actor_name, action, target, result, created_at, updated_at)
 SELECT team_id, 'user', 'Mei Tan', 'site.deploy', domain, 'queued', at, at FROM h;

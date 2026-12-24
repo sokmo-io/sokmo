@@ -3,7 +3,7 @@ import type { SiteUnit } from '@/types/models';
 import { SLOW_MS, type Tone } from './status';
 
 /** `failed` is a site that works, on an older release: its last deploy failed. */
-export type SiteCellState = 'ok' | 'warn' | 'failed' | 'bad' | 'info' | 'off';
+export type SiteCellState = 'ok' | 'warn' | 'failed' | 'bad' | 'info' | 'unchecked' | 'off';
 
 /** The one state a site is shown and counted in, the worst that is true. */
 export function siteCellState(site: Pick<SiteUnit, 'status' | 'response_ms' | 'deploy_failed'>): SiteCellState {
@@ -11,10 +11,11 @@ export function siteCellState(site: Pick<SiteUnit, 'status' | 'response_ms' | 'd
     if (site.status === 'deploying') return 'info';
     if (site.status === 'up' && typeof site.response_ms === 'number' && site.response_ms >= SLOW_MS) return 'warn';
     if (site.deploy_failed) return 'failed';
+    if (site.status === 'unchecked') return 'unchecked';
     return site.status === 'waiting' ? 'off' : 'ok';
 }
 
-const order: SiteCellState[] = ['bad', 'warn', 'failed', 'info', 'off', 'ok'];
+const order: SiteCellState[] = ['bad', 'warn', 'failed', 'info', 'unchecked', 'off', 'ok'];
 
 /** Problems first: down, slow, a failed deploy, then what is under way, and what works last. */
 export const siteRank = (site: SiteUnit) => order.indexOf(siteCellState(site));
@@ -25,6 +26,7 @@ export const cellLabel: Record<SiteCellState, string> = {
     failed: 'Deploy failed',
     info: 'Deploying',
     bad: 'Down',
+    unchecked: 'Not checked',
     off: 'No data',
 };
 
@@ -35,5 +37,6 @@ export const cellTone: Record<SiteCellState, Tone> = {
     failed: 'warn',
     info: 'info',
     bad: 'bad',
+    unchecked: 'neutral',
     off: 'neutral',
 };

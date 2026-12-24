@@ -22,6 +22,8 @@ owner=planted-owner-7f3a
 password=planted-password-20b8
 store=/root/sokmo-restore-storage
 saved=$store/before-reboot
+# Every job this test sent, so `clean` knows its databases and roles, also after a reboot.
+sent=$store/jobs
 storage_port=9178
 failures=0
 server_pid=
@@ -32,6 +34,18 @@ app_pid=
 exec </dev/null
 if compgen -G '/var/lib/sokmo/sites/*.json' >/dev/null; then
     echo "This server has sites. Use one you can throw away." >&2
+    exit 1
+fi
+# A database server has no sites, but the databases of sites elsewhere. A site can have the name of the
+# test database, so the owner counts too. A file that cannot be read is not safe either.
+grants=/var/lib/sokmo/databases.json
+only_ours() { # <file>
+    python3 -c 'import json, sys
+sites = [grant["site"] for grant in json.load(open(sys.argv[1]))]
+sys.exit(any([site["name"], site["owner"]] != sys.argv[2:] for site in sites))' "$1" "$db" "$owner"
+}
+if [[ -e $grants ]] && ! only_ours "$grants"; then
+    echo "This server keeps databases for sites. Use one you can throw away." >&2
     exit 1
 fi
 
@@ -79,8 +93,23 @@ no_program() { ! pgrep -x pg_restore && ! pgrep -x curl; }
 empty() { [[ -z $(ls -A "$1") ]]; }
 copy() { echo "${db}_$1_$(date -u +%Y%m%d_%H%M%S)"; } # <restored|before>
 fingerprint() { sql "select count(*) || ' ' || md5(string_agg(text, '' order by id)) from rows" "$1"; }
-databases() { sql "select datname from pg_database where datname like '$db%' or datname like 'sokmo_restore_%' order by 1" postgres; }
-temporary() { sql "select count(*) from (select datname from pg_database union all select rolname from pg_roles) x(name) where name like 'sokmo\_restore\_%'" postgres; }
+working() { # what the jobs of this test call their temporary databases and roles, as an array for PostgreSQL
+    local names=
+    [[ ! -s $sent ]] || names=$(sed -nE 's/^([0-9a-f]{32})$/sokmo_restore_\1/p' "$sent" | paste -sd, -)
+    echo "'{$names}'::name[]"
+}
+databases() { # the test database, its copies and what a restore works in
+    sql "select datname from pg_database where datname = '$db' or datname ~ '^${db}_(restored|before)_[0-9]{8}_[0-9]{6}\$'
+        or datname = any($(working)) order by 1" postgres
+}
+# A role and databases with the names of this test that it did not make. `setup` marks the role.
+strangers() {
+    sql "select rolname from pg_roles where rolname = '$db'
+            and shobj_description(oid, 'pg_authid') is distinct from 'sokmo:$owner'
+        union all select d.datname from pg_database d join pg_roles r on r.oid = d.datdba
+            where d.datname ~ '^$db(_|\$)' and r.rolname <> '$db'" postgres
+}
+temporary() { sql "select count(*) from (select datname from pg_database union all select rolname from pg_roles) x(name) where name = any($(working))" postgres; }
 
 ended() { # <id> <seconds>: waits, then prints the last answer
     local answer='' end=$((SECONDS + $2))
@@ -106,8 +135,8 @@ setup() {
     mkdir -m 700 "$store"
     programs
     age-keygen -o "$store/key.txt" 2>/dev/null
-    sql "create role $db login password '$password'" postgres
-    sql "comment on role $db is 'sokmo:$owner'" postgres
+    # Both or none, because `clean` drops only a role with the mark.
+    sql "create role $db login password '$password'; comment on role $db is 'sokmo:$owner'" postgres
     sql "create database $db owner $db" postgres
     sql "set role $db; create table rows as select g as id, md5(g::text) || 'planted-row-51c9' as text from generate_series(1, 1500000) g;
         alter table rows add primary key (id); create table other (id int references rows)"
@@ -117,10 +146,16 @@ clean() {
     stop_storage
     [[ -z $app_pid ]] || kill "$app_pid" 2>/dev/null || true
     app_pid=
+    local found
+    found=$(strangers)
+    if [[ -n $found ]]; then
+        echo "This test did not make $found. Use a server you can throw away." >&2
+        exit 1
+    fi
     rm -f /var/lib/postgresql/sokmo-restore-fill
     local name
     for name in $(databases); do sql "drop database \"$name\" with (force)" postgres; done
-    for name in $(sql "select rolname from pg_roles where rolname like 'sokmo\_restore\_%'" postgres); do
+    for name in $(sql "select rolname from pg_roles where rolname = any($(working))" postgres); do
         sql "drop role \"$name\"" postgres
     done
     sql "drop role if exists $db" postgres
@@ -216,6 +251,8 @@ serve() { # <mode>
 }
 
 send() { # <id> <work> <limits>
+    echo "${1//-/}" >>"$sent"
+    sync "$sent"
     printf '{"id":"%s","work":{"database":{"name":"%s","owner":"%s"},%s},"limits":%s}\n' "$1" "$db" "$owner" "$2" "$3" |
         "$agent" job start
 }
@@ -509,7 +546,7 @@ all() {
     serve works
 
     echo "== A switch that is killed, at 15 moments"
-    local moment bad=0 busy=0
+    local moment pid bad=0 busy=0 cut=0
     for moment in $(seq 1 15); do
         name=$(copy restored)
         restore good "$name"
@@ -517,7 +554,9 @@ all() {
         old=$(copy before)
         switch "$name" "$old"
         sleep "$(printf '0.%03d' $((moment * 30)))"
-        kill_job "$id"
+        pid=$(systemctl show -p MainPID --value "$(unit "$id")")
+        # Killed while it talked to PostgreSQL: not after its end, and not before it began.
+        if ((pid)) && pgrep -P "$pid" >/dev/null && kill -9 "$pid" 2>/dev/null; then cut=$((cut + 1)); else kill_job "$id"; fi
         answer=$(ended "$id" 60 | field state)
         [[ $(sql "select count(*) from pg_stat_activity where application_name like 'sokmo\_restore\_%'" postgres) == 0 ]] || busy=$((busy + 1))
         # Either both names changed or neither did, and the answer says which.
@@ -531,6 +570,8 @@ all() {
         remove "$name"
         ended "$id" 60 >/dev/null
     done
+    echo "       $cut of 15 were cut off at work."
+    check "some were cut off at work" test "$cut" -gt 0
     check "it happened or it did not, and it said which" is "$bad" 0
     check "and PostgreSQL did nothing more for it" is "$busy" 0
     check "only the site's database is left" is "$(databases)" "$before"

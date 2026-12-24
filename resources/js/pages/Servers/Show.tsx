@@ -47,6 +47,7 @@ import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useServerSwitcher } from '@/hooks/useServerSwitcher';
+import { useSignInWatch } from '@/hooks/useSignInWatch';
 import { useWide } from '@/hooks/useWide';
 import { FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
@@ -156,15 +157,23 @@ export default function ServersShow(page: ServerShowPageProps) {
     const connected = (provisioning || failed) && Boolean(connection?.reported);
     const accessBlocked =
         failed && Boolean(server.provision_error?.includes('Setup stopped before changing SSH passwords'));
-    // A key of yours already on root is the proof setup needs: say so plainly instead of warning.
-    const keyOnRoot = waiting ? server.root_key_choices?.find((key) => key.on_root) : undefined;
+    const keysOnRoot = waiting ? (server.root_key_choices ?? []).filter((key) => key.on_root) : [];
+    // On root it shows only its public half. Setup needs one that somebody signed in with.
+    const proven = keysOnRoot.some((key) => key.signed_in);
+    const waitsForSignIn = waiting && Boolean(server.waits_for_sign_in);
+    useSignInWatch(server.id, waitsForSignIn && canManage);
+    const nobodySignedIn =
+        waitsForSignIn ||
+        keysOnRoot.length > 0 ||
+        (accessBlocked && Boolean(server.provision_error?.includes('Sign in once')));
     const rootKeys =
         waiting && server.root_key_choices ? (
             <RootKeyAccess
                 key={server.id + address}
                 server={server}
                 keys={server.root_key_choices}
-                ready={Boolean(keyOnRoot)}
+                ready={keysOnRoot.length > 0}
+                proven={proven}
                 onAdded={() => {
                     setConfirmedAddress(null);
                     setStartError(null);
@@ -174,20 +183,43 @@ export default function ServersShow(page: ServerShowPageProps) {
     const accessCheck =
         server.provision_step < 4 &&
         !server.console_access &&
-        (keyOnRoot ? (
+        (proven ? (
             <Banner tone="success" title="You can still log in after setup">
                 {rootKeys}
             </Banner>
         ) : (
-            <Banner tone="warning" title="Before Sokmo turns off SSH passwords">
-                {rootKeys ?? (
-                    <p className="mb-2">
-                        <Link className="underline" href="/settings/ssh-keys">
-                            Add my SSH key
-                        </Link>{' '}
-                        to Settings and root’s authorized_keys. Test it in a new terminal, or confirm console access.
+            <Banner
+                tone="warning"
+                title={nobodySignedIn ? 'Sign in once with your key' : 'Before Sokmo turns off SSH passwords'}
+            >
+                {nobodySignedIn && (
+                    <p className="mb-1.5">
+                        Setup turns off SSH passwords.{' '}
+                        {rootKeys || owner
+                            ? 'Sign in once first, so you are not locked out.'
+                            : 'An owner has to sign in once with their key first, so nobody is locked out.'}{' '}
+                        {waitsForSignIn && 'Setup starts by itself after that.'}
                     </p>
                 )}
+                {rootKeys ??
+                    (nobodySignedIn ? (
+                        <p className="mb-2">
+                            <Ident
+                                kind="text"
+                                value={sshCommand(server.ip_address, server.ssh_port)}
+                                label="SSH command"
+                                showCopy
+                            />
+                        </p>
+                    ) : (
+                        <p className="mb-2">
+                            <Link className="underline" href="/settings/ssh-keys">
+                                Add my SSH key
+                            </Link>{' '}
+                            to Settings and root’s authorized_keys. Test it in a new terminal, or confirm console
+                            access.
+                        </p>
+                    ))}
                 <label className="flex cursor-pointer items-start gap-2.5">
                     <Checkbox
                         className="mt-0.5"
@@ -418,7 +450,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                             />
                             <div className="grid grow content-start gap-3 p-4">
                                 {pinned ? accessCheck : <HostKeyCard server={server} mismatch={false} />}
-                                {accessBlocked && (
+                                {accessBlocked && !nobodySignedIn && (
                                     <p className="text-ui text-attention-fg">
                                         No matching owner key found. Check both copies of your key.
                                     </p>
@@ -429,7 +461,12 @@ export default function ServersShow(page: ServerShowPageProps) {
                                     </p>
                                 ))}
                                 <ActionBar cancel="/servers" busy={starting}>
-                                    <Button variant="primary" disabled={!pinned} loading={starting} onClick={provision}>
+                                    <Button
+                                        variant="primary"
+                                        disabled={!pinned || (waitsForSignIn && !consoleAccess)}
+                                        loading={starting}
+                                        onClick={provision}
+                                    >
                                         Continue setup
                                     </Button>
                                 </ActionBar>
@@ -935,11 +972,13 @@ function RootKeyAccess({
     server,
     keys,
     ready,
+    proven,
     onAdded,
 }: {
     server: ServerDetail;
     keys: RootKeyChoices;
     ready: boolean;
+    proven: boolean;
     onAdded: () => void;
 }) {
     const [open, setOpen] = useState(false);
@@ -1032,7 +1071,7 @@ function RootKeyAccess({
                 <p role="status" className="mb-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
                     <span>
                         <strong className="font-medium">{added || keys.find((key) => key.on_root)?.name}</strong> is on
-                        root. Test it:
+                        root. {proven ? 'Test it:' : 'Sign in with it in a new terminal:'}
                     </span>
                     <Ident kind="text" value={command} label="SSH command" showCopy />
                 </p>

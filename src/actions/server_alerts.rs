@@ -9,7 +9,8 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 
 use crate::models::{Server, ServerStatus, Site, SiteStatus};
 use crate::notifications::{
-    SiteMonitor, Subject, notify, notify_with, outage_ended, outage_failed, server_down, server_recovered,
+    SiteMonitor, Subject, notify, notify_with, outage_ended, outage_failed, outage_lasted, server_down,
+    server_recovered,
 };
 
 /// How many SSH checks in a row must fail. The retries make this about three minutes.
@@ -54,8 +55,10 @@ pub async fn observe(server: &mut Server, since: Timestamp) -> laravel::Result<(
             down_with_sites: false,
         })
         .await?;
+        let lasted = outage_lasted(Subject::Server(server)).await?;
         let told = outage_ended(Subject::Server(server)).await?;
-        Box::pin(notify_with(server_recovered(server, since, with_sites), &told)).await?;
+        let notice = server_recovered(server, lasted.as_deref(), with_sites);
+        Box::pin(notify_with(notice, &told)).await?;
     }
     Ok(())
 }

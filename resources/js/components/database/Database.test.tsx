@@ -159,6 +159,9 @@ it('says what is missing: a key, the numbers, the tables, the disk', () => {
     show({ database: null });
     expect(text()).toContain('Sokmo cannot read the database now');
     expect(text()).not.toContain('Largest tables');
+    show({ database: 'locked' });
+    expect(text()).toContain('A table is in use, for example by a migration. Try again in a minute.');
+    expect(text()).not.toContain('Check site setup');
     show({ database: { name: 'shop_2', role: 'shop_2', facts: { ...facts, tables: 0, largest: [] } }, disk: null });
     expect(text()).toContain('No tables yet');
     expect(text()).not.toContain('Everything else');

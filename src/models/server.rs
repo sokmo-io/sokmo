@@ -9,6 +9,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::{Field, RuleError, ValidationRule};
 use serde::{Deserialize, Serialize};
+use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::found_programs::Found;
 use crate::actions::php_versions::today;
@@ -173,6 +174,11 @@ pub struct Server {
     pub reboot_window: bool,
     #[default]
     pub postgres_restart_pending: bool,
+    /// Where a database program does not listen although sites on other servers use the address, as the
+    /// agent said last.
+    #[default]
+    #[serde(skip)]
+    pub database_unreachable: laravel::db::Json<Vec<(DatabaseKind, IpAddr)>>,
     /// The OpenSSH public half of `ssh_private_key`, for `root`'s `authorized_keys`...
     pub ssh_public_key: Option<String>,
     /// Why the last provisioning run stopped, when it failed...
@@ -245,6 +251,14 @@ impl Server {
     pub fn unreachable_since(&self) -> Option<Timestamp> {
         self.metrics_failed_at
             .filter(|_| self.status == ServerStatus::Ready && self.metrics_failures >= 2)
+    }
+
+    /// The servers for which [`Self::unreachable_since`] has a time.
+    pub fn unreachable_ids() -> laravel::db::Builder {
+        Self::query()
+            .filter(Self::metrics_failed_at.is_not_null())
+            .filter(Self::status.eq(ServerStatus::Ready) & Self::metrics_failures.ge(2))
+            .select_column(Self::id)
     }
 
     /// The addresses a domain can lead to. An IPv6 address nobody reaches would only break the site for

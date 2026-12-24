@@ -1,7 +1,7 @@
 use crate::actions::connect::Report;
 use crate::models::{Server, ServerStatus, StepStatus};
 use laravel::db::{Builder, exists};
-use laravel::model::model;
+use laravel::model::{model, update};
 use laravel::time::Timestamp;
 use serde_json::Value;
 use std::net::{IpAddr, Ipv4Addr};
@@ -34,6 +34,25 @@ impl ConnectToken {
     pub fn passed(&self) -> bool {
         let failures = self.report.as_ref().and_then(|report| report["failures"].as_array());
         self.confirmation().is_none() && failures.is_some_and(Vec::is_empty)
+    }
+
+    /// Whether somebody signed in with this key lately, by the log of the server.
+    pub fn signed_in(&self, fingerprint: &str) -> bool {
+        let report = self.report.as_ref();
+        let keys = report.and_then(|report| report["facts"]["signed_in_keys"].as_array());
+        keys.is_some_and(|keys| keys.iter().any(|key| key == fingerprint))
+    }
+
+    /// Keeps a sign-in that the server told of after its report.
+    pub async fn note_sign_in(&mut self, fingerprint: &str) -> laravel::Result<()> {
+        let Some(mut report) = self.report.clone() else {
+            return Ok(());
+        };
+        let known = report["facts"]["signed_in_keys"].as_array();
+        let mut keys = known.cloned().unwrap_or_default();
+        keys.push(fingerprint.into());
+        report["facts"]["signed_in_keys"] = keys.into();
+        update!(self { report: Some(report) }).await
     }
 
     /// What the server was asked, and whether it passed.

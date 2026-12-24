@@ -335,44 +335,69 @@ it('sends the login that the picture named, and begins again when another one cl
     const gone = { server_unreachable: true, domain: 'shop.example.com' };
     rerender(gone, null, { name: 'db-1', unreachable: true });
     press('Delete site');
-    expect(dialog().textContent).not.toContain('Its database login on db-1');
-    press('Continue', dialog());
-    rerender(gone, null, { name: 'db-1', unreachable: false });
-    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
-    press('Delete site', dialog());
-    expect(remove.mock.calls[0][1]).toEqual({ confirmation: 'shop', drop_database: false, forget: true, logins: [] });
-    act(() => {
-        remove.mock.calls[0][2].fail({ logins: 'db-1 answers, so this would close the database login there.' });
-    });
-    expect(dialog().textContent).toContain('db-1 answers, so this would close the database login there.');
+    // A silent server closes it later.
     expect(dialog().textContent).toContain('Its database login on db-1. If the site still runs, it stops working.');
     press('Continue', dialog());
+    rerender(gone, null, { name: 'db-2', unreachable: false });
     type(dialog().querySelector('input') as HTMLInputElement, 'shop');
     press('Delete site', dialog());
-    expect(remove.mock.calls[1][1]).toMatchObject({
+    const login = { site: 'x', domain: 'shop.example.com', server: 'db-1' };
+    expect(remove.mock.calls[0][1]).toEqual({
+        confirmation: 'shop',
+        drop_database: false,
         forget: true,
-        logins: [{ site: 'x', domain: 'shop.example.com', server: 'db-1' }],
+        logins: [login],
     });
+    const reason = 'This would also close the database login of shop.example.com on db-2.';
+    act(() => {
+        remove.mock.calls[0][2].fail({ logins: reason });
+    });
+    expect(dialog().textContent).toContain(reason);
+    expect(dialog().textContent).toContain('Its database login on db-2. If the site still runs, it stops working.');
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[1][1]).toMatchObject({ forget: true, logins: [{ ...login, server: 'db-2' }] });
 });
 
-it('says the same about the login when the server of the site answers', () => {
-    const site = { domain: 'shop.example.com' };
-    rerender(site, null, { name: 'db-1', unreachable: true });
-    press('Delete site');
-    expect(dialog().textContent).toContain('Its database on db-1, which does not answer now');
+it('lets go of the database when its server stops answering', () => {
+    const copy: DatabaseCopy = {
+        name: 'shop_restored_1',
+        backup_at: '2026-12-20T02:00:00Z',
+        switched_at: null,
+        bytes: 1,
+    };
+    removal({}, copy);
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
     press('Continue', dialog());
-    rerender(site, null, { name: 'db-1', unreachable: false });
+    rerender({}, copy, { name: 'db-1', unreachable: true });
     type(dialog().querySelector('input') as HTMLInputElement, 'shop');
     press('Delete site', dialog());
-    expect(remove.mock.calls[0][1]).toMatchObject({ forget: false, logins: [] });
+    expect(remove.mock.calls[0][1]).toMatchObject({ drop_database: true });
     act(() => {
-        remove.mock.calls[0][2].fail({ logins: 'db-1 answers, so this would close the database login there.' });
+        remove.mock.calls[0][2].fail({ drop_database: 'db-1 does not answer, so Sokmo cannot delete the database.' });
     });
+    expect(dialog().textContent).toContain('Its database on db-1, which does not answer now');
+    expect(dialog().textContent).not.toContain('Its database and database user');
+    press('Continue', dialog());
+    expect(dialog().textContent).toContain('The site is gone after this.');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[1][1]).toMatchObject({ confirmation: 'shop', drop_database: false, forget: false });
+});
+
+it('says when the login closes while the server of the site answers', () => {
+    const site = { domain: 'shop.example.com' };
+    rerender(site, null, { name: 'db-1', unreachable: false });
+    press('Delete site');
     expect(dialog().textContent).toContain('Its database on db-1, with its login switched off');
+    rerender(site, null, { name: 'db-1', unreachable: true });
+    expect(dialog().textContent).toContain(
+        'Its database on db-1, which does not answer now. Sokmo closes its login when it does',
+    );
     press('Continue', dialog());
     type(dialog().querySelector('input') as HTMLInputElement, 'shop');
     press('Delete site', dialog());
-    expect(remove.mock.calls[1][1]).toMatchObject({
+    expect(remove.mock.calls[0][1]).toMatchObject({
         forget: false,
         logins: [{ site: 'x', domain: 'shop.example.com', server: 'db-1' }],
     });

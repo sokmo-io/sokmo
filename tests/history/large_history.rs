@@ -10,9 +10,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use app::models::{AccessToken, Deployment, DeploymentStatus, Project, Server, Site, StatusPage, TokenScope, User};
+use app::models::{
+    AccessToken, Backup, BackupStatus, Deployment, DeploymentStatus, DeploymentStep, Project, Release, Server, Site,
+    StatusPage, StepStatus, TokenScope, User,
+};
 use app::{console, notifications, seeders};
 use laravel::db;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -127,6 +131,63 @@ async fn add_history(each: usize) -> laravel::Result<()> {
     Ok(())
 }
 
+/// What an open page asks for again every few seconds, with its last look.
+struct Poll {
+    path: String,
+    props: &'static str,
+    component: String,
+    version: String,
+    since: String,
+    /// Of the nights on the Backups page.
+    zone: Option<String>,
+}
+
+impl Poll {
+    async fn open(app: &Application, user: &User, path: String, props: &'static str) -> Self {
+        let answer = app.get(&path).acting_as(user).await;
+        let page = answer.assert_inertia().page().clone();
+        Self {
+            path,
+            props,
+            component: page.component,
+            version: page.version,
+            since: laravel::now().timestamp().to_string(),
+            zone: None,
+        }
+    }
+
+    async fn ask(&self, app: &Application, user: &User) -> TestResponse {
+        app.get(&self.path)
+            .acting_as(user)
+            .header("x-inertia", "true")
+            .header("x-inertia-version", self.version.as_str())
+            .header("x-inertia-partial-component", self.component.as_str())
+            .header("x-inertia-partial-data", self.props)
+            .header("x-sokmo-since", self.since.as_str())
+            .header("x-sokmo-zone", self.zone.as_deref().unwrap_or_default())
+            .await
+    }
+}
+
+const BACKUPS_POLL: &str = "sites,sites_total,read_at,nights,summary";
+const DEPLOY_POLL: &str = "deployment,site,steps,log,cause,newest,rollback_sha,env_keys,changes,fleet";
+
+/// A deploy that runs now.
+async fn running(site: &Site) -> laravel::Result<Deployment> {
+    let release = Release::factory().for_(Release::site, site).create().await?;
+    let deploy = support::deployed(site, &release, DeploymentStatus::Running).await?;
+    create!(DeploymentStep {
+        deployment_id: deploy.id,
+        position: 1_i16,
+        key: "download",
+        label: "Download",
+        command: "x",
+        status: StepStatus::Running,
+    })
+    .await?;
+    Ok(deploy)
+}
+
 async fn call(app: &Application, token: &str, tool: &str, arguments: serde_json::Value) -> TestResponse {
     let body = json!({
         "jsonrpc": "2.0",
@@ -165,6 +226,15 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         .filter(StatusPage::published.eq(true))
         .first_or_fail()
         .await?;
+    let mut polls = Vec::new();
+    for path in [
+        "/sites".to_owned(),
+        format!("/projects/{}", project.public_id),
+        format!("/servers/{}/sites", server.public_id),
+    ] {
+        polls.push(Poll::open(&app, &owner, path, "sites,read_at,fleet").await);
+    }
+    polls.push(Poll::open(&app, &owner, "/servers".to_owned(), "servers,read_at,fleet").await);
     let mut watch = Watch::start();
 
     let mut pages: Vec<String> = [
@@ -258,6 +328,13 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
                 .await?;
             assert_eq!(answer.status(), 200, "{page}");
         }
+        for poll in &polls {
+            let name = format!("{} again", poll.path);
+            let answer = watch
+                .check(&name, None, async { Ok(poll.ask(&app, &owner).await) })
+                .await?;
+            assert_eq!(answer.status(), 200, "{name}");
+        }
         for page in ["", "/history", "/badge.svg"].map(|rest| format!("/status/{}{rest}", public.slug)) {
             let answer = watch.check(&page, None, async { Ok(app.get(&page).await) }).await?;
             assert_eq!(answer.status(), 200, "{page}");
@@ -336,7 +413,20 @@ async fn a_new_site_beside_old_ones_does_not_read_their_history(app: Application
         support::site_with_releases(&team, 1).await?;
     }
     add_history(10_000).await?;
+    let old = Site::query().order_by(Site::id).first_or_fail().await?;
+    let deploy = running(&old).await?;
     let (new, _) = support::site_with_releases(&team, 0).await?;
+    let polls = [
+        Poll::open(&app, &owner, "/sites".to_owned(), "sites,read_at,fleet").await,
+        Poll::open(&app, &owner, format!("/deployments/{}", deploy.public_id), DEPLOY_POLL).await,
+        Poll::open(
+            &app,
+            &owner,
+            format!("/sites/{}", old.public_id),
+            "site,deployments,latest_steps",
+        )
+        .await,
+    ];
     let mut watch = Watch::start();
 
     let pages = [
@@ -359,8 +449,69 @@ async fn a_new_site_beside_old_ones_does_not_read_their_history(app: Application
                 .await?;
             assert_eq!(answer.status(), 200, "{page}");
         }
+        for poll in &polls {
+            let name = format!("{} again", poll.path);
+            let answer = watch
+                .check(&name, None, async { Ok(poll.ask(&app, &owner).await) })
+                .await?;
+            assert_eq!(answer.status(), 200, "{name}");
+            if poll.props == DEPLOY_POLL {
+                let step = &answer.json()["props"]["steps"][0];
+                assert_eq!(step["typical_duration_ms"], json!(900));
+            }
+        }
     }
 
+    assert!(watch.problems.is_empty(), "{:#?}", watch.problems);
+    Ok(())
+}
+
+/// While one backup runs, the open Backups page asks every 10 seconds.
+#[laravel::test]
+async fn the_backups_page_reads_one_site_again_and_not_all(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, _) = support::owner().await?;
+    seeders::fleet::load().await?;
+    add_history(60).await?;
+    let owner = User::find_or_fail(owner.id).await?;
+    let mut poll = Poll::open(&app, &owner, "/backups".to_owned(), BACKUPS_POLL).await;
+    let first = app.get("/backups").acting_as(&owner).await;
+    let first = first.assert_inertia().page().props.clone();
+    poll.zone = first["nights"]["zone"].as_str().map(str::to_owned);
+
+    // The rows of the fleet are all from this moment.
+    app.travel(1.minute());
+    poll.since = laravel::now().timestamp().to_string();
+    let site = first["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|site| site["active"].is_null() && site["bytes"].is_number())
+        .unwrap();
+    let id: laravel::str::Uuid = site["id"].as_str().unwrap().parse()?;
+    let site = Site::query().filter(Site::public_id.eq(id)).first_or_fail().await?;
+    let mut backup = Backup::query()
+        .filter(Backup::site_id.eq(site.id))
+        .order_by(Backup::id.desc())
+        .first_or_fail()
+        .await?;
+    update!(backup {
+        status: BackupStatus::Running,
+        finished_at: None
+    })
+    .await?;
+
+    let mut watch = Watch::start();
+    for visit in 1..=VISITS {
+        watch.quiet = visit != 1 && visit != VISITS;
+        let answer = watch
+            .check("/backups again", None, async { Ok(poll.ask(&app, &owner).await) })
+            .await?;
+        let answer = answer.json();
+        let sites = answer["props"]["sites"].as_array().unwrap();
+        assert_eq!(sites.len(), 1);
+        assert_eq!((&sites[0]["id"], &sites[0]["active"]), (&json!(id), &json!("running")));
+    }
     assert!(watch.problems.is_empty(), "{:#?}", watch.problems);
     Ok(())
 }

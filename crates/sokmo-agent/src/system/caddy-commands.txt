@@ -6,6 +6,7 @@ write /etc/cron.d/sokmo-app-1
 write /etc/caddy/Caddyfile
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/role.json
+write /var/lib/sokmo/tuning.json
 write /etc/sysctl.d/60-sokmo-swap.conf
 write /etc/needrestart/conf.d/50-sokmo.conf
 write /etc/systemd/journald.conf.d/60-sokmo.conf
@@ -51,18 +52,28 @@ write /etc/systemd/system/app-1-web.service
 write /etc/systemd/system/app-1-worker@.service
 write /etc/systemd/system/app-1-scheduler.service
 write /etc/systemd/system/app-1-scheduler.timer
+write /etc/caddy/sites/app-1.caddy
 write /etc/cron.d/sokmo-app-1
 /usr/bin/systemctl daemon-reload
+/usr/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+/usr/bin/systemctl reload caddy
 /usr/bin/systemctl enable --now app-1-scheduler.timer
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/tuning.json
 === again
+write /var/lib/sokmo/tuning.json
 /usr/bin/systemctl --no-block start sokmo-updates.service
+write /var/lib/sokmo/tuning.json
 === a database server
+write /var/lib/sokmo/tuning.json
 write /etc/sysctl.d/60-sokmo-swap.conf
 write /etc/postgresql/18/main/conf.d/50-sokmo.conf
 write /var/lib/sokmo/systemd-loading
 write /etc/systemd/system/postgresql@.service.d/50-sokmo-restart.conf
+/usr/bin/systemctl daemon-reload
+write /var/lib/sokmo/systemd-loading
+write /var/lib/sokmo/systemd-loading
+write /etc/systemd/system/postgresql@.service.d/50-sokmo.conf
 /usr/bin/systemctl daemon-reload
 write /var/lib/sokmo/systemd-loading
 write /etc/needrestart/conf.d/50-sokmo.conf

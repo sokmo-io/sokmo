@@ -89,7 +89,7 @@ const servers: ServerSummary[] = Array.from({ length: 7 }, (_, i) => ({
     role: 'app_database',
     provision_step: 0,
 }));
-const states = { down: 0, slow: 0, deploying: 0, waiting: 0, up: 0 };
+const states = { down: 0, slow: 0, deploying: 0, unchecked: 0, waiting: 0, up: 0 };
 const overview = (
     <Overview
         servers={[]}

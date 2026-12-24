@@ -7,6 +7,99 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Deleting an SSH key no longer waits for the servers. Sokmo saves at once that its sites lose it, says that it is taking it
+off them, and tells each server right after that. While a server does not answer, Sokmo keeps trying. The same holds for one
+key on one site.
+
+With this update, each server gets the current SSH keys of its sites once more. The usual check of the server does it, one
+site after another. Until a site had its turn, the **Team** page names it. Where a site loses a key by this, its open SSH
+sessions end. On all other sites they stay.
+
+When a site is removed and its database is on another server, Sokmo closes its login there until that server says that it
+is closed, also when the server does not answer for days. The **Databases** page of that server names each login that may
+still be open, and the dialog names it before you remove anything. The data stays.
+
+The sizes of databases come again on a server with hundreds of sites. The question for all of them had become too long for
+one command. One slow database no longer keeps the sizes of the ones after it away.
+
+Sokmo remembers that the login of an old database on another server is still open until it is closed. Before, it forgot
+this when a third address was tried and failed, or when the app server was away during a retry. The next change of the
+`.env` closes the login now, with one restart of the app.
+
+An address of PostgreSQL that has its host after the `?`, such as `postgres:///shop?host=10.0.0.8`, no longer closes the
+login that the app uses. For a Rust site, a MySQL address with `unix_socket`, which its driver ignores, no longer hides
+that the backups are of another database.
+
+A new setup of a site with its database on another server over the internet keeps the options in the address, such as
+`dbname`. For PHP it also works when the address stands only in `DB_URL` or in the other `DB_` keys, and it leaves a
+`DATABASE_URL` of another database alone.
+
+A setup that was cut off while it made a database on another server works on the next try. Before, it tried other names,
+and none could work.
+
+The Environment tab says that a PHP app keeps the access to its old database while `DB_URL` or another `DB_` key still
+leads there.
+
+Each change of the agent now makes a real MySQL backup and reads it back, with MySQL 8.4 and with 9.7. Before, no
+automatic check did that, and a mistake would have shown only on a server.
+
+A backup that you delete no longer comes back as a good one when storage did it but its answer was lost. Sokmo now asks
+storage whether the file is gone. Until storage says so, the backup stays on **Deleting**, and Sokmo tries again within
+the hour.
+
+The database page of a server now lists every database that stayed without its site: also the second one that a restore
+kept, and one of a site whose setup failed. A database that was deleted before the removal of its site failed is no longer
+listed as kept.
+
+Removing a server that does not answer now shows every database login that closes, each with its server. Before, the dialog
+named three and counted the others.
+
+A deploy now ends before its first step when Sokmo cannot stop a running backup of the site, and says so. Before, it went
+on, and its migration could wait for the backup and hold up every page. Sokmo tries twice. A rollback always goes on.
+
+A restore that takes long is no longer given up after a day without an answer. The server may have finished it, and the
+copy then took disk space without any page showing it. Sokmo now asks until the server answers. **Stop** also reaches a
+restore that was sent to the server a moment before.
+
+No deploy starts while the site changes to restored data or back. Before, it waited two minutes and could then run its
+migrations in the database that the site was about to leave. A push waits until the switch is done, for about 4 hours.
+After that Sokmo says that it was not deployed.
+
+Going back to the old data shows the deploys since the switch, and says that the site needs a deploy after it. Only the
+restored database had their migrations. The **Backups** tab keeps saying it until the site was deployed again.
+
+Going back to the old data shows the right time that will be missing. After a lost connection, Sokmo counted from the
+moment when it heard of the switch, and said 5 minutes when it was 5 hours. Now it counts from the switch.
+
+**Delete site** can go on when a database server stops answering after **Also delete the database** was ticked. The dialog
+kept that choice without a way to take it back. Now the database stays, and the dialog says so.
+
+**Caddy, Nginx and the database start again by themselves after a crash**, first after 2 seconds and then after longer
+pauses. A web server goes on once a minute until it runs. A database stops after about five tries, because each start can
+repair data. What a person stopped or turned off stays off. Servers that you have get this with agent 0.15.0, and nothing
+restarts for it.
+
+The open Backups page reads only the sites with news while a backup runs. Before, it read two weeks of backups of all sites
+every 10 seconds. When a day begins or somebody deletes a backup, the page gets everything again.
+
+Open lists of sites and the page of a running deploy no longer read the whole history of deploys every few seconds. The
+usual time of a step now comes from the last 30 deploys of the site.
+
+The PHP page counts requests that ran out of memory or time only since the values changed last. Before, one new failure
+brought all the old ones back, as if the change had not helped. When the server's log could not be read, the page says so,
+and not that all is well. The number needs sokmo-agent 0.15.0. With an older one the page leaves it out after a change.
+
+The summary above the logs puts a deploy at the moment when visitors got it, not when somebody asked for it. Two workers
+that fail in the same moment now count as two errors.
+
+The page of a site that is down also finds a PHP parse error in the app's log. When there is none, it says "No error found",
+and how far back it looked. To find the parse error it needs sokmo-agent 0.15.0.
+
+A site whose health checks stopped is no longer shown as healthy. After five minutes without a check it says "Not checked",
+with the time of the last one, also in the MCP answers. When no site is checked any more, every page says so, with the
+command that shows why. An alert about an outage no longer counts the time in which nobody looked,
+and neither does the message that a server or a database is back.
+
 A deploy whose health check fails goes back when the site has its database on another server, in a file, or has none.
 Before, Sokmo found no PostgreSQL on the app server, called that the cause and left the broken release live. An error of
 another service, such as a search server, no longer counts as PostgreSQL either. This works with every agent.
@@ -54,10 +147,54 @@ the list.
 
 The list of branches has a search as soon as there are two of them, when you create a site and in its settings.
 
-**Caddy, Nginx and the database start again by themselves after a crash**, first after 2 seconds and then after longer
-pauses. A web server goes on once a minute until it runs. A database stops after about five tries, because each start can
-repair data. What a person stopped or turned off stays off. Servers that you have get this with agent 0.15.0, and nothing
-restarts for it.
+**Restart** on a server's page leaves a MariaDB alone that was there before Sokmo. Before, it restarted with the other
+services, and its apps lost their connections. The page still names it when it uses files from before an update, and you
+restart it yourself. It also no longer makes Sokmo offer a restart of its own MySQL. This needs sokmo-agent 0.15.0.
+
+An update of the agent that did not reach all sites no longer looks finished. When the disk was full or the power went in
+the middle, the sites that were left kept their old files, and the page said that all is well. Sokmo now sees that and tries
+again after an hour. The same goes for an installation that Ubuntu did not finish. This needs sokmo-agent 0.15.0.
+
+A new password for a database on another server can no longer lock a site out of it. When that server refuses the change,
+the site keeps the access and the password that it had. A site that is locked out already gets in again with the next try.
+The same goes for MySQL. This needs sokmo-agent 0.15.0.
+
+A site that uses a database server over the internet keeps its way there when PostgreSQL restarts. When the removal of the
+last such site was cut off, or somebody took the address out of the files, the next one worked only until that restart. The
+sites in the private network keep their way too. A setup that was cut off no longer asks for a restart that Sokmo then
+refuses. This needs sokmo-agent 0.15.0.
+
+Sokmo finds out sooner, and more exactly, what a server did while it was away. Work on another site no longer puts off the
+look at a change of PHP that lost its connection, and such a change gets the time when the server did it. Another try of
+an extension that worked is no longer called failed, and Sokmo asks until the server says how it ended. The site shows what
+it has at once. A setting that this Sokmo cannot read yet counts only for its own site, and a site that the server does not
+have keeps what you chose.
+
+A database that stops soon after something else is no longer kept quiet. When an update stopped one service and the
+database stopped some minutes later, the message about the first one hid the second. Each program is now told once.
+
+The setup of a server no longer turns off SSH passwords for a key that nobody used. A key on the server shows only its public
+half, and somebody with a password could lock themselves out. Sokmo now asks the server's own log who signed in during the
+last 7 days. If an owner did with a key that is on root, the setup starts by itself as before. If not, the page asks to sign
+in once and goes on by itself after that. **I have console access** stays as the other way.
+
+The alert that an environment update or the removal of a site failed can no longer get lost. What happened is saved
+first, so nobody waits for the site, and the alert follows within a minute, also when somebody has tried again by then.
+Trouble with one alert does not hold up the others.
+
+An extension of PHP that the live release needs cannot be removed any more, also when a newer release that failed does
+not need it. The server asks Composer before it changes anything, and the page names the extension. When Composer gives no
+answer, nothing is changed. This needs sokmo-agent 0.15.0.
+
+Two people who remove the same database login at the same time can no longer remove a new one with its name. Only one
+change of a site's logins runs at a time, and the second person is told to wait. One that took more than 15 minutes to begin
+changes nothing.
+
+A weekly restore test starts within its hours of the night, or the next night. When the queue stood still, it could
+start almost eight hours late, in the middle of the day.
+
+Nothing of a schedule starts after somebody turned it off. A backup or a restore test that was about to start in that
+moment ends as stopped, and turning the schedule on again does not bring it back.
 
 A backup is now as old as its data: Sokmo counts from when it began, not from when storage had it. A backup that is late
 does not make the next run disappear. The run waits for it, and a new backup starts when the late one is too old to count
@@ -78,6 +215,30 @@ Trouble with the message about one deploy no longer keeps the check from the oth
 
 A message to a channel that was lost on its way is marked as failed after 30 days. Before, it stayed in the list as waiting
 for good.
+
+A failed installation of MySQL that is tried again never deletes a file of somebody else. When `/var/lib/mysql` has a file
+that MySQL did not make, Sokmo stops, deletes nothing and names the file. The same goes for the folders in it, such as
+`mysql`. Before, each name with a dot counted as MySQL's own, so a dump `shop.sql` that was put there between two tries was
+gone. This needs sokmo-agent 0.15.0.
+
+The sizes of databases stay when one program of the server is down. With MySQL down, the page still shows what PostgreSQL
+says, and counts "2 GB in 3 of 4". Each program has its own time limit. Before, one that did not answer hid the sizes of
+all.
+
+The Database and Queue pages no longer hang while a migration holds a table. After 3 seconds they say "A table is in use,
+for example by a migration. Try again in a minute." When the database on another server says nothing at all, they stop
+waiting after 20 seconds instead of 60. On a database server, a deploy or a removal no longer waits for such a question.
+That needs sokmo-agent 0.15.0 there.
+
+The page of a database server says when its sites cannot reach it: "MySQL does not listen on 10.0.0.5." That happens when
+the server starts before its private network is there. A restart of the program helps, and the page now offers it. Before,
+the page said that all was well and refused the restart. When two programs restart at the same time, each takes away only
+its own warning. This needs sokmo-agent 0.15.0.
+
+When `www.shop.com` and `shop.com` change places, regular visitors no longer go round in circles. Sokmo suggests that the
+old domain shows the site too, and says why, also when the redirect was turned off long ago. The redirect of `www` now
+tells browsers to ask again each time, as the other redirects do. A server gets this with sokmo-agent 0.15.0. See
+[The domains of a site](docs/domains.md).
 
 A site no longer stays away after a setup that was cut off. When the agent was ended right after it wrote the web server's
 file, **Retry** ended well and the web server had still never loaded the site, or still had its old domain. The next run now
@@ -103,15 +264,14 @@ back to the old data. Meanwhile the page says that PostgreSQL has not answered y
 A time limit that you saved for the database no longer ends a switch. This needs sokmo-agent 0.15.0.
 
 Removing a server or a site closes a database login only when the dialog showed that login. A dialog that stayed open for a
-while could close another one: that of a new site with the same domain, or one on a database server that did not answer
-when the dialog was opened. Now nothing happens then, and the dialog shows what would go. A page that was open during the
-update of Sokmo asks you to reload it, also for a site whose server does not answer.
+while could close another one, that of a new site with the same domain. Now nothing happens then, and the dialog shows what
+would go. A page that was open during the update of Sokmo asks you to reload it, also for a site whose server does not
+answer.
 
 Removing a server that does not answer now says which sites stop. When a site keeps its database on another server, Sokmo
 closes its login there, and a site that still runs stops working. The dialog names these sites and their database servers.
-If some sites still answer, it says first that probably only SSH is blocked. **Delete site** says the same. When a database
-server answers again before you confirm, so that more logins would be closed than the dialog named, nothing happens and the
-dialog shows them.
+If some sites still answer, it says first that probably only SSH is blocked. **Delete site** says the same. When more logins
+would be closed than the dialog named, nothing happens and the dialog shows them.
 
 **Delete site** no longer deletes files that the dialog said would stay. When a server did not answer and came back before
 you confirmed, the site went with its uploads. Now nothing happens, and the dialog shows what would go. The same holds
@@ -137,7 +297,8 @@ hours after somebody confirmed it, and take the new orders of a shop away. Now i
 is changed, and the page says why. The same goes for going back.
 
 Deleting a site shows the second database that a restore left on the server, with its name, date and size. It goes only
-when you saw it. Before, **Also delete the database** took it along without a word. The Diary names both.
+when you saw it. Before, **Also delete the database** took it along without a word. The Diary names both. A site
+that still restores a backup waits until that has ended, so no copy is deleted or left behind unseen.
 
 Removing a database after a restore removes the one that you saw. When somebody switched the site in the meantime, an old
 page could remove the other one, with the newest data in it. Now Sokmo refuses and asks you to look again.
@@ -1242,7 +1403,35 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.15.0 — not published yet
 
+- A change that takes a lasting PHP extension away asks Composer first whether the live release needs it. If so, nothing is
+  changed. Xdebug and PCOV still end without a question.
 - A refusal because of a PostgreSQL role that belongs to somebody else names the role.
+- `site remove --drop-database` deletes the database as its last step. When a step before it fails, the database is closed
+  and still there, so the next try can keep it.
+- `db remote`: a grant that fails after it made the database says that the database is there.
+- After an installation of MySQL that was cut off, the next try deletes only the files that MySQL makes by itself. Any other
+  file, also in the folders of MySQL, stops it before anything is deleted, and `in_the_way` in the status of the job names
+  it. A name that is only like one of MySQL, such as `general_log_backup.CSV`, and a link stop it too. Nothing is ever
+  deleted through a link.
+- A question about a database in PostgreSQL ends after 3 seconds when a table is locked, and after 12 seconds in any case.
+  On a database server it takes no lock, so no other command waits for it. One that PostgreSQL never answers ends after 14
+  seconds. The sizes of the databases wait 15 seconds for each program.
+- It makes `/etc/systemd/journald.conf.d` when the server has no such folder. Before, the limit for the journal was missing
+  on a server that the panel did not set up, and `tuning status` said "journald: No such file or directory".
+- PostgreSQL and MySQL wait for a restart when they do not listen on an address that sites use and that the server has.
+  `version` names it as `database_unreachable=mysql 10.0.0.5`. On a database server, PostgreSQL starts after the network, as
+  MySQL does.
+- The redirect between `www` and the bare domain carries `Cache-Control: no-cache`, in Caddy and in Nginx. The update writes
+  it into the files of all sites, also into those of agent 0.4.0.
+- `updates restart` leaves MariaDB alone, and `updates status` names it as a database, with the kind `mysql` and its unit.
+  Only an old MySQL is a reason for `database restart mysql`.
+- `configure` saves the report "The settings of this version are not finished." before it begins, and the real one at the
+  end. `tuning status` says the same about a report of another version. `version` has a new line `package_unfinished`,
+  which is `true`, `false` or `unknown`.
+- `db remote`: a grant that fails for a site with working access closes nothing, and it sets the new password last. A grant
+  for a site that is being closed finishes that first. Before it trusts a public address, the agent asks PostgreSQL whether
+  its files have it, and it reloads PostgreSQL whenever the address waits for a restart. It also puts
+  back the addresses of other sites that are gone from the files.
 - After a crash systemd starts Caddy, Nginx and PostgreSQL again: after 2 seconds, then after longer pauses. A web server
   goes on once a minute, PostgreSQL and MySQL end after about five tries. `configure` writes the rule and restarts nothing.
   It gives MySQL no new tries, unless it repaired one of its files. A rule that was written and never loaded, after a
@@ -1273,6 +1462,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - `site answer` asks the app of a site for its health page on the server itself, and prints the status. It waits 10 seconds,
   like the panel does, and also asks a PHP site that sleeps.
 - The migrations of a PHP site no longer read the cached settings of the live release, only its `.env`.
+- `site diagnose` also finds `PHP Parse error` in the log of an app, and errors as JSON with a level such as `Error`.
+- `php usage` counts failures from new values on, on the day they happened, and says since when, and up to when it could
+  read the log.
 - One address can have at most 10 open sign-ins over SSH, and the server takes 30 before it turns new ones away. So one
   machine that guesses passwords can no longer keep Sokmo out.
 - `security look` answers with facts about the security of the server, for the panel to judge. It only reads, and sends no

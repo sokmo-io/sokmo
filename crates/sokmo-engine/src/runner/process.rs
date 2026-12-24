@@ -310,6 +310,8 @@ mod tests {
         let (peak, times) = (Peak { most: 1, at: 2 }, Times { count: 3, last: 4 });
         let numbers: Vec<_> = sites
             .map(|site| SiteUsage {
+                log_read_at: Some(1_766_556_000),
+                failures_since: Some(1_766_556_000),
                 site,
                 read_at: 1_766_556_000,
                 running: Some(4),

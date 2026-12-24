@@ -156,6 +156,8 @@ struct LackedExtension {
     on: bool,
 }
 
+/// How far back it looks for them. The page of a running deploy asks every 2 seconds.
+const TYPICAL_DEPLOYS: i64 = 30;
 /// How many of a step's past successful runs give its typical time, and how few are too few.
 const TYPICAL_RUNS: i64 = 10;
 const TYPICAL_RUNS_MIN: usize = 3;
@@ -536,7 +538,7 @@ async fn step_rows(deployment: &Deployment, mut steps: Vec<StepRow>) -> laravel:
 }
 
 /// The median time of each step key over the site's last [`TYPICAL_RUNS`] successful runs of it
-/// in other deploys, in one query for all keys. Keys with fewer than [`TYPICAL_RUNS_MIN`] runs are
+/// in its last [`TYPICAL_DEPLOYS`] other deploys, in one query for all keys. Keys with fewer than [`TYPICAL_RUNS_MIN`] runs are
 /// left out.
 async fn typical_durations(deployment: &Deployment, steps: &[StepRow]) -> laravel::Result<HashMap<String, i64>> {
     let keys: Vec<&str> = steps.iter().map(|step| step.key.as_str()).collect();
@@ -545,7 +547,7 @@ async fn typical_durations(deployment: &Deployment, steps: &[StepRow]) -> larave
     }
     let site_id = i64::try_from(deployment.site_id).unwrap_or(i64::MAX);
     let deployment_id = i64::try_from(deployment.id).unwrap_or(i64::MAX);
-    let limit = TYPICAL_RUNS;
+    let (limit, deploys) = (TYPICAL_RUNS, TYPICAL_DEPLOYS);
 
     let runs: Vec<PastRun> = db::query!(
         "SELECT key, duration_ms FROM (
@@ -554,11 +556,12 @@ async fn typical_durations(deployment: &Deployment, steps: &[StepRow]) -> larave
                     PARTITION BY deployment_steps.key
                     ORDER BY deployment_steps.deployment_id DESC, deployment_steps.id DESC
                 ) AS run
-            FROM deployment_steps
-            JOIN deployments ON deployments.id = deployment_steps.deployment_id
-            WHERE deployments.site_id = {site_id}
-                AND deployments.id <> {deployment_id}
-                AND deployment_steps.status = 'ok'
+            FROM (
+                SELECT id FROM deployments WHERE site_id = {site_id} AND id <> {deployment_id}
+                ORDER BY id DESC LIMIT {deploys}
+            ) AS last
+            JOIN deployment_steps ON deployment_steps.deployment_id = last.id
+            WHERE deployment_steps.status = 'ok'
                 AND deployment_steps.duration_ms IS NOT NULL
                 AND deployment_steps.key IN ({...keys})
         ) AS recent

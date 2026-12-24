@@ -1705,12 +1705,12 @@
         height: 4px;
     }
     /* No data: hollow. Grey beside the quiet green would look fine. */
-    .ui-cell[data-state='off'],
+    .ui-cell:is([data-state='off'], [data-state='unchecked']),
     .cell-hollow {
         background: var(--color-panel);
         box-shadow: inset 0 0 0 1px var(--color-line-strong);
     }
-    .ui-cell[data-state='off']::after {
+    .ui-cell:is([data-state='off'], [data-state='unchecked'])::after {
         content: none;
     }
 
@@ -1753,10 +1753,10 @@
         background: linear-gradient(transparent 50%, currentColor 50%);
         box-shadow: inset 0 0 0 1px currentColor;
     }
-    .ui-mark[data-state='waiting'] {
+    .ui-mark:is([data-state='waiting'], [data-state='unchecked']) {
         color: var(--color-fg-subtle);
     }
-    .ui-mark[data-state='waiting']::after {
+    .ui-mark:is([data-state='waiting'], [data-state='unchecked'])::after {
         background: none;
         box-shadow: inset 0 0 0 1px currentColor;
     }

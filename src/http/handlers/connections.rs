@@ -4,7 +4,7 @@ use crate::models::{
     WebServer,
 };
 use crate::services::remote::Remote;
-use crate::services::ssh_keys;
+use crate::services::{commands, ssh_keys};
 use laravel::container::Inject;
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -135,14 +135,8 @@ fn render(
         return Err(laravel::abort(404));
     }
     let key = ssh_keys::known_host_key(&format!("host {key}")).or_abort(404)?;
-    let (_, checks) = include_str!("../../../ops/provision/01-connect.sh")
-        .split_once("# BEGIN CONNECT CHECKS\n")
-        .expect("missing connect checks");
-    let (checks, _) = checks
-        .split_once("# END CONNECT CHECKS")
-        .expect("unterminated connect checks");
     Ok(include_str!("../../../ops/connect.sh")
-        .replace("# @CONNECT_CHECKS@", checks)
+        .replace("# @CONNECT_CHECKS@", commands::connect_checks())
         .replace("@PANEL@", panel)
         .replace("@TOKEN@", secret)
         .replace("@SOURCE@", &source.to_string())
@@ -338,6 +332,20 @@ mod tests {
         .unwrap();
         fs::write(root.join("host.pub"), ssh_keys::generate("host").unwrap().public_key).unwrap();
         fs::write(root.join("init"), "systemd\n").unwrap();
+        let used = [&owner, &restricted].map(|key| ssh_keys::fingerprint(key).unwrap());
+        let from = "from 198.51.100.4 port 56182 ssh2: ED25519";
+        fs::write(
+            root.join("journal"),
+            format!(
+                "Accepted publickey for root {from} {0}\nAccepted publickey for ada {from} {1}\n\
+                 Accepted publickey for root {from} {0}\nAccepted publickey for root {from} SHA256:short\n\
+                 Accepted publickey for root {from}-CERT {1} ID ada (serial 0) CA ED25519 SHA256:{2}\n",
+                used[0],
+                used[1],
+                "a".repeat(43)
+            ),
+        )
+        .unwrap();
         fs::write(root.join("sys_vendor"), "DigitalOcean\n").unwrap();
         let secret = "z".repeat(48);
         let panel = ssh_keys::generate("sokmo@bootstrap").unwrap().public_key;
@@ -384,6 +392,8 @@ ip() {
     esac
 }
 fake_sshd() { printf 'port 2222\nport 22\npermitrootlogin %s\npubkeyauthentication yes\n' "$LOGIN"; }
+timeout() { shift; "$@"; }
+journalctl() { cat journal; }
 curl() {
     case "$*" in
         *--data-binary*) cat > report; cat <&3 > url; answer ;;
@@ -620,6 +630,7 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
                 serde_json::json!([ssh_keys::fingerprint(&owner).unwrap()])
             );
             assert_eq!(report["root_public_keys"], serde_json::json!([owner]));
+            assert_eq!(report["signed_in_keys"], serde_json::json!(used));
             assert_eq!(report["ports"], serde_json::json!([2222, 22]));
             assert_eq!(report["ipv4"], "203.0.113.9");
             assert_eq!(report["private_ipv4"], "172.31.1.2");

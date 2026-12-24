@@ -1,6 +1,7 @@
 use laravel::rate_limit::{self, Limit};
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sokmo_engine::database::LOCKED;
 use sokmo_engine::{OutputStream, RunningCommand, SiteTarget};
 use sokmo_mcp::{AppCommand, CommandResult, QueueState, QueueStatus};
 
@@ -8,6 +9,28 @@ use crate::models::{DaemonStatus, Runtime, ServerStatus, SetupStatus, Site, Site
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction, Report};
 use crate::support::redact::Redactor;
+
+/// What a page gets: the answer, or that something else holds a table.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Seen<T> {
+    Answer(T),
+    Locked(&'static str),
+}
+
+impl<T> Seen<T> {
+    /// Every other error leaves the page without an answer.
+    pub fn of(read: laravel::Result<T>) -> Option<Self> {
+        match read {
+            Ok(answer) => Some(Self::Answer(answer)),
+            Err(error) => error.is::<TableLocked>().then_some(Self::Locked("locked")),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("A table is in use, for example by a migration. Try again in a minute.")]
+pub struct TableLocked;
 
 #[derive(Serialize, Deserialize)]
 pub struct Database {
@@ -171,7 +194,9 @@ async fn query<T: DeserializeOwned>(site: &Site, target: &SiteTarget, report: Re
     };
     let mut running = connection.runner.run(&command).await?;
     let mut output = String::new();
+    let mut locked = false;
     while let Some(line) = running.next_line().await {
+        locked |= line.stream == OutputStream::Stderr && line.text.contains(LOCKED);
         if line.stream == OutputStream::Stdout {
             if output.len() + line.text.len() > 3 * 1024 * 1024 {
                 return Err(laravel::abort(502));
@@ -180,6 +205,9 @@ async fn query<T: DeserializeOwned>(site: &Site, target: &SiteTarget, report: Re
         }
     }
     if !running.wait().await?.success() {
+        if locked {
+            return Err(TableLocked.into());
+        }
         return Err(laravel::abort(502));
     }
     serde_json::from_str(&output).map_err(|_| laravel::abort(502))
@@ -208,7 +236,7 @@ pub async fn run_command(site: &Site, command: AppCommand) -> laravel::Result<Co
                 || site.setup_status == SetupStatus::Running
                 || super::php_versions::site_busy(&site).await?
             {
-                return Err(super::deployments::SiteBusy.into());
+                return Err(super::deployments::SiteBusy::Work.into());
             }
             if !matches!(
                 (site.runtime, command),
@@ -231,7 +259,7 @@ pub async fn run_command(site: &Site, command: AppCommand) -> laravel::Result<Co
             })
         })
         .await?
-        .ok_or_else(|| super::deployments::SiteBusy.into())
+        .ok_or_else(|| super::deployments::SiteBusy::Work.into())
 }
 
 async fn command_output(mut running: RunningCommand, redactor: &Redactor) -> laravel::Result<(String, bool)> {

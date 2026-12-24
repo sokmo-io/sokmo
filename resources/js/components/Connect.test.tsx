@@ -550,7 +550,9 @@ it('claims only the selected fingerprint and shows confirmed access on the retur
         act(() => visit.onStart?.(expect.anything()));
         expect(button('This is my key')[0].disabled).toBe(true);
         expect(button('This is my key')[1].getAttribute('aria-busy')).toBe('true');
-        const root_key_choices = [{ id: 'mac', name: found_keys[1].comment, fingerprint, on_root: true }];
+        const root_key_choices = [
+            { id: 'mac', name: found_keys[1].comment, fingerprint, on_root: true, signed_in: true },
+        ];
         await act(async () => {
             root.render(<Show server={{ ...server, connection, root_key_choices }} sites={[]} steps={[]} can_manage />);
             visit.onSuccess?.(expect.anything());
@@ -579,8 +581,8 @@ it('shows the owner’s saved keys and confirms a root key with a copyable SSH c
     const root = createRoot(document.body.appendChild(document.createElement('div')));
     const connection = { expires_at, reported: true, active: false, failures: [] };
     const root_key_choices = [
-        { id: 'office', name: 'Office', fingerprint: 'SHA256:12345678901234567890', on_root: true },
-        { id: 'mac', name: 'MacBook', fingerprint: 'SHA256:abcdefghijklmnopqrst', on_root: false },
+        { id: 'office', name: 'Office', fingerprint: 'SHA256:12345678901234567890', on_root: true, signed_in: true },
+        { id: 'mac', name: 'MacBook', fingerprint: 'SHA256:abcdefghijklmnopqrst', on_root: false, signed_in: false },
     ];
     const button = (label: string) => [...document.querySelectorAll('button')].find((b) => b.textContent === label)!;
     try {
@@ -631,6 +633,74 @@ it('shows the owner’s saved keys and confirms a root key with a copyable SSH c
     }
 });
 
+it('waits for a sign-in with the key that is on root, and asks the server by itself', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const connection = { expires_at, reported: true, active: false, failures: [] };
+    const root_key_choices = [
+        { id: 'old', name: 'Old laptop', fingerprint: 'SHA256:12345678901234567890', on_root: true, signed_in: false },
+    ];
+    const waiting = { ...server, connection, root_key_choices, waits_for_sign_in: true };
+    const next = () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Continue setup')!;
+    const show = (detail: ServerDetail, manage = true) =>
+        act(() => root.render(<Show server={detail} sites={[]} steps={[]} can_manage={manage} />));
+    try {
+        show(waiting);
+        const text = document.body.textContent;
+        expect(text).toContain('Sign in once with your key');
+        expect(text).toContain('so you are not locked out');
+        expect(text).toContain('ssh root@203.0.113.8');
+        expect(text).toContain('Setup starts by itself');
+        expect(text).not.toContain('You can still log in after setup');
+        expect(next().disabled).toBe(true);
+        act(() => void vi.advanceTimersByTime(5000));
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(submit).toHaveBeenCalledWith(
+            '/servers/one/sign-in',
+            {},
+            expect.objectContaining({ async: true, showProgress: false, preserveState: true, preserveErrors: true }),
+        );
+        // A slow server gets one question at a time.
+        act(() => void vi.advanceTimersByTime(10_000));
+        expect(submit).toHaveBeenCalledTimes(1);
+        submit.mock.calls[0][2]!.onFinish?.(expect.anything());
+        act(() => void vi.advanceTimersByTime(5000));
+        expect(submit).toHaveBeenCalledTimes(2);
+
+        act(() => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+        expect(next().disabled).toBe(false);
+
+        // Nobody else can sign in with the key of an owner.
+        submit.mockClear();
+        member.role = 'admin';
+        show({ ...waiting, root_key_choices: undefined });
+        expect(document.body.textContent).toContain('An owner has to sign in');
+        show({ ...waiting, waits_for_sign_in: false, status: 'provisioning' });
+        act(() => void vi.advanceTimersByTime(20_000));
+        expect(submit).not.toHaveBeenCalled();
+    } finally {
+        member.role = 'owner';
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        submit.mockRestore();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+    }
+});
+
+it('says to sign in when the setup found a key that nobody used', () => {
+    const html = view({
+        status: 'failed',
+        provision_error:
+            'Setup stopped before changing SSH passwords. Sign in once with your key, so you are not locked out, or confirm provider console access. Then retry.',
+    });
+    expect(words(html)).toContain('Sign in once with your key');
+    expect(words(html)).toContain('ssh root@203.0.113.8');
+    expect(html).not.toContain('No matching owner key found');
+});
+
 it('pastes a new key when none are saved and includes the server port in the test command', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
@@ -659,7 +729,9 @@ it('pastes a new key when none are saved and includes the server port in the tes
         await act(async () => {
             submit.mock.calls[0][2]!.onSuccess?.(expect.anything());
         });
-        expect(document.body.textContent).toContain('Office is on root. Test it:ssh root@203.0.113.8 -p 2222');
+        expect(document.body.textContent).toContain(
+            'Office is on root. Sign in with it in a new terminal:ssh root@203.0.113.8 -p 2222',
+        );
     } finally {
         act(() => root.unmount());
         document.body.replaceChildren();
@@ -704,7 +776,12 @@ it.each([390, 1440])('shows hosted sites before loading their sizes at %i px', (
         expect(reload).toHaveBeenCalledWith({ only: ['database_sizes'] });
 
         act(() => root.render(<Show {...props} database_sizes={{ shop_2: 1048576 }} />));
-        expect(container.textContent).toContain('1\u00a0MB');
+        expect(container.textContent).toContain('1\u00a0MB in all');
+        // MySQL of the same server is down.
+        const store = { ...props.databases[0], name: 'store', site_id: 'store', site_name: 'Store' };
+        const both = { ...props, databases: [...props.databases, store] };
+        act(() => root.render(<Show {...both} database_sizes={{ shop_2: 1048576 }} />));
+        expect(container.textContent).toContain('1\u00a0MB in 1 of 2');
         act(() => root.render(<Show {...props} database_sizes={{}} />));
         expect(container.textContent).toContain('Sizes unavailable');
         expect(reload).toHaveBeenCalledTimes(1);

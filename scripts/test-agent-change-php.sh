@@ -63,7 +63,7 @@ request() { # <id> <site> <version> [owner]
         "$1" "$2" "${4:-owner-$2}" "$3" "${settings:+,\"settings\":$settings}" \
         "${extensions:+,\"extensions\":$extensions}"
 }
-status() { "$agent" job status "$1" </dev/null; }
+status() { "$agent" job status "$1" </dev/null | tr -d '\n'; }
 running() { [[ $(status "$1" | field state) == running ]]; }
 ended() { ! running "$1"; }
 begin() { # <site> <version>: sets $id
@@ -466,7 +466,7 @@ values() {
     same "an upload of 90 MB arrives now" "$(sends 90) $(<"$work/answer")" "200 $chosen got 94371840"
     same "one of 120 MB does not" "$(sends 120)" 413
     same "blog keeps the defaults" "$(get 2 /who)" "aaaaaaa php8.4 https 127.0.0.1"
-    check "the agent tells the panel" has "$("$agent" php status </dev/null)" '"settings":[{"site":1,'
+    check "the agent tells the panel" has "$("$agent" php status </dev/null | tr -d '\n')" '"settings":[{"site":1,'
     whole 1 8.4
 
     echo "== Back and forth, six times under load"
@@ -769,7 +769,8 @@ extensions() {
     lacks_extension 2 imagick
     same "the PHP of blog was not touched" "$(main_pid blog-web.service)" "$pid"
     check "it is off for the rest of the server" fails compgen -G '/etc/php/8.4/*/conf.d/*imagick.ini'
-    check "the agent tells the panel" has "$("$agent" php status </dev/null)" '"site_extensions":[{"site":1,"on":["imagick"]'
+    answer=$("$agent" php status </dev/null | tr -d '\n')
+    check "the agent tells the panel" has "$answer" '"site_extensions":[{"site":1,"on":["imagick"]'
     whole 1 8.4
     pack abcabca needs_imagick
     check "the commands of a deploy have it" deploy 1 abcabca

@@ -210,6 +210,52 @@ fn a_site_without_a_release_can_have_extensions_for_its_first_deploy() {
 }
 
 #[test]
+fn an_extension_that_the_live_release_needs_stays() {
+    let server = Server::new();
+    assert_eq!(server.run_to(&with(&["imagick", "soap"])).1, None);
+    // The health page answers without any of them.
+    server.release_needs.set(&["gmp", "imagick"]);
+    for left in [&["soap"][..], &[]] {
+        server.forget_calls();
+        let (told, problem) = server.run_to(&with(left));
+        assert_eq!(problem, Some(JobProblem::MissingExtensions));
+        assert_eq!(missing(&told), ["imagick"], "it lacked gmp before");
+        assert_eq!(steps(&told), [JobStep::Checking]);
+        server.untouched();
+        assert_eq!(on_now(&server), ["imagick", "soap"]);
+    }
+    // What it lacks anyway keeps no other one.
+    assert_eq!(server.run_to(&with(&["imagick"])).1, None);
+    // A check that was killed says nothing about the release.
+    server.release_needs.set(&[]);
+    for says in ["planted: killed\n", "\n"] {
+        server.check.set(says);
+        server.forget_calls();
+        assert_eq!(server.run_to(&with(&[])).1, Some(JobProblem::CheckFailed));
+        server.untouched();
+        assert_eq!(on_now(&server), ["imagick"]);
+    }
+    server.check.set("");
+    assert_eq!(server.run_to(&with(&[])).1, None);
+    server.whole(OLD);
+    assert!(on_now(&server).is_empty());
+}
+
+#[test]
+fn only_a_lasting_extension_that_goes_away_is_asked_about() {
+    let server = debugged();
+    server.release_needs.set(&["xdebug", "gmp"]);
+    // Without Xdebug, and with another one.
+    assert_eq!(server.run_to(&with(&["imagick"])).1, None);
+    assert_eq!(server.run_to(&with(&["imagick", "soap"])).1, None);
+    assert_eq!(server.called("app-1-artisan.service"), 0);
+    // Before the first deploy there is no release to ask.
+    server.current.set("");
+    assert_eq!(server.run_to(&with(&["imagick"])).1, None);
+    assert_eq!(server.called("--unit=app-1-artisan.service"), 0);
+}
+
+#[test]
 fn a_change_of_extensions_that_was_cut_off_at_any_moment_is_repaired() {
     let last = {
         let server = Server::new();

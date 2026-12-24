@@ -2,7 +2,7 @@
 
 use laravel::db;
 use laravel::head::{self, Head};
-use laravel::inertia::{self, Page, props};
+use laravel::inertia::{self, IntoProp, Page, props};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
@@ -11,13 +11,17 @@ use serde::{Deserialize, Serialize};
 
 use super::backup_nights::{self, TeamNights};
 use crate::actions::backup_coverage::{Coverage, Of, SiteCoverage};
-use crate::actions::backups;
+use crate::actions::backups::{self, Removal};
+use crate::http::changes::Changes;
 use crate::http::resources::BackupRow;
 use crate::models::{
-    Backup, BackupDefault, BackupEvery, BackupKey, BackupKeyPolicy, BackupPolicy, Server, ServerRole, Site,
-    StorageConnection, StorageOption, TeamRole, User, team_access,
+    AuditLog, Backup, BackupDefault, BackupEvery, BackupKey, BackupKeyPolicy, BackupPolicy, BackupStatus, Server,
+    ServerRole, Site, StorageConnection, StorageOption, TeamRole, User, team_access,
 };
 use crate::services::public_http::Resolver;
+
+/// The time zone of the nights that an open page shows.
+const ZONE_HEADER: &str = "x-sokmo-zone";
 
 /// What the page says about the key. The private half never leaves through here.
 #[derive(Serialize)]
@@ -55,14 +59,24 @@ pub enum View {
 pub async fn index(
     Authenticated(user): Authenticated<User>,
     Query(query): Query<BackupsQuery>,
+    request: Request,
 ) -> laravel::Result<Page> {
     user.authorize(BackupPolicy::view_any, ()).await?;
     let team_id = user.current_team_id;
+    let mut changes = Changes::asked_by(&request);
+    let zone = request.header(ZONE_HEADER).unwrap_or_default();
+    if let Some(since) = changes.since()
+        && (backup_nights::day_began(zone, since) || deleted_since(team_id, since).await?)
+    {
+        changes = changes.whole();
+    }
 
     // Each view loads only its own list: a team can have 400 sites.
     let (mut rows, mut newer_page, mut older_page) = (Vec::new(), None, None);
-    let (mut sites, mut summary, mut without_database) = (Vec::new(), None, 0);
-    let mut nights = TeamNights::default();
+    let (mut sites, mut sites_total, mut without_database) = (Vec::new(), 0, 0);
+    let mut summary = None::<Summary>.into_prop();
+    // A page that asks for what changed keeps the calendar it has.
+    let mut nights = (!changes.is_partial()).then(TeamNights::default);
     match query.view {
         View::History => {
             let page = Backup::query()
@@ -76,14 +90,39 @@ pub async fn index(
             rows = BackupRow::list(&page.into_items()).await?;
         }
         View::Sites => {
-            sites = SiteCoverage::load(Of::Team(team_id)).await?;
-            nights = backup_nights::of_team(team_id, &mut sites).await?;
-            summary = Some(Summary::of(&sites, stored(team_id).await?));
-            let all = Site::query()
-                .filter(Site::team_id.eq(team_id) & Site::removing_at.is_null())
-                .count()
-                .await?;
-            without_database = i64::try_from(all)? - i64::try_from(sites.len())?;
+            if let Some(since) = changes.since() {
+                let team = SiteCoverage::count(team_id, backup_nights::late_since(since)).await?;
+                (sites_total, without_database) = (team.covered, team.others);
+                let late = backup_nights::late_after(&team.plans.0, since)?;
+                let changed = Of::Changed {
+                    team_id,
+                    since,
+                    late: &late,
+                };
+                sites = SiteCoverage::load(changed).await?;
+                backup_nights::of_changed(team_id, zone, &mut sites).await?;
+                let stored_bytes = if ended_since(team_id, since).await? {
+                    Some(stored(team_id).await?)
+                } else {
+                    None
+                };
+                summary = SummaryNews {
+                    next_run_at: team.next_run_at,
+                    stored_bytes,
+                }
+                .into_prop()
+                .merge();
+            } else {
+                sites = SiteCoverage::load(Of::Team(team_id)).await?;
+                nights = Some(backup_nights::of_team(team_id, &mut sites).await?);
+                sites_total = i64::try_from(sites.len())?;
+                summary = Some(Summary::of(&sites, stored(team_id).await?)).into_prop();
+                let all = Site::query()
+                    .filter(Site::team_id.eq(team_id) & Site::removing_at.is_null())
+                    .count()
+                    .await?;
+                without_database = i64::try_from(all)? - sites_total;
+            }
         }
     }
     let storage = plan_storage(team_id).await?;
@@ -99,9 +138,13 @@ pub async fn index(
         "Backups/Index",
         props! {
             view => query.view,
-            sites,
-            nights,
-            summary,
+            sites => changes.prop(sites),
+            sites_total,
+            read_at => changes.read_at,
+            if let Some(nights) = nights {
+                nights,
+            }
+            summary => summary,
             new_sites,
             without_database,
             storage,
@@ -214,6 +257,36 @@ impl Summary {
     }
 }
 
+/// What an open page needs of [`Summary`] when only some sites changed.
+#[derive(Serialize)]
+struct SummaryNews {
+    next_run_at: Option<Timestamp>,
+    /// Left out while no backup ended: to add them up reads every backup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stored_bytes: Option<i64>,
+}
+
+/// A row that a person deleted cannot say that it changed, but the Diary has it. The clean-up of old copies
+/// marks each row before it goes.
+async fn deleted_since(team_id: u64, since: Timestamp) -> laravel::Result<bool> {
+    let newest = AuditLog::query()
+        .filter(AuditLog::team_id.eq(team_id) & AuditLog::created_at.ge(since))
+        .filter(AuditLog::action.eq("backup.delete"))
+        // The order keeps PostgreSQL on the index by time, and off the whole Diary.
+        .order_by(AuditLog::created_at.desc())
+        .value(AuditLog::id)
+        .await?;
+    Ok(newest.is_some())
+}
+
+async fn ended_since(team_id: u64, since: Timestamp) -> laravel::Result<bool> {
+    Backup::query()
+        .filter(Backup::team_id.eq(team_id) & Backup::updated_at.ge(since))
+        .filter(Backup::status.is_not_in([BackupStatus::Queued, BackupStatus::Running]))
+        .exists()
+        .await
+}
+
 async fn stored(team_id: u64) -> laravel::Result<i64> {
     let team = i64::try_from(team_id)?;
     let (bytes,): (i64,) = db::query!(
@@ -268,11 +341,19 @@ pub async fn destroy(
     Valid(input): Valid<RemoveBackup>,
 ) -> laravel::Result<Redirect> {
     match Box::pin(backups::remove(&user, &resolver, &backup, input.keep_file)).await? {
-        Ok(()) if input.keep_file => inertia::flash(
+        Ok(_) if input.keep_file => inertia::flash(
             "success",
             format!("Removed the backup of {} from the list.", backup.domain),
         )?,
-        Ok(()) => inertia::flash("success", format!("Deleted the backup of {}.", backup.domain))?,
+        Ok(Removal::Done) => inertia::flash("success", format!("Deleted the backup of {}.", backup.domain))?,
+        Ok(Removal::Waits) => inertia::flash(
+            "started",
+            format!(
+                "Storage did not say whether the backup of {} is gone. It stays on Deleting, and Sokmo asks again \
+                 within the hour.",
+                backup.domain
+            ),
+        )?,
         Err(error) => invalid!(backup => format!("{error} The backup is still there.")),
     }
 

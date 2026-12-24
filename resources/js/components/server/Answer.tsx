@@ -214,6 +214,17 @@ export function Answer({
                 </>
             );
             break;
+        case 'address': {
+            const names = restart.databases.filter(({ why }) => why === 'address').map(({ kind }) => partName(kind));
+            const addresses = new Set(restart.databases.flatMap((one) => (one.why === 'address' ? one.addresses : [])));
+            detail = `Sites that use ${addresses.size > 1 ? 'these addresses' : 'this address'} cannot connect. A restart of ${formatList(names)} helps.`;
+            actions = manage && (
+                <Button href={tabHref(server.id, 'updates')} variant="primary">
+                    See the restart
+                </Button>
+            );
+            break;
+        }
         case 'disk': {
             const free = Math.min(
                 ...[latest?.root_free_bytes, latest?.home_same_fs === false ? latest.home_free_bytes : null].filter(

@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use serde::Serialize;
 
+use crate::actions::health::{ChecksStopped, Unchecked};
 use crate::actions::panel_updates;
 use crate::http::resources::ProjectRef;
 use crate::models::{PanelUpdate, Project, TeamOption, User, shown_teams};
@@ -21,7 +22,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 auth => Auth { user: None },
                 team => None::<TeamSummary>,
                 teams => Vec::<TeamOption>::new(),
-                fleet => Fleet { overall: Overall::Ok, counts: FleetCounts::default() },
+                fleet => Fleet { overall: Overall::Ok, counts: FleetCounts::default(), checks_stopped: None },
             });
         };
 
@@ -39,7 +40,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 auth,
                 team => None::<TeamSummary>,
                 teams => Vec::<TeamOption>::new(),
-                fleet => Fleet { overall: Overall::Ok, counts: FleetCounts::default() },
+                fleet => Fleet { overall: Overall::Ok, counts: FleetCounts::default(), checks_stopped: None },
             });
         };
         let team_id = team.model.id;
@@ -65,7 +66,8 @@ impl inertia::Middleware for HandleInertiaRequests {
             fleet => inertia::lazy(async move || {
                 let counts = FleetCounts::for_team(team_id).await?;
                 let overall = counts.overall(team_id).await?;
-                Ok::<_, laravel::Error>(Fleet { overall, counts })
+                let checks_stopped = Unchecked::of_team(team_id).await?.stopped(team_id).await?;
+                Ok::<_, laravel::Error>(Fleet { overall, counts, checks_stopped })
             }),
             first_run => inertia::lazy(async move || FirstRun::for_member(&member, &team.join).await),
         })
@@ -104,4 +106,6 @@ struct TeamSummary {
 struct Fleet {
     overall: Overall,
     counts: FleetCounts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks_stopped: Option<ChecksStopped>,
 }

@@ -76,6 +76,8 @@ export function databaseCard(kind: NewDatabase, host: DatabaseHost | undefined):
     return { kind, state: 'new', refusal: (kind === 'mysql' && host.refusal) || undefined };
 }
 
+export const TABLE_LOCKED = 'A table is in use, for example by a migration. Try again in a minute.';
+
 /** Sokmo says this before a person decides, and on the pages of the site. */
 export const NO_BACKUPS = 'Sokmo does not back up SQLite yet.';
 

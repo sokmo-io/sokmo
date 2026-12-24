@@ -4,17 +4,19 @@
 use crate::support;
 
 use app::actions::{health, server_changes};
-use app::jobs::CollectServerMetrics;
+use app::jobs::{AskDatabases, CollectServerMetrics};
 use app::models::{ActorType, AuditLog, HealthCheck, Server, ServerChange, Site, Team};
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, SiteMonitor};
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde_json::{Value, json};
+use sokmo_engine::updates::UpdatesStatus;
 use sokmo_engine::{FakeHealthChecker, FakeResponse, HealthChecker, HealthError, HealthResponse};
 
-use EventType::{ServiceStopped, SiteDown, SiteRecovered};
+use EventType::{DatabaseDown, ServiceStopped, SiteDown, SiteRecovered};
 
 /// Its clock is an hour behind, which must not matter.
 const BEHIND: i64 = 3600;
@@ -226,7 +228,7 @@ async fn an_update_that_harms_nothing_is_one_quiet_line(app: Application) -> lar
         nginx()[0],
     ]);
     let keep = async |records: Value| {
-        let status = sokmo_engine::updates::UpdatesStatus::parse(&answer(false, records).unwrap().to_string());
+        let status = UpdatesStatus::parse(&answer(false, records).unwrap().to_string());
         server_changes::keep(&fleet.server, &status.unwrap()).await
     };
     keep(json!([grown])).await?;
@@ -409,6 +411,148 @@ async fn a_service_that_does_not_come_back_is_named_once(app: Application) -> la
     Ok(())
 }
 
+/// The server says that these services did not come back, `later` seconds after the first step of record 7.
+async fn lost(fleet: &Fleet, later: i64, units: &[&str]) -> laravel::Result<()> {
+    let services: Vec<Value> = units.iter().map(|unit| json!({"unit": unit, "site": null})).collect();
+    let first: Timestamp = "2026-12-22T06:01:00Z".parse().unwrap();
+    let ago = laravel::now().timestamp().as_second() - first.as_second();
+    let mut record = record(7, ago, json!({"programs": nginx(), "services": services}));
+    record["checked_at"] = json!(record["checked_at"].as_i64().unwrap() + later);
+    let status = UpdatesStatus::parse(&answer(false, json!([record])).unwrap().to_string());
+    server_changes::keep(&fleet.server, &status.unwrap()).await
+}
+
+#[laravel::test]
+async fn a_database_that_stops_after_another_service_is_told_too(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let fleet = Fleet::new(&app, 2, "0.15.0").await?;
+    for mut site in fleet.sites.clone() {
+        update!(site {
+            database: "local",
+            database_kind: "postgresql"
+        })
+        .await?;
+    }
+    app.travel(1.minute());
+    lost(&fleet, 0, &["redis-server.service"]).await?;
+    for _ in 0..5 {
+        fleet.minute(&app, 200).await?;
+        server_changes::tell().await?;
+    }
+    assert_eq!(fleet.events().await?, [ServiceStopped]);
+    assert_eq!(fleet.sent().await?[0].message.title, "Redis did not come back on web-1");
+
+    // The next step of the same run.
+    lost(&fleet, 300, &["postgresql@18-main.service", "redis-server.service"]).await?;
+    for _ in 0..6 {
+        fleet.minute(&app, 200).await?;
+        support::FakeRemote::new().install(&app).on_key(
+            "database.answers",
+            FakeResponse::ok().stdout(
+                json!({
+                    "uptime": 3600, "busy": false,
+                    "programs": [{"kind": "postgresql", "answers": false, "state": "failed"}],
+                })
+                .to_string(),
+            ),
+        );
+        app.job(AskDatabases).await.assert_succeeded();
+        server_changes::tell().await?;
+    }
+    assert_eq!(fleet.events().await?, [ServiceStopped, DatabaseDown]);
+    let message = &fleet.sent().await?[1].message;
+    assert_eq!(message.title, "PostgreSQL does not run on web-1");
+    assert!(
+        message
+            .facts
+            .iter()
+            .any(|fact| fact.label == "Sites that use it" && fact.value == "shop-0.example.com, shop-1.example.com")
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_service_that_stops_after_the_message_gets_one_of_its_own(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    // Whether the first message was about a service or about a site.
+    for (status, first) in [(200, ServiceStopped), (502, SiteDown)] {
+        let fleet = Fleet::new(&app, 1, "0.15.0").await?;
+        app.travel(1.minute());
+        lost(&fleet, 0, &["redis-server.service"]).await?;
+        for _ in 0..5 {
+            fleet.minute(&app, status).await?;
+            server_changes::tell().await?;
+        }
+        assert_eq!(fleet.events().await?, [first]);
+
+        lost(&fleet, 300, &["redis-server.service", "supervisor.service"]).await?;
+        for _ in 0..8 {
+            fleet.minute(&app, status).await?;
+            server_changes::tell().await?;
+        }
+        assert_eq!(fleet.events().await?, [first, ServiceStopped]);
+        assert_eq!(
+            fleet.sent().await?[1].message.title,
+            "Supervisor did not come back on web-1"
+        );
+    }
+    Ok(())
+}
+
+/// While the panel is updated, a worker of the version before sends the message. It only knows `told_at`.
+#[laravel::test]
+async fn what_an_older_worker_told_is_not_told_again(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let fleet = Fleet::new(&app, 1, "0.15.0").await?;
+    app.travel(1.minute());
+    // The newer worker saved the record, and looked at it once more.
+    lost(&fleet, 0, &["redis-server.service"]).await?;
+    lost(&fleet, 60, &["redis-server.service"]).await?;
+    db::query!("UPDATE server_changes SET told_at = now()")
+        .statement()
+        .await?;
+    for _ in 0..5 {
+        fleet.minute(&app, 200).await?;
+        server_changes::tell().await?;
+    }
+    assert!(fleet.events().await?.is_empty());
+
+    // What joins the record after that is new.
+    lost(&fleet, 300, &["redis-server.service", "supervisor.service"]).await?;
+    for _ in 0..5 {
+        fleet.minute(&app, 200).await?;
+        server_changes::tell().await?;
+    }
+    assert_eq!(fleet.events().await?, [ServiceStopped]);
+    let title = &fleet.sent().await?[0].message.title;
+    assert_eq!(title, "Supervisor did not come back on web-1");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_message_about_a_site_shows_the_database_first(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let fleet = Fleet::new(&app, 1, "0.15.0").await?;
+    app.travel(1.minute());
+    // It counts as told, and a message shows five.
+    let workers: Vec<String> = (1..=6).map(|id| format!("app-{id}-worker@1.service")).collect();
+    let mut units: Vec<&str> = workers.iter().map(String::as_str).collect();
+    units.push("postgresql@18-main.service");
+    lost(&fleet, 0, &units).await?;
+    for _ in 0..5 {
+        fleet.minute(&app, 502).await?;
+        server_changes::tell().await?;
+    }
+    assert_eq!(fleet.events().await?, [SiteDown]);
+    let sent = fleet.sent().await?;
+    let named = &sent[0].message.facts.last().unwrap().value;
+    assert!(
+        named.starts_with("PostgreSQL 18, ") && named.ends_with(" and 2 more"),
+        "{named}"
+    );
+    Ok(())
+}
+
 #[laravel::test]
 async fn nothing_old_wakes_anybody(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
@@ -417,7 +561,7 @@ async fn nothing_old_wakes_anybody(app: Application) -> laravel::Result<()> {
     let old = record(7, 3 * 3600, json!({"programs": nginx(), "services": services}));
     let ancient = record(1, 400 * 24 * 3600, json!({"programs": nginx()}));
     let text = answer(false, json!([ancient, old])).unwrap().to_string();
-    let status = sokmo_engine::updates::UpdatesStatus::parse(&text).unwrap();
+    let status = UpdatesStatus::parse(&text).unwrap();
     server_changes::keep(&fleet.server, &status).await?;
     server_changes::tell().await?;
     assert!(fleet.sent().await?.is_empty());

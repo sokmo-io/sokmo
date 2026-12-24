@@ -1,4 +1,4 @@
-import { goesOn, isSkipped, messageOf, type Message, type Piece } from '@/lib/logMessage';
+import { goesOn, hasLevel, isSkipped, messageOf, type Message, type Piece } from '@/lib/logMessage';
 import { formatClock, formatDate, formatNumber, formatTime, plural } from '@/lib/format';
 import type { DeploymentRow, LogLine } from '@/types/models';
 
@@ -11,6 +11,10 @@ interface Reading {
     /** In milliseconds, or NaN without a readable time. */
     at: number;
     goesOn: boolean;
+    /** It has a level of its own, so it begins a message. */
+    leveled: boolean;
+    /** "@2" when it is one of several, or "". */
+    worker: string;
     skipped: boolean;
     message?: Message;
 }
@@ -20,7 +24,13 @@ const readings = new WeakMap<LogLine, Reading>();
 function read(line: LogLine): Reading {
     let reading = readings.get(line);
     if (!reading) {
-        reading = { at: Date.parse(line.t), goesOn: goesOn(line.msg), skipped: isSkipped(line.msg) };
+        reading = {
+            at: Date.parse(line.t),
+            goesOn: goesOn(line.msg),
+            leveled: hasLevel(line.msg),
+            worker: /^@\d+(?= )/.exec(line.msg)?.[0] ?? '',
+            skipped: isSkipped(line.msg),
+        };
         if (bad(line) && !reading.goesOn && !reading.skipped) reading.message = messageOf(line);
         readings.set(line, reading);
     }
@@ -77,8 +87,8 @@ export function digestOf(lines: LogLine[]): LogDigest {
     const levels: (Level | null)[] = [];
     const kinds = new Map<string, LogKindRow & { index: number }>();
     let [errors, warnings, from, to, at] = [0, 0, Infinity, -Infinity, NaN];
-    let owner: string | null = null;
-    let panicked = false;
+    // Each worker writes its own messages, and their lines stand between each other.
+    const open = new Map<string, { owner: string | null; panicked: boolean }>();
     for (const [index, line] of lines.entries()) {
         const reading = read(line);
         if (!Number.isNaN(reading.at)) {
@@ -87,24 +97,24 @@ export function digestOf(lines: LogLine[]): LogDigest {
             if (at > to) to = at;
         }
         times.push(at);
-        if (reading.goesOn || panicked) {
-            panicked = false;
-            owners.push(owner);
+        const before = open.get(reading.worker);
+        if (reading.goesOn || (before?.panicked && !reading.leveled)) {
+            if (before) before.panicked = false;
+            owners.push(before?.owner ?? null);
             levels.push(null);
             continue;
         }
-        panicked = false;
         const { message } = reading;
         if (!message || !bad(line)) {
-            owner = null;
+            open.delete(reading.worker);
             owners.push(null);
             levels.push(reading.skipped ? null : 'other');
             continue;
         }
         if (line.kind === 'err') errors++;
         else warnings++;
-        panicked = PANIC.test(line.msg);
-        owner = message.key;
+        const owner = message.key;
+        open.set(reading.worker, { owner, panicked: PANIC.test(line.msg) });
         owners.push(owner);
         levels.push(line.kind);
         const n = numberAt(lines, index);
@@ -313,14 +323,11 @@ export interface LogMark {
     sha: string;
 }
 
-type Deploy = Pick<DeploymentRow, 'sha' | 'status' | 'created_at' | 'duration_ms'>;
+type Deploy = Pick<DeploymentRow, 'sha' | 'live_at'>;
 
 /** When the deploys that the page knows went live. */
 export function deployMarks(deployments: Deploy[]): LogMark[] {
-    return deployments.flatMap(({ status, sha, created_at, duration_ms }) => {
-        const at = Date.parse(created_at) + (duration_ms ?? 0);
-        return status === 'succeeded' && !Number.isNaN(at) ? [{ at, sha }] : [];
-    });
+    return deployments.flatMap(({ sha, live_at }) => (live_at ? [{ at: Date.parse(live_at), sha }] : []));
 }
 
 /** The marks inside the strip, the newest of two that would lie on each other. `least` is a share of its width. */

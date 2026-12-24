@@ -156,7 +156,10 @@ async fn save(
             .await?;
         let mut row = match row {
             Some(mut row) => {
+                // An older worker only sets `told_at`, and then the list has to be missing.
+                let told = row.told_at.is_some().then(|| Json(row.told()));
                 update!(row {
+                    told_services: told,
                     happened_at,
                     checked_at,
                     checked_by_server: record.checked_at,
@@ -186,6 +189,7 @@ async fn save(
                     stopped: Json(stopped),
                     more_stopped: number(record.more_stopped),
                     services: Json(services),
+                    told_services: None,
                     told_sites: Json(Vec::new()),
                 })
                 .await?
@@ -271,6 +275,37 @@ impl ServerChange {
         list
     }
 
+    /// The units that a message has named.
+    fn told(&self) -> Vec<String> {
+        match &self.told_services {
+            Some(told) => told.0.clone(),
+            None if self.told_at.is_some() => self.services.0.iter().map(|service| service.unit.clone()).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The services that no message has named yet.
+    fn unheard(&self) -> Vec<&LostService> {
+        let told = self.told();
+        self.services
+            .0
+            .iter()
+            .filter(|service| !told.contains(&service.unit))
+            .collect()
+    }
+
+    /// Notes that a message names these services. The caller holds the row.
+    async fn heard(&mut self, units: Vec<String>) -> laravel::Result<()> {
+        let mut told = self.told();
+        told.extend(units);
+        update!(self {
+            told_services: Json(told),
+            told_at: laravel::now(),
+        })
+        .await?;
+        Ok(())
+    }
+
     /// Whether checks that began to fail at `since` began next to this change.
     fn near(&self, since: Timestamp) -> bool {
         let before = if self.restarted {
@@ -297,14 +332,22 @@ pub async fn naming(server: &Server, kind: DatabaseKind, since: Timestamp) -> la
         .find(|row| row.near(since) && row.services.0.iter().any(|service| service.is(kind))))
 }
 
-/// Notes that the team knows what this change did.
-pub async fn told(change: &ServerChange) -> laravel::Result<()> {
-    update!(ServerChange::query()
-        .filter(ServerChange::id.eq(change.id) & ServerChange::told_at.is_null()) {
-        told_at: laravel::now(),
-    })
-    .await?;
-    Ok(())
+/// Notes that the team hears now that this change stopped the database program. `false` when a message
+/// has named the program already. Call it in a transaction.
+pub async fn told(change: &ServerChange, kind: DatabaseKind) -> laravel::Result<bool> {
+    let Some(mut change) = ServerChange::query().lock_for_update().find(change.id).await? else {
+        return Ok(true);
+    };
+    let of_kind = |services: Vec<&LostService>| -> Vec<String> {
+        let units = services.into_iter().filter(|service| service.is(kind));
+        units.map(|service| service.unit.clone()).collect()
+    };
+    let new = of_kind(change.unheard());
+    if new.is_empty() {
+        return Ok(of_kind(change.services.0.iter().collect()).is_empty());
+    }
+    change.heard(new).await?;
+    Ok(true)
 }
 
 impl LostService {
@@ -524,11 +567,10 @@ pub async fn tell_sites(change: &ServerChange, asked: &Site) -> laravel::Result<
                 });
             }
         }
-        update!(change {
-            told_sites: Json(told),
-            told_at: laravel::now(),
-        })
-        .await?;
+        update!(change { told_sites: Json(told) }).await?;
+        // This message names them all.
+        let services = change.unheard().iter().map(|service| service.unit.clone()).collect();
+        change.heard(services).await?;
         Box::pin(notify(sites_stopped(&server, &change, &down))).await?;
         Ok(down.iter().any(|(site, _)| site.id == asked.id))
     })
@@ -536,60 +578,49 @@ pub async fn tell_sites(change: &ServerChange, asked: &Site) -> laravel::Result<
 }
 
 /// Tells the team about services that did not come back while every site answers. A site that fails
-/// brings them along in its own message, so this waits a moment for that.
+/// brings them along in its own message, so this waits a moment for that. A service that stopped in a
+/// later step, after a message, gets one more.
 pub async fn tell() -> laravel::Result<()> {
     let now = laravel::now();
-    let waiting = ServerChange::query()
-        .filter(ServerChange::told_at.is_null())
-        .filter(db::raw!("services <> '[]'::jsonb"))
-        .filter(ServerChange::checked_at.ge(now.minus(NEWS_HOURS.hours()).timestamp()))
-        .filter(ServerChange::checked_at.le(now.minus(ALONE_MINUTES.minutes()).timestamp()))
+    let due = || {
+        ServerChange::query()
+            .filter(db::raw!("services <> '[]'::jsonb"))
+            .filter(ServerChange::checked_at.ge(now.minus(NEWS_HOURS.hours()).timestamp()))
+            .filter(ServerChange::checked_at.le(now.minus(ALONE_MINUTES.minutes()).timestamp()))
+    };
+    let waiting = due()
         .order_by(ServerChange::id)
         .with(ServerChange::server)
         .get()
         .await?;
-    for mut change in waiting {
-        if wanted(&change.server).await? {
+    for found in waiting.iter().filter(|change| !change.unheard().is_empty()) {
+        if wanted(&found.server).await? {
             continue;
         }
         // A database program that stopped has an alert of its own, which names its sites.
-        let silent = database_answers::silent_on(change.server_id).await?;
+        let silent = database_answers::silent_on(found.server_id).await?;
         let of = |service: &LostService| silent.iter().find(|monitor| service.is(monitor.program()));
-        if change
-            .services
-            .0
-            .iter()
-            .filter_map(of)
-            .any(|monitor| monitor.down_since.is_none())
-        {
-            continue;
-        }
-        let left: Vec<LostService> = change
-            .services
-            .0
-            .iter()
-            .filter(|service| of(service).is_none())
-            .cloned()
-            .collect();
-        if left.is_empty() {
-            told(&change).await?;
-            continue;
-        }
-        change.services = Json(left);
         let told = db::transaction(async |_| {
-            let told = update!(ServerChange::query()
-                .filter(ServerChange::id.eq(change.id) & ServerChange::told_at.is_null()) {
-                told_at: laravel::now(),
-            })
-            .await?;
-            if told == 1 {
-                Box::pin(notify(services_stopped(&change.server, &change))).await?;
+            // It can have grown, or another message has named them.
+            let Some(mut change) = due().lock_for_update().find(found.id).await? else {
+                return Ok(());
+            };
+            let new: Vec<LostService> = change.unheard().into_iter().cloned().collect();
+            if new.iter().filter_map(of).any(|monitor| monitor.down_since.is_none()) {
+                return Ok(());
+            }
+            change
+                .heard(new.iter().map(|service| service.unit.clone()).collect())
+                .await?;
+            change.services = Json(new.into_iter().filter(|service| of(service).is_none()).collect());
+            if !change.services.0.is_empty() {
+                Box::pin(notify(services_stopped(&found.server, &change))).await?;
             }
             Ok(())
         })
         .await;
         if let Err(error) = told {
-            tracing::error!(change_id = change.id, %error, "could not tell about services that did not come back");
+            tracing::error!(change_id = found.id, %error, "could not tell about services that did not come back");
         }
     }
     Ok(())

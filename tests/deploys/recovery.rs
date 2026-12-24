@@ -1034,7 +1034,12 @@ async fn hears_about_deploys(team: &Team, name: &str) -> laravel::Result<Channel
         name,
         target: "hooks.slack.com/…",
         secrets: (ChannelSecrets::Slack { url }),
-        events: vec![EventType::DeployRolledBack, EventType::DeployFailed],
+        events: vec![
+            EventType::DeployRolledBack,
+            EventType::DeployFailed,
+            EventType::EnvironmentFailed,
+            EventType::SiteRemovalFailed,
+        ],
     })
     .await
 }
@@ -1128,6 +1133,157 @@ async fn a_lost_deploy_is_ended_only_together_with_its_message(_app: Application
         assert_eq!((diary.len(), messages.len()), (2, 1));
         assert_eq!(messages[0].event, EventType::DeployFailed);
     }
+    Ok(())
+}
+
+const NO_MESSAGES: &str = "ALTER TABLE notification_deliveries ADD CONSTRAINT refused CHECK (false) NOT VALID";
+const MESSAGES_AGAIN: &str = "ALTER TABLE notification_deliveries DROP CONSTRAINT refused";
+
+/// A site with an environment update that waits, and one that waits to be removed.
+async fn two_waiting_sites() -> laravel::Result<(Site, Site)> {
+    let (_, team) = support::owner().await?;
+    hears_about_deploys(&team, "Alerts").await?;
+    let mut updating = Site::factory().recycle(&team).create().await?;
+    update!(updating {
+        environment_pending_at: laravel::now(),
+        environment_id: laravel::str::uuid(),
+    })
+    .await?;
+    let mut removing = Site::factory().recycle(&team).create().await?;
+    update!(removing {
+        removing_at: laravel::now(),
+        removal_id: laravel::str::uuid(),
+    })
+    .await?;
+    Ok((updating, removing))
+}
+
+async fn messages() -> laravel::Result<Vec<EventType>> {
+    Delivery::query().order_by(Delivery::id).pluck(Delivery::event).await
+}
+
+/// The reasons that the two sites show, after checking that nothing waits on them any more.
+async fn both_ended(updating: &Site, removing: &Site) -> laravel::Result<(String, String)> {
+    let updating = Site::find_or_fail(updating.id).await?;
+    let removing = Site::find_or_fail(removing.id).await?;
+    assert!(updating.environment_pending_at.is_none() && !removing.removing());
+    Ok((updating.environment_error.unwrap(), removing.removal_error.unwrap()))
+}
+
+#[laravel::test]
+async fn a_lost_update_and_a_lost_removal_end_and_the_message_follows(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (updating, removing) = two_waiting_sites().await?;
+    app.travel(4.hours());
+
+    statement(NO_MESSAGES).await?;
+    let recovered = recovery::recover_lost_runs().await?;
+    statement(MESSAGES_AGAIN).await?;
+    assert_eq!((recovered.environments, recovered.removals), (1, 1));
+    both_ended(&updating, &removing).await?;
+    assert!(messages().await?.is_empty());
+
+    for _ in 0..2 {
+        recovery::recover_lost_runs().await?;
+        assert_eq!(
+            messages().await?,
+            [EventType::EnvironmentFailed, EventType::SiteRemovalFailed]
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_job_that_fails_by_itself_ends_and_the_message_follows(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    support::FakeRemote::new().refusing("away").install(&app);
+    let (updating, removing) = two_waiting_sites().await?;
+    let update = app::jobs::PushEnvironment {
+        site_id: updating.id,
+        environment_id: updating.environment_id.unwrap(),
+    };
+    let removal = app::jobs::RemoveSite {
+        site_id: removing.id,
+        removal_id: removing.removal_id.unwrap(),
+    };
+    statement(NO_MESSAGES).await?;
+    app.job(update).await;
+    app.job(removal).await;
+    statement(MESSAGES_AGAIN).await?;
+    assert!(messages().await?.is_empty());
+    let (update_failed, removal_failed) = both_ended(&updating, &removing).await?;
+
+    for _ in 0..2 {
+        recovery::recover_lost_runs().await?;
+        assert_eq!(
+            messages().await?,
+            [EventType::EnvironmentFailed, EventType::SiteRemovalFailed]
+        );
+    }
+    let sent = Delivery::query().order_by(Delivery::id).get().await?;
+    assert_eq!(sent[0].message.text, update_failed);
+    assert!(
+        sent[1].message.text.contains(&removal_failed),
+        "{}",
+        sent[1].message.text
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_message_stays_due_when_somebody_tries_again(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (mut updating, removing) = two_waiting_sites().await?;
+    app.travel(4.hours());
+    statement(NO_MESSAGES).await?;
+    recovery::recover_lost_runs().await?;
+    statement(MESSAGES_AGAIN).await?;
+    let (reason, _) = both_ended(&updating, &removing).await?;
+    updating = Site::find_or_fail(updating.id).await?;
+
+    // The next update works, and so does the next removal.
+    update!(updating {
+        environment_error: None::<String>,
+        environment_pending_at: laravel::now(),
+    })
+    .await?;
+    removing.delete().await?;
+    for _ in 0..2 {
+        recovery::recover_lost_runs().await?;
+        assert_eq!(
+            messages().await?,
+            [EventType::EnvironmentFailed, EventType::SiteRemovalFailed]
+        );
+    }
+    let sent = Delivery::query().order_by(Delivery::id).first_or_fail().await?;
+    assert_eq!(sent.message.text, reason);
+    Ok(())
+}
+
+#[laravel::test]
+async fn trouble_with_one_message_of_a_site_does_not_keep_the_other(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (mut both, _) = two_waiting_sites().await?;
+    app.travel(4.hours());
+    statement(
+        "ALTER TABLE notification_deliveries ADD CONSTRAINT refused CHECK (event <> 'environment_failed') NOT VALID",
+    )
+    .await?;
+    recovery::recover_lost_runs().await?;
+    update!(both {
+        removing_at: laravel::now(),
+        removal_id: laravel::str::uuid(),
+    })
+    .await?;
+    app.travel(4.hours());
+    recovery::recover_lost_runs().await?;
+    assert_eq!(
+        messages().await?,
+        [EventType::SiteRemovalFailed, EventType::SiteRemovalFailed]
+    );
+    statement(MESSAGES_AGAIN).await?;
+    recovery::recover_lost_runs().await?;
+    assert_eq!(messages().await?.last(), Some(&EventType::EnvironmentFailed));
     Ok(())
 }
 

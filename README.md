@@ -162,6 +162,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 | [Architecture](docs/architecture.md) | The panel, the agent, the servers and a deploy |
 | [Rust, Go and PHP versions](docs/build-versions.md) | Pinning and raising the version that builds an app |
 | [Connect servers](docs/connect-servers.md) | What a server needs, and what happens to programs that run there already |
+| [The domains of a site](docs/domains.md) | The main domain, redirects, and what to do when `www` and the bare domain change places |
 | [Backups](docs/backups.md) | Backing up databases on a schedule, what gets deleted, the key that opens a backup, and restoring by hand |
 | [The security checks of a server](docs/security-checks.md) | The 14 checks, who recommends them, and what is left out |
 | [What your panel sends out](docs/connections.md) | Every connection to the outside, why it is made and how to turn it off |

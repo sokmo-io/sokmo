@@ -279,12 +279,15 @@ pub fn units(files: &SiteFiles) -> Vec<&SiteFile> {
 
 // 0.4.0 did not store its renderings, and knew only Caddy. Keep its two units frozen for in-place upgrades.
 pub fn previous(site: &SiteTarget) -> Result<SiteFiles> {
-    Ok(SiteTemplates {
+    let mut files = SiteTemplates {
         web: include_str!("legacy/site-web.service").into(),
         worker: include_str!("legacy/site-worker.service").into(),
         ..templates(WebServer::Caddy)
     }
-    .render(site, WORKER_STOP_SECS, None)?)
+    .render(site, WORKER_STOP_SECS, None)?;
+    // Redirects had no header.
+    files.site.contents = files.site.contents.replace("\theader Cache-Control no-cache\n", "");
+    Ok(files)
 }
 
 pub enum Access<'a> {

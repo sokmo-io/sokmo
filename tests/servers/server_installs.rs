@@ -39,6 +39,7 @@ async fn note(server: &Server, record: u64, at: Timestamp, stopped: &[&Site]) ->
         ),
         more_stopped: 0,
         services: Json(Vec::new()),
+        told_services: Some(Json(Vec::new())),
         told_sites: Json(Vec::new()),
     })
     .await

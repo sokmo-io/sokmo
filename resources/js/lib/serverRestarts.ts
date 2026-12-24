@@ -15,11 +15,17 @@ export interface Restarts {
     /** The server does it itself at night. */
     byItself: boolean;
     /** The database programs that need one, and what for. */
-    databases: Array<{ kind: DatabaseKind; why: 'settings' | 'files' }>;
+    databases: Array<
+        | { kind: DatabaseKind; why: 'settings' | 'files' }
+        /** It does not listen where sites on other servers need it. */
+        | { kind: DatabaseKind; why: 'address'; addresses: string[] }
+    >;
     phpSites: OldFiles[];
     /** Rust and Go: a deploy does it too. */
     sites: OldFiles[];
     services: OldFiles[];
+    /** Databases that Sokmo does not manage. Only somebody who knows their apps restarts them. */
+    foreign: OldFiles[];
     /** All that a server with an older agent can say. */
     serviceCount: number;
 }
@@ -32,8 +38,12 @@ export function restartsNeeded({ server, updates, reading }: Facts): Restarts {
     const of = (kind: OldFiles['kind']) => files.filter((row) => row.kind === kind);
     const known = !server.unreachable_since && typeof reading?.reboot_required === 'boolean';
     const second = server.programs?.find((program) => program.kind !== 'postgresql' && program.state === 'ready');
-    const database = (kind: DatabaseKind, settings: boolean, old: OldFiles['kind']): Restarts['databases'] =>
-        settings ? [{ kind, why: 'settings' }] : of(old).length > 0 ? [{ kind, why: 'files' }] : [];
+    const database = (kind: DatabaseKind, settings: boolean, old: OldFiles[]): Restarts['databases'] => {
+        const addresses = server.programs?.find((program) => program.kind === kind)?.unreachable_on ?? [];
+        if (addresses.length > 0) return [{ kind, why: 'address', addresses }];
+        return settings ? [{ kind, why: 'settings' }] : old.length > 0 ? [{ kind, why: 'files' }] : [];
+    };
+    const isOurs = (row: OldFiles) => server.programs?.some((program) => row.name.startsWith(program.kind)) === true;
     // An older agent only counts them.
     const counted = !server.unreachable_since && (!updates || updates.reason === 'agent');
     return {
@@ -42,20 +52,26 @@ export function restartsNeeded({ server, updates, reading }: Facts): Restarts {
         databases: server.unreachable_since
             ? []
             : [
-                  ...database('postgresql', server.postgres_restart_pending, 'postgresql'),
-                  ...(second ? database(second.kind, second.restart_pending === true, 'mysql') : []),
+                  ...database('postgresql', server.postgres_restart_pending, of('postgresql')),
+                  ...(second ? database(second.kind, second.restart_pending === true, of('mysql').filter(isOurs)) : []),
               ],
         phpSites: of('php_site'),
         sites: of('site'),
         // Also a kind that is new to this version.
         services: files.filter((row) => !kinds.includes(row.kind)),
+        foreign: of('mysql').filter((row) => !isOurs(row)),
         serviceCount: counted ? (reading?.services_need_restart ?? 0) : 0,
     };
 }
 
 export const partsNeedRestart = (restarts: Restarts) =>
     restarts.databases.length > 0 ||
-    restarts.phpSites.length + restarts.sites.length + restarts.services.length + restarts.serviceCount > 0;
+    restarts.phpSites.length +
+        restarts.sites.length +
+        restarts.services.length +
+        restarts.foreign.length +
+        restarts.serviceCount >
+        0;
 
 /** Whether something still runs the version from before an update. New settings are not one. */
 export const partsAreOld = (restarts: Restarts) =>

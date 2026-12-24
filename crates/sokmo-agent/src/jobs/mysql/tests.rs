@@ -1,5 +1,5 @@
-//! With recorded answers and small scripts in the place of MySQL's programs. A real server is what
-//! `scripts/test-agent-mysql.sh backups` is for.
+//! With recorded answers and small scripts in the place of MySQL's programs. A real MySQL is in `real.rs`,
+//! and a whole server is what `scripts/test-agent-mysql.sh backups` is for.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -94,9 +94,9 @@ fn site() -> DatabaseIdentity {
     }
 }
 
-fn packed(text: &str) -> Vec<u8> {
+pub fn packed(text: impl AsRef<[u8]>) -> Vec<u8> {
     let mut packed = GzEncoder::new(Vec::new(), Compression::new(3));
-    packed.write_all(text.as_bytes()).unwrap();
+    packed.write_all(text.as_ref()).unwrap();
     packed.finish().unwrap()
 }
 
@@ -133,6 +133,9 @@ fn read(server: &Server, object: Vec<u8>, key: &str, mysql: &str) -> (Option<Job
             steps,
             [JobStep::RestoringData, JobStep::BuildingIndexes, JobStep::CountingRows]
         );
+    }
+    if let Ok(args) = fs::read_to_string(dir.path().join("args")) {
+        assert!(args.lines().any(|arg| arg == format!("--user={ACCOUNT}")), "{args}");
     }
     let read = fs::read_to_string(dir.path().join("read")).unwrap_or_default();
     (problem, status, read)

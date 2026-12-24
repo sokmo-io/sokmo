@@ -20,6 +20,11 @@ A new, empty server is best. A server that is in use works too, but read the nex
 4. It checks the server and adds Sokmo's SSH key. Nothing else changes. Then the setup starts, and the page shows each step.
    A new server may restart once in step 2, to use the updates of Ubuntu. The setup goes on by itself.
 
+The setup turns off SSH passwords, so it first looks whether an owner can still come in. When a key from your settings is on
+the server's `root` and somebody signed in with it in the last 7 days, the setup starts by itself. Otherwise the page shows the
+command to sign in. Run it once in a new terminal, and the setup goes on by itself within a few seconds. Without a key, tick
+**I have console access to this server from my provider**. Do this too when the server keeps no log of sign-ins.
+
 A command works for one hour and one server. When a check fails, fix it and run the same command again.
 
 ## An app server and a database server

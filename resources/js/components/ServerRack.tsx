@@ -16,6 +16,7 @@ import {
     formatPercent,
     formatServerSize,
     plural,
+    formatDateTime,
     shortAgo,
     shortSha,
 } from '@/lib/format';
@@ -76,9 +77,11 @@ export function siteCell(site: SiteUnit): Cell {
             ? [unitNote(site), site.note && site.deployed_at && shortAgo(site.deployed_at)].filter(Boolean).join(' · ')
             : site.status === 'waiting'
               ? 'waiting for a first deploy'
-              : typeof site.response_ms === 'number'
-                ? formatLatency(site.response_ms)
-                : '';
+              : site.status === 'unchecked' && site.checked_at
+                ? `last check ${shortAgo(site.checked_at)} ago`
+                : typeof site.response_ms === 'number'
+                  ? formatLatency(site.response_ms)
+                  : '';
     return {
         id: site.id,
         name: site.name,
@@ -108,6 +111,16 @@ const toneDot: Record<Tone, string> = {
     done: 'bg-done-fg',
     neutral: 'bg-fg-subtle',
 };
+
+/** When a site that is not checked any more was checked last. */
+export function LastCheck({ at }: { at: string }) {
+    return (
+        <span title={`Last check: ${formatDateTime(at)}`} className="whitespace-nowrap text-fg-muted">
+            <span className="sr-only">last check </span>
+            {shortAgo(at)} ago
+        </span>
+    );
+}
 
 /** A state as a coloured dot and its word, e.g. "● Down". */
 export function StateWord({ tone, label, className }: { tone: Tone; label: string; className?: string }) {
@@ -188,6 +201,8 @@ export function RackUnit({ site, server, told }: { site: SiteUnit; server?: stri
                         {/* The time of an error says nothing about how fast the site is. */}
                         {measured ? (
                             formatLatency(site.response_ms!)
+                        ) : site.status === 'unchecked' && site.checked_at ? (
+                            <LastCheck at={site.checked_at} />
                         ) : (
                             <Unknown label={site.status === 'down' ? 'No answer' : 'No response time yet'} />
                         )}

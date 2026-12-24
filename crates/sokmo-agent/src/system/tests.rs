@@ -51,10 +51,35 @@ fn the_sshd_rule_ends_its_match_blocks() {
     );
 }
 
+/// What Ubuntu, the packages, the set-up of the panel and `configure` itself make. Nothing can be written
+/// to another folder before the agent makes it. A site's own folders in `/home` are not looked at.
+const FOLDERS: &[&str] = &[
+    "/etc",
+    "/etc/apt/apt.conf.d",
+    "/etc/caddy",
+    "/etc/caddy/sites",
+    "/etc/cron.d",
+    "/etc/needrestart/conf.d",
+    "/etc/nginx",
+    "/etc/nginx/sites",
+    "/etc/postgresql/18/main",
+    "/etc/postgresql/18/main/conf.d",
+    "/etc/ssh/sokmo/authorized_keys",
+    "/etc/ssh/sshd_config.d",
+    "/etc/sudoers.d",
+    "/etc/sysctl.d",
+    "/etc/systemd/system",
+    "/run",
+    "/var/lib/sokmo",
+    "/var/lib/sokmo/sites",
+];
+
 #[derive(Default)]
 struct Machine {
     files: RefCell<HashMap<String, String>>,
     calls: RefCell<Vec<String>>,
+    /// The folders that the agent made. The others are [`FOLDERS`].
+    folders: RefCell<BTreeSet<String>>,
     reject: Cell<&'static str>,
     /// How many files can still be written before the power goes. After that nothing works.
     power: Cell<Option<usize>>,
@@ -66,6 +91,8 @@ struct Machine {
     loaded: RefCell<BTreeMap<String, String>>,
     /// The disk is full when the record of a site is saved for the last time.
     full: Cell<bool>,
+    /// What dpkg says about the agent.
+    package: Cell<&'static str>,
     /// So many files can still be written. Commands and removals need no room.
     room: Cell<Option<usize>>,
     /// Units of the agent that are not enabled, and ones that do not run.
@@ -82,6 +109,10 @@ struct Machine {
     pending: Cell<bool>,
     unused: Cell<Option<bool>>,
     listen: Cell<&'static str>,
+    /// PostgreSQL started before the server had its private address.
+    early: Cell<bool>,
+    /// The addresses in PostgreSQL's files, when they are other ones than it has now.
+    next_listen: RefCell<Option<String>>,
     /// Somebody gave PostgreSQL another certificate with `ALTER SYSTEM`.
     other_tls: Cell<bool>,
     /// The certificate and the key that PostgreSQL would start with are not of one pair.
@@ -168,6 +199,7 @@ impl Host for Machine {
     fn exists(&self, path: &str) -> Result<bool> {
         Ok(path.ends_with("pg_stat_statements.so")
             || (path == crate::php::SETFACL && self.php.get())
+            || self.folders.borrow().contains(path)
             || self.files.borrow().contains_key(path))
     }
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
@@ -180,6 +212,15 @@ impl Host for Machine {
         }
         self.step()?;
         self.calls.borrow_mut().push(format!("write {path}"));
+        if let Some((folder, _)) = path
+            .rsplit_once('/')
+            .filter(|_| path.starts_with('/') && !path.starts_with("/home/"))
+        {
+            ensure!(
+                FOLDERS.contains(&folder) || self.folders.borrow().contains(folder),
+                "No such file or directory: {folder}"
+            );
+        }
         if let Some(text) = content {
             self.files.borrow_mut().insert(path.into(), text.into());
         } else {
@@ -205,6 +246,13 @@ impl Host for Machine {
         if !self.reject.get().is_empty() && call.contains(self.reject.get()) {
             bail!("rejected {call}")
         }
+        // It only ends a program that takes too long.
+        let (program, args) = match args {
+            [_, _, asked, rest @ ..] if program == "/usr/bin/timeout" && *asked == "/usr/sbin/runuser" => {
+                (*asked, rest)
+            }
+            _ => (program, args),
+        };
         if call == "/usr/bin/systemctl reload caddy" {
             self.load(|path| path.starts_with("/etc/caddy/"));
         }
@@ -320,6 +368,7 @@ impl Host for Machine {
             ("/usr/bin/getent", "passwd") => "site_1:x:1234:1234::/home/site_1:/bin/bash",
             ("/usr/bin/getent", "group") => "site_1:x:1234:",
             ("/usr/bin/id", _) => "site_1 sokmo-sites",
+            ("/usr/bin/dpkg-query", _) if args.contains(&"sokmo-agent") => self.package.get(),
             ("/usr/bin/dpkg-query", _) if self.php.get() => {
                 return Ok(sokmo_engine::php::PhpVersion::V8_4
                     .packages()
@@ -331,10 +380,7 @@ impl Host for Machine {
             ("/usr/bin/cat", _) => "MemTotal: 4194304 kB",
             ("/usr/bin/install", _) => {
                 assert_eq!(args[..3], ["-d", "-m", "0755"]);
-                assert!(
-                    [sokmo_engine::php::jobs::FOLDER, "/etc/caddy/sites"].contains(&args[3])
-                        || args[3].ends_with(".service.d")
-                );
+                self.folders.borrow_mut().insert(args[3].into());
                 ""
             }
             ("/usr/bin/df", _) => "Size\n60000000000",
@@ -385,6 +431,14 @@ impl Host for Machine {
                 }
             }
             ("/usr/sbin/sysctl", _) => "10",
+            ("/usr/bin/ss", _) => {
+                assert_eq!(args, ["-Hltn", "sport = :5432"]);
+                if self.early.get() {
+                    "LISTEN 0 244 127.0.0.1:5432 0.0.0.0:*\nLISTEN 0 244 [::1]:5432 [::]:*\n"
+                } else {
+                    "LISTEN 0 244 127.0.0.1:5432 0.0.0.0:*\nLISTEN 0 244 10.8.2.8:5432 0.0.0.0:*\n"
+                }
+            }
             ("/usr/sbin/ip", "-json") => r#"[{"addr_info":[{"local":"10.8.2.8"},{"local":"203.0.113.9"}]}]"#,
             (SYSTEMCTL, _) if args.contains(&"sokmo-openings.timer") => "",
             ("/usr/sbin/ufw", "status") => "Status: active",
@@ -395,6 +449,10 @@ impl Host for Machine {
                 match sql {
                     "SHOW listen_addresses;" => self.listen.get(),
 
+                    _ if sql.contains("= 'listen_addresses'") => {
+                        let next = self.next_listen.borrow().clone();
+                        return Ok(next.unwrap_or(self.listen.get().into()));
+                    }
                     // The certificate of now, and files that come after Sokmo's.
                     _ if sql.contains("boot_val") => "ssl = 'on'",
                     _ if sql.contains("max(seqno)") => "",
@@ -504,6 +562,10 @@ impl Host for Machine {
             ("/usr/sbin/runuser", _) => {
                 let sql = std::str::from_utf8(input)?;
                 self.calls.borrow_mut().push(sql.into());
+                if let Some((_, next)) = sql.split_once("ALTER SYSTEM SET listen_addresses = '") {
+                    let next = next.split('\'').next().unwrap();
+                    self.next_listen.replace(Some(next.into()));
+                }
                 if self.foreign_role.get() && sql.contains("Sokmo did not make it") {
                     bail!("Foreign role");
                 }
@@ -521,6 +583,7 @@ impl Host for Machine {
             }
             ("/usr/bin/pg_ctlcluster", _) => {
                 self.pending.set(args[2] == "reload");
+                self.early.set(self.early.get() && args[2] == "reload");
                 ""
             }
             ("/usr/sbin/sshd", "-T") if args[2] == "user=root,host=localhost,addr=127.0.0.1" => {
@@ -611,6 +674,31 @@ fn upgrade() -> (Machine, registry::Record) {
     (host, record)
 }
 
+/// Agent 0.4.0 and a panel over SSH as root wrote this. No record says so.
+#[test]
+fn a_site_file_from_before_the_header_of_the_redirect_is_known() -> Result<()> {
+    const REDIRECT: &str = "
+# www.app1.example.com redirects to app1.example.com, keeping the path and query.
+www.app1.example.com {
+\tredir https://app1.example.com{uri} permanent
+}
+";
+    let (host, record) = upgrade();
+    let site = record.site.target()?;
+    let files = registry::render(&host, &site)?;
+    let old = host.config(&files.site.path)?.unwrap();
+    let (rest, new) = old.split_at(old.find("\n# www.").unwrap());
+    let old = format!("{rest}{REDIRECT}");
+    assert_eq!(new.replace("\theader Cache-Control no-cache\n", ""), REDIRECT);
+    host.install(&files.site.path, Some(&old))?;
+    registry::check_files(&host, &site, &files, registry::Access::Import)?;
+    registry::check_files(&host, &site, &files, registry::Access::Registered(&record))?;
+
+    host.install(&files.site.path, Some(&old.replace("permanent", "temporary")))?;
+    assert!(registry::check_files(&host, &site, &files, registry::Access::Import).is_err());
+    Ok(())
+}
+
 #[test]
 fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice() -> Result<()> {
     let (host, record) = upgrade();
@@ -645,7 +733,7 @@ fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice()
     assert_eq!(saved.installed.len(), 5);
     host.calls.borrow_mut().clear();
     configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![saved], None)));
-    assert!(host.calls.borrow().iter().all(|line| !line.starts_with("write ")
+    assert!(host.calls.borrow().iter().all(|line| !writes_settings(line)
         && !line.contains(" reload")
         && !line.contains("daemon-reload")
         && !line.contains("systemctl restart")));
@@ -655,6 +743,11 @@ fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice()
     assert!(at("reset-failed postgresql@18-main.service").unwrap() < at("18 main restart").unwrap());
     assert!(restart(&host).is_err());
     Ok(())
+}
+
+/// All files but the report of the run, which says from the start that it is not finished.
+fn writes_settings(call: &str) -> bool {
+    call.strip_prefix("write ").is_some_and(|file| file != TUNING_STATUS)
 }
 
 /// As an installation leaves it that is cut off after the files.
@@ -949,6 +1042,9 @@ fn ssh_pg_and_apt_restore_rejected_changes() -> Result<()> {
 fn provision_and_configure_agree() {
     let packages = include_str!("../../../../ops/provision/02-packages.sh");
     assert!(packages.contains(NEEDRESTART));
+    // What a person restarts, Ubuntu does not restart by itself.
+    let databases = crate::updates::DATABASES.map(|(name, _)| name).join("|");
+    assert!(NEEDRESTART.contains(&format!("{{qr(^({databases}))}} = 0;")));
     assert!(packages.contains(JOURNAL.trim_end()));
     assert!(include_str!("../../../../ops/provision/04-ssh-keys-only.sh").contains(SSH_POLICY.trim_end()));
     for step in [
@@ -1105,6 +1201,58 @@ fn failures_are_isolated_and_cleared_on_retry() -> Result<()> {
 }
 
 #[test]
+fn a_run_that_did_not_reach_all_sites_is_seen() -> Result<()> {
+    let (host, record) = upgrade();
+    let run = |record: &registry::Record| {
+        configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record.clone()], None)));
+    };
+    let unfinished = ["The settings of this version are not finished."];
+    // The site fails, and so does the new report.
+    host.install(TUNING_STATUS, Some(r#"{"version":"0.0.1","failures":[]}"#))?;
+    host.reject.set(TUNING_STATUS);
+    run(&record);
+    assert_eq!(tuning_errors(&host).len(), 1, "{:?}", tuning_errors(&host));
+    host.install(TUNING_STATUS, Some(r#"{"version":"0.0.1","failures":[]}"#))?;
+    assert_eq!(tuning_errors(&host), unfinished);
+    host.reject.set("");
+    run(&record);
+    assert!(tuning_errors(&host).is_empty());
+    let clean = host.config(TUNING_STATUS)?;
+
+    // The same version again: the power goes, or the disk is full from the start.
+    let saved = saved(&host)?;
+    host.power.set(Some(1));
+    run(&saved);
+    host.power.set(None);
+    assert_eq!(tuning_errors(&host), unfinished);
+    host.install(TUNING_STATUS, clean.as_deref())?;
+    host.room.set(Some(0));
+    run(&saved);
+    host.room.set(None);
+    assert_eq!(tuning_errors(&host).len(), 1, "{:?}", tuning_errors(&host));
+    run(&saved);
+    assert!(tuning_errors(&host).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_package_that_ubuntu_did_not_finish_is_told_apart() {
+    let host = Machine::default();
+    for (status, unfinished) in [
+        ("installed", false),
+        ("half-configured", true),
+        ("unpacked", true),
+        ("triggers-pending", false),
+        ("", false),
+    ] {
+        host.package.set(status);
+        assert_eq!(package_unfinished(&host).unwrap(), unfinished, "{status}");
+    }
+    host.reject.set("dpkg-query");
+    assert!(package_unfinished(&host).is_err(), "nobody knows");
+}
+
+#[test]
 fn a_cron_site_can_be_removed_after_a_failed_upgrade() -> Result<()> {
     let (host, record) = upgrade();
     record.save(&host)?;
@@ -1160,6 +1308,7 @@ fn registered_access_requires_a_complete_known_rendering() -> Result<()> {
     host.install(&files.web.path, Some(&files.web.contents))?;
     assert!(check(&record).is_err());
     host.install(&files.worker.path, Some(&files.worker.contents))?;
+    host.install(&files.site.path, Some(&files.site.contents))?;
     assert!(check(&record)?.is_none());
     host.install(&files.scheduler.path, Some("edited"))?;
     assert!(check(&record).is_err());
@@ -1180,7 +1329,7 @@ fn preserves_postgres_extensions_and_reports_later_overrides() -> Result<()> {
     );
     host.calls.borrow_mut().clear();
     configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![], None)));
-    assert!(!host.calls.borrow().iter().any(|line| line.starts_with("write ")));
+    assert!(!host.calls.borrow().iter().any(|line| writes_settings(line)));
     host.preload.set(" 'timescaledb' , \"auto_explain\", timescaledb ");
     host.override_preload.set(true);
     configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![], None)));
@@ -2050,6 +2199,22 @@ fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> R
             .iter()
             .any(|s| s.contains("datname IN ('shop','blog')"))
     );
+    // PostgreSQL that takes a connection and then says nothing does not hold the panel up.
+    let limit = |operation: serde_json::Value| -> Result<u64> {
+        host.calls.borrow_mut().clear();
+        remote(&host, operation)?;
+        let calls = host.calls.borrow();
+        let call = calls.iter().find(|call| call.contains("/usr/bin/psql")).unwrap();
+        let limit = call
+            .strip_prefix("/usr/bin/timeout --kill-after=2 ")
+            .context("no limit")?;
+        Ok(limit.split(' ').next().unwrap().parse()?)
+    };
+    assert_eq!(limit(json!({"operation":"sizes"}))?, 15);
+    assert_eq!(
+        limit(json!({"operation":"status","site":first["site"],"queue":false}))?,
+        14
+    );
     assert!(remote(&host, json!({"operation":"sizes","sql":"select 1"})).is_err());
     for queue in [false, true] {
         remote(&host, json!({"operation":"status","site":first["site"],"queue":queue}))?;
@@ -2124,10 +2289,10 @@ fn logins_for_people_come_in_the_way_of_the_app_and_go_from_every_copy() -> Resu
     // The same grant again keeps them.
     remote(&host, grant("shop"))?;
     assert!(rules().contains("shop_alex"));
-    // So does one that fails halfway, closes the way in and comes again.
+    // So does one that fails halfway, and it closes nothing.
     host.reject.set("/usr/sbin/ufw allow");
     assert!(remote(&host, grant("shop")).is_err());
-    assert!(!rules().contains("shop"));
+    assert!(rules().contains("shop_alex"));
     host.reject.set("");
     remote(&host, grant("shop"))?;
     assert!(rules().contains("\"shop\",\"shop_report\",\"shop_alex\" 10.8.1.4/32"));
@@ -2283,6 +2448,43 @@ fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
 }
 
 #[test]
+fn postgresql_that_started_before_its_address_waits_for_a_restart() -> Result<()> {
+    let host = Machine::default();
+    host.listen.set("localhost,10.8.2.8");
+    host.preload.set("pg_stat_statements");
+    host.early.set(true);
+    // Nobody comes over the address.
+    assert!(!pending(&host)?);
+    remote(&host, grant("shop"))?;
+    // Its settings name the address, so for PostgreSQL itself nothing waits.
+    host.pending.set(false);
+    assert!(pending(&host)?);
+    restart(&host)?;
+    assert!(!pending(&host)?);
+    assert!(
+        restart(&host)
+            .unwrap_err()
+            .to_string()
+            .contains("No PostgreSQL restart")
+    );
+    Ok(())
+}
+
+#[test]
+fn postgresql_of_other_servers_waits_for_the_network() {
+    let unit = |role| {
+        let host = Machine::default();
+        configure_server(&host, role, Ok((Vec::new(), None)));
+        assert!(tuning_errors(&host).iter().all(|error| !error.contains("network")));
+        host.config("/etc/systemd/system/postgresql@.service.d/50-sokmo.conf")
+            .unwrap()
+    };
+    assert!(unit(ProvisionRole::AppDatabase).is_none());
+    let unit = unit(ProvisionRole::Database).unwrap();
+    assert!(unit.contains("[Unit]\nWants=network-online.target\nAfter=network-online.target\n"));
+}
+
+#[test]
 fn postgresql_is_not_restarted_with_the_key_of_another_certificate() -> Result<()> {
     let host = Machine::default();
     host.preload.set("pg_stat_statements");
@@ -2298,6 +2500,200 @@ fn postgresql_is_not_restarted_with_the_key_of_another_certificate() -> Result<(
     assert!(!host.calls.take().iter().any(|call| call.contains("main restart")));
     host.locked_key.set(false);
     restart(&host)
+}
+
+#[test]
+fn the_next_start_of_postgresql_has_the_address_after_a_removal_that_was_cut_off() -> Result<()> {
+    let host = Machine::default();
+    let address = "2001:db8::9";
+    let public = |name: &str| {
+        let mut body = grant(name);
+        body["address"] = address.into();
+        body["source"] = "2001:db8::3".into();
+        body["public"] = true.into();
+        body
+    };
+    let revoke = serde_json::json!({"operation":"revoke","site":public("shop")["site"],"drop_database":false});
+    host.listen.set("localhost");
+    assert!(remote(&host, public("shop")).is_err(), "it restarts first");
+    host.listen.set("localhost,2001:db8::9");
+    remote(&host, public("shop"))?;
+    let files = host.files.borrow().clone();
+    let next = || host.next_listen.borrow().clone().unwrap();
+    assert_eq!(next(), "localhost,2001:db8::9");
+
+    for steps in 0.. {
+        let begin = || {
+            host.files.replace(files.clone());
+            host.next_listen.replace(Some("localhost,2001:db8::9".into()));
+            host.steps.set(Some(steps));
+            let done = remote(&host, revoke.clone());
+            host.steps.set(None);
+            done
+        };
+        let done = begin().is_ok();
+        remote(&host, public("blog")).with_context(|| format!("cut off after {steps}"))?;
+        assert!(next().contains(address), "cut off after {steps}");
+        // All is right now.
+        host.calls.take();
+        crate::remote_db::configure(&host)?;
+        let calls = host.calls.take();
+        let changed = |call: &&String| call.contains("ALTER SYSTEM") || call.starts_with("/usr/bin/pg_ctlcluster");
+        assert_eq!(calls.iter().find(changed), None);
+
+        let _ = begin();
+        remote(&host, revoke.clone())?;
+        assert_eq!(next(), "localhost", "cut off after {steps}");
+        if done {
+            break;
+        }
+    }
+
+    // The way back can be cut off too. Another address waits for the restart meanwhile.
+    host.next_listen.replace(Some("localhost,10.8.2.8".into()));
+    assert!(remote(&host, public("blog")).is_ok());
+    assert_eq!(next(), "localhost,10.8.2.8,2001:db8::9");
+    host.next_listen.replace(Some("localhost,10.8.2.8".into()));
+    remote(&host, public("blog"))?;
+    assert_eq!(next(), "localhost,10.8.2.8,2001:db8::9");
+    Ok(())
+}
+
+/// Somebody took the whole setting out of the files, and PostgreSQL still runs with it.
+#[test]
+fn a_public_address_keeps_the_private_one_that_sites_use() -> Result<()> {
+    let host = Machine::default();
+    host.listen.set("localhost,10.8.2.8");
+    remote(&host, grant("shop"))?;
+    host.next_listen.replace(Some("localhost".into()));
+    let mut public = grant("blog");
+    public["address"] = "203.0.113.9".into();
+    public["source"] = "203.0.113.3".into();
+    public["public"] = true.into();
+    let error = remote(&host, public.clone()).unwrap_err().to_string();
+    assert!(error.starts_with("Restart PostgreSQL"), "{error}");
+    let next = || host.next_listen.borrow().clone().unwrap();
+    assert_eq!(next(), "localhost,10.8.2.8,203.0.113.9");
+
+    host.listen.set("localhost,10.8.2.8,203.0.113.9");
+    remote(&host, public.clone())?;
+    let revoke = |site: &serde_json::Value| serde_json::json!({"operation":"revoke","site":site,"drop_database":false});
+    remote(&host, revoke(&public["site"]))?;
+    assert_eq!(next(), "localhost,10.8.2.8");
+    // Nobody uses the private address any more.
+    remote(&host, revoke(&grant("shop")["site"]))?;
+    host.next_listen.replace(Some("localhost".into()));
+    remote(&host, public)?;
+    assert_eq!(next(), "localhost,203.0.113.9");
+    Ok(())
+}
+
+/// Somebody took only the private address out of the files.
+#[test]
+fn a_public_address_that_is_there_brings_back_the_private_one() -> Result<()> {
+    let host = Machine::default();
+    host.listen.set("localhost,10.8.2.8,203.0.113.9");
+    remote(&host, grant("shop"))?;
+    let mut public = grant("blog");
+    public["address"] = "203.0.113.9".into();
+    public["source"] = "203.0.113.3".into();
+    public["public"] = true.into();
+    host.next_listen.replace(Some("localhost".into()));
+    remote(&host, public.clone())?;
+    let next = || host.next_listen.borrow().clone().unwrap();
+    let (whole, lost) = ("localhost,203.0.113.9,10.8.2.8", "localhost,203.0.113.9");
+
+    host.next_listen.replace(Some(lost.into()));
+    host.calls.take();
+    crate::remote_db::configure(&host)?;
+    assert_eq!(next(), whole);
+    let changes = || {
+        let calls = host.calls.take();
+        let change = |call: &&String| call.contains("ALTER SYSTEM") || call.ends_with("main reload");
+        calls.iter().filter(change).count()
+    };
+    assert_eq!(changes(), 2);
+    crate::remote_db::configure(&host)?;
+    assert_eq!(changes(), 0);
+
+    host.next_listen.replace(Some(lost.into()));
+    remote(&host, public.clone())?;
+    assert_eq!(next(), whole);
+
+    host.next_listen.replace(Some(lost.into()));
+    remote(
+        &host,
+        serde_json::json!({"operation":"revoke","site":public["site"],"drop_database":false}),
+    )?;
+    assert_eq!(next(), "localhost,10.8.2.8");
+    Ok(())
+}
+
+/// The setting is saved, and PostgreSQL has not read it. It only restarts for one that it knows of.
+#[test]
+fn a_listener_that_was_cut_off_can_be_restarted_into() -> Result<()> {
+    let mut public = grant("shop");
+    public["address"] = "203.0.113.9".into();
+    public["source"] = "203.0.113.3".into();
+    public["public"] = true.into();
+    let asks = |result: Result<()>| result.is_err_and(|error| error.to_string().starts_with("Restart PostgreSQL"));
+    for steps in 0.. {
+        let host = Machine::default();
+        host.listen.set("localhost");
+        host.steps.set(Some(steps));
+        let done = asks(remote(&host, public.clone()));
+        host.steps.set(None);
+        assert!(asks(remote(&host, public.clone())), "cut off after {steps}");
+        assert!(pending(&host)?, "cut off after {steps}: the restart is refused");
+        if done {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_password_change_that_fails_leaves_a_live_site_its_database() -> Result<()> {
+    let host = Machine::default();
+    let state = || host.config("/var/lib/sokmo/databases.json").unwrap().unwrap();
+    let rules = || host.config(HBA).unwrap().unwrap();
+    remote(&host, grant("shop"))?;
+    let (rule, access) = (rules(), state());
+    host.calls.take();
+    // Somebody left a mistake in the file, or the firewall refuses.
+    for broken in ["pg_hba.conf", "ufw"] {
+        match broken {
+            "ufw" => host.reject.set("proto tcp comment"),
+            _ => host.bad_hba.set(Some("shop")),
+        }
+        let new = "b".repeat(32);
+        let mut change = grant("shop");
+        change["password"] = new.clone().into();
+        assert!(remote(&host, change).is_err(), "{broken}");
+        assert_eq!((rules(), state()), (rule.clone(), access.clone()), "{broken}");
+        let calls = host.calls.take();
+        assert!(!calls.iter().any(|call| call.contains("--force delete")));
+        assert!(
+            !calls.iter().any(|call| call.contains(&new)),
+            "{broken}: the app has the old one"
+        );
+        host.reject.set("");
+        host.bad_hba.set(None);
+    }
+    remote(&host, grant("shop"))?;
+
+    // A new site is closed again, and one that could not be closed is no dead end.
+    let mut blog = grant("blog");
+    blog["source"] = "10.8.1.5".into();
+    host.reject.set("proto tcp comment");
+    assert!(remote(&host, blog.clone()).is_err());
+    assert!(state().contains("Revoking"));
+    assert!(!rules().contains("blog"));
+    assert!(remote(&host, blog.clone()).is_err(), "the closing fails still");
+    host.reject.set("");
+    remote(&host, blog)?;
+    assert!(rules().contains("\"blog\" \"blog\"") && !state().contains("Revoking"));
+    Ok(())
 }
 
 #[test]
@@ -2347,11 +2743,34 @@ fn remote_operations_reject_untrusted_input_and_failed_grants_are_closed() -> Re
     assert!(!host.exists("/var/lib/sokmo/databases.json")?);
     host.foreign_role.set(false);
     host.reject.set("/usr/sbin/ufw allow");
-    assert!(remote(&host, grant("shop")).is_err());
+    // The panel has to know that the database stays.
+    let error = remote(&host, grant("shop")).unwrap_err();
+    assert!(
+        format!("{error:?}").contains(sokmo_engine::agent::DATABASE_LEFT),
+        "{error:?}"
+    );
     assert!(!host.config(HBA)?.unwrap().contains("shop"));
     assert!(host.calls.borrow().iter().any(|s| s.contains("delete allow")));
     host.reject.set("");
     remote(&host, grant("shop"))?;
+    Ok(())
+}
+
+/// The panel remembers a database only when the server says that it is there.
+#[test]
+fn a_full_disk_after_the_database_was_made_says_that_it_stays() -> Result<()> {
+    let mut said = Vec::new();
+    for room in 0.. {
+        let host = Machine::default();
+        host.room.set(Some(room));
+        let Err(error) = remote(&host, grant("shop")) else {
+            break;
+        };
+        said.push(format!("{error:?}").contains(sokmo_engine::agent::DATABASE_LEFT));
+    }
+    // The first write comes before the database.
+    assert!(said.len() > 2 && !said[0], "{said:?}");
+    assert!(said[1..].iter().all(|left| *left), "{said:?}");
     Ok(())
 }
 
@@ -2397,6 +2816,9 @@ fn removal_drops_only_owned_data_and_resumes_after_userdel_without_the_account()
     assert!(crate::unregister(&host, &records, 1, true).is_err());
     assert!(!host.shop.get() && host.private_group.get());
     assert!(host.exists(&registry::path(1))? && host.exists(&registry::removing(1))?);
+    // It is closed and still there: the next try can ask to keep it.
+    let history = host.calls.borrow().join("\n");
+    assert!(history.contains("pg_terminate_backend") && !history.contains("DROP DATABASE IF EXISTS"));
     host.reject.set("");
     crate::unregister(&host, &records, 1, true)?;
     assert!(!host.private_group.get());

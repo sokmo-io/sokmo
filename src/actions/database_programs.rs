@@ -468,7 +468,8 @@ async fn send(remote: &dyn Remote, added: &ServerDatabase, mut server: Server) -
             tracing::warn!(server_database_id = id, %error, "the server did not confirm an installation");
             match jobs::status(&connection, &job).await {
                 Ok(JobAnswer::Unknown) => Err(error.to_string()),
-                _ => Ok(Next::Ask),
+                Ok(_) => Ok(Next::Ask),
+                Err(_) => Ok(Next::Silent),
             }
         }
     }
@@ -590,6 +591,9 @@ fn explain(job: &JobStatus, kind: DatabaseKind) -> String {
             "The server could not read the package source of {name}. Check its internet connection, and that no other \
              source for {name} is set up."
         ),
+        Some(JobProblem::ForeignDatabase) if let Some(file) = &job.in_the_way => {
+            format!("{file} is not from {name}. Move it to another folder, then try again. Sokmo deleted nothing.")
+        }
         Some(JobProblem::Interrupted) => {
             "It was cut off, for example by a server restart. Try again: Sokmo goes on from there.".into()
         }

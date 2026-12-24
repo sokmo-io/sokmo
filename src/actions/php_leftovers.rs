@@ -169,7 +169,7 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
     let server = Server::find_or_fail(site.server_id).await?;
     let Some(job) = change.removal_job_id else {
         return match Box::pin(send(remote, &change, &site, &server)).await {
-            Ok(()) => Ok(Next::Ask),
+            Ok(next) => Ok(next),
             Err(reason) => over(change.id, Some(reason)).await,
         };
     };
@@ -220,7 +220,7 @@ fn running(change: &SitePhpChange) -> db::Builder<SitePhpChange> {
 }
 
 /// An error is the reason a person reads. Nothing was removed then.
-async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: &Server) -> Result<(), String> {
+async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: &Server) -> Result<Next, String> {
     let id = change.id;
     let unexpected = |error: laravel::Error| {
         tracing::error!(change_id = id, %error, "could not start the removal of a PHP version");
@@ -256,11 +256,11 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
     .await
     .map_err(unexpected)?
     {
-        return Ok(());
+        return Ok(Next::Ask);
     }
     let job = job.to_string();
     match jobs::start(&connection, &jobs::remove_php(&job, version)).await {
-        Ok(JobAnswer::Job(_)) => Ok(()),
+        Ok(JobAnswer::Job(_)) => Ok(Next::Ask),
         Ok(JobAnswer::Busy { .. }) => Err(format!(
             "{} is busy with another job. Try again when it is done.",
             server.name
@@ -271,7 +271,8 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
             tracing::warn!(change_id = id, %error, "the server did not confirm the removal of a PHP version");
             match jobs::status(&connection, &job).await {
                 Ok(JobAnswer::Unknown) => Err(error.to_string()),
-                _ => Ok(()),
+                Ok(_) => Ok(Next::Ask),
+                Err(_) => Ok(Next::Silent),
             }
         }
     }

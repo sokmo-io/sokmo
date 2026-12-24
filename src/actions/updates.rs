@@ -11,6 +11,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
 use sokmo_engine::agent;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::updates::{
     self, OldFilesKind, SourceKind, SourceProblem, UPDATES_AGENT, UpdatesState, UpdatesStatus, WaitingKind,
     WaitingUpdate,
@@ -346,10 +347,9 @@ pub async fn notes(servers: &[Server]) -> laravel::Result<HashMap<u64, UpdatesNo
 }
 
 /// Whether a database program runs files that an update replaced. Its restart then has a purpose.
-pub async fn is_old(server: &Server, program: OldFilesKind) -> laravel::Result<bool> {
-    Ok(ServerUpdates::for_server(server)
-        .await?
-        .old_files
-        .iter()
-        .any(|old| old.kind == program))
+pub async fn is_old(server: &Server, program: DatabaseKind) -> laravel::Result<bool> {
+    // A server can also have one that Sokmo does not manage, such as MariaDB beside our MySQL.
+    Ok(ServerUpdates::for_server(server).await?.old_files.iter().any(|old| {
+        matches!(old.kind, OldFilesKind::Postgresql | OldFilesKind::Mysql) && old.name.starts_with(program.key())
+    }))
 }

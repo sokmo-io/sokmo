@@ -9,9 +9,13 @@ import type { WhereItStops } from '@/types/models';
 /** The newest error in the app's own log since the site went down. `undefined` while the server is asked. */
 export function WhatTheAppSays({ stops, onOpenLog }: { stops: WhereItStops | undefined; onOpenLog: () => void }) {
     const said = stops?.said;
-    const quiet = stops?.log_read
-        ? 'Its log has no error since the site went down.'
-        : 'Sokmo could not read its log just now.';
+    const quiet = !stops?.log_read
+        ? 'Sokmo could not read its log just now.'
+        : stops.log_cut
+          ? 'No error found in the newest part of its log. Older errors can be there.'
+          : stops.log_whole
+            ? 'No error found in its log since the site went down.'
+            : 'No error found in its log of the last 24 hours.';
     return (
         <Card as="section" aria-labelledby="says-title" className="flex flex-col">
             <CardHeader

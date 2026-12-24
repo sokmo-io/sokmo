@@ -326,6 +326,7 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
         ("ports", json!([0])),
         ("ipv4", json!("127.0.0.1")),
         ("root_keys", json!(["secret"])),
+        ("signed_in_keys", json!(["secret"])),
         ("failed_mirrors", json!(["https://user:password@private.test/ubuntu"])),
     ] {
         let mut invalid = body.clone();
@@ -347,6 +348,7 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
     })
     .await?;
     body["root_keys"] = json!([fingerprint]);
+    body["signed_in_keys"] = json!([fingerprint]);
     body["provider"] = json!("google");
     body["private_ipv4"] = json!("10.8.0.3");
     let result = app
@@ -822,6 +824,7 @@ async fn connected_with_keys(
     let (server, url) = command(app, user).await?;
     let mut body = report();
     body["root_keys"] = json!(fingerprints);
+    body["signed_in_keys"] = json!(fingerprints);
     body["root_public_keys"] = json!(keys);
     app.post(format!("{url}/report"))
         .header("x-forwarded-for", "203.0.113.4")
@@ -1040,13 +1043,91 @@ async fn owner_can_add_a_saved_or_new_key_then_start_without_console_access(app:
             .await
             .assert_redirect_to(&path);
         assert_eq!(Server::find_or_fail(server.id).await?.verified_root_keys.len(), 1);
+        // It was put there a moment ago, so nobody knows yet that it works.
         app.post(format!("{path}/provision"))
+            .acting_as(&user)
+            .json(json!({}))
+            .await
+            .assert_invalid(&["server"]);
+        runner.on_key(
+            "server.signed_in_keys",
+            sokmo_engine::FakeResponse::ok().stdout(OWNER_FP),
+        );
+        app.post(format!("{path}/sign-in"))
             .acting_as(&user)
             .json(json!({}))
             .await
             .assert_redirect_to(&path);
         queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id && !job.server.console_access);
     }
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_key_on_root_waits_until_somebody_signed_in_with_it(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let key = saved_key(&user).await?;
+    let another = ssh_keys::fingerprint(&ssh_keys::generate("")?.public_key).unwrap();
+    let (server, url) = command(&app, &user).await?;
+    let path = format!("/servers/{}", server.public_id);
+    // The key of an old laptop: it is there, and the person came in with another one.
+    let mut body = report();
+    body["root_keys"] = json!([key.fingerprint]);
+    body["signed_in_keys"] = json!([another]);
+    app.post(format!("{url}/report"))
+        .header("x-forwarded-for", "203.0.113.4")
+        .header("x-forwarded-proto", "https")
+        .json(body)
+        .await
+        .assert_ok()
+        .assert_json_path("connected", true)
+        .assert_json_path("proceed", false);
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.status", "waiting")
+        .equals("server.waits_for_sign_in", true)
+        .equals("server.root_key_choices.0.on_root", true)
+        .equals("server.root_key_choices.0.signed_in", false);
+    app.post(format!("{path}/provision"))
+        .acting_as(&user)
+        .json(json!({}))
+        .await
+        .assert_invalid(&["server"]);
+
+    let look = async |who: &User| app.post(format!("{path}/sign-in")).acting_as(who).json(json!({})).await;
+    let deployer = User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Deployer)
+        .create()
+        .await?;
+    look(&deployer).await.assert_forbidden();
+    for answer in [
+        sokmo_engine::FakeResponse::exit(255),
+        sokmo_engine::FakeResponse::ok(),
+        sokmo_engine::FakeResponse::ok().stdout(&another),
+    ] {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key("server.signed_in_keys", answer);
+        look(&user).await.assert_redirect_to(&path);
+        assert_eq!(Server::find_or_fail(server.id).await?.status, ServerStatus::Waiting);
+    }
+    queue.assert_nothing_pushed();
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "server.signed_in_keys",
+        sokmo_engine::FakeResponse::ok().stdout(&another).stdout(OWNER_FP),
+    );
+    for _ in 0..2 {
+        look(&user).await.assert_redirect_to(&path);
+        queue.assert_pushed_times::<ProvisionServer>(1);
+    }
+    let started = Server::find_or_fail(server.id).await?;
+    assert_eq!(started.status, ServerStatus::Provisioning);
+    assert!(!started.console_access);
+    assert_eq!(runner.keys(), ["server.signed_in_keys"], "not asked again after that");
     Ok(())
 }
 
@@ -1262,6 +1343,7 @@ async fn a_mismatched_source_requires_an_owner_to_confirm_this_report(app: Appli
     let path = format!("/servers/{}", server.public_id);
     let mut body = report();
     body["root_keys"] = json!([key.fingerprint]);
+    body["signed_in_keys"] = json!([key.fingerprint]);
     app.post(format!("{url}/report"))
         .header("x-forwarded-proto", "https")
         .header("x-forwarded-for", "198.51.100.7")

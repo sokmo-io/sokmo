@@ -73,7 +73,7 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
                 let in_time = due > now.minus(START_WITHIN_HOURS.hours()).timestamp();
                 match testable(&site).await?.filter(|_| in_time) {
                     Some(backup) => {
-                        enqueue(&site, &backup, "The schedule", RestorePurpose::WeeklyTest).await?;
+                        enqueue(&site, &backup, "The schedule", RestorePurpose::WeeklyTest, Some(due)).await?;
                         next_week(&plan, &site)?
                     }
                     None => BackupPlan::next_test_night(&plan.time_zone, site.public_id, now.timestamp())?,
@@ -111,7 +111,7 @@ pub async fn start_now(user: &User, site: &Site) -> laravel::Result<()> {
         if open(&site).await? {
             invalid!(test => "A test of this site is already waiting or running.");
         }
-        let restore = enqueue(&site, &backup, &user.name, RestorePurpose::TestNow).await?;
+        let restore = enqueue(&site, &backup, &user.name, RestorePurpose::TestNow, None).await?;
         let meta = json!({ "backup_at": restore.backup_at });
         AuditLog::for_team(
             user,
@@ -187,7 +187,13 @@ pub async fn refused(server: &Server, backup: &Backup) -> laravel::Result<Option
     Ok(older.then(|| JobProblem::OlderPostgres.message_for(DatabaseKind::Mysql).to_owned()))
 }
 
-async fn enqueue(site: &Site, backup: &Backup, actor: &str, purpose: RestorePurpose) -> laravel::Result<BackupRestore> {
+async fn enqueue(
+    site: &Site,
+    backup: &Backup,
+    actor: &str,
+    purpose: RestorePurpose,
+    planned_at: Option<Timestamp>,
+) -> laravel::Result<BackupRestore> {
     create!(BackupRestore {
         team_id: site.team_id,
         backup_id: Some(backup.id),
@@ -198,6 +204,7 @@ async fn enqueue(site: &Site, backup: &Backup, actor: &str, purpose: RestorePurp
         database_name: site.database_name(),
         actor,
         purpose,
+        planned_at,
         status: RestoreStatus::Queued,
         backup_at: backup.started_at.unwrap_or(backup.created_at),
         backup_bytes: backup.bytes.unwrap_or_default(),
@@ -217,7 +224,8 @@ pub(super) fn too_late(restore: &BackupRestore) -> bool {
     restore.purpose.is_test()
         && restore.job_id.is_none()
         && restore.attempt == 1
-        && restore.created_at <= laravel::now().minus(START_WITHIN_HOURS.hours()).timestamp()
+        && restore.planned_at.unwrap_or(restore.created_at)
+            <= laravel::now().minus(START_WITHIN_HOURS.hours()).timestamp()
 }
 
 pub(super) fn never_started() -> Why {
@@ -445,15 +453,16 @@ async fn record(test: &BackupRestore) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Weekly tests that did not start yet go with their schedule. One that runs may finish.
+/// Weekly tests that did not start yet go with their schedule, also one that a worker prepares: it looks
+/// again before it sends the job. One that runs may finish.
 pub(super) async fn stop_waiting(site_ids: &[u64]) -> laravel::Result<()> {
     let waiting = BackupRestore::query()
         .filter(BackupRestore::site_id.is_in(site_ids) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::purpose.eq(RestorePurpose::WeeklyTest))
-        .filter(BackupRestore::job_id.is_null() & BackupRestore::claimed_at.is_null());
+        .filter(BackupRestore::job_id.is_null());
     update!(waiting {
         status: RestoreStatus::Stopped,
-        error: Some("The schedule was turned off."),
+        error: Some(backup_plans::TURNED_OFF),
         finished_at: Some(laravel::now().timestamp()),
     })
     .await?;

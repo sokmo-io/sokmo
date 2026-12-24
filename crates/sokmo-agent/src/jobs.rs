@@ -136,6 +136,7 @@ impl<H: Host> Jobs<'_, H> {
             old_php: None,
             restored: None,
             space: None,
+            in_the_way: None,
             output: JobOutput::default(),
         };
         self.write(&mut status)?;
@@ -199,6 +200,9 @@ impl<H: Host> Jobs<'_, H> {
                     database::install(self.host, php, *program, version, &mut space)
                 })?;
                 status.space = space;
+                if problem == Some(JobProblem::ForeignDatabase) {
+                    status.in_the_way = database::in_the_way(self.host)?;
+                }
                 problem
             }
             JobWork::RemovePhp { version } => self.packages(&mut status, |php| php.remove(*version))?,

@@ -38,7 +38,8 @@ impl ServerLists {
         let rows: Vec<(Uuid, bool, bool, bool)> = db::query!(
             "SELECT o.public_id, own.sites > 0,
                 own.here > 0 OR hosted.sites > 0 OR EXISTS (SELECT FROM server_databases p WHERE p.server_id = o.id)
-                    OR EXISTS (SELECT FROM kept_databases k WHERE k.server_id = o.id),
+                    OR EXISTS (SELECT FROM kept_databases k WHERE k.server_id = o.id)
+                    OR EXISTS (SELECT FROM open_database_logins l WHERE l.server_id = o.id),
                 CASE WHEN o.role = {keeps} THEN hosted.databases > 0 ELSE own.databases > 0 END
              FROM servers o
              CROSS JOIN LATERAL (

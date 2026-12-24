@@ -3,8 +3,10 @@
 //! The password is made here, goes to the server on standard input, and then to the person who asked:
 //! once. It is in no table, job, log or line of the Diary.
 
+use laravel::cache;
 use laravel::db;
 use laravel::model::{create, update};
+use laravel::time::ToSpan;
 use laravel::validation::invalid;
 use serde_json::json;
 use sokmo_engine::RemoteCommand;
@@ -28,8 +30,50 @@ pub fn possible(site: &Site) -> bool {
     !site.removing() && databases::not_yet(site, "logins").is_none() && databases::tunnel_address(site).is_some()
 }
 
+/// What a second request reads while the first one works on the server.
+pub(super) const BUSY: &str = "Sokmo is working on the logins of this database. Try again in a moment.";
+
+/// Runs `work` while no other change of this site's logins runs, or returns `None`. The server knows a
+/// login only by its name. An update of the agent comes first and can take 10 minutes. After a stop of
+/// the panel the lock ends by itself, and so it does when it cannot be given back: what was done counts.
+pub(super) async fn alone<T>(
+    site_id: u64,
+    work: impl AsyncFnOnce(&cache::Lock) -> laravel::Result<T>,
+) -> laravel::Result<Option<T>> {
+    let turn = &cache::lock(&format!("site:logins:{site_id}"), 15.minutes())?;
+    let mut done = None;
+    let result = &mut done;
+    let ran = turn.get(|| async move {
+        *result = Some(Box::pin(work(turn)).await);
+        Ok(())
+    });
+    let ran = Box::pin(ran).await;
+    let Some(result) = done else {
+        return ran.map(|_| None);
+    };
+    if let Err(error) = ran {
+        tracing::warn!(site_id, %error, "could not give back the lock on the logins of a site");
+    }
+    result.map(Some)
+}
+
 /// Makes the login and returns it with its password, for the only time.
 pub async fn add(
+    user: &User,
+    remote: &dyn Remote,
+    site: &Site,
+    label: &str,
+    access: LoginAccess,
+) -> laravel::Result<AppLogin> {
+    let work = async |turn: &cache::Lock| Box::pin(make(turn, user, remote, site, label, access)).await;
+    let Some(login) = Box::pin(alone(site.id, work)).await? else {
+        invalid!(login => BUSY);
+    };
+    Ok(login)
+}
+
+async fn make(
+    turn: &cache::Lock,
     user: &User,
     remote: &dyn Remote,
     site: &Site,
@@ -72,7 +116,7 @@ pub async fn add(
         password: password.clone(),
     };
     let made = Box::pin(async {
-        let connection = connect(remote, &site).await?;
+        let connection = connect(turn, remote, &site).await?;
         run(&connection, &add_command(&site, new)?).await
     })
     .await;
@@ -80,7 +124,7 @@ pub async fn add(
         // An answer that got lost may hide a login that is there. Without its password it is of no use.
         let gone = match error {
             Failure::Before(_) => true,
-            Failure::Server => Box::pin(take_away(remote, &site, &login.username)).await.is_ok(),
+            Failure::Server => Box::pin(take_away(turn, remote, &site, &login.username)).await.is_ok(),
         };
         diary(user, &site, &login, "site.database_login.add", "failed").await?;
         if gone {
@@ -109,7 +153,7 @@ pub async fn add(
     .await?;
     if !kept {
         // The site, or its place on the database server, went away in the meantime.
-        let _ = Box::pin(take_away(remote, &site, &login.username)).await;
+        let _ = Box::pin(take_away(turn, remote, &site, &login.username)).await;
         invalid!(login => "The database of this site changed in the meantime. Look at the page again.");
     }
     diary(user, &site, &login, "site.database_login.add", "succeeded").await?;
@@ -134,8 +178,20 @@ pub async fn add(
 
 /// Closes the login on the server first. The row stays until the server has answered.
 pub async fn remove(user: &User, remote: &dyn Remote, site: &Site, login: SiteDatabaseLogin) -> laravel::Result<()> {
+    let work = async |turn: &cache::Lock| Box::pin(close(turn, user, remote, site, login.id)).await;
+    if Box::pin(alone(site.id, work)).await?.is_none() {
+        invalid!(login => BUSY);
+    }
+    Ok(())
+}
+
+async fn close(turn: &cache::Lock, user: &User, remote: &dyn Remote, site: &Site, id: u64) -> laravel::Result<()> {
+    // Somebody else removed it a moment ago. By now, its name can belong to a new one.
+    let Some(login) = SiteDatabaseLogin::query().find(id).await? else {
+        return Ok(());
+    };
     let site = db::transaction(async |_| locked(site).await).await?;
-    let done = Box::pin(take_away(remote, &site, &login.username)).await;
+    let done = Box::pin(take_away(turn, remote, &site, &login.username)).await;
     let result = if done.is_ok() { "succeeded" } else { "failed" };
     diary(user, &site, &login, "site.database_login.remove", result).await?;
     match done {
@@ -228,7 +284,7 @@ fn username(database: &str, label: &str, taken: &[String]) -> String {
 }
 
 /// The server with the database, ready for this work.
-async fn connect(remote: &dyn Remote, site: &Site) -> Result<Connection, Failure> {
+async fn connect(turn: &cache::Lock, remote: &dyn Remote, site: &Site) -> Result<Connection, Failure> {
     let mut server = if site.database_server_id.is_some() {
         Box::pin(databases::host(site)).await?
     } else {
@@ -253,6 +309,12 @@ async fn connect(remote: &dyn Remote, site: &Site) -> Result<Connection, Failure
             needs.0, needs.1, needs.2
         )));
     }
+    // Without its turn, the name can be that of a new login by now.
+    if !matches!(turn.refresh().await, Ok(true)) {
+        return Err(Failure::Before(
+            "This took too long, so nothing was changed. Look at the page again.".into(),
+        ));
+    }
     Ok(connection)
 }
 
@@ -261,8 +323,8 @@ async fn run(connection: &Connection, command: &RemoteCommand) -> Result<(), Fai
     Ok(())
 }
 
-async fn take_away(remote: &dyn Remote, site: &Site, username: &str) -> Result<(), Failure> {
-    let connection = connect(remote, site).await?;
+async fn take_away(turn: &cache::Lock, remote: &dyn Remote, site: &Site, username: &str) -> Result<(), Failure> {
+    let connection = connect(turn, remote, site).await?;
     let login = DatabaseLoginName { name: username.into() };
     let command = if site.database_server_id.is_some() {
         let site = site.database_identity();

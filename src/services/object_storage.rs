@@ -39,6 +39,8 @@ pub struct StorageError {
     pub missing: bool,
     /// Storage answered, and does not let the key do this. Trying again changes nothing.
     pub refused: bool,
+    /// Nobody knows whether storage did it: no answer came, or one that tells of trouble there.
+    pub unsure: bool,
     /// The field of the connection's form that most likely needs a change.
     pub field: Option<&'static str>,
 }
@@ -49,6 +51,7 @@ impl StorageError {
             message: message.into(),
             missing: false,
             refused: false,
+            unsure: false,
             field: None,
         }
     }
@@ -410,15 +413,19 @@ impl<'a> Bucket<'a> {
         match answer {
             Ok(Ok((200..=299, bytes))) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
             Ok(Ok((status, bytes))) => Err(self.explain(operation, status, error_code(&bytes).as_deref())),
-            Ok(Err(error)) if !error.is_timeout() => Err(StorageError::new(format!(
-                "Could not connect to {}. Check the endpoint and its HTTPS certificate.",
-                self.host_name()
-            ))
-            .about("endpoint")),
-            _ => Err(
-                StorageError::new(format!("{} took too long to answer. Try again.", self.host_name()))
-                    .about("endpoint"),
-            ),
+            Ok(Err(error)) if !error.is_timeout() => Err(StorageError {
+                unsure: true,
+                ..StorageError::new(format!(
+                    "Could not connect to {}. Check the endpoint and its HTTPS certificate.",
+                    self.host_name()
+                ))
+                .about("endpoint")
+            }),
+            _ => Err(StorageError {
+                unsure: true,
+                ..StorageError::new(format!("{} took too long to answer. Try again.", self.host_name()))
+                    .about("endpoint")
+            }),
         }
     }
 
@@ -521,6 +528,7 @@ impl<'a> Bucket<'a> {
             message,
             missing,
             refused: matches!(status, 401 | 403) && code != Some("RequestTimeTooSkewed"),
+            unsure: status >= 500,
             field,
         }
     }

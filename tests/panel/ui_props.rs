@@ -365,6 +365,7 @@ async fn the_counts_agree_with_the_fleets_overall_state(app: Application) -> lar
         "sites_down": 1,
         "sites_deploying": 1,
         "sites_waiting": 1,
+        "sites_unchecked": 0,
         "servers_total": 3,
         "servers_waiting": 0,
         "servers_failed": 0,
@@ -380,7 +381,7 @@ async fn the_counts_agree_with_the_fleets_overall_state(app: Application) -> lar
         .equals("fleet.counts", counts)
         .equals(
             "summary.sites",
-            json!({ "down": 1, "slow": 0, "deploying": 1, "waiting": 1, "up": 1 }),
+            json!({ "down": 1, "slow": 0, "deploying": 1, "unchecked": 0, "waiting": 1, "up": 1 }),
         )
         .etc();
 
@@ -423,6 +424,7 @@ async fn the_counts_agree_with_the_fleets_overall_state(app: Application) -> lar
                 "sites_down": 0,
                 "sites_deploying": 0,
                 "sites_waiting": 1,
+                "sites_unchecked": 0,
                 "servers_total": 3,
                 "servers_waiting": 0,
                 "servers_failed": 1,

@@ -52,6 +52,27 @@ it('names each database program that waits, with why', () => {
         { kind: 'postgresql', why: 'files' },
         { kind: 'mysql', why: 'files' },
     ]);
+    expect(waits([{ ...mysql, restart_pending: true, unreachable_on: ['10.0.0.5'] }])).toEqual([
+        { kind: 'mysql', why: 'address', addresses: ['10.0.0.5'] },
+    ]);
     // It is not one of the services that the button for services restarts.
     expect(restartsNeeded({ server, updates: { ...updates, old_files: [old('mysql')] } }).services).toEqual([]);
+});
+
+it('offers no restart of a database that Sokmo does not manage, and still names it', () => {
+    const mysql = { kind: 'mysql', version: '9.7', state: 'ready' } as const;
+    const foreign: OldFiles = { kind: 'mysql', name: 'mariadb.service', php: false };
+    const own: OldFiles = { kind: 'mysql', name: 'mysql.service', php: false };
+    const of = (programs: unknown, old_files: OldFiles[]) => {
+        const facts = { server: { ...server, programs: programs as never }, updates: { ...updates, old_files } };
+        const { databases, services, foreign } = restartsNeeded(facts);
+        return { databases, services, foreign, todo: updatesToDo(facts) };
+    };
+    for (const programs of [undefined, [mysql]]) {
+        expect(of(programs, [foreign])).toEqual({ databases: [], services: [], foreign: [foreign], todo: 1 });
+    }
+    expect(of([mysql], [own]).databases).toEqual([{ kind: 'mysql', why: 'files' }]);
+    expect(of([mysql], [own]).foreign).toEqual([]);
+    // One that Sokmo has not finished is not a stranger.
+    expect(of([{ ...mysql, state: 'failed' }], [own])).toEqual({ databases: [], services: [], foreign: [], todo: 0 });
 });

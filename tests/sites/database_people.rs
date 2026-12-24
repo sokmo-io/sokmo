@@ -1,5 +1,6 @@
 //! Logins for people and tools: what the server is asked, what stays behind, and who sees the password.
 
+use app::actions::database_people;
 use app::http::resources::DiaryEntry;
 use app::models::{
     AuditLog, BackupRestore, LoginAccess, RestoreStatus, Server, ServerRole, Site, SiteDatabaseLogin, Team, TeamRole,
@@ -23,10 +24,14 @@ fn agent(version: &str) -> FakeRunner {
     runner
 }
 
-fn install(app: &Application, runner: &FakeRunner) {
+fn remote_of(runner: &FakeRunner) -> support::FakeRemote {
     let mut remote = support::FakeRemote::new();
     remote.runner = runner.clone();
-    remote.install(app);
+    remote
+}
+
+fn install(app: &Application, runner: &FakeRunner) {
+    remote_of(runner).install(app);
 }
 
 async fn on_agent(server: &mut Server, name: &str) -> laravel::Result<()> {
@@ -408,5 +413,80 @@ async fn a_database_server_makes_the_login_and_forgets_all_when_the_site_leaves(
     );
     app::actions::databases::undo_setup(&support::FakeRemote::new(), &mut site).await?;
     assert_eq!(SiteDatabaseLogin::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_change_of_the_logins_at_a_time(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = shop(&team).await?;
+    let old = login(&site, "Report", "shop_report").await?;
+    let runner = agent("0.15.0");
+    let mut remote = support::FakeRemote::new();
+    remote.runner = runner.clone();
+    let pause = remote.pause("database.login.remove");
+    remote.install(&app);
+    let removal = async || {
+        app.delete(format!("/sites/{}/database/logins/{}", site.public_id, old.public_id))
+            .acting_as(&user)
+            .await
+    };
+
+    let second = async {
+        pause.started.notified().await;
+        // The same login again, and another one: both wait for the first.
+        let refused = removal().await;
+        let added = add(&app, &user, &site, "Jo", "read").await;
+        pause.resume.notify_one();
+        (refused, added)
+    };
+    let (first, (refused, added)) = tokio::join!(removal(), second);
+    first.assert_redirect().assert_valid(&["login"]);
+    refused.assert_invalid(&["login"]);
+    added.assert_status(422);
+    assert!(
+        added
+            .json()
+            .to_string()
+            .contains("working on the logins of this database")
+    );
+    assert_eq!(sent(&runner, "database.login.remove").len(), 1);
+
+    // Somebody adds it again under the same name. An old request does not take the new one away.
+    add(&app, &user, &site, "Report", "read").await.assert_ok();
+    let new = SiteDatabaseLogin::query().first_or_fail().await?;
+    assert_eq!(new.username, "shop_report");
+    let remote = remote_of(&runner);
+    Box::pin(database_people::remove(&user, &remote, &site, old)).await?;
+    assert_eq!(sent(&runner, "database.login.remove").len(), 1);
+    assert_eq!(SiteDatabaseLogin::query().count().await?, 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_request_that_slept_too_long_does_not_touch_the_new_login(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = shop(&team).await?;
+    let old = login(&site, "Report", "shop_report").await?;
+    let path = format!("/sites/{}/database/logins/{}", site.public_id, old.public_id);
+    let runner = agent("0.15.0");
+    install(&app, &runner);
+    let mut slow = remote_of(&runner);
+    let pause = slow.pause("agent.version");
+    let meanwhile = async {
+        pause.started.notified().await;
+        app.travel(16.minutes());
+        app.delete(&path).signed_in_as(&user).await.assert_redirect();
+        add(&app, &user, &site, "Report", "read").await.assert_ok();
+        pause.resume.notify_one();
+    };
+    let (slept, ()) = tokio::join!(
+        Box::pin(database_people::remove(&user, &slow, &site, old)),
+        Box::pin(meanwhile)
+    );
+    assert!(slept.is_err());
+    assert_eq!(sent(&runner, "database.login.remove").len(), 1);
+    let new = SiteDatabaseLogin::query().first_or_fail().await?;
+    assert_eq!(new.username, "shop_report");
     Ok(())
 }

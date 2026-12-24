@@ -45,11 +45,8 @@ pub async fn store(
             && !current.adding_root_key()
             && token.as_ref().is_none_or(ConnectToken::passed);
         // Without a way in for its owner the page asks for that next.
-        let access = current.console_access
-            || connect::owner_keys(&current)
-                .await?
-                .iter()
-                .any(|key| current.has_root_key(token.as_ref(), key));
+        let access =
+            current.console_access || connect::way_in(&current, token.as_ref()).await? == connect::WayIn::Proven;
         if input.again {
             if !(ready && access) {
                 invalid!(server => "Run the command on the server again. It says what still stands in the way.");

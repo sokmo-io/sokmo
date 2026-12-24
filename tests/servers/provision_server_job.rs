@@ -497,7 +497,9 @@ async fn the_panel_key_is_not_an_owner_key_even_on_retry(app: Application) -> la
     let retry = support::FakeRemote::new().install(&app);
     retry.on_key(
         "provision.connect",
-        FakeResponse::ok().stdout(format!("sokmo:root-key {fingerprint}")),
+        FakeResponse::ok()
+            .stdout(format!("sokmo:root-key {fingerprint}"))
+            .stdout(format!("sokmo:signed-in {fingerprint}")),
     );
     retry.on_key("provision.ssh_keys_only", FakeResponse::exit(2));
     update!(stopped {

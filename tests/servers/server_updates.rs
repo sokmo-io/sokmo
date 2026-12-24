@@ -3,7 +3,7 @@
 use crate::support;
 
 use app::jobs::ServerUpkeep;
-use app::models::{Server, ServerUpdate, Site, Team, TeamRole, User};
+use app::models::{ProgramState, Server, ServerDatabase, ServerUpdate, Site, Team, TeamRole, User};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -293,6 +293,41 @@ async fn a_failed_or_unreadable_answer_keeps_the_last_good_one(app: Application)
             .await?
             .unwrap();
         assert!(row.answered_at < laravel::now().minus(4.hours()).timestamp());
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_mariadb_that_sokmo_does_not_manage_is_no_reason_to_restart_mysql(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, Some("0.15.0")).await?;
+    create!(ServerDatabase {
+        server_id: server.id,
+        kind: "mysql",
+        version: "9.7",
+        state: ProgramState::Ready,
+        actor: "Alex",
+    })
+    .await?;
+    for (unit, restarts) in [("mariadb.service", 0), ("mysql.service", 1)] {
+        let old = json!([{ "kind": "mysql", "unit": unit }]);
+        store(&server, with(json!({ "old_files": old })), 0).await?;
+        let answer = app
+            .post(format!("/servers/{}/maintenance", server.public_id))
+            .acting_as(&owner)
+            .form([("operation", "restart_database")])
+            .await;
+        match restarts {
+            0 => answer.assert_invalid(&["operation"]),
+            _ => answer.assert_redirect(),
+        };
+        let sent = runner
+            .history()
+            .iter()
+            .filter(|one| one.script.ends_with("database restart mysql"))
+            .count();
+        assert_eq!(sent, restarts, "{unit}");
     }
     Ok(())
 }

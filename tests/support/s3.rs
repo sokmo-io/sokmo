@@ -25,6 +25,8 @@ pub enum Mode {
     Works,
     /// Answers `method` with this status and S3 error code, and repeats the access key in the message.
     Refuses(&'static str, u16, &'static str),
+    /// Answers everything with 403.
+    RefusesAll,
     /// Works, but answers a list of an upload's parts with this status and S3 error code.
     RefusesParts(u16, &'static str),
     /// Works, but answers a list of the bucket's uploads with this status and S3 error code.
@@ -40,6 +42,10 @@ pub enum Mode {
     FailsLate,
     /// Completes an upload, but the answer gets lost.
     CompletesInSilence,
+    /// Deletes an object, but the answer gets lost.
+    DeletesInSilence,
+    /// Does nothing for these methods, and does not answer them.
+    Ignores(&'static [&'static str]),
 }
 
 #[derive(Default)]
@@ -152,12 +158,14 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
         |code: &str| format!("<Error><Code>{code}</Code><Message>{ACCESS_KEY} is wrong</Message></Error>").into_bytes();
     let (status, location, body) = match mode {
         Mode::Refuses(refused, status, code) if refused == method => (status, None, error(code)),
+        Mode::RefusesAll => (403, None, error("AccessDenied")),
         Mode::RefusesParts(status, code) if method == "GET" && target.contains("uploadId=") => {
             (status, None, error(code))
         }
         Mode::RefusesUploads(status, code) if method == "GET" && target.contains("uploads=") => {
             (status, None, error(code))
         }
+        Mode::Ignores(methods) if methods.contains(&method.as_str()) => return,
         Mode::Redirects(target) => (307, Some(target), error("TemporaryRedirect")),
         Mode::Hangs => {
             std::thread::spawn(move || {
@@ -178,7 +186,8 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
                 (200, None, error("InternalError"))
             } else {
                 let done = act(&method, &target, body, &mut contents.lock().unwrap());
-                if completes && mode == Mode::CompletesInSilence {
+                let deletes = method == "DELETE" && mode == Mode::DeletesInSilence;
+                if deletes || (completes && mode == Mode::CompletesInSilence) {
                     return;
                 }
                 match done {

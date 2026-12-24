@@ -116,7 +116,7 @@ it('says that a site stops when its database is on another server', () => {
     expect(dialog().textContent).not.toContain('still answer');
 });
 
-it('names three of many logins, and says first that sites still answer', () => {
+it('names every one of many logins, and says first that sites still answer', () => {
     const domains = Array.from({ length: 15 }, (_, at) => `s${at + 10}.test`);
     const sites = domains.map((domain, at) => unit(domain, at < 2 ? 'up' : 'down'));
     open(
@@ -125,8 +125,9 @@ it('names three of many logins, and says first that sites still answer', () => {
         domains.map((domain, at) => ({ site: domain, domain, server: at === 14 ? 'db-2' : 'db-1' })),
     );
     const words = dialog().textContent ?? '';
-    expect(words).toContain('The database logins of s10.test, s11.test, s12.test and 12 others on db-1 and db-2.');
-    expect(words).toContain('If the sites still run, they stop working.');
+    expect(words).toContain('The database logins of 15 sites. If the sites still run, they stop working.');
+    const listed = [...dialog().querySelectorAll('ul[aria-label="Database logins"] li')].map((row) => row.textContent);
+    expect(listed).toEqual(domains.map((domain, at) => `${domain} on ${at === 14 ? 'db-2' : 'db-1'}`));
     const first = words.indexOf('2 of its sites still answer. The server probably runs, and only SSH is blocked.');
     expect(first).toBeGreaterThan(-1);
     expect(first).toBeLessThan(words.indexOf('Sokmo forgets'));
@@ -141,7 +142,7 @@ it('sends the logins that the picture named, and begins again when there are mor
     type('web-1');
     press('Remove server', dialog());
     expect(remove.mock.calls[0][1]).toEqual({ confirmation: 'web-1', logins: [] });
-    const reason = 'db-1 answers, so this would close the database login of shop.test there.';
+    const reason = 'This would also close the database login of shop.test on db-1.';
     act(() => {
         remove.mock.calls[0][2]({ logins: reason });
     });

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use laravel::time::{Dates, Timestamp, ToSpan};
 use sokmo_engine::RemoteCommand;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobProblem, JobRequest, JobWork, Upload};
@@ -16,6 +17,12 @@ use crate::models::Site;
 /// Someone watches, so [`watch`] looks often, up to the minute's check, which starts it again.
 const LOOKS: usize = 28;
 const PAUSE: Duration = Duration::from_secs(2);
+
+/// How long a server may say that it does not know a job that was just sent.
+pub const ARRIVAL_MINUTES: i64 = 3;
+
+/// How often [`stop_sent`] asks.
+const STOPS: usize = 3;
 
 /// What is left to do after a look at a job on a server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +179,11 @@ pub fn change_php(
     }
 }
 
+/// The server answered, but not about this job. It can still know another one.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct UnreadableJob(String);
+
 pub async fn start(connection: &Connection, request: &JobRequest) -> laravel::Result<JobAnswer> {
     send(connection, job::start(request)?).await
 }
@@ -182,6 +194,22 @@ pub async fn status(connection: &Connection, id: &str) -> laravel::Result<JobAns
 
 pub async fn stop(connection: &Connection, id: &str) -> laravel::Result<JobAnswer> {
     send(connection, job::stop(id)?).await
+}
+
+/// Stops a job that was sent at this time. A server that does not know a new one can still get it, so
+/// that is no answer yet. It is an error when it stays so.
+pub async fn stop_sent(connection: &Connection, id: &str, sent: Timestamp) -> laravel::Result<JobAnswer> {
+    for asked in 1..=STOPS {
+        let answer = stop(connection, id).await?;
+        let arriving = sent > laravel::now().minus(ARRIVAL_MINUTES.minutes()).timestamp();
+        if !matches!(answer, JobAnswer::Unknown) || !arriving {
+            return Ok(answer);
+        }
+        if asked < STOPS {
+            tokio::time::sleep(PAUSE).await;
+        }
+    }
+    Err(laravel::Error::msg("The job is still on its way to the server."))
 }
 
 async fn send(connection: &Connection, command: RemoteCommand) -> laravel::Result<JobAnswer> {
@@ -206,15 +234,15 @@ async fn send(connection: &Connection, command: RemoteCommand) -> laravel::Resul
         if result.last_line().contains(JobProblem::SiteBusy.message()) {
             return Err(JobProblem::SiteBusy.into());
         }
-        return Err(laravel::Error::msg(format!(
-            "{} failed ({}): {}",
-            command.display,
-            result.exit,
-            result.last_line()
-        )));
+        let error = format!("{} failed ({}): {}", command.display, result.exit, result.last_line());
+        return Err(if result.disconnected {
+            laravel::Error::msg(error)
+        } else {
+            UnreadableJob(error).into()
+        });
     }
     JobAnswer::parse(&result.lines.join("\n"))
-        .ok_or_else(|| laravel::Error::msg(format!("{} gave an answer Sokmo cannot read.", command.display)))
+        .ok_or_else(|| UnreadableJob(format!("{} gave an answer Sokmo cannot read.", command.display)).into())
 }
 
 #[cfg(test)]

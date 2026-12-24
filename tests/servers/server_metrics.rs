@@ -800,6 +800,26 @@ async fn a_slow_metrics_connection_is_cancelled_in_seconds(app: Application) -> 
     Ok(())
 }
 
+/// With hundreds of sites, reading them all can take longer than the job may run.
+#[laravel::test]
+async fn the_upkeep_does_not_wait_for_every_site(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let mut remote = support::FakeRemote::new();
+    let _held = remote.pause("site.status");
+    let runner = remote.install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    let site = Site::factory().create().await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    let job = app.job(CollectServerMetrics { server }).into_future();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), Box::pin(job))
+            .await
+            .is_err()
+    );
+    queue.assert_pushed_times::<ServerUpkeep>(1);
+    Ok(())
+}
+
 #[laravel::test]
 async fn failed_ssh_polls_back_off_until_a_successful_connection(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;

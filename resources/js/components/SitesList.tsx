@@ -1,3 +1,4 @@
+import { LastCheck } from '@/components/ServerRack';
 import { Tip } from '@/components/Tip';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Link, usePage } from '@inertiajs/react';
@@ -63,6 +64,7 @@ const stateFilters: Array<{ value: StateFilter; label: string }> = [
     { value: 'slow', label: 'Slow' },
     { value: 'failed-deploy', label: 'Deploy failed' },
     { value: 'deploying', label: 'Deploying' },
+    { value: 'unchecked', label: 'Not checked' },
     { value: 'up', label: 'Up' },
     { value: 'waiting', label: 'Waiting' },
 ];
@@ -184,7 +186,8 @@ export function SitesList({ sites, server: home, unreachable = noServers, projec
     const [savedSort, saveSort] = useTableSort('sokmo:sites-sort', sortable);
     const deferredQuery = useDeferredValue(query);
 
-    useSitesPoll(busy, 4000, home ? ['fleet', 'server'] : ['fleet', 'unreachable_servers']);
+    // No event says that the checks stopped, so it also asks while nothing happens.
+    useSitesPoll(busy, 4000, home ? ['fleet', 'server'] : ['fleet', 'unreachable_servers'], 'throttle', 15_000);
 
     const servers = useMemo(() => [...new Set(sites.map((site) => site.server_name))].sort(), [sites]);
 
@@ -539,7 +542,7 @@ function marksOf(sites: SiteRow[], unreachable: boolean): Pick<ComponentProps<ty
             ['bg-cell-bad', down],
             ['bg-cell-warn', count('slow')],
             ['bg-cell-info', count('deploying')],
-            ['cell-hollow', count('waiting')],
+            ['cell-hollow', count('unchecked') + count('waiting')],
             ['bg-cell-quiet', count('up')],
         ],
     };
@@ -551,6 +554,7 @@ const statusDot: Record<SiteState, string> = {
     slow: 'bg-attention-fg',
     'failed-deploy': 'bg-attention-fg',
     deploying: 'bg-info-fg',
+    unchecked: 'bg-fg-subtle',
     waiting: 'bg-fg-subtle',
 };
 
@@ -698,7 +702,9 @@ const SiteLine = memo(function SiteLine({
             <Cell
                 className={cn(
                     'num text-[12px] @max-[50rem]:order-3 @max-[50rem]:text-[11.5px] @min-[50rem]:text-right',
-                    factOnly(shownFact === 'response' && typeof site.response_ms === 'number'),
+                    factOnly(
+                        shownFact === 'response' && (typeof site.response_ms === 'number' || Boolean(site.checked_at)),
+                    ),
                     state === 'warn' ? 'text-attention-fg' : 'text-fg-2',
                 )}
             >
@@ -707,6 +713,8 @@ const SiteLine = memo(function SiteLine({
                         {formatNumber(site.response_ms)}
                         <span className="text-fg-subtle"> ms</span>
                     </>
+                ) : site.checked_at ? (
+                    <LastCheck at={site.checked_at} />
                 ) : (
                     <Unknown label="No response time yet" />
                 )}
@@ -794,6 +802,7 @@ const stateText: Record<CellState, string> = {
     failed: 'text-attention-fg',
     info: 'text-info-fg',
     bad: 'text-danger-fg',
+    unchecked: 'text-fg-muted',
     off: 'text-fg-muted',
 };
 
@@ -803,5 +812,6 @@ const stateDot: Record<CellState, string> = {
     failed: 'bg-attention-fg',
     info: 'bg-info-fg',
     bad: 'bg-danger-fg',
+    unchecked: 'bg-fg-subtle',
     off: 'bg-fg-subtle',
 };

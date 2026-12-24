@@ -5,12 +5,14 @@ use laravel::db;
 use laravel::model::{BelongsTo, create, model, update};
 use laravel::time::Timestamp;
 
+use crate::actions::incidents::silent_since;
 use crate::actions::server_changes::{self, Near};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{database_answers, server_alerts};
 use crate::models::Site;
 use crate::notifications::{
-    NotificationSettings, Subject, notify, notify_with, outage_ended, outage_failed, site_down, site_recovered,
+    NotificationSettings, SeenOutage, Subject, notify, notify_with, outage_ended, outage_failed, site_down,
+    site_recovered,
 };
 use crate::support::writes::once;
 
@@ -50,6 +52,9 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         None => once(create!(SiteMonitor { site_id: site.id })).await?,
     };
     let this_site = SiteMonitor::query().filter(SiteMonitor::site_id.eq(site.id));
+    let now = laravel::now().timestamp();
+    // Each failed check updates the row. Nobody knows how the site was in a longer time without one.
+    let unseen = monitor.consecutive_failures > 0 && monitor.updated_at < silent_since(now);
 
     if status_code == 200 {
         if monitor.down_since.is_none() {
@@ -72,12 +77,15 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
             })
             .await?;
             if recovered == 1 {
-                let down_for = monitor
-                    .failing_since
-                    .or(monitor.down_since)
-                    .map(|since| laravel::now().timestamp().duration_since(since).unsigned_abs());
+                let since = monitor.failing_since.or(monitor.down_since);
+                let outage = SeenOutage {
+                    lasted: since.map(|since| now.duration_since(since).unsigned_abs()),
+                    seen_until: unseen.then_some(monitor.updated_at),
+                    // A new run of failures began after the alert, so there was a time without checks.
+                    before: monitor.down_since < monitor.failing_since,
+                };
                 let told = outage_ended(Subject::Site(site)).await?;
-                Box::pin(notify_with(site_recovered(site, down_for), &told)).await?;
+                Box::pin(notify_with(site_recovered(site, &outage), &told)).await?;
             }
             Ok(())
         })
@@ -85,14 +93,13 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     }
 
     let failing_since = match monitor.failing_since {
-        Some(since) if monitor.consecutive_failures > 0 => {
+        Some(since) if monitor.consecutive_failures > 0 && !unseen => {
             once(update!(this_site.clone() { consecutive_failures += 1 })).await?;
             since
         }
         _ => {
-            let now = laravel::now().timestamp();
             once(update!(this_site.clone() {
-                consecutive_failures += 1,
+                consecutive_failures: 1,
                 failing_since: now,
             }))
             .await?;
@@ -106,7 +113,11 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     }
     let threshold = NotificationSettings::current().down_after_checks.max(1);
     let threshold = i32::try_from(threshold).unwrap_or(i32::MAX);
-    let failures = monitor.consecutive_failures.saturating_add(1);
+    let failures = if unseen {
+        1
+    } else {
+        monitor.consecutive_failures.saturating_add(1)
+    };
     if failures < threshold || server_alerts::explains(site, failing_since).await? {
         return Ok(());
     }

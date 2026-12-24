@@ -33,16 +33,19 @@ interface PasteEnvProps {
     locked?: boolean;
     /** The site's database is on another server, where its login ends with a new address. */
     remoteDatabase?: boolean;
+    /** The site runs PHP, which can reach its database without DATABASE_URL. */
+    php?: boolean;
     onClose: () => void;
 }
 
 /** What a new DATABASE_URL does to a database that Sokmo keeps on another server. */
-export function MovesDatabase({ live, healthPath }: { live: boolean; healthPath: string }) {
+export function MovesDatabase({ live, healthPath, php }: { live: boolean; healthPath: string; php: boolean }) {
     return (
         <p className="text-ui text-attention-fg">
             {live
                 ? `Sokmo restarts the app and ends the access to the old database when ${healthPath} answers with the new setting. If it does not, the old setting comes back.`
                 : 'The access to the old database ends when you save this.'}{' '}
+            {php && 'The app keeps that access while DB_URL or another DB_ key still leads there. '}
             The old database keeps its data.
         </p>
     );
@@ -78,6 +81,7 @@ function Body({
     healthPath,
     locked = false,
     remoteDatabase = false,
+    php = false,
     onClose,
     step,
     setStep,
@@ -251,7 +255,7 @@ function Body({
                 )}
             </div>
             {leftOut}
-            {moves && <MovesDatabase live={live} healthPath={healthPath} />}
+            {moves && <MovesDatabase live={live} healthPath={healthPath} php={php} />}
             {live && !moves && chosen.size > 0 && (
                 <CheckboxCard
                     label="Restart after saving"

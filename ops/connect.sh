@@ -104,7 +104,7 @@ plain_root_keys() {
 
 root_public_keys() {
     # Leave room for the fingerprints and other checks in the 32 KiB report.
-    plain_root_keys | awk -v budget="$((30000 - ${#fingerprints}))" '
+    plain_root_keys | awk -v budget="$((30000 - ${#fingerprints} - ${#signed_in}))" '
         $2 ~ /^[A-Za-z0-9+\/=]+$/ && length($2) <= 2048 && !seen[$2]++ {
             line = $1 " " $2
             sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]*/, "")
@@ -234,6 +234,7 @@ main() {
     fingerprints=$(plain_root_keys | awk '{print $1,$2}' |
         ssh-keygen -lf - -E sha256 2>/dev/null |
         awk '$2~/^SHA256:/ {printf "%s\"%s\"",sep,$2;sep=","}')
+    signed_in=$(signed_in_keys | awk '{printf "%s\"%s\"",sep,$1;sep=","}')
     public_keys=$(root_public_keys)
     installed=false
     asks=false
@@ -261,7 +262,7 @@ main() {
 report_to_panel() {
     if ! reply=$(send_report <<REPORT
 {"hostname":"$host","provider":"$provider","ipv4":$ipv4,"private_ipv4":$private_ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
-"root_public_keys":[$public_keys],
+"root_public_keys":[$public_keys],"signed_in_keys":[$signed_in],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
 "container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"agent":$agent,"root_login":$root_login,"installed":$installed,
 "programs":[$programs],"asks":$asks}

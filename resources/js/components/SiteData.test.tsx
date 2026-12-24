@@ -158,6 +158,8 @@ it('polls only on Queue and handles both empty states and per-instance unit stat
         ),
     );
     expect(document.body.textContent).toContain('database queue driver');
+    act(() => root.render(<Show key="queue" {...props} tab="queue" queue_status="locked" />));
+    expect(document.body.textContent).toContain('A table is in use, for example by a migration.');
     mock.stop.mockClear();
     open('database');
     expect(mock.stop).toHaveBeenCalled();

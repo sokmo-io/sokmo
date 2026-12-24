@@ -61,7 +61,7 @@ const buckets = [
 const props: BackupsIndexPageProps = {
     view: 'history',
     sites: [],
-    nights: { dates: [], reasons: [] },
+    nights: { zone: 'UTC', dates: [], reasons: [] },
     summary: null,
     new_sites: null,
     without_database: 0,
@@ -413,7 +413,7 @@ it('says why a scheduled backup waits', () => {
 const dates = Array.from({ length: 14 }, (_, day) => `2026-12-${10 + day}`);
 
 it('answers whether every site is safe, and puts the ones with the same cause together', () => {
-    const nights = { dates, reasons: ['The disk is full.'] };
+    const nights = { zone: 'UTC', dates, reasons: ['The disk is full.'] };
     const failed = {
         nights: 'ssssssssssssff',
         night_reasons: [
@@ -447,7 +447,7 @@ it('answers whether every site is safe, and puts the ones with the same cause to
 });
 
 it('does not call a site safe whose app uses another database', () => {
-    const nights = { dates, reasons: [] };
+    const nights = { zone: 'UTC', dates, reasons: [] };
     const reason = 'The app uses another database. Sokmo backs up shop_12, not that one.';
     const other: Partial<BackupSite> = {
         ...daily,
@@ -474,7 +474,7 @@ it('does not call a site safe whose app uses another database', () => {
 });
 
 it('names the sites whose copy does not restore, also when last night was good', () => {
-    const nights = { dates, reasons: [] };
+    const nights = { zone: 'UTC', dates, reasons: [] };
     const broken = { ...daily, nights: 'ssssssssssssss', test_failed: 'It needs postgis.' };
     const sites = [site(1, broken), site(2, broken), site(3, { ...daily, nights: 'ssssssssssssss' })];
     act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} nights={nights} />));
@@ -578,7 +578,7 @@ it('tests now, and stops a test that runs', () => {
 });
 
 it('shows every server by its nights, the ones with trouble first, and leads to the sites', () => {
-    const nights = { dates, reasons: ['The disk is full.'] };
+    const nights = { zone: 'UTC', dates, reasons: ['The disk is full.'] };
     const good = 'ssssssssssssss';
     const sites = [
         site(1, { ...daily, nights: good }),

@@ -31,13 +31,15 @@ interface RemoveSiteProps {
 
 type Step = 'picture' | 'instead' | 'type';
 
-/** Sokmo closes the site's login on its database server. */
+/** Sokmo closes the site's login on its database server, at once or when that one answers again. */
 function closesLogin(
     database: RemoveSiteProps['database'],
     host: RemoveSiteProps['databaseHost'],
 ): host is NonNullable<RemoveSiteProps['databaseHost']> {
-    return Boolean(database === 'server' && host && !host.unreachable);
+    return Boolean(database === 'server' && host);
 }
+
+const managed = (database: RemoveSiteProps['database']) => database === 'local' || database === 'server';
 
 /**
  * Deletes a site in two steps: a picture of what goes and what stays, then its name typed. A site that
@@ -54,8 +56,12 @@ export function RemoveSite({
     const [open, setOpen] = useState(false);
     const [step, setStep] = useState<Step>('picture');
     const typing = step === 'type';
-    /** What the picture showed: that Sokmo only forgets the site, and its second database. */
-    const [seen, setSeen] = useState<{ forget: boolean; copy: string | null }>({ forget: false, copy: null });
+    /** What the picture showed: that Sokmo only forgets the site, that its database goes, and a second one. */
+    const [seen, setSeen] = useState<{ forget: boolean; drop: boolean; copy: string | null }>({
+        forget: false,
+        drop: false,
+        copy: null,
+    });
     const forget = step === 'picture' ? Boolean(site.server_unreachable) : seen.forget;
     /** The login on another server that the picture named. */
     const [logins, setLogins] = useState<LoginElsewhere[]>([]);
@@ -64,6 +70,9 @@ export function RemoveSite({
     const at = steps.indexOf(step);
     const [instead, setInstead] = useState<AnswerDraft>(suggested);
     const form = useForm({ confirmation: '', drop_database: false });
+    // Nobody can delete it on a server that does not answer, also when it was chosen before.
+    const optional = managed(database) && !forget && !databaseHost?.unreachable;
+    const drop = step === 'picture' ? optional && form.data.drop_database : seen.drop;
     const confirmed = form.data.confirmation === site.name;
     const errors: Record<string, string> = form.errors;
     const asked = errorsOf(errors, 'instead');
@@ -81,7 +90,7 @@ export function RemoveSite({
         if (form.processing) return;
         if (!typing) {
             if (step === 'picture') {
-                setSeen({ forget, copy: databaseCopy?.name ?? null });
+                setSeen({ forget, drop, copy: databaseCopy?.name ?? null });
                 setLogins(
                     closesLogin(database, databaseHost)
                         ? [{ site: site.id, domain: site.domain, server: databaseHost.name }]
@@ -98,7 +107,8 @@ export function RemoveSite({
             ...data,
             forget,
             logins,
-            ...(data.drop_database && seen.copy && { database_copy: seen.copy }),
+            drop_database: drop,
+            ...(drop && seen.copy && { database_copy: seen.copy }),
             ...(answers.length > 0 && { instead: asWish(instead) }),
         }));
         form.delete('/sites/' + site.id, {
@@ -140,7 +150,7 @@ export function RemoveSite({
                     {typing ? (
                         <div key="type" className="grid gap-3 motion-safe:animate-fade-in">
                             <p className="text-pretty text-fg-muted">
-                                {form.data.drop_database
+                                {drop
                                     ? `The site, its files and its ${seen.copy ? 'two databases' : 'database'} are gone after this. `
                                     : 'The site is gone after this. '}
                                 This cannot be undone.
@@ -190,7 +200,8 @@ export function RemoveSite({
                             databaseHost={databaseHost}
                             databaseCopy={databaseCopy}
                             access={access}
-                            dropped={form.data.drop_database}
+                            optional={optional}
+                            dropped={drop}
                             onDrop={(drop) => form.setData('drop_database', drop)}
                         />
                     )}
@@ -235,13 +246,13 @@ function WhatGoes({
     databaseHost,
     databaseCopy,
     access,
+    optional,
     dropped,
     onDrop,
-}: RemoveSiteProps & { dropped: boolean; onDrop: (drop: boolean) => void }) {
+}: RemoveSiteProps & { optional: boolean; dropped: boolean; onDrop: (drop: boolean) => void }) {
     const gone = Boolean(site.server_unreachable);
     const server = site.server_name ?? 'Its server';
-    const hasDatabase = database === 'local' || database === 'server';
-    const optional = hasDatabase && !gone && !databaseHost?.unreachable;
+    const hasDatabase = managed(database);
     const addresses = [site.domain, ...(site.aliases ?? []), ...(site.redirects ?? []), site.www_redirect_from].filter(
         (name): name is string => Boolean(name),
     );
@@ -305,7 +316,7 @@ function WhatGoes({
                         <Line icon="database">
                             Its database on {databaseAt}
                             {databaseHost?.unreachable
-                                ? ', which does not answer now'
+                                ? ', which does not answer now. Sokmo closes its login when it does'
                                 : (!gone || databaseHost) && ', with its login switched off'}
                         </Line>
                     )}

@@ -639,6 +639,87 @@ async fn turning_it_off_calls_off_what_waits(app: Application) -> laravel::Resul
 }
 
 #[laravel::test(app = local_storage)]
+async fn a_backup_that_a_gone_worker_took_goes_with_the_schedule(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    let mut waiting = next_night(&world).await?;
+    update!(waiting {
+        claimed_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    set(&world, &world.owner, &[world.site.public_id], "off", 14)
+        .await
+        .assert_redirect();
+    // Turning it on again is a new schedule, and does not bring this one back.
+    set(&world, &world.owner, &[world.site.public_id], "daily", 14)
+        .await
+        .assert_redirect();
+    world.app.travel(32.minutes());
+    let asked = world.s3.seen().len();
+    let (runner, started) = world.start(&waiting).await?;
+    assert!(!started && runner.keys().is_empty());
+    assert_eq!(world.s3.seen().len(), asked);
+    let stopped = Backup::find_or_fail(waiting.id).await?;
+    assert_eq!(
+        (stopped.status, stopped.error.as_deref()),
+        (BackupStatus::Stopped, Some("The schedule was turned off."))
+    );
+    assert_eq!(count().await?, 1, "there is no second try");
+
+    // A person needs no schedule.
+    let own = world.request().await?;
+    assert!(world.start(&own).await?.1);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_that_a_worker_prepares_goes_with_the_schedule(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    let waiting = next_night(&world).await?;
+    let runner = server("0.12.0");
+    runner.on_key("job.start", job(&waiting, "running", 0, "null"));
+    let mut slow = remote(&runner);
+    let pause = slow.pause("agent.version");
+    let resolver = Resolver::default();
+    let off = async {
+        pause.started.notified().await;
+        let answer = set(&world, &world.owner, &[world.site.public_id], "off", 14).await;
+        pause.resume.notify_one();
+        answer
+    };
+    let (started, off) = tokio::join!(Box::pin(backups::start(&slow, &resolver, waiting.id)), Box::pin(off));
+    off.assert_redirect();
+    started?;
+    assert!(!runner.keys().contains(&"job.start".to_owned()), "{:?}", runner.keys());
+    let stopped = Backup::find_or_fail(waiting.id).await?;
+    assert_eq!(
+        (stopped.status, stopped.error.as_deref(), stopped.upload_open),
+        (BackupStatus::Stopped, Some("The schedule was turned off."), false)
+    );
+    assert!(world.s3.is_empty(), "nothing stays in storage");
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_second_try_belongs_to_the_schedule_of_the_first(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    let first = next_night(&world).await?;
+    world.start(&first).await?;
+    world.app.travel(1.minute());
+    for every in ["off", "daily"] {
+        set(&world, &world.owner, &[world.site.public_id], every, 14)
+            .await
+            .assert_redirect();
+    }
+    let first = Backup::find_or_fail(first.id).await?;
+    let (failed, _) = world
+        .follow(&first, job(&first, "failed", 1, "\"dump_failed\""))
+        .await?;
+    assert_eq!(failed.status, BackupStatus::Failed);
+    assert_eq!(count().await?, 1);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn a_failure_is_told_once_and_so_is_the_end_of_it(app: Application) -> laravel::Result<()> {
     let world = planned(app).await?;
     let both = channel(&world, "both", vec![EventType::BackupFailed, EventType::BackupMissing]).await?;

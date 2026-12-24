@@ -218,6 +218,10 @@ pub fn routes(route: &mut Router) {
             )
             .middleware(Throttle::per_minute(10).bucket("server-databases"));
         route.post("/servers/{server}/provision", server_provisions::store);
+        // The page asks every five seconds.
+        route
+            .post("/servers/{server}/sign-in", server_provisions::sign_ins::store)
+            .middleware(Throttle::per_minute(30).bucket("server-sign-in"));
         route
             .post(
                 "/server-pairs/{server_pair}/connection",

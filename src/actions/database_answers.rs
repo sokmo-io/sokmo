@@ -26,7 +26,7 @@ use super::server_changes;
 use crate::models::{DatabaseMonitor, Server, ServerStatus, Site, SiteStatus};
 use crate::notifications::{
     NotificationSettings, SiteMonitor, Subject, database_down, database_recovered, notify, notify_with, outage_ended,
-    outage_failed,
+    outage_failed, outage_lasted,
 };
 use crate::services::commands::capture_data;
 use crate::services::remote::{Connection, Remote};
@@ -195,13 +195,10 @@ async fn record(server: &Server, answer: &DatabaseAnswer, excused: bool) -> lara
         let sites = sites_in(server.id, kind).order_by(Site::domain).get().await?;
         // Without it the message still goes out.
         let change = server_changes::naming(server, kind, since).await?;
-        if change.as_ref().is_some_and(|change| change.told_at.is_some()) {
-            return Ok(());
-        }
         if let Some(change) = &change
-            && change.services.0.iter().all(|service| service.is(kind))
+            && !server_changes::told(change, kind).await?
         {
-            server_changes::told(change).await?;
+            return Ok(());
         }
         Box::pin(notify(database_down(server, &monitor, &sites, change.as_ref()))).await?;
         Ok(())
@@ -238,9 +235,11 @@ async fn back(server: &Server, kind: DatabaseKind) -> laravel::Result<()> {
             failing_since: None::<Timestamp>,
         })
         .await?;
+        let lasted = outage_lasted(Subject::Database(server, kind)).await?;
         let told = outage_ended(Subject::Database(server, kind)).await?;
         let sites = sites_in(server.id, kind).order_by(Site::domain).get().await?;
-        Box::pin(notify_with(database_recovered(server, &monitor, &sites), &told)).await?;
+        let notice = database_recovered(server, &monitor, lasted.as_deref(), &sites);
+        Box::pin(notify_with(notice, &told)).await?;
         Ok(())
     })
     .await

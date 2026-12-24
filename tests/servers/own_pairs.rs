@@ -72,7 +72,7 @@ async fn machine(user: &User, end: u8, memory: u32, programs: Value) -> laravel:
     let host_key = ssh_keys::generate("")?.public_key;
     Ok(
         json!({"hostname":format!("node{end}"),"ipv4":format!("203.0.113.{end}"),"ipv6":null,"ports":[22],
-        "host_key":host_key.trim(),"root_keys":[fingerprint],"ram_mb":memory,"cpus":2,"disk_mb":20480,"free_mb":4096,
+        "host_key":host_key.trim(),"root_keys":[fingerprint],"signed_in_keys":[fingerprint],"ram_mb":memory,"cpus":2,"disk_mb":20480,"free_mb":4096,
         "ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,"mirrors":true,
         "root_login":true,"installed":true,"programs":programs}),
     )

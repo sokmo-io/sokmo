@@ -113,6 +113,10 @@ pub struct WhereItStops {
     /// The database is one that Sokmo did not make, so it does not know where it lives.
     pub database_elsewhere: bool,
     pub log_read: bool,
+    /// It was read back to the moment the site went down, and not only the last [`LOG_HOURS`].
+    pub log_whole: bool,
+    /// The search stopped before it was through, so an older error can be missing.
+    pub log_cut: bool,
     pub said: Option<AppSaid>,
 }
 
@@ -202,6 +206,8 @@ impl WhereItStops {
             }),
             database_elsewhere: elsewhere,
             log_read: look.is_some_and(|look| look.log_read),
+            log_whole: since >= oldest,
+            log_cut: look.is_some_and(|look| look.log_cut),
             said: look.and_then(|look| said(look, from == oldest)),
             server: Place {
                 id: server.public_id,

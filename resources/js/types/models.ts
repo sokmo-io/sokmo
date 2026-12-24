@@ -18,7 +18,8 @@ export type ServerRole = 'app_database' | 'app' | 'database';
 export type WebServer = 'caddy' | 'nginx';
 export type ServerStatus = 'waiting' | 'provisioning' | 'ready' | 'failed';
 export type ServerProvider = (typeof import('@/components/icons/Chips').providerChoices)[number];
-export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting';
+/** `unchecked`: up at its last check, but that is more than five minutes ago. */
+export type SiteStatus = 'up' | 'down' | 'deploying' | 'waiting' | 'unchecked';
 export type Runtime = 'rust' | 'go' | 'php';
 export type DeploymentStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'rolled_back';
 export type DeploymentTrigger = 'push' | 'manual' | 'mcp';
@@ -94,6 +95,8 @@ export interface ServerMarks {
     disk_almost_full: boolean;
     /** Database programs that take no connections while sites need them. Missing when there are none. */
     stopped?: DatabaseKind[];
+    /** Those that sites on other servers cannot reach. Missing when there are none. */
+    unreachable?: DatabaseKind[];
     /** The last reading, however old. Missing until the first one. */
     measured_at?: Timestamp;
 }
@@ -285,7 +288,7 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     /** The droplet Sokmo made for this server. */
     droplet?: DropletDetail;
     /** Only present for owners who can install a key before setup. */
-    root_key_choices?: { id: PublicId; name: string; fingerprint: string; on_root: boolean }[];
+    root_key_choices?: { id: PublicId; name: string; fingerprint: string; on_root: boolean; signed_in: boolean }[];
     /** The public address of the other family, IPv6 beside IPv4 or IPv4 beside IPv6. */
     second_ip_address?: string | null;
     /** Whether the panel gets an answer there; null when it cannot tell. */
@@ -307,6 +310,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     /** Whether provisioning has run at least once. */
     provision_started?: boolean;
     console_access: boolean;
+    /** Setup starts by itself once an owner signed in with a key. */
+    waits_for_sign_in?: boolean;
     /** Why the last provisioning run stopped. */
     provision_error?: string | null;
     /** Its setup is in the queue, and no worker has taken it yet. */
@@ -344,6 +349,8 @@ export interface ServerProgram {
     state: 'installing' | 'ready' | 'failed';
     /** New settings wait for its restart. */
     restart_pending?: boolean;
+    /** Sites on other servers use these addresses, and it does not listen there until its restart. */
+    unreachable_on?: string[];
 }
 
 export interface ProvisionStep {
@@ -399,6 +406,8 @@ export interface SiteRow {
     /** `owner/name`, for the SHA's GitHub link. */
     repository: string;
     last_deploy_at?: Timestamp | null;
+    /** The last check, only when the site is not checked any more. */
+    checked_at?: Timestamp;
     response_ms?: number | null;
     /** Missing before the first check. */
     pulse?: PulseStrip;
@@ -565,13 +574,20 @@ interface PhpMost {
 }
 
 interface PhpHit {
-    count: number;
+    /** Missing when failures from before the values changed are in the number. */
+    count?: number;
     last: Timestamp;
 }
 
 /** What the PHP of a site really used in the last days. Memory and upload in bytes, times in milliseconds. */
 export interface PhpUsed {
     read_at: Timestamp;
+    /** Up to when the server's log was read, when that is long ago. */
+    log_unread_since?: Timestamp;
+    /** Up to when the server's log was read for failures. */
+    log_read_at: Timestamp;
+    /** Since when the failures count, after the server saw new values. */
+    failures_since?: Timestamp;
     since: Timestamp;
     requests: number;
     /** Processes that run now. */
@@ -800,6 +816,8 @@ export interface DeploymentRow {
     findings: { message: string; action: string }[] | null;
     restored_healthy: boolean | null;
     duration_ms?: number | null;
+    /** When visitors got the release. Only on a deploy that succeeded. */
+    live_at?: Timestamp;
     created_at: Timestamp;
 }
 
@@ -1057,6 +1075,7 @@ export interface FleetCountsProp {
     sites_down: number;
     sites_deploying: number;
     sites_waiting: number;
+    sites_unchecked?: number;
     servers_total: number;
     servers_waiting: number;
     servers_failed: number;
@@ -1191,11 +1210,13 @@ export interface BackupSite {
     test_failed?: string;
     /** One letter for each night: s, t, f, m, r, d or u, as in `NightState`. */
     nights?: string;
-    /** The place of a night, and of its reason in the page's list. */
-    night_reasons?: Array<[number, number]>;
+    /** The place of a night, and of its reason in the page's list. A row that came later has the reason itself. */
+    night_reasons?: Array<[number, number | string]>;
 }
 
 export interface TeamNights {
+    /** The time zone of the calendar. */
+    zone: string;
     dates: string[];
     reasons: string[];
 }
@@ -1311,6 +1332,8 @@ export interface Restore {
     waiting: boolean;
     /** When the site was deployed after the backup. */
     deploys: Timestamp[];
+    /** The site went back to its own database, which has not had the migrations of the live release. */
+    deploy_again: boolean;
     created_at: Timestamp;
     switched_at: Timestamp | null;
     finished_at: Timestamp | null;
@@ -1602,6 +1625,10 @@ export interface WhereItStops {
     /** Sokmo did not make the database and does not know where it lives. */
     database_elsewhere: boolean;
     log_read: boolean;
+    /** It was read back to the moment the site went down, and not only for the last 24 hours. */
+    log_whole: boolean;
+    /** The search stopped before it was through, so an older error can be missing. */
+    log_cut?: boolean;
     said: AppSaid | null;
 }
 

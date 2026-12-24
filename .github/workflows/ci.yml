@@ -105,7 +105,7 @@ jobs:
                   cache-on-failure: true
 
             - name: Test with each version
-              run: bash scripts/test-postgresql-versions.sh
+              run: bash scripts/test-postgresql-versions.sh --throwaway
 
     frontend:
         name: Frontend

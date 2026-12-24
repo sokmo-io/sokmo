@@ -6,11 +6,9 @@ use laravel::model::create;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde::Serialize;
-use serde_json::json;
 
 use crate::actions::site_keys;
-use crate::models::{AuditLog, Site, SiteSshKey, SshKey, SshKeyPolicy, User, parse_public_key};
-use crate::services::remote::Remote;
+use crate::models::{SiteSshKey, SshKey, SshKeyPolicy, User, parse_public_key};
 use crate::support::writes::once;
 
 /// The most keys one person may keep.
@@ -103,53 +101,16 @@ pub(super) async fn insert(user: &User, input: NewSshKey) -> laravel::Result<Ssh
 }
 
 /// Removes the key, and takes it off every site it could log in to.
-pub async fn destroy(
-    Authenticated(user): Authenticated<User>,
-    remote: Inject<dyn Remote>,
-    ssh_key: SshKey,
-) -> laravel::Result<Redirect> {
+pub async fn destroy(Authenticated(user): Authenticated<User>, ssh_key: SshKey) -> laravel::Result<Redirect> {
     user.authorize(SshKeyPolicy::delete, &ssh_key).await?;
 
-    let site_ids = SiteSshKey::query()
-        .filter(SiteSshKey::ssh_key_id.eq(ssh_key.id))
-        .pluck(SiteSshKey::site_id)
-        .await?;
-    let name = ssh_key.name.clone();
-    let fingerprint = ssh_key.fingerprint.clone();
-    ssh_key.delete().await?;
-
-    let mut failed = Vec::new();
-    for mut site in Site::query().filter(Site::id.is_in(site_ids)).get().await? {
-        site_keys::changed(&mut site).await?;
-        let error = site_keys::sync(&*remote, &site)
-            .await
-            .err()
-            .map(|e| crate::support::redact::Redactor::for_site(&site).redact(&e.to_string()));
-        AuditLog::for_team(
-            &user,
-            site.team_id,
-            "ssh_key.delete",
-            &site.domain,
-            if error.is_some() { "failed" } else { "succeeded" },
-            Some(json!({ "key": name, "fingerprint": fingerprint, "reason": error })),
-        )
-        .await?;
-        if let Some(error) = error {
-            failed.push(format!("{}: {error}", site.domain));
-        }
-    }
-
-    if failed.is_empty() {
-        inertia::flash("success", format!("Removed {name} from Sokmo and all site accounts."))?;
-    } else {
-        inertia::flash(
-            "error",
-            format!(
-                "Removed {name}. Some servers could not be updated yet; Sokmo retries every five minutes: {}",
-                failed.join("; ")
-            ),
-        )?;
-    }
+    let name = &ssh_key.name;
+    let said = match Box::pin(site_keys::delete_key(&user, &ssh_key)).await? {
+        0 => format!("Removed {name}. No site used it."),
+        1 => format!("Removed {name} from Sokmo, which is taking it off 1 site now."),
+        sites => format!("Removed {name} from Sokmo, which is taking it off {sites} sites now."),
+    };
+    inertia::flash("success", said)?;
 
     Ok(redirect!(index))
 }

@@ -65,7 +65,8 @@ The panel forgets the server, its readings and its setup. Nothing on the server 
 your sites, the agent and the panel's SSH key, until you delete it at its provider. Backups and diary lines stay as above.
 A server that no longer answers can be removed together with its sites. Then the panel forgets those too. If one of them
 keeps its database on another server, Sokmo closes its login there. The data stays, but a site that still runs stops
-working. The dialog names these sites first.
+working. The dialog names these sites first. While that server does not answer, Sokmo keeps the name of the login and the
+domain and tries again. Both go when the login is closed, or with the server that has it.
 
 ## After a person leaves
 

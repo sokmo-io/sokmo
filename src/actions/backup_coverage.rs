@@ -31,6 +31,12 @@ pub enum Coverage {
 #[derive(Clone, Copy)]
 pub enum Of<'a> {
     Team(u64),
+    /// Those of a team with news about their backups since then, and the `late` ones.
+    Changed {
+        team_id: u64,
+        since: Timestamp,
+        late: &'a [Uuid],
+    },
     Project(u64),
     /// Its sites. Of a server that only keeps databases: the sites that these belong to.
     Server(&'a Server),
@@ -55,6 +61,14 @@ impl OldServer {
             name: server.name.clone(),
         })
     }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum NightReason {
+    /// Its place in the page's list, because many sites share one.
+    Place(usize),
+    Text(String),
 }
 
 /// One site and its backups.
@@ -90,13 +104,23 @@ pub struct SiteCoverage {
     /// One letter for each of the last nights, only on the Backups page.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub nights: String,
-    /// The place of a night and of its reason in the page's list.
+    /// The place of a night, and why it has no copy.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub night_reasons: Vec<(usize, usize)>,
+    pub night_reasons: Vec<(usize, NightReason)>,
     #[serde(skip)]
     pub time_zone: Option<String>,
     #[serde(skip)]
     pub turned_on_at: Option<Timestamp>,
+}
+
+#[derive(Default, db::FromRow)]
+pub struct TeamCount {
+    /// Those that [`Of::Team`] has.
+    pub covered: i64,
+    pub others: i64,
+    pub next_run_at: Option<Timestamp>,
+    /// The plans of which a run can be late: site, how often and time zone.
+    pub plans: db::Json<Vec<(Uuid, BackupEvery, String)>>,
 }
 
 #[derive(db::FromRow)]
@@ -157,9 +181,16 @@ impl SiteCoverage {
     /// The sites that have a database which Sokmo can back up.
     pub async fn load(of: Of<'_>) -> laravel::Result<Vec<Self>> {
         let (mut team, mut project, mut site) = (None, None, None);
-        let (mut server, mut keeper) = (None, None);
+        let (mut server, mut keeper, mut changed_since) = (None, None, None);
+        let mut also = String::from("{}");
         match of {
             Of::Team(id) => team = Some(i64::try_from(id)?),
+            Of::Changed { team_id, since, late } => {
+                team = Some(i64::try_from(team_id)?);
+                changed_since = Some(since);
+                let late: Vec<_> = late.iter().map(ToString::to_string).collect();
+                also = format!("{{{}}}", late.join(","));
+            }
             Of::Project(id) => project = Some(i64::try_from(id)?),
             Of::Server(of) if of.role == ServerRole::Database => keeper = Some(i64::try_from(of.id)?),
             Of::Server(of) => server = Some(i64::try_from(of.id)?),
@@ -200,6 +231,12 @@ impl SiteCoverage {
              ) good ON true
              WHERE sites.removing_at IS NULL AND (sites.team_id = {team} OR sites.project_id = {project} OR sites.id = {site}
                     OR sites.server_id = {server} OR (sites.database_server_id = {keeper} AND sites.database_network IS NOT NULL))
+                AND ({changed_since}::timestamptz IS NULL
+                    OR sites.updated_at >= {changed_since}::timestamptz OR plans.updated_at >= {changed_since}::timestamptz
+                    OR sites.public_id = ANY({also}::uuid[])
+                    OR sites.id IN (
+                        SELECT site_id FROM backups WHERE team_id = {team} AND updated_at >= {changed_since}::timestamptz
+                    ))
                 AND EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id)
                 AND sites.database_kind <> {not_backed_up}
              ORDER BY sites.name, sites.id"
@@ -207,6 +244,33 @@ impl SiteCoverage {
         .select_as()
         .await?;
         Ok(rows.into_iter().map(Self::from).collect())
+    }
+
+    /// What the Backups page needs of all sites of a team, in one look at each. A plan that was saved after
+    /// `late` can have had a run since then.
+    pub async fn count(team_id: u64, late: Timestamp) -> laravel::Result<TeamCount> {
+        let team = i64::try_from(team_id)?;
+        let not_backed_up = DatabaseKind::Mariadb.key();
+        let now = laravel::now().timestamp();
+        let counted = db::query!(
+            // Materialized, or PostgreSQL looks for the database of a site once for each number.
+            "WITH all_sites AS MATERIALIZED (
+                SELECT sites.public_id, plans.every, plans.time_zone, plans.next_run_at, plans.updated_at,
+                    sites.database_kind <> {not_backed_up}
+                        AND EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id) AS covered
+                FROM sites LEFT JOIN backup_plans plans ON plans.site_id = sites.id
+                WHERE sites.team_id = {team} AND sites.removing_at IS NULL
+             )
+             SELECT count(*) FILTER (WHERE covered) AS covered, count(*) FILTER (WHERE NOT covered) AS others,
+                min(next_run_at) FILTER (WHERE covered AND next_run_at > {now}) AS next_run_at,
+                -- Such a plan still waits for the scheduler, or was saved with its next run after that.
+                COALESCE(jsonb_agg(jsonb_build_array(public_id, every, time_zone))
+                    FILTER (WHERE covered AND every <> 'off' AND (next_run_at <= {now} OR updated_at >= {late})), '[]') AS plans
+             FROM all_sites"
+        )
+        .select_one_as()
+        .await?;
+        Ok(counted.unwrap_or_default())
     }
 }
 

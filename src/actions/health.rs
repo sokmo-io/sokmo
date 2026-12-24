@@ -1,9 +1,13 @@
 //! The minute-by-minute `/up` check of every live site: the pulse on the site page.
 
+use std::collections::HashMap;
+
 use laravel::db;
 use laravel::model::update;
+use laravel::prelude::*;
 use laravel::task;
-use laravel::time::{Dates, ToSpan};
+use laravel::time::{Dates, Timestamp, ToSpan};
+use serde::Serialize;
 use sokmo_engine::{DeployOptions, HealthChecker, HealthError, HealthResponse, SiteTarget};
 use tokio::sync::Mutex;
 
@@ -96,6 +100,110 @@ async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Ve
 async fn save(site: &Site, answer: Answer) {
     if let Err(error) = record_answer(site, answer).await {
         tracing::warn!(site_id = site.id, %error, "could not record health check");
+    }
+}
+
+/// The sites of a team that should be checked, but were not for five minutes.
+/// Few teams have one: a healthy panel checks each of them every minute.
+#[derive(Clone, Default)]
+pub struct Unchecked(HashMap<u64, Silent>);
+
+#[derive(Clone, Copy)]
+struct Silent {
+    checked_at: Option<Timestamp>,
+    /// The last check, or the end of a deploy or domain change after it. The five minutes begin here.
+    since: Option<Timestamp>,
+}
+
+/// No site of the team is checked any more.
+#[derive(Debug, Serialize)]
+pub struct ChecksStopped {
+    /// `None` when there was no check at all.
+    pub since: Option<Timestamp>,
+}
+
+impl Unchecked {
+    /// A deploy and a change of the main domain stop the checks, and the next one comes a moment after them.
+    #[laravel::once]
+    pub async fn of_team(team_id: u64) -> laravel::Result<Unchecked> {
+        let team_id = i64::try_from(team_id)?;
+        let silent = incidents::silent_since(laravel::now().timestamp());
+        let sites: Vec<(i64, Option<Timestamp>, Option<Timestamp>)> = db::query!(
+            "SELECT s.id, c.checked_at, GREATEST(c.checked_at, d.finished_at, (
+                SELECT max(updated_at) FROM site_domain_changes WHERE site_id = s.id
+             )) FROM sites s
+             LEFT JOIN LATERAL (
+                SELECT checked_at FROM health_checks WHERE site_id = s.id ORDER BY checked_at DESC, id DESC LIMIT 1
+             ) c ON true
+             -- Only the last few deploys of a site without a check: every page asks this.
+             LEFT JOIN LATERAL (
+                SELECT max(finished_at) AS finished_at, bool_or(status IN ('queued', 'running')) AS active FROM (
+                    SELECT finished_at, status FROM deployments
+                    WHERE site_id = s.id AND (c.checked_at IS NULL OR c.checked_at < {silent})
+                    ORDER BY id DESC LIMIT 5
+                ) AS last
+             ) d ON true
+             WHERE s.team_id = {team_id} AND s.status IN ('up', 'down') AND s.current_release_id IS NOT NULL
+                AND (c.checked_at < {silent} OR c.checked_at IS NULL AND d.finished_at < {silent})
+                AND NOT COALESCE(d.active OR d.finished_at >= {silent}, false)
+                AND NOT EXISTS (
+                    SELECT 1 FROM site_domain_changes
+                    WHERE site_id = s.id AND (state = 'running' OR updated_at >= {silent})
+                )"
+        )
+        .select_as()
+        .await?;
+        Ok(Self(
+            sites
+                .into_iter()
+                .map(|(id, checked_at, since)| (id.cast_unsigned(), Silent { checked_at, since }))
+                .collect(),
+        ))
+    }
+
+    /// What people see of a site with this saved status. One that was down stays down.
+    pub fn status(&self, site_id: u64, status: SiteStatus) -> SiteStatus {
+        if status == SiteStatus::Up && self.0.contains_key(&site_id) {
+            SiteStatus::Unchecked
+        } else {
+            status
+        }
+    }
+
+    /// When a site that is shown as unchecked was checked last.
+    pub fn last_check(&self, site_id: u64, status: SiteStatus) -> Option<Timestamp> {
+        (status == SiteStatus::Unchecked).then(|| self.0.get(&site_id)?.checked_at)?
+    }
+
+    /// The sites that became unchecked after this moment.
+    pub fn after(&self, moment: Timestamp) -> Vec<u64> {
+        let silent = incidents::silent_since(moment);
+        self.0
+            .iter()
+            .filter(|(_, site)| site.since.is_some_and(|at| at >= silent))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// For `= ANY({ids}::bigint[])`.
+    pub fn ids(&self) -> String {
+        let ids: Vec<String> = self.0.keys().map(ToString::to_string).collect();
+        format!("{{{}}}", ids.join(","))
+    }
+
+    pub async fn stopped(&self, team_id: u64) -> laravel::Result<Option<ChecksStopped>> {
+        if self.0.is_empty() {
+            return Ok(None);
+        }
+        let silent = incidents::silent_since(laravel::now().timestamp());
+        let goes_on = Site::query()
+            .filter(Site::team_id.eq(team_id))
+            .filter(Site::health_checks.exists_where(HealthCheck::checked_at.ge(silent)))
+            .exists()
+            .await?;
+        Ok((!goes_on).then(|| ChecksStopped {
+            since: self.0.values().filter_map(|site| site.checked_at).max(),
+        }))
     }
 }
 

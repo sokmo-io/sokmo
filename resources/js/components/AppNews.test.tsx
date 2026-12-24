@@ -51,12 +51,15 @@ it('names the extensions that the site lacks, with a button for the ones that ca
 });
 
 it('says that PHP ended requests, and leads to the value that decides it', () => {
-    const html = (of: 'memory' | 'seconds', count: number) =>
+    const html = (of: 'memory' | 'seconds', count?: number) =>
         renderToStaticMarkup(<RanOut siteId="shop" limit={{ of, count, last: new Date().toISOString() }} />);
-    const said = (of: 'memory' | 'seconds', count: number) => html(of, count).replace(/<[^>]*>/g, '');
+    const said = (of: 'memory' | 'seconds', count?: number) => html(of, count).replace(/<[^>]*>/g, '');
     expect(said('memory', 3)).toContain('3 requests ran out of memory, and their visitors got an error page. Last ');
     expect(said('seconds', 1)).toContain(
         '1 request took too long, so PHP stopped it and the visitor got an error page. Last ',
     );
     expect(html('memory', 3)).toContain('href="/sites/shop/php"');
+    // An older agent does not know how many came after the values changed.
+    expect(said('memory')).toContain('Requests ran out of memory since the values changed, and their visitors got');
+    expect(said('seconds')).toContain('Requests took too long since the values changed, so PHP stopped them and');
 });

@@ -614,6 +614,7 @@ fn a_restart_renews_services_and_leaves_the_rest_alone() {
         "postgresql@18-main.service",
         "systemd-logind.service",
         "redis-server.service",
+        "mariadb.service",
     ];
     let mut mains = String::new();
     for (pid, name) in (50..).zip(names) {
@@ -622,6 +623,9 @@ fn a_restart_renews_services_and_leaves_the_rest_alone() {
     }
     fixture.process(1, "init.scope", ssl);
     fixture.server.mains.set(Box::leak(mains.into_boxed_str()));
+    // It is no reason to restart the MySQL of Sokmo.
+    let old = |kind| fixture.updates().is_old(kind).unwrap();
+    assert!(old(DatabaseKind::Mariadb) && old(DatabaseKind::Postgresql) && !old(DatabaseKind::Mysql));
     fixture.updates().restart_services().unwrap();
     assert_eq!(
         fixture.changes(),

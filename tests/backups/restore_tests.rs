@@ -4,6 +4,7 @@
 use crate::support;
 
 use std::collections::HashSet;
+use std::sync::Mutex;
 
 use crate::support::backups::*;
 use crate::support::s3::{Mode, local_storage};
@@ -34,10 +35,9 @@ fn at(moment: &str) -> Timestamp {
 
 /// What the server says about the job. It worked for 48 seconds.
 fn answer(state: &str, step: &str, more: &str) -> FakeResponse {
-    let id = laravel::str::uuid7();
     let finished = if state == "running" { "null" } else { "148" };
     FakeResponse::ok().stdout(format!(
-        r#"{{"answer":"job","id":"{id}","kind":"restore_database","state":"{state}","step":"{step}","started_at":100,"updated_at":148,"finished_at":{finished},"bytes":4096,"postgres":18{more}}}"#
+        r#"{{"answer":"job","id":"JOB","kind":"restore_database","state":"{state}","step":"{step}","started_at":100,"updated_at":148,"finished_at":{finished},"bytes":4096,"postgres":18{more}}}"#
     ))
 }
 
@@ -48,6 +48,8 @@ fn failed(step: &str, problem: &str) -> FakeResponse {
 /// A site with a daily schedule and one good backup.
 struct Tests {
     world: World,
+    /// The number of the job that the server was sent last.
+    job: Mutex<String>,
     backup: Backup,
 }
 
@@ -56,7 +58,11 @@ impl Tests {
         app.travel_to(at("2026-12-22T12:00:00Z"));
         let world = Box::pin(World::ready(app)).await?;
         let (backup, _) = Box::pin(world.finished()).await?;
-        let it = Self { world, backup };
+        let it = Self {
+            world,
+            job: Mutex::default(),
+            backup,
+        };
         it.schedule("daily").await.assert_redirect();
         Ok(it)
     }
@@ -105,6 +111,9 @@ impl Tests {
         let id = self.latest().await?.id;
         remote(runner).install(&self.world.app);
         Box::pin(restores::advance(&remote(runner), &Resolver::default(), id)).await?;
+        if let Some(job) = sent_job(runner) {
+            *self.job.lock().unwrap() = job;
+        }
         BackupRestore::find_or_fail(id).await
     }
 
@@ -119,7 +128,8 @@ impl Tests {
 
     async fn told(&self, answer: FakeResponse) -> laravel::Result<BackupRestore> {
         let runner = FakeRunner::new();
-        runner.on_key("job.status", answer);
+        let job = self.job.lock().unwrap().clone();
+        knows_only(&runner, &job, answer);
         Box::pin(self.advance(&runner)).await
     }
 
@@ -625,6 +635,22 @@ async fn a_restore_by_a_person_counts_only_for_the_newest_backup(app: Applicatio
 }
 
 #[laravel::test(app = local_storage)]
+async fn the_backup_with_the_newest_data_is_tested(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    // It began before the other one, and storage had it later.
+    let (late, _) = Box::pin(it.world.finished()).await?;
+    let began = it.backup.started_at.unwrap();
+    update!(Backup::query().filter(Backup::id.eq(late.id)) {
+        started_at: Some(began.minus(6.hours())),
+        finished_at: Some(began.plus(6.hours())),
+    })
+    .await?;
+    let test = Box::pin(it.due()).await?;
+    assert_eq!((test.backup_id, test.backup_at), (Some(it.backup.id), began));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn a_test_does_not_begin_after_its_night(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Tests::new(app)).await?;
     // The queue is stopped. The scheduler says so without it.
@@ -645,6 +671,135 @@ async fn a_test_does_not_begin_after_its_night(app: Application) -> laravel::Res
     assert_eq!(it.count().await?, 1);
     let next = it.plan().await?.next_test_at.unwrap();
     assert_eq!(next, due.plus(24.hours()));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn two_delays_of_a_night_count_together(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    // The panel comes back three hours late, which is in time.
+    let due = it.plan().await?.next_test_at.unwrap();
+    it.world.app.travel_to(due.plus(3.hours()));
+    Box::pin(move_restores_along()).await?;
+    let test = it.latest().await?;
+    assert_eq!(test.status, RestoreStatus::Queued);
+    // The server is free only two hours after that.
+    it.world.app.travel_to(due.plus(5.hours()));
+    let runner = server(AGENT);
+    runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
+    let late = Box::pin(it.advance(&runner)).await?;
+    assert_eq!(late.status, RestoreStatus::NotRun);
+    assert!(runner.keys().is_empty());
+    assert_eq!(it.plan().await?.next_test_at.unwrap(), due.plus(24.hours()));
+
+    // One that a person asks for has no planned time.
+    Box::pin(it.now(&it.world.owner)).await.assert_redirect();
+    it.world.app.travel(3.hours());
+    let runner = server(AGENT);
+    runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
+    assert_eq!(Box::pin(it.advance(&runner)).await?.status, RestoreStatus::Restoring);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_test_that_a_gone_worker_took_goes_with_the_schedule(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let mut test = Box::pin(it.due()).await?;
+    update!(test {
+        claimed_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    for every in ["off", "daily"] {
+        it.schedule(every).await.assert_redirect();
+    }
+    it.world.app.travel(32.minutes());
+    let runner = server(AGENT);
+    runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
+    let stopped = Box::pin(it.advance(&runner)).await?;
+    assert_eq!(stopped.status, RestoreStatus::Stopped);
+    assert_eq!(stopped.error.as_deref(), Some("The schedule was turned off."));
+    assert!(runner.keys().is_empty());
+
+    // A person can still test without a schedule.
+    Box::pin(it.now(&it.world.owner)).await.assert_redirect();
+    let runner = server(AGENT);
+    runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
+    assert_eq!(Box::pin(it.advance(&runner)).await?.status, RestoreStatus::Restoring);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_test_that_a_worker_prepares_still_looks_at_the_schedule_and_the_time(
+    app: Application,
+) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    for off in [false, true] {
+        let test = Box::pin(it.due()).await?;
+        let due = test.planned_at.unwrap();
+        let runner = server(AGENT);
+        runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
+        remote(&runner).install(&it.world.app);
+        let mut slow = remote(&runner);
+        let pause = slow.pause("agent.version");
+        let resolver = Resolver::default();
+        if !off {
+            it.world.app.travel_to(due.plus(3.hours()).plus(59.minutes()));
+        }
+        let meanwhile = async {
+            pause.started.notified().await;
+            if off {
+                it.schedule("off").await.assert_redirect();
+            } else {
+                it.world.app.travel(5.minutes());
+            }
+            pause.resume.notify_one();
+        };
+        let (more, ()) = tokio::join!(
+            Box::pin(restores::advance(&slow, &resolver, test.id)),
+            Box::pin(meanwhile)
+        );
+        assert!(!more?);
+        assert!(!runner.keys().contains(&"job.start".to_owned()), "{:?}", runner.keys());
+        let ended = BackupRestore::find_or_fail(test.id).await?;
+        if off {
+            assert_eq!(ended.status, RestoreStatus::Stopped);
+            assert_eq!(ended.error.as_deref(), Some("The schedule was turned off."));
+        } else {
+            assert_eq!(ended.status, RestoreStatus::NotRun);
+            let why = ended.error.unwrap();
+            assert!(why.starts_with("It could not start within 4 hours"), "{why}");
+            assert_eq!(it.plan().await?.next_test_at.unwrap(), due.plus(24.hours()));
+        }
+    }
+    Ok(())
+}
+
+#[path = "../../database/migrations/2026_12_24_000544_remember_planned_tests_and_due_alerts.rs"]
+mod planned_tests;
+
+const BEFORE: [&str; 2] = [
+    "ALTER TABLE backup_restores DROP COLUMN planned_at",
+    "DROP TABLE owed_notices",
+];
+
+#[laravel::test(app = local_storage)]
+async fn a_test_from_before_the_upgrade_keeps_its_time(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let due = it.plan().await?.next_test_at.unwrap();
+    it.world.app.travel_to(due.plus(3.hours()));
+    Box::pin(move_restores_along()).await?;
+    for (purpose, planned) in [(RestorePurpose::WeeklyTest, Some(due)), (RestorePurpose::TestNow, None)] {
+        let mut test = it.latest().await?;
+        update!(test { purpose }).await?;
+        laravel::db::transaction(async |tx| {
+            for sql in BEFORE {
+                tx.query(sql).statement().await?;
+            }
+            planned_tests::migrate(tx).await
+        })
+        .await?;
+        assert_eq!(it.latest().await?.planned_at, planned);
+    }
     Ok(())
 }
 
@@ -825,6 +980,7 @@ async fn a_backup_of_mysql_is_tested_too_unless_the_server_is_older(app: Applica
         .follow(&asked, mysql_job(&asked, file.len(), "8.4.2", "[]"))
         .await?;
     let it = Tests {
+        job: Mutex::default(),
         world,
         backup: backup.clone(),
     };

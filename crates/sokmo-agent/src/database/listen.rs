@@ -51,6 +51,31 @@ pub(super) fn addresses(host: &impl Host) -> Result<Vec<IpAddr>> {
     Ok(std::iter::once(LOCAL).chain(wanted).collect())
 }
 
+/// The addresses that sites use and that the server has, but where the program does not listen: it
+/// started before they were there. Nothing for one that does not run.
+pub fn missing(host: &impl Host, kind: DatabaseKind) -> Result<Vec<IpAddr>> {
+    let mut wanted: BTreeSet<IpAddr> = remote_db::addresses(host, kind)?.into_iter().collect();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let port = kind.port();
+    let listeners = host.exec("/usr/bin/ss", &["-Hltn", &format!("sport = :{port}")])?;
+    let places: Vec<&str> = listeners
+        .lines()
+        .filter_map(|line| Some(line.split_whitespace().nth(3)?.rsplit_once(':')?.0))
+        .collect();
+    if places.is_empty() || places.contains(&"*") {
+        return Ok(Vec::new());
+    }
+    let there = of_this_server(host)?;
+    wanted.retain(|address| {
+        let everywhere = if address.is_ipv4() { "0.0.0.0" } else { "[::]" };
+        let bound = |place: &&str| **place == *everywhere || place.trim_matches(['[', ']']).parse() == Ok(*address);
+        there.contains(address) && !places.iter().any(bound)
+    });
+    Ok(wanted.into_iter().collect())
+}
+
 fn write(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<()> {
     drop_in(host, program, addresses)?;
     mysql_config::write_listen(host, addresses)

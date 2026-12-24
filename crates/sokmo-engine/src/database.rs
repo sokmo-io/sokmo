@@ -167,7 +167,8 @@ pub fn database_name(site_id: u64) -> String {
 /// site carries on where the first stopped, while a role or database of that name that Sokmo did not
 /// make for this site stops the setup instead of being taken over.
 ///
-/// Even a slow or failed password statement stays out of the server's log.
+/// Even a slow or failed password statement stays out of the server's log. It comes last, so that an app
+/// keeps its password when something before it fails.
 pub fn database_sql(name: &str, password: &str, owner: &str) -> Result<String, &'static str> {
     if password.is_empty() || !password.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err("The database password must be letters and digits.");
@@ -181,10 +182,10 @@ SET log_min_error_statement = 'panic';
 SET pg_stat_statements.track = 'none';
 SET password_encryption = 'scram-sha-256';
 {guard}
-ALTER ROLE "{name}" WITH LOGIN PASSWORD '{password}';
 SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\gexec
 REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
 GRANT ALL ON DATABASE "{name}" TO "{name}";
+ALTER ROLE "{name}" WITH LOGIN PASSWORD '{password}';
 "#
     );
 
@@ -468,6 +469,8 @@ pub fn drop_logins_sql(site: &str, owner: &str, login: Option<&str>) -> Result<S
 
 /// Fixed read-only site report.
 pub const DATABASE: &str = r"BEGIN READ ONLY;
+SET LOCAL lock_timeout = '3s';
+SET LOCAL statement_timeout = '12s';
 SET LOCAL search_path = pg_catalog;
 WITH tables AS MATERIALIZED (
     SELECT schemaname || '.' || relname AS name, pg_total_relation_size(relid) AS bytes
@@ -486,10 +489,15 @@ COMMIT;
 ";
 
 // The runner cuts lines at 16 KiB. Split JSON on character boundaries, including for UTF-8 errors.
+/// What PostgreSQL says when something else holds a table for longer than a question waits.
+pub const LOCKED: &str = "due to lock timeout";
+
 /// Fixed read-only site report. Laravel for Rust and Laravel PHP name and type some queue columns
 /// differently, so it looks at them first. Only PostgreSQL 16 and later can check JSON without an
 /// error. For 15 it takes the names out of the text, and leaves out one with an escaped character.
 pub const QUEUE: &str = r#"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+SET LOCAL lock_timeout = '3s';
+SET LOCAL statement_timeout = '12s';
 SET LOCAL search_path = pg_catalog;
 SET LOCAL TIME ZONE 'UTC';
 SELECT to_regclass('public.jobs') IS NOT NULL AND to_regclass('public.failed_jobs') IS NOT NULL AS ready \gset
