@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { RemoveSite } from '@/components/RemoveSite';
-import type { ServerDetail, SiteDetail } from '@/types/models';
+import type { DatabaseCopy, ServerDetail, SiteDetail } from '@/types/models';
 import type { ServerVisitors, VisitorAnswer } from '@/types/pages';
 
 import { VisitorsCard } from './VisitorsCard';
@@ -188,18 +188,21 @@ it('opens a sheet for each question on a phone', () => {
 });
 
 const site = { id: 'x', name: 'shop', domain: 'shop.example.com', server_id: 's1', server_name: 'web-1' };
-const removal = (over: Partial<SiteDetail>) => {
+const removal = (over: Partial<SiteDetail>, databaseCopy: DatabaseCopy | null = null) => {
+    rerender(over, databaseCopy);
+    press('Delete site');
+};
+const rerender = (over: Partial<SiteDetail>, databaseCopy: DatabaseCopy | null) =>
     show(
         <RemoveSite
             site={{ ...site, ...over } as SiteDetail}
-            database={undefined as never}
+            database={databaseCopy ? 'local' : (undefined as never)}
             databaseHost={undefined as never}
+            databaseCopy={databaseCopy}
             access={undefined as never}
             insteadSites={[{ id: 'b', name: 'blog', domain: 'blog.example.com' }]}
         />,
     );
-    press('Delete site');
-};
 
 it('asks what takes the place of the default site before it goes', () => {
     removal({ default_for: ['address', 'domain'] });
@@ -229,4 +232,39 @@ it('does not ask that for any other site', () => {
     type(dialog().querySelector('input') as HTMLInputElement, 'shop');
     press('Delete site', dialog());
     expect(remove.mock.calls[0][1]).toEqual({ confirmation: 'shop', drop_database: false });
+});
+
+it('shows the second database that goes along, and names the one that was seen', () => {
+    const copy: DatabaseCopy = {
+        name: 'shop_restored_1',
+        backup_at: '2026-12-20T02:00:00Z',
+        switched_at: null,
+        bytes: 2048,
+    };
+    removal({ default_for: [] }, copy);
+    expect(dialog().textContent).toContain('The database restored from the backup of');
+    expect(dialog().textContent).toContain('Also delete both databases');
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    press('Continue', dialog());
+    expect(dialog().textContent).toContain('its two databases are gone');
+
+    // Somebody switches meanwhile. The request still names what the picture showed.
+    const old = { ...copy, name: 'shop_before_1', switched_at: '2026-12-24T09:00:00Z' };
+    rerender({ default_for: [] }, old);
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    const [, data, sent] = remove.mock.calls[0];
+    expect(data).toEqual({ confirmation: 'shop', drop_database: true, database_copy: 'shop_restored_1' });
+
+    // The panel refuses, and the picture of now comes back.
+    act(() => {
+        sent.fail({ drop_database: 'Look again at what goes with it.' });
+    });
+    expect(dialog().textContent).toContain('Step 1 of 2');
+    expect(dialog().textContent).toContain('Look again at what goes with it.');
+    expect(dialog().textContent).toContain('shop_before_1');
+    expect(dialog().textContent).toContain('is only in the old database');
+    press('Continue', dialog());
+    press('Delete site', dialog());
+    expect(remove.mock.calls[1][1]).toMatchObject({ database_copy: 'shop_before_1' });
 });

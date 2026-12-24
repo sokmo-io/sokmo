@@ -8,11 +8,12 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use serde::Serialize;
 use serde_json::json;
 
 use super::{backup_plans::MISSING_AFTER_DAYS, storage};
 use crate::jobs::DeleteOldBackups;
-use crate::models::{ActorType, AuditLog, Backup, BackupStatus, StorageConnection};
+use crate::models::{ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupStatus, StorageConnection};
 use crate::services::object_storage::{Bucket, StorageError};
 use crate::services::public_http::Resolver;
 use crate::support::counted;
@@ -49,25 +50,27 @@ pub async fn delete_old() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Marks the backups to delete. All rules are in this one statement, and the last line looks again
-/// at what another worker may have changed.
+/// Marks the backups to delete. The first statement has all rules but the last one, and locks what it
+/// finds. A restore locks its backup too, so the second statement sees every restore that began.
 ///
 /// - Only backups that the schedule made, of a site that still exists and has its schedule on.
 /// - Older than the plan keeps them.
 /// - Never the last three good ones, nor the last one that passed a restore test.
-/// - Nothing at all while backups fail, or when the newest good one is older than two days: then
-///   the old ones may soon be all there is.
+/// - Nothing at all while backups or their restore tests fail, or when the newest good one is older
+///   than two days: then the old ones may soon be all there is.
 /// - Never one that a restore is reading.
 async fn mark() -> laravel::Result<u64> {
     let now = laravel::now();
     let recent = now.minus(MISSING_AFTER_DAYS.days()).timestamp();
     let now = now.timestamp();
     let kept = ALWAYS_KEPT;
-    db::query!(
-        "WITH live AS (
+    db::transaction(async |_| {
+        let past: Vec<(i64,)> = db::query!(
+            "WITH live AS (
             SELECT plans.site_id, plans.keep_days FROM backup_plans plans
             JOIN sites ON sites.id = plans.site_id
-            WHERE plans.every <> 'off' AND plans.failing_since IS NULL AND sites.removing_at IS NULL
+            WHERE plans.every <> 'off' AND plans.failing_since IS NULL AND plans.test_failing_since IS NULL
+                AND sites.removing_at IS NULL
             ORDER BY plans.id
             FOR SHARE OF plans
          ), good AS (
@@ -79,20 +82,29 @@ async fn mark() -> laravel::Result<u64> {
             FROM backups JOIN live ON live.site_id = backups.site_id
             WHERE backups.status = 'succeeded'
          )
-         UPDATE backups SET status = 'expired', clean_up_at = {now}, updated_at = {now}
-         FROM good
-         WHERE good.id = backups.id
-            AND backups.trigger = 'schedule'
+         SELECT backups.id FROM backups JOIN good ON good.id = backups.id
+         WHERE backups.trigger = 'schedule'
             AND backups.finished_at < {now}::timestamptz - good.keep_days * interval '1 day'
             AND good.place > {kept}
             AND NOT (backups.restore_tested_at IS NOT NULL AND good.tested_place = 1)
             AND good.newest > {recent}
-            AND NOT EXISTS (
+            AND backups.status = 'succeeded'
+         ORDER BY backups.id
+         FOR UPDATE OF backups"
+        )
+        .select_as()
+        .await?;
+        let ids = past.iter().map(|(id,)| id.to_string()).collect::<Vec<_>>().join(",");
+        let ids = format!("{{{ids}}}");
+        db::query!(
+            "UPDATE backups SET status = 'expired', clean_up_at = {now}, updated_at = {now}
+             WHERE id = ANY({ids}::bigint[]) AND NOT EXISTS (
                 SELECT FROM backup_restores WHERE backup_id = backups.id AND status IN ('queued', 'restoring')
-            )
-            AND backups.status = 'succeeded'"
-    )
-    .update()
+             )"
+        )
+        .update()
+        .await
+    })
     .await
 }
 
@@ -192,8 +204,22 @@ async fn record(team_id: u64, mut domains: Vec<String>) -> laravel::Result<()> {
     Ok(())
 }
 
-/// When nothing is deleted for a site because its backups do not work, as the page shows it.
-pub fn paused(failing_since: Option<Timestamp>, last_good_at: Option<Timestamp>) -> bool {
+/// What has to work again before old backups of a site are deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitsFor {
+    Backup,
+    RestoreTest,
+}
+
+/// Why nothing is deleted for a site, as the page shows it.
+pub fn paused(plan: &BackupPlan, last_good_at: Option<Timestamp>) -> Option<WaitsFor> {
     let recent = laravel::now().minus(MISSING_AFTER_DAYS.days()).timestamp();
-    failing_since.is_some() || last_good_at.is_some_and(|at| at <= recent)
+    if plan.every == BackupEvery::Off {
+        None
+    } else if plan.failing_since.is_some() || last_good_at.is_some_and(|at| at <= recent) {
+        Some(WaitsFor::Backup)
+    } else {
+        plan.test_failing_since.map(|_| WaitsFor::RestoreTest)
+    }
 }

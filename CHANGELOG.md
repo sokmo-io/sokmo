@@ -7,6 +7,31 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A restore no longer starts from a backup that is being deleted. Sokmo marks the backup first and deletes its file then, so
+a restore either comes first and keeps the file, or is told to take another one. When the storage does not delete the
+file, the backup is a good one again. The hourly clean-up looks for restores after it has locked a backup, not before.
+
+The security page now says when the backups of a site do not restore. A failed restore test is there at once, with its
+reason, until a test works. Before, every failed test started the 3 weeks again, and the check stayed fine. A site that
+never had a test is found 3 weeks after its schedule was turned on, there and on its **Backups** tab.
+
+Old backups stay while the restore tests of a site fail. They may be the only ones that still work. The **Backups** tab
+says so.
+
+The page no longer says that a switch to restored data did not start when the server is doing it. That could happen when
+the database of the panel was away for a moment. **Go back to the old data** was gone then too. A backup that runs is no
+longer thrown away for the same reason.
+
+A switch to restored data happens within minutes, or not at all. When the queue of Sokmo stood still, a switch could start
+hours after somebody confirmed it, and take the new orders of a shop away. Now it is called off after 5 minutes, nothing
+is changed, and the page says why. The same goes for going back.
+
+Deleting a site shows the second database that a restore left on the server, with its name, date and size. It goes only
+when you saw it. Before, **Also delete the database** took it along without a word. The Diary names both.
+
+Removing a database after a restore removes the one that you saw. When somebody switched the site in the meantime, an old
+page could remove the other one, with the newest data in it. Now Sokmo refuses and asks you to look again.
+
 A command of Sokmo no longer gets lost while somebody guesses SSH passwords on the server. The SSH server then hangs up on
 new connections at random. Sokmo tries again, up to three times, when the server hung up before the sign-in. A command that
 may have started never runs twice.

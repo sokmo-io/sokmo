@@ -104,8 +104,10 @@ pub struct SiteBackup {
     pub last: Option<i64>,
     /// The last time one was put back and had every table.
     pub tested: Option<i64>,
-    /// None was put back for 3 weeks although it was due.
+    /// None was put back for 3 weeks, or since the schedule is on.
     pub test_overdue: bool,
+    /// Why the last test failed, when none worked since.
+    pub test_failed: Option<String>,
 }
 
 /// See [`SiteBackup::state`].
@@ -210,6 +212,7 @@ pub enum Kind {
     NoSchedule,
     BackupLate,
     NotTested,
+    TestFailed,
 }
 
 /// What a person can do about a finding.
@@ -274,6 +277,7 @@ impl Kind {
             Self::NoSchedule => "sites have no backup schedule",
             Self::BackupLate => "sites have no new backup",
             Self::NotTested => "sites have no tested backup",
+            Self::TestFailed => "sites have a backup that could not be restored",
         };
         format!("{count} {what}")
     }
@@ -1287,19 +1291,33 @@ fn restore_tests(needs: &Needs) -> Said {
         return Said::DoesNotApply;
     }
     let findings = planned
-        .filter(|site| site.test_overdue)
+        .filter(|site| site.test_overdue || site.test_failed.is_some())
         .map(|site| {
-            Finding::new(
-                Kind::NotTested,
-                site.site.to_string(),
-                format!("No backup of {} was tested for 3 weeks", site.name),
-                Step::open(Page::Backups),
-            )
-            .label(&site.name)
-            .seen([match site.tested {
+            // A backup that does not work is worse than one that nobody tried.
+            let (kind, title) = match site.test_failed {
+                Some(_) => (
+                    Kind::TestFailed,
+                    format!("The last backup of {} could not be restored", site.name),
+                ),
+                None => (
+                    Kind::NotTested,
+                    format!("No backup of {} was tested for 3 weeks", site.name),
+                ),
+            };
+            let reason = site.test_failed.iter().map(Seen::text);
+            let last = match site.tested {
                 Some(at) => Seen::at("The last good test", at),
                 None => Seen::text("No test has worked yet"),
-            }])
+            };
+            let finding = Finding::new(kind, site.site.to_string(), title, Step::open(Page::Backups))
+                .label(&site.name)
+                .seen(reason.chain([last]));
+            match kind {
+                Kind::TestFailed => {
+                    finding.note("It would not bring the data back. Sokmo keeps the old ones until a test works.")
+                }
+                _ => finding,
+            }
         })
         .collect();
     Said::of(findings, || {

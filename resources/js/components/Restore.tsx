@@ -168,7 +168,9 @@ export function RestoreCard({
     disk: BackupDisk | null;
     canManage: boolean;
 }) {
-    const [asking, setAsking] = useState<'switch' | 'back' | 'remove' | null>(null);
+    const [asking, setAsking] = useState<'switch' | 'back' | null>(null);
+    /** The restore as it was when a person asked to remove its copy. */
+    const [removing, setRemoving] = useState<Restore | null>(null);
     const { busy, error, visit } = useAsk();
     const look = lookFor(restoreStatus, restore.status);
     const { status } = restore;
@@ -220,7 +222,7 @@ export function RestoreCard({
                         )}
                         {status === 'ready' && (
                             <>
-                                <Button variant="default" aria-haspopup="dialog" onClick={() => setAsking('remove')}>
+                                <Button variant="default" aria-haspopup="dialog" onClick={() => setRemoving(restore)}>
                                     Remove
                                 </Button>
                                 <Button variant="primary" aria-haspopup="dialog" onClick={() => setAsking('switch')}>
@@ -230,7 +232,7 @@ export function RestoreCard({
                         )}
                         {status === 'live' && (
                             <>
-                                <Button variant="default" aria-haspopup="dialog" onClick={() => setAsking('remove')}>
+                                <Button variant="default" aria-haspopup="dialog" onClick={() => setRemoving(restore)}>
                                     Remove the old one
                                 </Button>
                                 <Button variant="default" aria-haspopup="dialog" onClick={() => setAsking('back')}>
@@ -268,9 +270,9 @@ export function RestoreCard({
                 siteName={siteName}
             />
             <RemoveDialog
-                open={asking === 'remove'}
-                onClose={() => setAsking(null)}
-                restore={restore}
+                asked={removing}
+                now={restore}
+                onClose={() => setRemoving(null)}
                 siteName={siteName}
                 disk={disk}
             />
@@ -649,21 +651,24 @@ function GoBackDialog({
     );
 }
 
+/** It stays as it was when it opened, and removes only the database that it shows. */
 function RemoveDialog({
-    open,
+    asked: seen,
+    now,
     onClose,
-    restore,
     siteName,
     disk,
 }: {
-    open: boolean;
+    asked: Restore | null;
+    now: Restore;
     onClose: () => void;
-    restore: Restore;
     siteName: string;
     disk: BackupDisk | null;
 }) {
     const { busy, error, clear, visit } = useAsk();
+    const restore = useShown(seen) ?? now;
     const live = isLive(restore);
+    const moved = seen !== null && !busy && (now.id !== seen.id || now.status !== seen.status);
     const boxes = asked(restore, live ? 0 : 1, <StatusChip tone="bad">goes away</StatusChip>, 'going');
 
     function close() {
@@ -673,7 +678,7 @@ function RemoveDialog({
 
     return (
         <Dialog
-            open={open}
+            open={seen !== null}
             onClose={close}
             locked={busy}
             className={wide}
@@ -691,13 +696,19 @@ function RemoveDialog({
                 used={live ? 1 : 0}
             />
             <RoomBar disk={disk} needed={live ? restore.live_bytes : restore.restored_bytes} back />
-            <FormAlert messages={[error]} />
+            <FormAlert messages={[moved ? 'This restore has moved on. Look at the page again.' : error]} />
             <ActionBar cancel={close} busy={busy} focusCancel>
                 <Button
                     variant="destructive"
+                    disabled={moved}
                     loading={busy}
                     loadingText="Removing"
-                    onClick={() => router.delete(`/restores/${restore.id}`, visit(close))}
+                    onClick={() =>
+                        router.delete(`/restores/${restore.id}`, {
+                            data: { database: boxes[live ? 0 : 1].name },
+                            ...visit(close),
+                        })
+                    }
                 >
                     Remove database
                 </Button>

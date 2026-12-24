@@ -56,7 +56,7 @@
 **Settled while building slice 3:**
 
 - Retention deletes only what the schedule made. A backup that a person started stays until a person deletes it.
-- It deletes nothing for a site while its backups fail, while its last good one is older than 2 days, or while its schedule is off.
+- It deletes nothing for a site while its backups fail, while its restore tests fail, while its last good one is older than 2 days, or while its schedule is off.
 - The second try follows every failure of a scheduled backup, not only a run without a result, 10 minutes later. A backup that a person started is not tried again: they see the reason.
 - Deployers may change a schedule, but only admins and the owner may shorten how long backups stay, because that deletes some.
 - Each site has its own row, because its minute, its last choice and its state are its own. `backup_defaults` holds the plan that a team's new sites get.
@@ -86,7 +86,9 @@ pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.d
 - **Marks.** A copy carries the comment `sokmo:<site>:<job>`. The agent renames and removes only databases with the mark of the same site, so a database that somebody named alike is safe.
 - **Extensions.** The site's role adds the trusted ones. Others are added by `postgres` first, and only when the site's own database has them: a dump is no reason to give a site more.
 - **Disk.** Free space must cover the larger of the live database and four times the backup, what the write-ahead log may still grow, and 512 MiB. The agent looks again every 5 seconds and gives up before the site runs out.
-- **A switch does not wait in line.** A person confirmed it for now. If a deploy or a backup is in the way, it is refused, not done later.
+- **A switch does not wait in line.** A person confirmed it for now. If a deploy or a backup is in the way, it is refused, not done later. If no server got it within 5 minutes, because the queue stood still, it is called off.
+- **A removal names its database.** A switch makes the other database the copy, so a request to remove one, or to delete the site with its database, carries the name that the person saw. Another name is refused.
+- **The server's word counts.** Once the server took a job, trouble in the panel does not end the restore. The minute's check asks for the job by its ID.
 - **The job for slice 5** is the same one without a name to keep: it restores, checks, counts and removes.
 
 ## 5b. MySQL

@@ -28,7 +28,7 @@ import { useStuck } from '@/hooks/useStuck';
 import { useRoomy } from '@/hooks/useWide';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
-import { calendarDay, dayHeading, dayKey, formatNumber, plural, pluralWord } from '@/lib/format';
+import { calendarDay, dayHeading, dayKey, formatList, formatNumber, plural, pluralWord } from '@/lib/format';
 import { ariaKeys } from '@/lib/hotkeys';
 import { mergePages, type Pages } from '@/lib/liveFeed';
 import { aRole } from '@/lib/roles';
@@ -435,6 +435,8 @@ function sentence(entry: AuditEntry): string {
         if (entry.meta?.panel_only) return `removed the site ${target} from the panel only.`;
         if (entry.meta?.database === 'left')
             return `removed the site ${target}. Its database stays on a server that did not answer.`;
+        if (entry.meta?.database === 'dropped' && entry.meta.names)
+            return `removed the site ${target} and deleted its databases ${formatList(entry.meta.names)}.`;
         if (entry.meta?.database === 'dropped') return `removed the site ${target} and deleted its database and role.`;
         if (entry.meta?.database === 'kept')
             return `removed the site ${target} and kept its database with access revoked.`;
@@ -1156,7 +1158,9 @@ function EntryFacts({ entry }: { entry: AuditEntry }) {
     }
     if (meta.changed) rows.push({ label: 'Changed', value: meta.changed.join(', ') });
     if (meta.names) {
-        rows.push({ label: entry.action.startsWith('backup.') ? 'Sites' : 'Moved', value: meta.names.join(', ') });
+        const label =
+            entry.action === 'site.delete' ? 'Databases' : entry.action.startsWith('backup.') ? 'Sites' : 'Moved';
+        rows.push({ label, value: meta.names.join(', ') });
     }
     if (meta.required_scope || meta.held_scope) {
         rows.push({

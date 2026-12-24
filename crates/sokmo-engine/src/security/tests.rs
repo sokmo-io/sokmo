@@ -136,6 +136,7 @@ fn healthy() -> (SecurityFacts, Needs) {
         last: Some(NOW - 3600),
         tested: Some(NOW - 3 * DAY),
         test_overdue: false,
+        test_failed: None,
     };
     let needs = Needs {
         now: NOW,
@@ -494,6 +495,16 @@ fn each_problem_is_named_by_its_own_check_and_by_no_other() {
             C::RestoreTests,
             K::NotTested,
             "No backup of blog was tested for 3 weeks",
+        ),
+        (
+            "a failed test, which is worse than none",
+            |_, n| {
+                n.backups[1].test_overdue = true;
+                n.backups[1].test_failed = Some("The backup is damaged.".into());
+            },
+            C::RestoreTests,
+            K::TestFailed,
+            "The last backup of blog could not be restored",
         ),
     ];
     for (name, change, check, kind, title) in cases {

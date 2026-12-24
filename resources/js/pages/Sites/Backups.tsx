@@ -308,7 +308,7 @@ function SafetyCard({
     const last = nights[lastNight(states)];
     const trouble: NightState | null = without > 0 ? last.state : plan?.failing || firstFailed ? 'failed' : null;
     const why = without > 0 ? nightNote(last) : firstFailed && !running ? rows[0].error : null;
-    const keepsOld = plan?.keeps_old && plan.state === 'problem';
+    const keepsOld = plan?.keeps_old === 'backup' && plan.state === 'problem';
     const good: NightState = last_good ? (last_good.tested_at ? 'tested' : 'saved') : 'unknown';
     // A copy that does not restore is as bad as none.
     const broken = tests.last?.status === 'failed';
@@ -342,6 +342,11 @@ function SafetyCard({
                                 {without === 1 &&
                                     `The copy of last night ${last.state === 'failed' ? 'failed' : 'was missed'}. `}
                                 {why}
+                            </p>
+                        )}
+                        {plan?.keeps_old === 'restore_test' && (
+                            <p className="text-[12.5px] leading-relaxed text-fg-2">
+                                Until a restore test works, Sokmo deletes no old copies.
                             </p>
                         )}
                         {trouble && !running && (next || keepsOld) && (

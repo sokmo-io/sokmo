@@ -739,10 +739,9 @@ async fn a_deployer_can_test_now_and_stop_it(app: Application) -> laravel::Resul
 }
 
 #[laravel::test(app = local_storage)]
-async fn three_weeks_without_a_test_are_said_and_old_tests_go(app: Application) -> laravel::Result<()> {
+async fn three_weeks_without_a_test_are_said(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Tests::new(app)).await?;
     Box::pin(it.ends(answer("succeeded", "counting_rows", RESTORED))).await?;
-    let passed = it.latest().await?.id;
     for _ in 0..3 {
         assert_eq!(it.page().await["tests"]["overdue"], false);
         let test = Box::pin(it.ends(failed("reading_backup", "disk_space"))).await?;
@@ -751,6 +750,33 @@ async fn three_weeks_without_a_test_are_said_and_old_tests_go(app: Application) 
     let tests = it.page().await["tests"].clone();
     assert_eq!(tests["overdue"], true);
     assert_eq!(tests["last"]["status"], "skipped");
+    // Without any test the time counts from the day the schedule was turned on.
+    let plan = BackupPlan::query().filter(BackupPlan::site_id.eq(it.world.site.id));
+    let turned_on = |days: i64| Some(laravel::now().minus(days.days()).timestamp());
+    update!(plan.clone() {
+        turned_on_at: turned_on(20)
+    })
+    .await?;
+    assert_eq!(it.page().await["tests"]["overdue"], false);
+    BackupRestore::query().delete().await?;
+    assert_eq!(it.page().await["tests"]["overdue"], false);
+    update!(plan {
+        turned_on_at: turned_on(22)
+    })
+    .await?;
+    assert_eq!(it.page().await["tests"]["overdue"], true);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn old_tests_go_and_the_last_good_one_stays(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.ends(answer("succeeded", "counting_rows", RESTORED))).await?;
+    let passed = it.latest().await?.id;
+    for _ in 0..3 {
+        Box::pin(it.ends(failed("reading_backup", "disk_space"))).await?;
+    }
+    let tests = it.page().await["tests"].clone();
     let states: Vec<_> = tests["weeks"]
         .as_array()
         .unwrap()

@@ -121,6 +121,47 @@ impl World {
     }
 }
 
+/// The panel's database does not answer the next read of a row in `table` that has a job. Only that one.
+pub async fn next_read_fails(table: &str) -> laravel::Result<()> {
+    let sql = [
+        "CREATE SEQUENCE reads_with_a_job".to_owned(),
+        "CREATE FUNCTION panel_answers() RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN
+            IF nextval('reads_with_a_job') = 1 THEN RAISE EXCEPTION 'the database is away'; END IF;
+            RETURN true;
+         END $$"
+            .to_owned(),
+        format!("ALTER TABLE {table} RENAME TO {table}_behind"),
+        format!("CREATE VIEW {table} AS SELECT * FROM {table}_behind WHERE job_id IS NULL OR panel_answers()"),
+    ];
+    for sql in sql {
+        statement(sql).await?;
+    }
+    Ok(())
+}
+
+/// Ends [`next_read_fails`], and returns whether a read did fail.
+pub async fn reads_work_again(table: &str) -> laravel::Result<bool> {
+    let failed = laravel::db::query!("SELECT is_called FROM reads_with_a_job")
+        .scalar::<bool>()
+        .await?
+        .unwrap_or_default();
+    for sql in [
+        format!("DROP VIEW {table}"),
+        format!("ALTER TABLE {table}_behind RENAME TO {table}"),
+        "DROP FUNCTION panel_answers".to_owned(),
+        "DROP SEQUENCE reads_with_a_job".to_owned(),
+    ] {
+        statement(sql).await?;
+    }
+    Ok(failed)
+}
+
+async fn statement(sql: String) -> laravel::Result<()> {
+    let sql: &'static str = sql.leak();
+    laravel::db::default_connection()?.query(sql).statement().await?;
+    Ok(())
+}
+
 /// The session of someone who just confirmed who they are.
 pub fn confirmed() -> serde_json::Value {
     json!({ "security.confirmed_at": laravel::now().timestamp().as_second() })

@@ -8,6 +8,7 @@ use super::backup_nights::{self, Night};
 use super::backups::KeyState;
 use super::restore_tests::RestoreTests;
 use crate::actions::backup_coverage::{Coverage, OldServer};
+use crate::actions::backup_retention::WaitsFor;
 use crate::actions::{backup_retention, backups, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
@@ -29,8 +30,8 @@ pub struct PlanState {
     turned_on_by: Option<String>,
     state: Coverage,
     failing: bool,
-    /// Old backups stay for now, because new ones do not work.
-    keeps_old: bool,
+    /// Old backups stay for now, until this works again.
+    keeps_old: Option<WaitsFor>,
 }
 
 /// The disk that the database is on, from the last reading of its server.
@@ -133,7 +134,7 @@ impl SiteBackups {
             PlanState {
                 state: Coverage::of(plan.every, plan.failing_since, plan.turned_on_at, last_good_at),
                 failing: plan.failing_since.is_some(),
-                keeps_old: backup_retention::paused(plan.failing_since, last_good_at),
+                keeps_old: backup_retention::paused(&plan, last_good_at),
                 every: plan.every,
                 keep_days: plan.keep_days,
                 storage: connection.map(|connection| connection.id),

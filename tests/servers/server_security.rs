@@ -4,8 +4,8 @@ use crate::support;
 
 use app::jobs::{LookAtSecurity, ServerUpkeep};
 use app::models::{
-    AccessToken, AuditLog, Membership, SecurityAcceptance, Server, ServerRole, ServerSecurity, Site, SiteDatabase,
-    Team, TeamRole, TokenScope, User,
+    AccessToken, AuditLog, BackupEvery, BackupPlan, BackupRestore, Membership, RestorePurpose, RestoreStatus,
+    SecurityAcceptance, Server, ServerRole, ServerSecurity, Site, SiteDatabase, Team, TeamRole, TokenScope, User,
 };
 use laravel::model::{create, joined, update};
 use laravel::queue;
@@ -543,6 +543,94 @@ async fn a_site_with_its_database_elsewhere_counts_once(app: Application) -> lar
         .iter()
         .find(|thing| thing["title"] == json!(title));
     assert_eq!(backups.unwrap()["servers"].as_array().unwrap().len(), 2, "{things}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_without_a_restore_test_that_worked_is_found(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let mut web = Server::find_or_fail(site.server_id).await?;
+    update!(web {
+        ssh_user: "sokmo",
+        agent_private_key: "fake key",
+        host_key: Some("[192.0.2.1]:22 ssh-ed25519 AAAA"),
+        agent_version: Some("0.15.0".to_owned()),
+    })
+    .await?;
+    create!(SiteDatabase {
+        site_id: site.id,
+        name: "shop",
+        username: "shop"
+    })
+    .await?;
+    let ago = |days: i64| laravel::now().minus(days.days()).timestamp();
+    let mut plan = create!(BackupPlan {
+        team_id: team.id,
+        site_id: site.id,
+        every: BackupEvery::Daily,
+        keep_days: 14,
+        time_zone: "UTC",
+        turned_on_at: Some(ago(5)),
+    })
+    .await?;
+    let test = async |days: i64, status: RestoreStatus| {
+        let passed = status == RestoreStatus::Passed;
+        create!(BackupRestore {
+            team_id: team.id,
+            site_id: Some(site.id),
+            server_id: Some(web.id),
+            site_name: &site.name,
+            domain: &site.domain,
+            restored_name: "",
+            database_name: "shop",
+            actor: "The schedule",
+            purpose: RestorePurpose::WeeklyTest,
+            status,
+            error: (!passed).then(|| "The backup is damaged.".to_owned()),
+            backup_at: ago(days),
+            backup_bytes: 1_i64,
+            ready_at: passed.then(|| ago(days)),
+            finished_at: Some(ago(days)),
+        })
+        .await
+    };
+    answers(&app, &facts());
+    let found = async || {
+        look(&app, &web).await;
+        let page = app.get("/servers/security").acting_as(&owner).await;
+        let things = prop(&page, "fleet.things");
+        let things = things.as_array().unwrap().iter();
+        let of_tests = things.filter(|thing| thing["check"] == "restore_tests");
+        of_tests.map(|thing| thing["title"].clone()).collect::<Vec<_>>()
+    };
+    let untested = json!(format!("No backup of {} was tested for 3 weeks", site.name));
+    let broken = json!(format!("The last backup of {} could not be restored", site.name));
+
+    // A new schedule has time, and then a site that had no test at all is found too.
+    assert_eq!(found().await, [] as [Value; 0]);
+    update!(plan {
+        turned_on_at: Some(ago(22))
+    })
+    .await?;
+    assert_eq!(found().await, [untested]);
+
+    // Tests that fail every week are found, once.
+    for days in [22, 15, 8, 1] {
+        test(days, RestoreStatus::Failed).await?;
+    }
+    update!(plan {
+        test_failing_since: Some(ago(22))
+    })
+    .await?;
+    assert_eq!(found().await, [broken]);
+
+    test(0, RestoreStatus::Passed).await?;
+    update!(plan {
+        test_failing_since: None::<laravel::time::Timestamp>
+    })
+    .await?;
+    assert_eq!(found().await, [] as [Value; 0]);
     Ok(())
 }
 

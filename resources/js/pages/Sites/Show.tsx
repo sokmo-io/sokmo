@@ -277,6 +277,7 @@ export default function SitesShow({
     instead_sites,
     database,
     database_choice,
+    database_copy,
     database_host,
     database_disk,
     database_login_change,
@@ -860,6 +861,7 @@ export default function SitesShow({
                                 site={site}
                                 database={database_choice}
                                 databaseHost={database_host}
+                                databaseCopy={database_copy}
                                 access={ssh_access}
                                 insteadSites={instead_sites}
                             />
@@ -1041,6 +1043,7 @@ export default function SitesShow({
                                     site={site}
                                     database={database_choice}
                                     databaseHost={database_host}
+                                    databaseCopy={database_copy}
                                     access={ssh_access}
                                     insteadSites={instead_sites}
                                 />

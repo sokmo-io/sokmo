@@ -93,7 +93,7 @@ The tab says when a test last passed, what it found and how long it took, with a
 | Skipped | The server has too little free disk for a second copy | The next one is in a week. No alert |
 | Could not run | The server was away or busy, or something else stopped the work. This says nothing about the backup | Sokmo tries again the next night. No alert |
 
-If PostgreSQL or MySQL refuses a part of the backup, Sokmo tests it a second time before it says that the backup is bad, because a restart of the program looks the same. After 3 weeks without a test, the tab says so.
+If PostgreSQL or MySQL refuses a part of the backup, Sokmo tests it a second time before it says that the backup is bad, because a restart of the program looks the same. After 3 weeks without a test, the tab says so. For a site that never had one, they count from the day you turned the schedule on.
 
 When a backup does not restore: read the reason, fix it, and press **Test now**. For a missing extension, install it on the server. For a damaged file, press **Back up now** first. Until a test passes, Sokmo keeps the last backup that passed.
 
@@ -105,7 +105,7 @@ Every hour, Sokmo deletes scheduled backups that are older than you chose. It de
 - a backup that a restore is reading
 - backups that a person started
 - backups of a site that you removed, or whose schedule is off
-- all backups of a site while its backups fail, or while the last good one is older than 2 days
+- all backups of a site while its backups or its restore tests fail, or while the last good one is older than 2 days
 
 If the bucket does not answer, the backup stays in the list and Sokmo tries again later.
 
@@ -194,9 +194,9 @@ Good to know:
 - The backup may come from the same or an older PostgreSQL, not from a newer one.
 - PostgreSQL extensions must be on the server. The panel names a missing one. One that only a superuser may add must be in the site's database already.
 - Rights that you gave other PostgreSQL users by hand are not in the restored database. Add them again.
-- A server runs one backup or restore at a time. A restore test makes way for yours. A deploy waits for a switch, and no switch begins during a deploy.
+- A server runs one backup or restore at a time. A restore test makes way for yours. A deploy waits for a switch, and no switch begins during a deploy. A switch that could not start within a few minutes is called off, and nothing is changed.
 - If the server restarts during a restore, the restore ends and leaves nothing. During a switch, either both names changed or none.
-- If you delete a site and its database, its copies go too. If you keep the database, they stay on the server as well.
+- If you delete a site and its database, the copy goes too. The first step shows it with its name, date and size. If you keep the database, it stays on the server as well.
 
 **When it does not work,** the panel says why, and the site keeps the database it had:
 

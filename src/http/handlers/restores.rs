@@ -21,14 +21,22 @@ pub async fn store(Authenticated(user): Authenticated<User>, backup: Backup) -> 
     Ok(Redirect::to(format!("/sites/{}/backups", site.public_id)))
 }
 
+#[laravel::input]
+#[validate(authorize(BackupRestorePolicy::change, route))]
+pub struct RemoveCopy {
+    /// The name of the database that the person saw.
+    #[validate(required)]
+    pub database: String,
+}
+
 /// Removes the database that the site does not use.
 pub async fn destroy(
     Authenticated(user): Authenticated<User>,
     backup_restore: BackupRestore,
+    Valid(input): Valid<RemoveCopy>,
 ) -> laravel::Result<Redirect> {
-    user.authorize(BackupRestorePolicy::change, &backup_restore).await?;
-    Box::pin(restores::remove_copy(&user, &backup_restore)).await?;
-    inertia::flash("started", format!("Removing {}.", backup_restore.copy()))?;
+    Box::pin(restores::remove_copy(&user, &backup_restore, &input.database)).await?;
+    inertia::flash("started", format!("Removing {}.", input.database))?;
 
     Ok(Redirect::back())
 }
