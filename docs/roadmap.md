@@ -31,7 +31,7 @@
 
 - Code from any Git provider: GitLab, Bitbucket, Gitea and Forgejo, or any Git address with a deploy key and a Webhook URL ([#40](https://github.com/sokmo-io/sokmo/issues/40))
 - Builds on your own server or a build server, without a workflow file ([#39](https://github.com/sokmo-io/sokmo/issues/39))
-- MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
+- MySQL and MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
 - Point a domain at a site through Cloudflare in one press ([#240](https://github.com/sokmo-io/sokmo/issues/240))
 - More control over each site: web server settings ([#326](https://github.com/sokmo-io/sokmo/issues/326)), your own steps in a deploy ([#325](https://github.com/sokmo-io/sokmo/issues/325)), background processes, limits, a password, a pause
 - Pages that update at once and cost nothing when nobody looks ([#46](https://github.com/sokmo-io/sokmo/issues/46)), over one shared connection to each server ([#47](https://github.com/sokmo-io/sokmo/issues/47))
