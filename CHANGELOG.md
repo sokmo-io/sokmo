@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Deploy again** on the page of a site opens the review again. It always answered that the build was not found, because it
+asked for a shortened commit instead of the release.
+
 **Create a site** lets you choose the database: **MySQL**, **PostgreSQL** or **SQLite**. The one that your app uses is
 suggested, from `DB_CONNECTION` in its `.env.example`. Each card says what the program needs in memory on that server, or that it
 runs there already. When the server has no MySQL yet, you pick 9.7 or 8.4, and Sokmo installs it first. The setup of the site

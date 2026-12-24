@@ -2,7 +2,7 @@ use crate::support;
 
 use app::http::handlers::deployments;
 use app::jobs::RunDeployment;
-use app::models::{AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, StepStatus, Trigger};
+use app::models::{AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Site, StepStatus, Trigger};
 use std::sync::Arc;
 
 use app::services::github::GitHub;
@@ -595,6 +595,17 @@ async fn the_newest_build_is_offered_again_when_none_is_live(app: Application) -
     assert_eq!(plan["release_id"], release.id);
     assert!(plan["failed_at"].is_string());
     assert_eq!(plan["failed_step"]["key"], "link_shared");
+
+    // The page of the site has only the short commit, so it names the release.
+    let again = app.get(format!("{url}?release_id={}", release.id)).acting_as(&user);
+    assert_eq!(again.await.json()["sha"], NEWEST);
+    let (other, _) = support::site_with_releases(&team, 0).await?;
+    let foreign = format!("/sites/{}/deploy?release_id={}", other.public_id, release.id);
+    laravel::model::update!(Site::query().filter(Site::id.eq(other.id)) {
+        setup_status: app::models::SetupStatus::Ok
+    })
+    .await?;
+    app.get(foreign).acting_as(&user).await.assert_not_found();
 
     app.post(&url)
         .acting_as(&user)
