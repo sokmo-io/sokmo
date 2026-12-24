@@ -132,7 +132,7 @@ CI runs all of these, plus ShellCheck on the server scripts and `systemd-analyze
 |---|---|
 | **v0.1** (done) | Laravel for Rust and Go, server setup and roles, health-checked deploys, site tabs, MCP with OAuth, passkeys and the Diary |
 | **v0.2** (in development, first public release) | Laravel PHP with settings for each site, Caddy or Nginx, backups with restore and a weekly test, status pages, servers created through the DigitalOcean API, a one-line installer and one-click updates |
-| **v0.3** | Any Git provider or a deploy key, builds on your own server, MariaDB beside PostgreSQL, domains through Cloudflare, and more control over each site |
+| **v0.3** | Any Git provider or a deploy key, builds on your own server, MySQL and MariaDB beside PostgreSQL, domains through Cloudflare, and more control over each site |
 | **v0.4** | Servers from more providers, several servers for one site with a load balancer, preview environments |
 | **v0.5** | Custom roles, log search, errors from your app |
 
