@@ -93,15 +93,12 @@ export function StateCard({
             {!listed && present.length > 1 && (
                 <>
                     <StateBar states={states} />
-                    <ul
-                        className="-mx-1.5 -my-1 flex flex-wrap gap-x-1.5 max-sm:grid max-sm:grid-cols-3 max-sm:-my-2"
-                        aria-label="Sites by state"
-                    >
+                    <ul className="-mx-1.5 -my-1 flex flex-wrap gap-x-1.5 max-sm:-my-2" aria-label="Sites by state">
                         {present.map((state) => (
                             <li key={state}>
                                 <Link
                                     href={inProject(`/sites?status=${state}`)}
-                                    className="tap-compact inline-flex h-7 items-center gap-2 rounded-md px-1.5 text-ui text-fg-muted hover:bg-hover hover:text-fg max-lg:h-9 pointer-coarse:h-11"
+                                    className="tap-compact inline-flex h-7 items-center gap-2 rounded-md px-1.5 text-ui whitespace-nowrap text-fg-muted hover:bg-hover hover:text-fg max-lg:h-9 pointer-coarse:h-11"
                                 >
                                     <StateShape state={state} />
                                     <span className="trim-text">
