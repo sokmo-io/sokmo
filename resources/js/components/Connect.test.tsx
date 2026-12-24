@@ -156,9 +156,9 @@ it('offers optional provider logos, an optional name, and PostgreSQL 18 in one l
     // Two servers that somebody has are never a way to order droplets.
     expect(html).not.toContain('servers=two');
     expect(html).toMatch(/name="servers" value="two".*?App and database on two servers/s);
-    expect(html).toMatch(/name="web_server"[^>]*checked="" value="caddy"/);
+    expect(html).toMatch(/name="web_server"[^>]*checked="" value="nginx"/);
     expect(html).toMatch(
-        /One server for everything.*?Web server.*?Caddy.*?Suggested.*?Nginx.*?after setup starts.*?Where/s,
+        /One server for everything.*?Web server.*?Nginx.*?Suggested.*?Caddy.*?after setup starts.*?Where/s,
     );
     expect(html).toContain('Sokmo detects it if you skip');
     expect(html).toMatch(/DigitalOcean.*?Hetzner.*?Own server/s);
@@ -185,10 +185,10 @@ it('changes the installation summary and PostgreSQL control with the selected ro
         const choose = (role: string) => press('role', role);
         press('servers', 'part');
         expect(container.querySelectorAll('input[name="role"]')).toHaveLength(2);
-        expect(choose('app')).toContain('Caddy with automatic HTTPS');
-        act(() => container.querySelector<HTMLInputElement>('input[value="nginx"]')!.click());
-        expect(container.querySelector('aside')!.textContent).toContain('Nginx with automatic HTTPS');
-        expect(container.querySelector('aside')!.textContent).not.toContain('Caddy');
+        expect(choose('app')).toContain('Nginx with automatic HTTPS');
+        act(() => container.querySelector<HTMLInputElement>('input[value="caddy"]')!.click());
+        expect(container.querySelector('aside')!.textContent).toContain('Caddy with automatic HTTPS');
+        expect(container.querySelector('aside')!.textContent).not.toContain('Nginx');
         expect(container.textContent).not.toContain('PostgreSQL version');
         expect(choose('database')).toContain('SSH port open');
         expect(container.querySelector('input[name="web_server"]')).toBeNull();
@@ -196,7 +196,7 @@ it('changes the installation summary and PostgreSQL control with the selected ro
         expect(container.querySelector('aside')!.textContent).not.toContain('Caddy');
         expect(container.textContent).toContain('PostgreSQL version');
         // The pick is still there when the server gets sites again.
-        expect(press('servers', 'one')).toMatch(/PostgreSQL 18.*Nginx/);
+        expect(press('servers', 'one')).toMatch(/PostgreSQL 18.*Caddy/);
     } finally {
         act(() => root.unmount());
         container.remove();

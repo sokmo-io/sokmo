@@ -223,7 +223,8 @@ function Order({
         image: again?.image ?? '',
         price_monthly: '',
         role: again?.role ?? (plan === 'part' ? 'app' : 'app_database'),
-        web_server: again?.web_server ?? 'caddy',
+        // A database server was never asked for one.
+        web_server: again && again.role !== 'database' ? again.web_server : 'nginx',
         postgres_version: again?.postgres_version ?? postgres_default,
     });
     const { data, errors } = form;

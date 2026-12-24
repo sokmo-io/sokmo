@@ -1,7 +1,7 @@
 use crate::support;
 
 use app::jobs::ProvisionServer;
-use app::models::{ProvisionStep, Server, ServerRole, ServerStatus, StepStatus};
+use app::models::{ProvisionStep, Server, ServerRole, ServerStatus, StepStatus, WebServer};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeResponse;
@@ -335,6 +335,12 @@ fn panel_ip_set() -> Application {
     with_panel_ip("198.51.100.7, 2001:db8::/64").create()
 }
 
+fn email_for_caddy() -> Application {
+    app::testing::configure()
+        .with_env("SOKMO_ACME_EMAIL", "ops=cert@example.com")
+        .create()
+}
+
 fn panel_ip_invalid() -> Application {
     with_panel_ip("panel.example.com").create()
 }
@@ -377,6 +383,28 @@ async fn without_a_panel_ip_the_variable_is_not_sent(app: Application) -> larave
         let (assignments, _) = command.script.split_once(" bash -c ").expect("a provision step");
         assert!(!assignments.contains("SOKMO_PANEL_IP"));
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = email_for_caddy)]
+async fn an_email_address_that_nginx_cannot_take_stops_before_any_step(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let mut server = new_server().await?;
+    update!(server {
+        web_server: WebServer::Nginx
+    })
+    .await?;
+
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
+
+    assert!(runner.keys().is_empty());
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.status, ServerStatus::Failed);
+    assert_eq!(
+        server.provision_error.as_deref(),
+        Some("With Nginx, SOKMO_ACME_EMAIL cannot have = or # in it: ops=cert@example.com")
+    );
 
     Ok(())
 }

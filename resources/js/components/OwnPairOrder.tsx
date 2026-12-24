@@ -77,7 +77,7 @@ export function OwnPairOrder({ attempt, pair_databases, pair_servers, blocked }:
     const [here, setHere] = useState({ app: false, database: false });
     const [picked, setPicked] = useState<Partial<Record<Role, PublicId>>>({});
     const [names, setNames] = useState({ app: 'app-1', database: 'db-1' });
-    const [webServer, setWebServer] = useState<WebServer>('caddy');
+    const [webServer, setWebServer] = useState<WebServer>('nginx');
     const [kind, setKind] = useState(pair_databases[0].kind);
     const [version, setVersion] = useState(pair_databases[0].suggested);
     const [local, setLocal] = useState<Errors>({});
@@ -169,8 +169,8 @@ export function OwnPairOrder({ attempt, pair_databases, pair_servers, blocked }:
                     legend="Web server"
                     name="web_server"
                     options={[
-                        { value: 'caddy', mark: <BrandMark name="caddy" size={28} />, suggested: true },
-                        { value: 'nginx', mark: <BrandMark name="nginx" size={22} /> },
+                        { value: 'nginx', mark: <BrandMark name="nginx" size={22} />, suggested: true },
+                        { value: 'caddy', mark: <BrandMark name="caddy" size={28} /> },
                     ]}
                     value={webServer}
                     onChange={setWebServer}

@@ -54,7 +54,7 @@ export default function ServersCreate({
     >({
         project_id: projects.find((p) => p.id === wanted)?.id ?? projects[0]?.id,
         role: plan === 'part' ? 'app' : 'app_database',
-        web_server: 'caddy',
+        web_server: 'nginx',
         name: '',
         // Left out until one is picked: the install command then reads it from the machine.
         provider: undefined,

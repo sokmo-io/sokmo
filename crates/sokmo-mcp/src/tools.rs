@@ -212,7 +212,7 @@ impl ToolName {
                 "Create a site on a ready app or app_database server and queue setup. Only repository and domain are required: Sokmo reads the repository and fills in the rest as its own form does, and answers with a question when a person has to choose, such as between two servers. Never guess that answer. Admin only"
             }
             Self::CreateConnectCommand => {
-                "Create a new server using its hostname and PostgreSQL 18. Pass web_server=nginx for Nginx instead of Caddy; it cannot be changed after the setup. Return curl and wget commands sharing one secret token and a one-hour expiry. Admin only. Run either command. Never log or share either one."
+                "Create a new server using its hostname and PostgreSQL 18. It gets Nginx unless you pass web_server=caddy; that cannot be changed after the setup. Return curl and wget commands sharing one secret token and a one-hour expiry. Admin only. Run either command. Never log or share either one."
             }
             Self::ListServers => {
                 "List the team's servers with their id, role, IP address, size and provisioning \

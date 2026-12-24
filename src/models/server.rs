@@ -433,6 +433,12 @@ pub enum WebServer {
 }
 
 impl WebServer {
+    /// The one for a new server when nobody picks. `Default` stays Caddy: it stands for the servers from
+    /// before there was a choice.
+    pub fn suggested() -> Self {
+        Self::Nginx
+    }
+
     /// What a server with `role` keeps of the choice. One without sites has no web server.
     pub fn on(self, role: ServerRole) -> Self {
         if role.can_create_site() { self } else { Self::default() }

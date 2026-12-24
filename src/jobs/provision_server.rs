@@ -9,7 +9,7 @@ use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarg
 
 use crate::actions::{found_programs, own_pairs, server_agents, server_pairs, server_visitors};
 use crate::config::sokmo::Sokmo;
-use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus};
+use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus, WebServer};
 
 use crate::notifications;
 use crate::services::remote::Remote;
@@ -221,6 +221,11 @@ fn plan(server: &Server, target: &ServerTarget, config: &Sokmo, kept_open: &[Str
         env.push(("SOKMO_RESTART_NEW_SERVER".to_owned(), "1".to_owned()));
     }
     if let Some(email) = &config.acme_email {
+        if server.web_server == WebServer::Nginx && email.contains(['=', '#']) {
+            return Err(format!(
+                "With Nginx, SOKMO_ACME_EMAIL cannot have = or # in it: {email}"
+            ));
+        }
         env.push(("SOKMO_ACME_EMAIL".to_owned(), email.clone()));
     }
     if let Some(panel_ip) = config.panel_ip() {

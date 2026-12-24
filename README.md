@@ -27,13 +27,11 @@
 
 > [!WARNING]
 > Sokmo is in active development and not ready for production. The first public release is v0.2.
->
-> The newest published `sokmo-agent` is 0.12.0. Laravel PHP sites, Nginx, PostgreSQL 15 and 16, and restoring or testing a backup need 0.15.0, which is in this repository and not published yet.
 
 ## Why Sokmo
 
 - **Made for Laravel.** Laravel PHP, Laravel for Rust and Laravel for Go. Sokmo knows how each one builds, migrates, runs its queue workers and scheduler, and answers its `/up` health check.
-- **Your own servers, no Docker.** Any x86-64 server on Ubuntu 24.04 or 26.04 LTS: DigitalOcean, Hetzner, AWS or your own. Apps run under systemd behind Caddy or Nginx, with PostgreSQL on the same machine or on a separate database server.
+- **Your own servers, no Docker.** Any x86-64 server on Ubuntu 24.04 or 26.04 LTS: DigitalOcean, Hetzner, AWS or your own. Apps run under systemd behind Nginx or Caddy, with PostgreSQL on the same machine or on a separate database server.
 - **Deploys that check themselves.** Every release is checked on `/up` once it is live. If the check fails because of the new release, Sokmo puts the last good release back and tells you why. If the server itself has the problem, such as a full disk, the new release stays, because the old one would fail too.
 - **Ready for coding agents.** A built-in [MCP](https://modelcontextprotocol.io) server lets Claude Code, Codex and other agents read logs, check queues, deploy and roll back. They connect with the URL and a browser sign-in, and every call is recorded.
 - **Secure by default.** Each site runs as its own Unix user. The panel's only root access is a small, signed agent. Owners and admins sign in with a passkey or a second factor.
@@ -45,7 +43,7 @@
 - Or let Sokmo create a droplet in your own DigitalOcean account. You pick the region and size and see the monthly price first; the droplet then connects itself.
 - Or make an app server and a database server together, in the same region and private network, and follow both on one page.
 - Or connect two servers that you have already, one for your sites and one for their databases. Sokmo proves a private network between them before it uses it, and encrypts the connection without one.
-- Eight repeatable setup steps with live output: packages, a locked-down login account, key-only SSH, PostgreSQL 15 to 19 with automatic minor updates, a firewall with fail2ban, Caddy or Nginx with automatic HTTPS, and the Sokmo agent.
+- Eight repeatable setup steps with live output: packages, a locked-down login account, key-only SSH, PostgreSQL 15 to 19 with automatic minor updates, a firewall with fail2ban, Nginx or Caddy with automatic HTTPS, and the Sokmo agent.
 - Server roles: **App + database** on one machine, or separate **App** and **Database** servers on a private network.
 - One place for everything on a server: how busy and how full it is over time, its sites, databases, backups, access and updates.
 - **Security** of a server: 14 checks once an hour, each with what was seen, why it matters and its source. A risk that is there on purpose can be accepted until a day. See [`docs/security-checks.md`](docs/security-checks.md).
@@ -147,7 +145,7 @@ CI runs all of these, plus ShellCheck on the server scripts and `systemd-analyze
 | Version | Scope |
 |---|---|
 | **v0.1** (done) | Laravel for Rust and Go, server setup and roles, health-checked deploys, site tabs, MCP with OAuth, passkeys and the Diary |
-| **v0.2** (in development, first public release) | Laravel PHP with settings for each site, Caddy or Nginx, backups with restore and a weekly test, status pages, servers created through the DigitalOcean API, a one-line installer and one-click updates |
+| **v0.2** (in development, first public release) | Laravel PHP with settings for each site, Nginx or Caddy, backups with restore and a weekly test, status pages, servers created through the DigitalOcean API, a one-line installer and one-click updates |
 | **v0.3** | Move your app in: MySQL and MariaDB beside PostgreSQL, Redis, uploads in the backups, any Git address with a deploy key, builds on your own server |
 | **v0.3.5** | More Git providers, a separate build server, domains through Cloudflare, and more control over each site |
 | **v0.4** | Servers from more providers, several servers for one site with a load balancer, preview environments |

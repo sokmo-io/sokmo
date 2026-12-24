@@ -126,7 +126,7 @@ it('shows the price of each server and the sum before it orders both', () => {
             project_id: undefined,
             region: 'fra1',
             image: 'ubuntu-26-04-x64',
-            web_server: 'caddy',
+            web_server: 'nginx',
             database_kind: 'mysql',
             database_version: '9.7',
             app: { name: 'app-1', size: 's-2gb', price_monthly: '12.0' },

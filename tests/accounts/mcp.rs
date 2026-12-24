@@ -530,7 +530,7 @@ async fn connect_tool_binds_the_draft_to_the_admin_tokens_user_and_team(app: App
     let issued = app::models::ConnectToken::for_server(server.id).await?.or_abort(500)?;
     assert_eq!(issued.user_id, user.id);
     assert_eq!(issued.team_id, team.id);
-    assert_eq!(server.web_server, WebServer::Caddy);
+    assert_eq!(server.web_server, WebServer::Nginx);
 
     let with = async |arguments: serde_json::Value| {
         mcp(&app, Some(&token.plain_text), call("create_connect_command", arguments))
@@ -539,10 +539,10 @@ async fn connect_tool_binds_the_draft_to_the_admin_tokens_user_and_team(app: App
     };
     let refused = with(json!({ "web_server": "apache" })).await;
     assert_eq!(refused["result"]["isError"], true, "{refused}");
-    let chosen = with(json!({ "web_server": "nginx" })).await;
+    let chosen = with(json!({ "web_server": "caddy" })).await;
     assert!(chosen["result"]["structuredContent"]["command"].is_string());
     let server = Server::first_where(Server::team_id.eq(team.id)).await?.or_abort(500)?;
-    assert_eq!(server.web_server, WebServer::Nginx);
+    assert_eq!(server.web_server, WebServer::Caddy);
     Ok(())
 }
 

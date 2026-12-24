@@ -60,7 +60,7 @@ pub struct NewServer {
     #[serde(default)]
     pub role: ServerRole,
     #[fill(skip)]
-    #[serde(default)]
+    #[serde(default = "WebServer::suggested")]
     pub web_server: WebServer,
     #[fill(skip)]
     #[validate(max_length(64))]

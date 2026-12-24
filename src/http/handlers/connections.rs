@@ -19,7 +19,7 @@ pub struct Draft {
     provider: Option<Provider>,
     #[serde(default)]
     role: ServerRole,
-    #[serde(default)]
+    #[serde(default = "WebServer::suggested")]
     web_server: WebServer,
     #[validate(PostgresVersion)]
     postgres_version: Option<i16>,
