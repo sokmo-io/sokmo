@@ -18,7 +18,7 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
-import { pictureOf, saysOf } from '@/lib/projectMap';
+import { pictureOf, saysOf, settledOf } from '@/lib/projectMap';
 import type { ProjectShowPageProps } from '@/types/pages';
 
 const liveProps = [
@@ -53,8 +53,9 @@ export default function ProjectShow(props: ProjectShowPageProps) {
     useLivePoll(!busy && servers.length > 0, 15_000, liveProps);
 
     const total = counts.sites_up + counts.sites_down + counts.sites_deploying + counts.sites_waiting;
+    const settled = settledOf(servers, making);
     /** Nothing in the project but the servers that Sokmo makes, so only those show. */
-    const onlyMaking = making.length > 0 && total === 0 && servers.length === making.length * 2;
+    const onlyMaking = making.length > 0 && total === 0 && settled.length === 0;
     const pill = onlyMaking ? pillOf(making) : undefined;
     const { banners, listed } = problemsOf(props);
     const unlisted = props.site_problems_total - props.site_problems.length;
@@ -65,8 +66,10 @@ export default function ProjectShow(props: ProjectShowPageProps) {
     const elsewhere = team ? team.sites_up + team.sites_down + team.sites_deploying + team.sites_waiting - total : 0;
     const canAdd = manage && elsewhere > 0;
     const query = `?project=${project.id}`;
-    const picture = pictureOf(servers, links);
-    const says = saysOf(props, picture, { bad, all });
+    const inPicture = new Set(settled.map(({ id }) => id));
+    const lines = links.filter((link) => inPicture.has(link.server_id) && inPicture.has(link.database_server_id));
+    const picture = pictureOf(settled, lines);
+    const says = saysOf({ counts, servers: settled, links: lines }, picture, { bad, all });
     const hasBackups = backups.sites > 0;
     const hasStatusPage = !!status_page || (manage && total > 0);
 
@@ -139,9 +142,9 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                 <Making key={pair.id} pair={pair} servers={servers} />
             ))}
 
-            {servers.length > 0 && banners.length === 0 && !onlyMaking && (
+            {settled.length > 0 && banners.length === 0 && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] leading-5 text-fg-2">
-                    <p className="flex min-w-0 flex-1 items-baseline gap-2.5">
+                    <p className="flex min-w-0 grow basis-60 items-baseline gap-2.5">
                         <Dot tone={says.tone} className="relative -top-0.5" />
                         <span className="min-w-0 [overflow-wrap:anywhere]">
                             {says.text}
@@ -206,7 +209,7 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                         )}
                     >
                         <div className="min-w-0 @min-[640px]/page:col-span-2 @min-[980px]/page:col-span-1">
-                            <ProjectMap project={project.id} picture={picture} servers={servers} sites={sites} />
+                            <ProjectMap project={project.id} picture={picture} servers={settled} sites={sites} />
                         </div>
                         {deployments.length > 0 && <LatestDeploys project={project} deployments={deployments} />}
                         {(hasBackups || hasStatusPage) && (

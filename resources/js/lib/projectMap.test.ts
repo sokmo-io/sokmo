@@ -1,8 +1,9 @@
 import { expect, it } from 'vite-plus/test';
 
+import type { MakingPair } from '@/types/making';
 import type { ProjectLink, ProjectServer } from '@/types/pages';
 
-import { pictureOf, saysOf, serverTroubles } from './projectMap';
+import { pictureOf, saysOf, serverTroubles, settledOf } from './projectMap';
 
 const server = (id: string, role: ProjectServer['role'], more: Partial<ProjectServer> = {}): ProjectServer => ({
     id,
@@ -52,6 +53,22 @@ it('puts an app server under the database server that most of its sites use', ()
         ['db-2', [[{ name: 'db-1', sites: 1 }]]],
     ]);
     expect(alone.map(({ name }) => name)).toEqual(['db-1']);
+});
+
+it('leaves a new pair to its own cards, and keeps a server that has something already', () => {
+    const making = [{ app: { id: 'app-2' }, database: { id: 'db-1' } }] as MakingPair[];
+    const names = (more: Partial<ProjectServer>) =>
+        settledOf(
+            [
+                server('app-1', 'app', { sites: 2 }),
+                server('app-2', 'app', { status: 'waiting' }),
+                server('db-1', 'database', more),
+            ],
+            making,
+        ).map(({ name }) => name);
+    expect(names({ status: 'waiting' })).toEqual(['app-1']);
+    const databases = [{ kind: 'postgresql' as const, version: '18', count: 1, bytes: null }];
+    expect(names({ databases })).toEqual(['app-1', 'db-1']);
 });
 
 it('says how many sites a database server that does not answer takes down', () => {

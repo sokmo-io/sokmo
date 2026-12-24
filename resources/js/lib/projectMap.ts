@@ -1,4 +1,5 @@
 import type { ProjectLink, ProjectServer, ProjectShowPageProps, ProjectSite, Use } from '@/types/pages';
+import type { MakingPair } from '@/types/making';
 import type { PublicId } from '@/types/models';
 
 import { stoppedOn } from './databasePrograms';
@@ -21,6 +22,14 @@ export interface ProjectPicture {
     groups: MapGroup[];
     /** Servers without a line: they keep the data of their own sites, or have nothing to keep. */
     alone: ProjectServer[];
+}
+
+/** The servers without the halves of a new pair, which has its own cards. One with sites stays, because they show here. */
+export function settledOf(servers: ProjectServer[], making: MakingPair[]): ProjectServer[] {
+    const halves = new Set(making.flatMap(({ app, database }) => [app.id, database.id]));
+    return servers.filter(({ id, sites, databases }) => {
+        return !halves.has(id) || sites > 0 || databases.some(({ count }) => count > 0);
+    });
 }
 
 /** Which servers belong together. Its own servers come before the ones it shares. */

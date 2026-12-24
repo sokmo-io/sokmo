@@ -75,7 +75,9 @@ async fn a_new_server_gets_the_web_server_that_was_picked(app: Application) -> l
     // A server without sites has none, whatever the form sent.
     let database = ask(&app, &user, json!({ "role": "database", "web_server": "nginx" })).await;
     database.assert_ok();
-    let server = saved().await?;
+    let server = Server::first_where(Server::role.eq(ServerRole::Database))
+        .await?
+        .or_abort(404)?;
     assert_eq!(
         (server.role, server.web_server),
         (ServerRole::Database, WebServer::Caddy)
@@ -91,7 +93,7 @@ async fn a_new_server_gets_the_web_server_that_was_picked(app: Application) -> l
             .await
             .assert_invalid(&["web_server"]);
     }
-    assert_eq!(Server::query().count().await?, 1);
+    assert_eq!(Server::query().count().await?, 2);
     Ok(())
 }
 

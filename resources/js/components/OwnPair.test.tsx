@@ -5,12 +5,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { handoff } from '@/lib/installCommand';
+import type { MapApp, MapGroup } from '@/lib/projectMap';
 import type { MakingPair, MakingServer, PairServer } from '@/types/making';
 import type { ProjectServer } from '@/types/pages';
 
 import { OwnPairOrder } from './OwnPairOrder';
 import { choices, pick } from './pickerTesting';
 import { ConnectThem } from './project/Connect';
+import { FleetGroup } from './project/Fleet';
 import { Making } from './project/Making';
 import { atWork, lookOf, placeInLife } from './project/pairLook';
 
@@ -280,6 +282,12 @@ it('keeps an old MySQL open for the app server unless somebody unticks it', asyn
     ]);
 });
 
+it('says that both servers need an answer', () => {
+    show(pair(waiting('app-1', question(true)), waiting('db-1', question(true))));
+    expect(text()).toContain('Both servers need an answer from you. Nothing is installed on them yet.');
+    expect(text()).not.toContain('db-1 needs an answer');
+});
+
 it('waits for the address of the app server before it keeps a port open', () => {
     show(pair(waiting('app-1'), waiting('db-1', question(false))));
     expect(button('Set up with PostgreSQL')?.disabled).toBe(true);
@@ -326,6 +334,39 @@ it('knows where each server is', () => {
     expect(placeInLife(waiting('a', { connection: { ...out, reported: true } }))).toBe('page');
     const both = pair(waiting('app-1'), waiting('db-1'));
     expect([lookOf(both), atWork(both)]).toEqual(['commands', true]);
+});
+
+it('has the buttons of a connection also where many servers stand in one table', () => {
+    const one = (name: string) =>
+        ({
+            id: name,
+            name,
+            status: 'ready',
+            sites: 0,
+            databases: [],
+            largest: [],
+            stopped: [],
+            open_alerts: [],
+        }) as unknown as ProjectServer;
+    const app = (name: string, link: object) =>
+        ({ server: one(name), link: { sites: 0, up: 0, down: 0, ...link }, elsewhere: [] }) as unknown as MapApp;
+    const encrypted = { state: 'ready', network: 'public', test_again: 'pair-1' };
+    const table = (apps: MapApp[]) =>
+        act(() => root.render(<FleetGroup group={{ keeper: one('db-1'), apps } as unknown as MapGroup} />));
+
+    table([app('app-1', encrypted)]);
+    expect(text()).toContain('For a private network, put both into one at your provider. Then test again.');
+
+    table([app('app-1', encrypted), app('app-2', { state: 'waiting', network: null, can_connect: true })]);
+    expect(text()).toContain('For a private network with app-1, put both into one');
+    expect(text()).toContain('app-2 is not connected to db-1');
+    // The line speaks of those that are connected.
+    expect(text()).toContain('Encrypted');
+    expect(text()).not.toContain('Private network');
+
+    page.props.teams[0].role = 'member';
+    table([app('app-1', encrypted)]);
+    expect(text()).not.toContain('est again');
 });
 
 it('connects two servers of a project, and says why it cannot', async () => {

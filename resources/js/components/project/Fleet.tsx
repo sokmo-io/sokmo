@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Card } from '@/components/Card';
 import { Icon } from '@/components/Icon';
 import { MeterBar } from '@/components/Meters';
+import { usePermissions } from '@/hooks/usePermissions';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { areDown } from '@/lib/databasePrograms';
@@ -12,6 +13,7 @@ import { percentOf, type MapApp, type MapGroup } from '@/lib/projectMap';
 import { lookFor, serverStatus } from '@/lib/status';
 import type { ProjectLink, ProjectServer, Use } from '@/types/pages';
 
+import { ConnectRow, TestAgain } from './Connect';
 import { LastRow, ProgramRows, ruled } from './Rows';
 import { CutName, Dot, Level, ServerFacts, ServerHead, serverTone, useWords } from './ServerParts';
 import { linkWords, networkWords, Wire } from './Wire';
@@ -164,12 +166,13 @@ function together(apps: MapApp[]): ProjectLink {
     const works = from.filter(({ link }) => link.state === 'works').length;
     const worst = from.toSorted((a, b) => order.indexOf(a.link.state) - order.indexOf(b.link.state))[0].link;
     const add = (of: 'sites' | 'up' | 'down') => from.reduce((total, { link }) => total + link[of], 0);
-    const open = from.filter(({ link }) => link.network === 'public').length;
+    const linked = from.filter(({ link }) => link.network);
+    const open = linked.filter(({ link }) => link.network === 'public').length;
     return {
         ...worst,
         // One app server that is down does not cut the line of the others; its own row says it.
         state: worst.state !== 'broken' && works > 0 ? 'works' : worst.state,
-        network: worst.network && (open * 2 > from.length ? 'public' : 'private'),
+        network: linked.length > 0 ? (open * 2 > linked.length ? 'public' : 'private') : null,
         sites: add('sites'),
         up: add('up'),
         down: add('down'),
@@ -182,6 +185,8 @@ export function FleetGroup({ group: { keeper, apps } }: { group: MapGroup }) {
     const answers = (apps.find(({ server }) => !server.unreachable_since) ?? apps[0]).server;
     const { text } = networkWords(link);
     const what = `${plural(apps.length, 'app server')}`;
+    const { manage } = usePermissions();
+    const named = apps.length > 1;
     return (
         <div className="grid @min-[640px]/page:grid-cols-[minmax(0,1fr)_118px_226px] @min-[1100px]/page:grid-cols-[minmax(0,1fr)_118px_266px]">
             <Card as="section" aria-label={`${what} with ${keeper.name}`}>
@@ -190,6 +195,17 @@ export function FleetGroup({ group: { keeper, apps } }: { group: MapGroup }) {
                     rows={apps.map((app) => ({ server: app.server, note: noteOf(app, text) }))}
                     what="app servers"
                 />
+                {manage && (
+                    <ul>
+                        {apps.map((app) =>
+                            app.link.can_connect ? (
+                                <ConnectRow key={app.server.id} app={app.server} keeper={keeper} named={named} />
+                            ) : (
+                                <TestAgain key={app.server.id} app={app} named={named} />
+                            ),
+                        )}
+                    </ul>
+                )}
             </Card>
             <Wire link={link} facts={linkWords(link, 'these servers', answers, keeper)} />
             <Card as="section" aria-label={keeper.name} className={cn(link.state === 'broken' && 'border-danger-line')}>
