@@ -505,6 +505,7 @@ async fn an_unrecorded_switch_or_restore_uses_the_servers_release(app: Applicati
     ] {
         let (mut site, releases) = support::site_with_releases(&team, 2).await?;
         let run = if manual {
+            support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
             actions::deployments::rollback(&site, &releases[0], Actor::Agent("example")).await?
         } else {
             update!(site {

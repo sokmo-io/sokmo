@@ -93,6 +93,7 @@ async fn a_passing_deploy_switches_the_site_to_the_release(app: Application) -> 
             "deploy.schedule_interrupt",
             "site.status",
             "site.releases",
+            "site.app_key",
         ]
     );
     assert!(
@@ -319,7 +320,8 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
             "deploy.restart",
             "deploy.schedule_interrupt",
             "site.status",
-            "site.releases"
+            "site.releases",
+            "site.app_key"
         ]
     );
     assert!(
@@ -353,7 +355,7 @@ async fn a_deployment_runs_only_once(app: Application) -> laravel::Result<()> {
     .await
     .assert_succeeded();
 
-    assert_eq!(runner.keys().len(), 9);
+    assert_eq!(runner.keys().len(), 10);
 
     queue.assert_pushed_times::<FetchFavicon>(1);
     Ok(())
@@ -536,6 +538,7 @@ async fn a_running_deploy_blocks_its_site_and_agent_switch_but_not_another_site(
         .create()
         .kept_position(1i32)
         .await?;
+    support::deployed(&other, &target, DeploymentStatus::Succeeded).await?;
     let first = app
         .job(RunDeployment {
             deployment: deployment.clone(),
@@ -738,6 +741,7 @@ async fn a_deploy_shows_what_built_its_release_also_after_a_rollback(app: Applic
     })
     .await?;
     let site = Site::find_or_fail(site.id).await?;
+    support::deployed(&site, &older, DeploymentStatus::Succeeded).await?;
     let back = actions::deployments::rollback(&site, &older, Actor::Agent("Test")).await?;
     page(format!("/deployments/{}", back.public_id))
         .await

@@ -371,6 +371,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .component("Sites/Show")
         .scope("site", |site| {
             site.equals("id", shop.public_id)
+                .equals("setup_waiting", false)
                 .equals("database_kind", "postgresql")
                 .has("project_id")
                 .equals("name", "shop")

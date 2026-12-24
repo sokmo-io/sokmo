@@ -58,6 +58,52 @@ The setup asks once about the programs that run on a server. When another one st
 of them again and marks the one that is **New**. Before, the setup could ask in turns, about the old ones and the new one,
 without an end.
 
+Sokmo now keeps a copy of the app key that the first deploy of a site makes on its server. A restored database needs that
+key to read its encrypted data. Before, a site that was deployed once and then left alone had its key only on the server.
+The Backups page of a site says where the key is, and has a button to save it.
+
+Failed builds no longer fill the disk or push out good releases. A release that never went live does not count as one of the
+five that Sokmo keeps, and at most two of them stay on the server.
+
+A site no longer ends its setup without the address of its database. When the panel fails between the two, the next setup
+gives the database a new password and saves the address.
+
+A connection that breaks while Sokmo saves a `.env` can no longer leave an empty or half file on the server. The server
+counts what arrived, keeps the old file when a part is missing, and the page says so.
+
+Nobody can roll back to a release that never worked, also not an AI agent. The answer says at which step its deploy failed.
+
+A change of domains or settings no longer gets lost when a deploy starts at the same moment. It waits and reaches the server
+right after the deploy, and the Settings page says so.
+
+An older build can no longer go live after a newer one when both waited for the same deploy.
+
+The **Backups** tab of a site says that it reads the backups until they are there, and asks for them once. Before, it said
+"No database" for a moment, also for a site with one, and loaded everything twice.
+
+An alert that waits for its next try is never deleted. Before, more than 100 newer messages on the same channel could push
+it out before anybody got it. A channel that always fails keeps its last 100 messages too.
+
+A new site gets the first free port from 8001 on. Before, with one site on port 65535 or 33059, its server refused every new
+site that named no port of its own.
+
+An open site page shows a deploy that started and ended while you looked away. The overview and the **Deployments** tab now
+ask for deploys once a minute. A hidden tab does not ask, and catches up when you come back to it.
+
+The port, the workers and the queues of a site can no longer be saved while a deploy, a setup or an environment update of
+the site runs. The page says what to wait for and keeps what you typed. Before, they were saved and never reached the
+server.
+
+Saving one setting of a site sends only that setting. Before, it also put back the old values of the others, so a new name
+could stop the workers that somebody else had just added.
+
+In **Paste a .env**, the box of a group no longer ticks the keys that Sokmo held back, such as `APP_KEY` and `APP_DEBUG`.
+Each of them has only its own box. The dialog now also says what happens when you replace the address of a database on
+another server.
+
+A site that is down gets its alert also while its database comes and goes. Before, each short stumble of the database set
+the count of failed checks back to zero, so the alert could stay away for ever.
+
 A command of Sokmo no longer gets lost while somebody guesses SSH passwords on the server. The SSH server then hangs up on
 new connections at random. Sokmo tries again, up to three times, when the server hung up before the sign-in. A command that
 may have started never runs twice.

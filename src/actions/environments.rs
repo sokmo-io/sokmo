@@ -10,14 +10,14 @@ use laravel::rate_limit::{self, Limit};
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
-use sokmo_engine::env_write_command;
+use sokmo_engine::{ENV_NOT_REPLACED, env_write_command};
 use sokmo_mcp::{EnvKey, EnvType};
 
 use super::databases;
 use crate::jobs::PushEnvironment;
 use crate::models::{
-    AuditLog, Deployment, DeploymentStatus, KeyChange, Runtime, SetupStatus, Site, SitePolicy, SiteStatus, User,
-    environment_key,
+    AuditLog, Deployment, DeploymentStatus, KeyChange, Runtime, Server, SetupStatus, Site, SitePolicy, SiteStatus,
+    User, environment_key,
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
@@ -646,8 +646,31 @@ async fn push_inner(connection: &Connection, site: &mut Site) -> laravel::Result
     write(connection, site, contents(site)).await
 }
 
+pub(crate) fn app_key_saved(site: &Site) -> bool {
+    has_value(contents(site), "APP_KEY")
+}
+
+/// Takes the key of each live site that the panel has none of. A deploy does this too, but some sites are
+/// deployed once and then left alone.
+pub async fn take_app_keys(connection: &Connection, server: &Server) -> laravel::Result<()> {
+    let sites = Site::query()
+        .filter(Site::server_id.eq(server.id) & Site::current_release_id.is_not_null())
+        .order_by(Site::id)
+        .get()
+        .await?;
+    for mut site in sites {
+        if site.removing() || app_key_saved(&site) {
+            continue;
+        }
+        if let Err(error) = Box::pin(take_app_key(connection, &mut site)).await {
+            tracing::warn!(site_id = site.id, %error, "could not save the app key");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
-    if !has_value(contents(site), "APP_KEY") {
+    if !app_key_saved(site) {
         let read = commands::capture(
             &*connection.runner,
             &commands::read_app_key(&site.target()?, connection.agent()),
@@ -678,10 +701,25 @@ pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> la
     Ok(())
 }
 
+/// The connection broke while `.env` was on its way. Its text is ours, so it can be shown.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct EnvCutOff(&'static str);
+
 /// Writes `environment` as it is, so [`take_app_key`] comes first.
 pub(crate) async fn write(connection: &Connection, site: &Site, environment: &str) -> laravel::Result<()> {
     let command = env_write_command(&connection.target, &site.target()?, environment)?;
     let written = commands::capture(&*connection.runner, &command).await?;
+    if written.disconnected {
+        return Err(EnvCutOff(
+            "The connection to the server broke while saving. Its .env is whole: the old one, or the new one already. \
+             Retry to be sure.",
+        )
+        .into());
+    }
+    if !written.succeeded && written.lines.iter().any(|line| line == ENV_NOT_REPLACED) {
+        return Err(EnvCutOff(ENV_NOT_REPLACED).into());
+    }
     if !written.succeeded {
         return Err(laravel::Error::msg(format!(
             "Writing shared/.env failed with {}: {}",

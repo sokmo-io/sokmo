@@ -187,9 +187,13 @@ async fn apply(remote: &dyn Remote, site: &mut Site, outcome: &mut Outcome) -> R
             |_| "Could not revoke managed database access. Check the SSH tunnel and database server, then retry.",
         )?;
     }
-    environments::push(&connection, site)
-        .await
-        .map_err(|_| "Could not write shared/.env. Check APP_KEY and file permissions, then retry.")?;
+    environments::push(&connection, site).await.map_err(|error| {
+        if error.is::<environments::EnvCutOff>() {
+            error.to_string()
+        } else {
+            "Could not write shared/.env. Check APP_KEY and file permissions, then retry.".to_owned()
+        }
+    })?;
     if !site.environment_restart {
         return Ok(());
     }

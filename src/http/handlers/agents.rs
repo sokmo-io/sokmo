@@ -76,7 +76,7 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
     Tool {
         name: "rollback_site",
         scope: TokenScope::Deploy,
-        description: "Roll back to a kept release",
+        description: "Roll back to a kept release that worked",
     },
     Tool {
         name: "restart_daemon",

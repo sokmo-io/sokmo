@@ -30,6 +30,9 @@ pub const DEPLOY_LOST_AFTER_MINUTES: i64 = crate::jobs::RunDeployment::TIMEOUT_M
 /// Longer than a site setup job may run.
 pub const SETUP_LOST_AFTER_MINUTES: i64 = crate::jobs::SetUpSite::TIMEOUT_MINUTES + 5;
 
+/// Longer than a setup tries to get its turn. After that its message is gone.
+const SETUP_WAIT_LOST_AFTER_MINUTES: i64 = 180;
+
 pub const ENVIRONMENT_LOST_AFTER_MINUTES: i64 = crate::jobs::PushEnvironment::TIMEOUT_MINUTES + 5;
 
 pub const REMOVAL_LOST_AFTER_MINUTES: i64 = crate::jobs::RemoveSite::TIMEOUT_MINUTES + 5;
@@ -219,7 +222,18 @@ async fn lost_deployments() -> laravel::Result<usize> {
 
 async fn lost_setups() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(SETUP_LOST_AFTER_MINUTES.minutes());
+    let waiting_cutoff = laravel::now().minus(SETUP_WAIT_LOST_AFTER_MINUTES.minutes());
     db::transaction(async |_| {
+        let gone = Site::query()
+            .filter(Site::setup_waiting_at.lt(waiting_cutoff))
+            .lock_for_update()
+            .skip_locked()
+            .get()
+            .await?;
+        let waited = gone.len();
+        for mut site in gone {
+            crate::jobs::set_up_site::give_up_waiting(&mut site, LOST).await?;
+        }
         let lost = Site::query()
             .filter(Site::setup_status.eq(SetupStatus::Running))
             .filter(
@@ -255,7 +269,7 @@ async fn lost_setups() -> laravel::Result<usize> {
             })
             .await?;
         }
-        Ok(count)
+        Ok(waited + count)
     })
     .await
 }

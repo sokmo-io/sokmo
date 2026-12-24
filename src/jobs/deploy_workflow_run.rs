@@ -2,7 +2,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::model::create;
 use laravel::queue::{Attempt, Queueable, job};
-use laravel::time::ToSpan;
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 
 use crate::actions;
@@ -24,6 +24,9 @@ pub struct DeployWorkflowRun {
     /// `None` in a job queued before this field existed.
     #[serde(default)]
     pub run_attempt: Option<u64>,
+    /// When GitHub's message arrived. `None` in a job queued before this field existed.
+    #[serde(default)]
+    pub received_at: Option<Timestamp>,
     pub installation_id: u64,
     pub message: String,
     /// The branch that was built. `None` in a job queued before this field existed.
@@ -83,6 +86,10 @@ impl DeployWorkflowRun {
                 attempt.release(30.seconds());
                 Ok(())
             }
+            Err(error) if error.is::<actions::deployments::NewerBuildLive>() => {
+                self.record_once(build, "skipped", &error.to_string()).await?;
+                Ok(())
+            }
             Err(error) => Err(error),
         }
     }
@@ -125,6 +132,7 @@ impl DeployWorkflowRun {
         Ok(Build {
             run_id: self.run_id,
             run_attempt,
+            received_at: self.received_at,
         })
     }
 

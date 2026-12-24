@@ -11,10 +11,11 @@ use crate::http::handlers::{
     passkey_sessions, passkeys, project_hints, projects, remembered_devices, search, server_agents, server_databases,
     server_host_keys, server_log_streams, server_logs, server_maintenance, server_metric_limits, server_pairs,
     server_projects, server_provisions, server_root_keys, server_security, server_visitors, servers, sessions,
-    settings, site_backups, site_database_logins, site_database_passwords, site_database_people, site_deployments,
-    site_environments, site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts,
-    site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests,
-    storage_connections, team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
+    settings, site_app_keys, site_backups, site_database_logins, site_database_passwords, site_database_people,
+    site_deployments, site_environments, site_favicons, site_log_streams, site_logs, site_projects, site_queue,
+    site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage, sites, ssh_keys,
+    storage_connection_tests, storage_connections, team_invitations, team_members, team_switches, teams, two_factor,
+    two_factor_challenges,
 };
 use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
@@ -300,6 +301,7 @@ pub fn routes(route: &mut Router) {
             )
             .middleware(Throttle::per_minute(10).bucket("environment-preview"));
         route.post("/sites/{site}/storage", site_storage::store);
+        route.post("/sites/{site}/app-key", site_app_keys::store);
 
         route
             .post("/sites/{site}/backups", site_backups::store)

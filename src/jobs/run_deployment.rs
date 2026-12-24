@@ -136,6 +136,13 @@ impl RunDeployment {
         {
             tracing::warn!(site_id = site.id, %error, "could not read kept releases");
         }
+        // The first deploy makes the key on the server, and a restored database cannot be read without it.
+        if matches!(&result, Ok((ending, _)) if ending.status == DeploymentStatus::Succeeded)
+            && let Ok(connection) = &connection
+            && let Err(error) = Box::pin(actions::environments::take_app_key(connection, &mut site.clone())).await
+        {
+            tracing::warn!(site_id = site.id, %error, "could not save the app key");
+        }
         drop(connection);
 
         let (mut ending, stored) = match result {

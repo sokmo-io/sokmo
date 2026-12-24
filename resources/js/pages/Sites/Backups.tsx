@@ -11,6 +11,7 @@ import {
     canRestore,
     useBackupDialogs,
 } from '@/components/Backups';
+import { Banner } from '@/components/Banner';
 import { NightMark } from '@/components/backups/NightMark';
 import { NightStrip } from '@/components/backups/NightStrip';
 import { RestoreTest } from '@/components/backups/RestoreTest';
@@ -20,9 +21,11 @@ import { Card, CardHeader } from '@/components/Card';
 import { TableToggle } from '@/components/charts/ChartTable';
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { FormAlert } from '@/components/FormAlert';
+import { FoldedCard } from '@/components/Phone';
 import { olderWords, RestoreCard, restoreMoving, restoreOpen } from '@/components/Restore';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useRoomy } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { enoughNights, lastNight, nightNote, nightsWithout, nightWords } from '@/lib/backups';
 import { cn } from '@/lib/cn';
@@ -57,31 +60,47 @@ export function NoBackups() {
 export function BackupsPanel({
     siteId,
     siteName,
+    hasDatabase = true,
     ready,
     backups,
 }: {
     siteId: string;
     siteName: string;
+    /** Whether the site has a database to back up. With one, no backups yet means that they are on their way. */
+    hasDatabase?: boolean;
     /** The site is set up, so it has a database. */
     ready: boolean;
     backups?: SiteBackups | null;
 }) {
-    useEffect(() => router.reload({ only: reload }), [siteId]);
+    // The visit that opens this tab brings them. The browser's Back shows the page as it was, which can be old.
+    useEffect(
+        () =>
+            router.on('navigate', ({ detail }) => {
+                if (detail.type === 'history') router.reload({ only: reload });
+            }),
+        [],
+    );
     const active = backups?.rows.some(backupActive) ?? false;
     const testing = backups?.tests.running ?? null;
     const working = active || restoreMoving(backups?.restore ?? null) || testing?.waiting === false;
     // A test can wait for hours until the server is free.
     useLivePoll(working || testing !== null, working ? 3000 : 10000, reload, 'pause');
 
-    if (!backups) {
+    if (!hasDatabase) {
         return (
             <Card>
-                <CardHeader
-                    title={backups === undefined ? 'Backups' : 'No database'}
-                    icon="database"
-                    description={backups === undefined ? 'Reading the backups…' : 'This site has no managed database.'}
-                />
+                <CardHeader title="No database" icon="database" description="This site has no managed database." />
             </Card>
+        );
+    }
+    if (!backups) {
+        return (
+            // As wide and as high as the first card, so nothing jumps.
+            <FormLayout aside={<span />}>
+                <Card aria-busy="true" className="min-h-[470px] sm:min-h-[377px]">
+                    <CardHeader title="Backups" icon="history" description="Reading the backups…" />
+                </Card>
+            </FormLayout>
         );
     }
 
@@ -148,6 +167,7 @@ function LoadedPanel({
                 aside={
                     <>
                         <KeyCard {...keyProps} />
+                        {backups.app_key === 'saved' && <AppKeyCard />}
                         <Context icon="help" title="Good to know">
                             <p>
                                 Once a week, at a quiet hour, Sokmo restores the newest copy into a database of its own
@@ -161,6 +181,9 @@ function LoadedPanel({
             >
                 {ready && backups.needs_agent && <AgentNotice servers={[backups.needs_agent]} />}
                 {canBackUp && <KeyNotice {...keyProps} />}
+                {(canBackUp || rows.length > 0) && backups.app_key === 'server' && (
+                    <AppKeyNotice siteId={siteId} canSave={can_start} />
+                )}
                 {restore && (
                     <RestoreCard
                         key={restore.id}
@@ -267,6 +290,61 @@ function LoadedPanel({
             </FormLayout>
             {dialogs}
         </>
+    );
+}
+
+/** The app encrypts with a key that its first deploy made on the server. */
+function AppKeyNotice({ siteId, canSave }: { siteId: string; canSave: boolean }) {
+    const form = useForm({});
+    const errors = form.errors as Record<string, string | undefined>;
+    return (
+        <Banner
+            folded
+            tone="warn"
+            icon="ssh-key"
+            title="The app key is only on the server."
+            detail={
+                errors.app_key && (
+                    <div className="mt-2">
+                        <FormAlert messages={[errors.app_key]} />
+                    </div>
+                )
+            }
+            actions={
+                canSave && (
+                    <Button
+                        size="sm"
+                        variant="default"
+                        loading={form.processing}
+                        loadingText="Saving"
+                        onClick={() => form.post(`/sites/${siteId}/app-key`, { preserveScroll: true })}
+                    >
+                        Save it in Sokmo
+                    </Button>
+                )
+            }
+        >
+            If the server is lost, nobody can read the encrypted data in a backup, such as two-factor secrets. Sokmo
+            also saves the key by itself after the next deploy.
+        </Banner>
+    );
+}
+
+function AppKeyCard() {
+    const roomy = useRoomy();
+    const words = 'A restored database needs it to read its encrypted data. Sokmo has a copy, encrypted.';
+    if (!roomy) {
+        return (
+            <FoldedCard icon="ssh-key" title="App key" line="Saved in Sokmo">
+                <p className="text-[13px] leading-relaxed text-fg-muted">{words}</p>
+            </FoldedCard>
+        );
+    }
+    return (
+        <Card as="section">
+            <CardHeader icon="ssh-key" title="App key saved" />
+            <p className="px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">{words}</p>
+        </Card>
     );
 }
 

@@ -10,7 +10,9 @@
 //!    `APP_KEY`, generate one on the server with the app's own `key:generate --show`.
 //! 3. `migrate`: `./<bin> migrate --force`, from the new release.
 //! 4. `switch`: point `current` at the release with `ln -sfn` plus `mv -T` (one atomic rename),
-//!    then delete releases beyond the newest 5 (never the new or the previous one).
+//!    then delete releases beyond the newest 5 (never the new or the previous one). A release has the
+//!    mark `.sokmo-not-live` from its download until its switch, and again after step 8. Marked ones
+//!    do not count, and only the newest of them stays.
 //! 5. `restart`: for Go, `./<bin> queue:restart` first, once (a warning if it fails), then
 //!    `systemctl restart <slug>-web.service <slug>-worker@1.service ...`, every worker instance.
 //! 6. `schedule_interrupt`: `./<bin> schedule:interrupt` (a warning if it fails).
@@ -307,7 +309,8 @@ impl DeployPlan {
         parse_release_folder(previous)?;
         Ok(self.scripts.command(
             keys::ROLLBACK,
-            self.scripts.rollback(previous),
+            self.scripts
+                .rollback(previous, &release_folder(&self.release.sha, self.release.build_id)),
             format!("ln -sfn releases/{previous} current, then restart"),
             self.options.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT) + self.scripts.optimize_time(),
         ))
@@ -893,6 +896,29 @@ kept() {
 }
 "#;
 
+/// Deletes the releases that never went live, except the newest one: a second try of it needs no
+/// download. A switch that was cut off can leave the mark on the live release, so that one and the one
+/// before it (`$1`) stay too.
+const PRUNE_NOT_LIVE: &str = r#"
+prune_not_live() {
+  live=''
+  if [ -L current ]; then live=$(basename "$(readlink current)"); fi
+  newest=''
+  for mark in $(ls -1t releases/*/.sokmo-not-live 2>/dev/null || true); do
+    name=${mark#releases/}
+    name=${name%/.sokmo-not-live}
+    printf '%s\n' "$name" | grep -Eq '^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$' || continue
+    if [ "$name" = "$folder" ] || [ "$name" = "$live" ] || [ "$name" = "$1" ]; then continue; fi
+    if [ -z "$newest" ]; then newest=$name; continue; fi
+    if rm -f -- "releases/$name/.sokmo-release" && rm -rf -- "releases/$name"; then
+      echo "Removed release $name, which never went live"
+    else
+      echo "Could not remove release $name" >&2
+    fi
+  done
+}
+"#;
+
 /// The build workflow writes one line, such as `Go 1.27.1`, next to the binary. Older builds have no such file.
 const BUILT_WITH: &str = r#"
 built_with() {
@@ -1118,9 +1144,10 @@ chmod 0755 "$tmp/$bin"
             ""
         };
         self.as_app(format!(
-            r#"{header}{BUILT_WITH}mkdir -p releases shared/storage
+            r#"{header}{BUILT_WITH}{PRUNE_NOT_LIVE}mkdir -p releases shared/storage
 # Partial downloads that a killed deploy left behind.
 find releases -maxdepth 1 -name '.partial-*' -mmin +1440 -exec rm -rf {{}} + 2>/dev/null || true
+prune_not_live ''
 if [ -f "$rel/.sokmo-release" ]; then
   if complete "$folder"; then
     echo "Release $folder is already on the server; using it as it is."
@@ -1204,6 +1231,8 @@ fi
 rm -f -- "$tmp/.artifact"
 {app_check}{views_check}rm -f -- "$tmp/.sokmo-release"
 printf '%s\n' "$folder" > "$tmp/.sokmo-release"
+rm -rf -- "$tmp/.sokmo-not-live"
+: > "$tmp/.sokmo-not-live"
 rm -rf -- "$rel"
 mv -T -- "$tmp" "$rel"
 trap - EXIT HUP INT TERM
@@ -1312,7 +1341,7 @@ cd "$rel"
 
     fn switch_command(&self, folder: &str) -> RemoteCommand {
         let body = format!(
-            r#"{header}keep={keep}
+            r#"{header}{PRUNE_NOT_LIVE}keep={keep}
 linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
 {links}previous=''
 if [ -L current ]; then
@@ -1326,6 +1355,7 @@ elif [ -e current ]; then
 fi
 echo "sokmo:previous=$previous"
 touch "$rel/.sokmo-release"
+rm -f -- "$rel/.sokmo-not-live"
 ln -sfn "$rel" current.sokmo-new
 mv -T -- current.sokmo-new current
 echo "sokmo:switched"
@@ -1333,6 +1363,7 @@ echo "sokmo:switched_at=$(date +%s)"
 echo "current now points at $rel"
 n=0
 for name in $(kept); do
+  if [ -f "releases/$name/.sokmo-not-live" ]; then continue; fi
   n=$((n + 1))
   if [ "$n" -le "$keep" ] || [ "$name" = "$folder" ] || [ "$name" = "$previous" ]; then
     continue
@@ -1344,6 +1375,7 @@ for name in $(kept); do
     echo "Could not remove old release $name" >&2
   fi
 done
+prune_not_live "$previous"
 "#,
             header = self.header(folder),
             links = self.links_stay_inside(),
@@ -1505,7 +1537,7 @@ done
         self.command(keys::SCHEDULE_INTERRUPT, script, display, self.command_timeout)
     }
 
-    fn rollback(&self, previous: &str) -> String {
+    fn rollback(&self, previous: &str, failed: &str) -> String {
         let switch_back = format!(
             r#"{header}linked "$folder" || fail "The previous release $folder is gone, so there is nothing to go back to."
 ln -sfn "$rel" current.sokmo-new
@@ -1514,9 +1546,11 @@ mv -T -- current.sokmo-new current
 echo "sokmo:switched"
 echo "sokmo:switched_at=$(date +%s)"
 if [ -f "$rel/.sokmo-release" ]; then touch "$rel/.sokmo-release"; fi
+if [ -d releases/{failed} ]; then : > releases/{failed}/.sokmo-not-live || true; fi
 echo "current points back at $rel"
 "#,
             header = self.header(previous),
+            failed = quote(failed),
         );
         let switch_back = self.app_line(&switch_back);
         if self.site.php.is_some() {

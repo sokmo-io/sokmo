@@ -410,7 +410,7 @@ impl SitePlan {
         }
         let root = !server.needs_sudo();
         let timeout = UNIT_RESTART_TIMEOUT;
-        let directories = directory_script(site, env.is_some());
+        let directories = directory_script(site, env.as_ref().map(String::len));
         let web = site.web_unit();
         let workers = site.worker_units();
         let units_q = site
@@ -618,7 +618,7 @@ env="$base/shared/.env"
 new="$base/shared/.env.sokmo-new"
 mkdir -p "$base/shared"
 (umask 077; cat > "$new")
-chmod 600 "$new"
+{whole}chmod 600 "$new"
 if [ -L "$env" ] || {{ [ -e "$env" ] && [ ! -f "$env" ]; }}; then exit 3; fi
 if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' "$new" && [ -f "$env" ]; then
   saved=$(grep -E '^APP_KEY=.*[[:alnum:]]' "$env" || [ $? -eq 1 ])
@@ -631,6 +631,7 @@ fi
 mv -f "$new" "$env"
 echo 'Saved shared/.env (mode 600)'
 "#,
+        whole = whole_or_stop("$new", contents.len(), ENV_NOT_REPLACED),
         base = quote(&site.base_dir)
     );
     let script = format!(
@@ -655,7 +656,7 @@ pub fn agent_directories(site: &SiteTarget, env: String) -> Result<RemoteCommand
         script: format!(
             "exec {} -c {}",
             as_user_prefix(false, &site.user),
-            quote(&directory_script(site, true))
+            quote(&directory_script(site, Some(env.len())))
         ),
         display: "Create release and storage directories".into(),
         stdin: Some(env.into_bytes()),
@@ -663,19 +664,37 @@ pub fn agent_directories(site: &SiteTarget, env: String) -> Result<RemoteCommand
     })
 }
 
-fn directory_script(site: &SiteTarget, write_env: bool) -> String {
+/// What the server says when only a part of a new `.env` arrived.
+pub const ENV_NOT_REPLACED: &str = "The connection broke while saving. The old .env is still in place.";
+
+/// Shell lines that stop when `file`, just read from standard input, does not have all its bytes. A
+/// connection that breaks looks like the end of the input.
+fn whole_or_stop(file: &str, bytes: usize, said: &str) -> String {
+    format!(
+        "if [ \"$(($(wc -c < \"{file}\")))\" -ne {bytes} ]; then rm -f \"{file}\"; echo {} >&2; exit 4; fi\n",
+        quote(said)
+    )
+}
+
+/// `env` is the size of the first `.env`, which arrives on standard input.
+fn directory_script(site: &SiteTarget, env: Option<usize>) -> String {
     let base = quote(&site.base_dir);
     let mut directories = format!(
         "set -eu\numask 027\nbase={base}\nmkdir -p \"$base/releases\" \"$base/shared/storage/app\" \"$base/shared/storage/logs\"\n\
              echo \"Created $base/releases and $base/shared/storage\"\n"
     );
-    if write_env {
-        directories.push_str(
+    if let Some(bytes) = env {
+        let whole = whole_or_stop(
+            "$base/shared/.env.sokmo-new",
+            bytes,
+            "The connection broke while saving. Nothing was written to shared/.env.",
+        );
+        directories.push_str(&format!(
             "if [ -f \"$base/shared/.env\" ]; then\n  echo \"Kept the existing shared/.env\"\nelse\n  \
-                 (umask 077; cat > \"$base/shared/.env.sokmo-new\")\n  \
+                 (umask 077; cat > \"$base/shared/.env.sokmo-new\")\n  {whole}  \
                  mv -f \"$base/shared/.env.sokmo-new\" \"$base/shared/.env\"\n  \
                  echo \"Wrote shared/.env (mode 600)\"\nfi\n",
-        );
+        ));
     }
 
     directories
@@ -1289,6 +1308,69 @@ mod tests {
         // A key the owner sets on purpose replaces it.
         run("APP_KEY=base64:bmV3LWtleQ==\n").await;
         assert_eq!(std::fs::read_to_string(&env).unwrap(), "APP_KEY=base64:bmV3LWtleQ==\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The server cannot tell the end of the text from a connection that broke.
+    #[tokio::test]
+    async fn env_that_arrives_in_part_changes_nothing() {
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sokmo-engine-env-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let site = SiteTarget {
+            user: "site_1".into(),
+            base_dir: dir.join("app-example-com").display().to_string(),
+            ..site()
+        };
+        let shared = dir.join("app-example-com/shared");
+        let env = shared.join(".env");
+        let old = "APP_KEY=base64:c2VydmVyLWtleQ==\nDATABASE_URL=postgres://app:old@127.0.0.1/app\n";
+        let new = "APP_NAME=Überraschung\nDATABASE_URL=postgres://app:new@127.0.0.1/app\n";
+        let path = switch_user_stub(&dir);
+        let run = async |mut command: RemoteCommand, arrived: usize| {
+            command.stdin.as_mut().unwrap().truncate(arrived);
+            let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
+            let mut lines = Vec::new();
+            while let Some(line) = running.next_line().await {
+                lines.push(line.text);
+            }
+            (running.wait().await.unwrap().success(), lines.join("\n"))
+        };
+
+        // The first file of a new site.
+        let first = || agent_directories(&site, old.to_owned()).unwrap();
+        for arrived in [0, old.len() / 2] {
+            let (saved, said) = run(first(), arrived).await;
+            assert!(!saved && said.contains("The connection broke while saving."), "{said}");
+            assert_eq!(
+                std::fs::read_dir(&shared)
+                    .unwrap()
+                    .filter(|entry| {
+                        entry
+                            .as_ref()
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(".env")
+                    })
+                    .count(),
+                0
+            );
+        }
+        assert!(run(first(), old.len()).await.0);
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), old);
+
+        let save = || env_write_command(&server("ubuntu"), &site, new).unwrap();
+        for arrived in [0, new.len() / 2, new.len() - 1] {
+            let (saved, said) = run(save(), arrived).await;
+            assert!(!saved && said.contains(ENV_NOT_REPLACED), "{said}");
+            assert_eq!(std::fs::read_to_string(&env).unwrap(), old);
+            assert!(!shared.join(".env.sokmo-new").exists());
+        }
+        assert!(run(save(), new.len()).await.0);
+        assert!(std::fs::read_to_string(&env).unwrap().starts_with(new));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

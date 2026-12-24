@@ -7,7 +7,9 @@ use std::sync::Arc;
 use app::actions::builds;
 use app::actions::deployments::{Actor, Build, SiteBusy, deploy, deploy_build};
 use app::jobs::{DeployWorkflowRun, RunDeployment};
-use app::models::{Deployment, DeploymentStatus, GitHubApp, GitHubDelivery, PendingBuild, Release, Site, Trigger};
+use app::models::{
+    AuditLog, Deployment, DeploymentStatus, GitHubApp, GitHubDelivery, PendingBuild, Release, Site, Trigger,
+};
 use app::services::github::GitHub;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
@@ -84,6 +86,7 @@ fn deploy_run(site: &Site, run_attempt: Option<u64>) -> DeployWorkflowRun {
         sha: SHA.to_owned(),
         run_id: 555,
         run_attempt,
+        received_at: None,
         installation_id: 77,
         message: "Build on main".to_owned(),
         branch: Some("main".to_owned()),
@@ -205,6 +208,7 @@ async fn one_build_started_twice_at_once_is_one_deployment(app: Application) -> 
     let build = Build {
         run_id: 555,
         run_attempt: 1,
+        received_at: None,
     };
 
     let start = || deploy_build(&site, &releases[0], build);
@@ -320,10 +324,15 @@ async fn a_redelivery_finishes_what_the_first_delivery_left(app: Application) ->
 }
 
 #[laravel::test]
-async fn a_late_build_does_not_replace_a_newer_one(_app: Application) -> laravel::Result<()> {
+async fn a_late_build_does_not_replace_a_newer_one(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    build_on_github(&app);
     let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+    support::built_by_run(&mut releases[0], 556).await?;
+    deploy(&site, &releases[0], Trigger::Manual, Actor::User(&user)).await?;
+    app.travel_to(laravel::now().plus(5.minutes()));
     let mut late = create!(GitHubDelivery {
         delivery_id: "d-1",
         event: "workflow_run",
@@ -339,12 +348,129 @@ async fn a_late_build_does_not_replace_a_newer_one(_app: Application) -> laravel
         }),
     })
     .await?;
-    support::built_by_run(&mut releases[0], 556).await?;
-    deploy(&site, &releases[0], Trigger::Manual, Actor::User(&user)).await?;
 
-    assert_eq!(builds::schedule(&mut late).await?, 0);
+    // It waits for the newer one, which could still fail.
+    assert_eq!(builds::schedule(&mut late).await?, 1);
     assert_eq!(late.pending_build, None);
-    queue.assert_not_pushed::<DeployWorkflowRun>();
+    queue.assert_pushed_where::<DeployWorkflowRun>(|job| job.received_at == Some(late.created_at));
+    let job = || DeployWorkflowRun {
+        received_at: Some(late.created_at),
+        ..deploy_run(&site, Some(1))
+    };
+    app.job(job()).await.assert_released_after(30.seconds());
+    finish_deployments().await?;
+    app.job(job()).attempt(2).await.assert_succeeded();
+    app.assert_database_count("deployments", 1).await;
+    app.assert_database_has("audit_logs", json!({ "action": "deploy", "result": "skipped" }))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_older_build_that_a_person_starts_again_is_deployed(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    build_on_github(&app);
+    let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+    support::built_by_run(&mut releases[0], 556).await?;
+    let again = |run_attempt| DeployWorkflowRun {
+        received_at: Some(laravel::now().timestamp()),
+        ..deploy_run(&site, Some(run_attempt))
+    };
+    let early = again(2);
+    app.travel_to(laravel::now().plus(5.minutes()));
+    deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+    finish_deployments().await?;
+
+    // This one arrived before the newer build was deployed.
+    app.job(early).await.assert_succeeded();
+    app.assert_database_count("deployments", 1).await;
+
+    app.travel_to(laravel::now().plus(5.minutes()));
+    app.job(again(3)).await.assert_succeeded();
+    app.assert_database_count("deployments", 2).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_a_newer_build_of_the_same_branch_that_went_live_holds_one_back(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    build_on_github(&app);
+    for (branch, status) in [
+        ("main", DeploymentStatus::Failed),
+        ("main", DeploymentStatus::RolledBack),
+        ("next", DeploymentStatus::Succeeded),
+    ] {
+        let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+        support::built_by_run(&mut releases[0], 556).await?;
+        let release = &mut releases[0];
+        update!(release { branch: Some(branch) }).await?;
+        let mut newer = deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+        update!(newer { status }).await?;
+
+        app.job(deploy_run(&site, Some(1))).await.assert_succeeded();
+        assert!(
+            site.deployments()
+                .filter(Deployment::github_run_id.eq(555))
+                .exists()
+                .await?,
+            "{branch} {status:?}"
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_build_that_waited_does_not_replace_a_newer_one(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (mut site, mut releases) = support::site_with_releases(&team, 1).await?;
+    support::built_by_run(&mut releases[0], 556).await?;
+    build_on_github(&app);
+    update!(site {
+        environment_pending_at: laravel::now()
+    })
+    .await?;
+    app.job(deploy_run(&site, Some(1)))
+        .await
+        .assert_released_after(30.seconds());
+
+    update!(site {
+        environment_pending_at: None::<laravel::time::Timestamp>
+    })
+    .await?;
+    deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+    app.job(deploy_run(&site, Some(1)))
+        .attempt(2)
+        .await
+        .assert_released_after(30.seconds());
+    finish_deployments().await?;
+    for attempt in [3, 4] {
+        app.job(deploy_run(&site, Some(1)))
+            .attempt(attempt)
+            .await
+            .assert_succeeded();
+    }
+
+    app.assert_database_count("deployments", 1).await;
+    queue.assert_pushed_times::<RunDeployment>(1);
+    let skipped = AuditLog::query().filter(AuditLog::result.eq("skipped")).get().await?;
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(
+        skipped[0].meta.as_ref().unwrap()["reason"],
+        "A newer build is live already."
+    );
+
+    // A person can still deploy it.
+    let older = Release::first_where(Release::github_run_id.eq(555))
+        .await?
+        .or_abort(404)?;
+    deploy(&site, &older, Trigger::Manual, Actor::User(&user)).await?;
+    app.assert_database_count("deployments", 2).await;
     Ok(())
 }
 

@@ -1301,6 +1301,8 @@ async fn upkeep_rechecks_the_agent_for_pending_keys_and_continues_after_a_failed
     assert_eq!(connections.load(Ordering::Relaxed), 2);
     assert!(runner.keys().ends_with(&[
         "agent.version".into(),
+        "site.app_key".into(),
+        "site.app_key".into(),
         "agent.version".into(),
         "site.keys".into(),
         "site.keys".into()

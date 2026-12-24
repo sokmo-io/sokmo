@@ -2,7 +2,8 @@ use crate::support;
 
 use app::jobs::SetUpSite;
 use app::models::{
-    AuditLog, Project, Server, ServerPair, ServerRole, ServerStatus, SetupStatus, Site, Team, TeamRole, User,
+    AuditLog, Deployment, DeploymentStatus, Project, Release, Server, ServerPair, ServerRole, ServerStatus,
+    SetupStatus, Site, Team, TeamRole, User,
 };
 use laravel::db;
 use laravel::model::{create, update};
@@ -273,6 +274,58 @@ async fn a_site_not_set_up_yet_is_only_saved(app: Application) -> laravel::Resul
 }
 
 #[laravel::test]
+async fn a_busy_site_keeps_its_settings(app: Application) -> laravel::Result<()> {
+    let queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    let release = Release::query().first_or_fail().await?;
+    let url = format!("/sites/{}", site.public_id);
+    let save = |body: serde_json::Value| app.put(url.clone()).acting_as(&user).json(body);
+    let busy = "Wait for the deploy, setup or environment update of this site to finish.";
+
+    update!(site {
+        setup_status: SetupStatus::Running
+    })
+    .await?;
+    for body in [
+        json!({ "workers": 3 }),
+        json!({ "port": 8102 }),
+        json!({ "queues": ["high"] }),
+    ] {
+        save(body).await.assert_invalid_messages(&[("domain", busy)]);
+    }
+    save(json!({ "name": "market" })).await.assert_redirect();
+    assert_eq!(Site::find_or_fail(site.id).await?.name, "market");
+
+    update!(site {
+        setup_status: SetupStatus::Ok
+    })
+    .await?;
+    let mut deployment = Deployment::factory()
+        .recycle(&team)
+        .recycle(&site)
+        .recycle(&release)
+        .create()
+        .await?;
+    for status in [DeploymentStatus::Queued, DeploymentStatus::Running] {
+        update!(deployment { status }).await?;
+        save(json!({ "workers": 3 }))
+            .await
+            .assert_invalid_messages(&[("domain", busy)]);
+    }
+    assert_eq!(Site::find_or_fail(site.id).await?.workers, 1);
+    queue.assert_pushed_times::<SetUpSite>(0);
+
+    update!(deployment {
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+    save(json!({ "workers": 3 })).await.assert_redirect();
+    queue.assert_pushed_times::<SetUpSite>(1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn only_managers_can_change_the_settings(app: Application) -> laravel::Result<()> {
     let (deployer, team) = support::member(TeamRole::Deployer).await?;
     let site = Site::factory().recycle(&team).create().await?;
@@ -526,6 +579,47 @@ async fn reserved_ports_are_refused_and_old_settings_can_be_corrected(app: Appli
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.port, 8102);
     sokmo_engine::agent::apply(None, site.public_id.to_string(), &site.target()?, Default::default())?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_site_gets_the_first_free_port(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    for (taken, runtime, expected) in [
+        (vec![65535], "php", 8001),
+        (vec![33059], "rust", 8001),
+        (vec![8001, 8003], "rust", 8002),
+    ] {
+        let mut server = Server::factory().recycle(&team).create().await?;
+        update!(server {
+            ssh_user: "sokmo",
+            agent_private_key: "fake key",
+            agent_version: "0.14.0",
+        })
+        .await?;
+        for port in &taken {
+            Site::factory()
+                .recycle(&team)
+                .for_(Site::server, &server)
+                .create()
+                .port(*port)
+                .await?;
+        }
+        let name = format!("shop-{runtime}-{}", taken[0]);
+        let mut body = json!({
+            "server_id": server.public_id, "name": name, "domain": format!("{name}.example.com"),
+            "repository": "acme/shop", "branch": "main", "runtime": runtime, "database": "none",
+        });
+        if runtime == "php" {
+            body["php_version"] = json!("8.4");
+        } else {
+            body["binary_name"] = json!("shop");
+        }
+        app.post("/sites").acting_as(&user).json(body).await.assert_redirect();
+        let site = Site::first_where(Site::name.eq(name)).await?.or_abort(404)?;
+        assert_eq!(site.port, expected, "beside {taken:?}");
+    }
     Ok(())
 }
 

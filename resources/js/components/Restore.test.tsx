@@ -108,6 +108,7 @@ function show(restore: Restore | null, more: Partial<SiteBackups> = {}) {
         last_good: saved,
         backup_key: { public_key: 'age1example', downloaded_at: at },
         can_download_key: true,
+        app_key: 'saved',
         storage: [{ id: 'one', name: 'Offsite', bucket: 'acme-files', prefix: null }],
         can_start: true,
         can_manage: true,

@@ -226,6 +226,10 @@ async fn back(server: &Server, kind: DatabaseKind) -> laravel::Result<()> {
             return Ok(());
         };
         monitor_of(server.id, kind).delete().await?;
+        // After a short stumble nobody was told, so its sites keep their count.
+        if monitor.down_since.is_none() {
+            return Ok(());
+        }
         // The checks of its sites failed with it. Those that still fail get a fresh run, then their own alert.
         update!(SiteMonitor::query()
             .filter(SiteMonitor::site_id.is_in(sites_in(server.id, kind).select_column(Site::id)))
@@ -234,9 +238,6 @@ async fn back(server: &Server, kind: DatabaseKind) -> laravel::Result<()> {
             failing_since: None::<Timestamp>,
         })
         .await?;
-        if monitor.down_since.is_none() {
-            return Ok(());
-        }
         let told = outage_ended(Subject::Database(server, kind)).await?;
         let sites = sites_in(server.id, kind).order_by(Site::domain).get().await?;
         Box::pin(notify_with(database_recovered(server, &monitor, &sites), &told)).await?;

@@ -9,7 +9,7 @@ use super::backups::KeyState;
 use super::restore_tests::RestoreTests;
 use crate::actions::backup_coverage::{Coverage, OldServer};
 use crate::actions::backup_retention::WaitsFor;
-use crate::actions::{backup_retention, backups, restores};
+use crate::actions::{backup_retention, backups, environments, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
     Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, Server, Site, SitePolicy, StorageConnection,
@@ -83,6 +83,8 @@ pub struct SiteBackups {
     last_good: Option<BackupRow>,
     backup_key: Option<KeyState>,
     can_download_key: bool,
+    /// Who has the `APP_KEY`, or `None` before there is one.
+    app_key: Option<&'static str>,
     /// The connections to choose from. The first one is what the site used last.
     storage: Vec<StorageOption>,
     can_start: bool,
@@ -175,6 +177,11 @@ impl SiteBackups {
             last_good,
             backup_key: KeyState::of(site.team_id).await?,
             can_download_key: role == TeamRole::Owner,
+            app_key: if environments::app_key_saved(site) {
+                Some("saved")
+            } else {
+                site.current_release_id.map(|_| "server")
+            },
             storage,
             needs_agent: OldServer::from_server(&server),
             disk: Disk::of(server).await?,

@@ -30,8 +30,20 @@ interface PasteEnvProps {
     /** The app runs, so it can be restarted. */
     live: boolean;
     healthPath: string;
+    /** Sokmo made the site's database on a database server. */
+    remoteDatabase?: boolean;
     locked?: boolean;
     onClose: () => void;
+}
+
+/** Said wherever the address of a managed database can be replaced. */
+export function ManagedUrlNote() {
+    return (
+        <p className="text-ui text-attention-fg">
+            Replacing or removing DATABASE_URL disconnects the managed database and revokes access when the update runs.
+            The database and role are retained.
+        </p>
+    );
 }
 
 /** A whole .env at once: paste, see what changes, save. The text never leaves this dialog except as the body of a request. */
@@ -62,6 +74,7 @@ function Body({
     initial = '',
     live,
     healthPath,
+    remoteDatabase = false,
     locked = false,
     onClose,
     step,
@@ -234,6 +247,7 @@ function Body({
                 )}
             </div>
             {leftOut}
+            {remoteDatabase && chosen.has('DATABASE_URL') && <ManagedUrlNote />}
             {live && chosen.size > 0 && (
                 <CheckboxCard
                     label="Restart after saving"
@@ -275,7 +289,9 @@ function KeyGroup({
     onChange: (chosen: ReadonlySet<string>) => void;
 }) {
     const id = useId();
-    const ticked = entries.filter(({ key }) => chosen.has(key)).length;
+    // A key that Sokmo held back is ticked only by its own box.
+    const free = entries.filter(({ hold }) => !hold);
+    const ticked = free.filter(({ key }) => chosen.has(key)).length;
     const set = (keys: string[], on: boolean) => {
         const next = new Set(chosen);
         for (const key of keys) {
@@ -284,24 +300,32 @@ function KeyGroup({
         }
         onChange(next);
     };
+    const Title = free.length > 0 ? 'label' : 'div';
     return (
         <section aria-labelledby={id}>
-            <label className="flex min-h-8 cursor-pointer items-center gap-2.5 px-3 text-ui font-medium text-fg pointer-coarse:min-h-11">
-                <Checkbox
-                    checked={ticked === entries.length}
-                    indeterminate={ticked > 0 && ticked < entries.length}
-                    disabled={disabled}
-                    onCheckedChange={(on) =>
-                        set(
-                            entries.map(({ key }) => key),
-                            on,
-                        )
-                    }
-                />
+            <Title
+                className={cn(
+                    'flex min-h-8 items-center gap-2.5 px-3 text-ui font-medium text-fg pointer-coarse:min-h-11',
+                    free.length > 0 && 'cursor-pointer',
+                )}
+            >
+                {free.length > 0 && (
+                    <Checkbox
+                        checked={ticked === free.length}
+                        indeterminate={ticked > 0 && ticked < free.length}
+                        disabled={disabled}
+                        onCheckedChange={(on) =>
+                            set(
+                                free.map(({ key }) => key),
+                                on,
+                            )
+                        }
+                    />
+                )}
                 <span id={id}>
                     {title} <span className="font-normal text-fg-muted">{entries.length}</span>
                 </span>
-            </label>
+            </Title>
             <ul className="divide-y divide-line-muted rounded-lg border border-line">
                 {entries.map(({ key, hold }) => (
                     <li key={key}>

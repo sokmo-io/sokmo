@@ -327,6 +327,49 @@ async fn a_pulse_reload_skips_unrequested_site_and_shared_queries(app: Applicati
     Ok(())
 }
 
+/// What an open site page asks every minute, with the deploys in the same answer.
+#[laravel::test]
+async fn the_minute_question_of_a_site_page_stays_small(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 5).await?;
+    for (release, ago) in releases.iter().zip(1..) {
+        deploy(&site, release, DeploymentStatus::Succeeded, now().minus(ago.hours())).await?;
+    }
+    let overview = [
+        "pulse",
+        "uptime_days",
+        "site",
+        "outage",
+        "database_stopped",
+        "what_changed",
+        "where_it_stops",
+        "failed_build",
+        "app_news",
+        "php_limit",
+        "fleet",
+        "answers_day",
+        "deployments",
+        "latest_steps",
+        "releases_kept",
+        "rollback_target",
+        "daemons",
+    ];
+    let list = ["site", "deployments", "releases_kept", "rollback_target", "fleet"];
+    let counter = query_counter();
+    for (tab, parts, most) in [("", &overview[..], 36), ("/deployments", &list[..], 25)] {
+        let page = app
+            .get(format!("/sites/{}{tab}", site.public_id))
+            .acting_as(&user)
+            .await;
+        let before = counter.load(Ordering::SeqCst);
+        let news = page.assert_inertia().reload_only(parts).await;
+        news.has_count("deployments", 5).has("rollback_target.sha");
+        let asked = counter.load(Ordering::SeqCst) - before;
+        assert!(asked <= most, "{asked} questions for {parts:?}");
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn the_site_page_has_uptime_per_day_for_the_last_90_days(app: Application) -> laravel::Result<()> {
     app.travel_to(now());

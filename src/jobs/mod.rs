@@ -24,7 +24,7 @@ mod remove_site;
 mod revoke_database_access;
 mod run_deployment;
 mod server_upkeep;
-mod set_up_site;
+pub(crate) mod set_up_site;
 mod start_backup;
 mod start_panel_update;
 mod switch_server_agent;

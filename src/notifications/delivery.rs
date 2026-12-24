@@ -149,6 +149,7 @@ impl DeliverNotification {
                         channel.id = channel.id,
                         "notification delivery failed"
                     );
+                    prune(channel.id).await?;
                 }
             }
         }
@@ -193,6 +194,7 @@ pub(crate) async fn retry_unqueued() -> laravel::Result<()> {
     Ok(())
 }
 
+/// Only finished messages go. One that still waits, for whatever reason, was not heard yet.
 async fn prune(channel_id: u64) -> laravel::Result<()> {
     let oldest_kept: Option<u64> = Delivery::query()
         .filter(Delivery::channel_id.eq(channel_id))
@@ -204,7 +206,7 @@ async fn prune(channel_id: u64) -> laravel::Result<()> {
     if let Some(oldest_kept) = oldest_kept {
         Delivery::query()
             .filter(Delivery::channel_id.eq(channel_id) & Delivery::id.lt(oldest_kept))
-            .filter(Delivery::status.ne(DeliveryStatus::Held))
+            .filter(Delivery::status.is_in([DeliveryStatus::Sent, DeliveryStatus::Failed, DeliveryStatus::Grouped]))
             .delete()
             .await?;
     }

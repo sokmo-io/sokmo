@@ -506,7 +506,10 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
 
         let port = match input.port {
             Some(port) => port,
-            None => next_free_port(server.id).await?,
+            None => match first_free_port(&existing) {
+                Some(port) => port,
+                None => invalid!(server_id => "This server has no free port left for another site."),
+            },
         };
 
         check_port(port)?;
@@ -697,15 +700,9 @@ pub(crate) fn check_port(port: i32) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn next_free_port(server_id: u64) -> laravel::Result<i32> {
-    let highest: Option<i32> = Site::query()
-        .filter(Site::server_id.eq(server_id))
-        .max(Site::port)
-        .await?;
-
-    let next = highest.map_or(FIRST_PORT, |highest| highest.max(FIRST_PORT - 1) + 1);
-
-    Ok(next)
+fn first_free_port(existing: &[Site]) -> Option<i32> {
+    let used: HashSet<i32> = existing.iter().map(|site| site.port).collect();
+    (FIRST_PORT..=i32::from(u16::MAX)).find(|port| !used.contains(port) && check_port(*port).is_ok())
 }
 
 /// Whether a job is working on any of these sites.
