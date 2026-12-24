@@ -1,7 +1,9 @@
 use crate::support;
 
 use app::jobs::{CollectServerMetrics, ServerUpkeep};
-use app::models::{AuditLog, Daemon, DaemonKind, Release, Server, ServerMetric, ServerStatus, SetupStatus, Site, Team};
+use app::models::{
+    AuditLog, Daemon, DaemonKind, DaemonStatus, Release, Server, ServerMetric, ServerStatus, SetupStatus, Site, Team,
+};
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, Severity};
 use app::services::health_report::{Disk, Memory, Reboot, ReportError};
 use laravel::http::client::{self, HttpFake};
@@ -805,11 +807,11 @@ async fn a_slow_metrics_connection_is_cancelled_in_seconds(app: Application) -> 
 async fn the_upkeep_does_not_wait_for_every_site(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let mut remote = support::FakeRemote::new();
-    let _held = remote.pause("site.status");
+    let _held = remote.pause("site.releases");
     let runner = remote.install(&app);
     healthy(&runner, &disk(42, 29 * GB, None));
-    let site = Site::factory().create().await?;
-    let server = Server::find_or_fail(site.server_id).await?;
+    let server = Server::factory().create().await?;
+    sites_with_releases(&server, 1).await?;
     let job = app.job(CollectServerMetrics { server }).into_future();
     assert!(
         tokio::time::timeout(Duration::from_secs(2), Box::pin(job))
@@ -818,6 +820,223 @@ async fn the_upkeep_does_not_wait_for_every_site(app: Application) -> laravel::R
     );
     queue.assert_pushed_times::<ServerUpkeep>(1);
     Ok(())
+}
+
+async fn sites_with_releases(server: &Server, count: i32) -> laravel::Result<Vec<Site>> {
+    let mut sites = Vec::new();
+    for index in 0..count {
+        sites.push(deployed(server, 8101 + index).await?.0);
+    }
+    Ok(sites)
+}
+
+/// The sites whose releases were asked for, in order.
+fn asked_for_releases(runner: &FakeRunner, sites: &[Site]) -> Vec<u64> {
+    let history = runner.history();
+    let asked = history.iter().filter(|command| command.key == "site.releases");
+    asked
+        .map(|command| {
+            let of = |site: &&Site| command.script.contains(&site.base_dir());
+            sites.iter().find(of).unwrap().id
+        })
+        .collect()
+}
+
+#[laravel::test]
+async fn a_site_that_does_not_answer_holds_back_no_reading_and_no_other_site(app: Application) -> laravel::Result<()> {
+    let _http = slack_fake();
+    let (_, team) = support::owner().await?;
+    let channel = disk_channel(&team).await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let sites = sites_with_releases(&server, 3).await?;
+    let ids: Vec<_> = sites.iter().map(|site| site.id).collect();
+
+    // Each run stands still at a site until its time is over. The second reading sends the alert.
+    for readings in 1..=2 {
+        let mut remote = support::FakeRemote::new();
+        let held = remote.pause("site.releases");
+        let runner = remote.install(&app);
+        healthy(&runner, &disk(96, 2 * GB, None));
+        let job = app.job(CollectServerMetrics { server: server.clone() }).into_future();
+        let reached = async {
+            tokio::select! {
+                () = held.started.notified() => {}
+                _ = Box::pin(job) => panic!("the job ended before it asked for releases"),
+            }
+        };
+        let reached = tokio::time::timeout(Duration::from_secs(60), reached).await;
+        assert!(reached.is_ok(), "the job never asked for releases");
+        assert_eq!(metrics(&server).await?.len(), readings);
+        app.travel(5.minutes());
+    }
+    assert_eq!(deliveries(&channel).await?.len(), 1);
+
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(96, 2 * GB, None));
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    assert_eq!(asked_for_releases(&runner, &sites), [ids[2], ids[0], ids[1]]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_command_reads_the_units_of_all_sites(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let server = Server::factory().create().await?;
+    let sites = sites_with_releases(&server, 3).await?;
+    let mut web = Vec::new();
+    for (site, status) in sites
+        .iter()
+        .zip([DaemonStatus::Inactive, DaemonStatus::Active, DaemonStatus::Active])
+    {
+        web.push(web_daemon(site, status).await?);
+    }
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    let mut lines = Vec::new();
+    for (site, state) in sites.iter().zip(["active", "failed", "activating"]) {
+        let target = site.target()?;
+        let mut units = target.app_units();
+        units.push(target.scheduler_timer());
+        // The answer for the last site is not whole, so nothing is known about it.
+        if state == "activating" {
+            units.pop();
+        }
+        for unit in units {
+            lines.push(format!("Id={unit}\nActiveState={state}\n"));
+        }
+    }
+    answer(&runner, "site.units", &lines.join("\n"));
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+
+    assert!(!runner.keys().contains(&"site.status".to_owned()));
+    assert_eq!(runner.keys().iter().filter(|key| *key == "site.units").count(), 1);
+    let mut states = Vec::new();
+    for daemon in &web {
+        states.push(Daemon::find_or_fail(daemon.id).await?.status);
+    }
+    assert_eq!(
+        states,
+        [DaemonStatus::Active, DaemonStatus::Failed, DaemonStatus::Active]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_that_the_engine_refuses_hides_no_other_site(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let server = Server::factory().create().await?;
+    let mut sites = sites_with_releases(&server, 2).await?;
+    update!(sites[0] {
+        health_path: "/api/../up"
+    })
+    .await?;
+    assert!(sites[0].target().is_err());
+    let web = web_daemon(&sites[1], DaemonStatus::Active).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    let target = sites[1].target()?;
+    let units = target.app_units().into_iter().chain([target.scheduler_timer()]);
+    let lines: Vec<_> = units.map(|unit| format!("Id={unit}\nActiveState=failed\n")).collect();
+    answer(&runner, "site.units", &lines.join("\n"));
+    app.job(CollectServerMetrics { server }).await.assert_succeeded();
+    assert_eq!(Daemon::find_or_fail(web.id).await?.status, DaemonStatus::Failed);
+    Ok(())
+}
+
+#[laravel::test]
+async fn units_that_answer_slowly_leave_time_for_the_releases(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let server = Server::factory().create().await?;
+    // Three commands for the units.
+    let sites = sites_with_releases(&server, 150).await?;
+    let mut remote = support::FakeRemote::new();
+    let held = remote.pause("site.units");
+    let runner = remote.install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    for _ in 0..2 {
+        let mut job = Box::pin(app.job(CollectServerMetrics { server: server.clone() }).into_future());
+        loop {
+            tokio::select! {
+                ended = &mut job => {
+                    ended.assert_succeeded();
+                    break;
+                }
+                () = held.started.notified() => {
+                    app.travel(30.seconds());
+                    held.resume.notify_one();
+                }
+            }
+        }
+        app.travel(5.minutes());
+    }
+    assert_eq!(asked_for_releases(&runner, &sites).len(), 300);
+    // Two commands fit in a run, and the second run goes on after them.
+    let history = runner.history();
+    let asked: Vec<_> = history.iter().filter(|command| command.key == "site.units").collect();
+    assert_eq!(asked.len(), 4);
+    for (command, first) in asked.iter().zip([0, 50, 100, 0]) {
+        let unit = sites[first].target()?.web_unit();
+        assert!(command.script.contains(&unit), "{first}");
+    }
+    Ok(())
+}
+
+/// The panel saves a new number of workers before the server has it, and asks by that number.
+#[laravel::test]
+async fn a_site_whose_setup_did_not_end_well_keeps_its_states(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let server = Server::factory().create().await?;
+    let mut site = deployed(&server, 8101).await?.0;
+    let web = web_daemon(&site, DaemonStatus::Failed).await?;
+    for (setup, status) in [
+        (SetupStatus::Pending, DaemonStatus::Failed),
+        (SetupStatus::Running, DaemonStatus::Failed),
+        (SetupStatus::Failed, DaemonStatus::Failed),
+        (SetupStatus::Ok, DaemonStatus::Active),
+    ] {
+        update!(site { setup_status: setup }).await?;
+        let runner = support::FakeRemote::new().install(&app);
+        healthy(&runner, &disk(42, 29 * GB, None));
+        let target = site.target()?;
+        let units = target.app_units().into_iter().chain([target.scheduler_timer()]);
+        let lines: Vec<_> = units.map(|unit| format!("Id={unit}\nActiveState=active\n")).collect();
+        answer(&runner, "site.units", &lines.join("\n"));
+        app.job(CollectServerMetrics { server: server.clone() })
+            .await
+            .assert_succeeded();
+        assert_eq!(Daemon::find_or_fail(web.id).await?.status, status, "{setup:?}");
+        app.travel(5.minutes());
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_that_the_engine_refuses_hides_no_stopped_scheduler(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let channel = scheduler_channel(&server).await?;
+    let mut refused = deployed(&server, 8101).await?.0;
+    update!(refused {
+        health_path: "/api/../up"
+    })
+    .await?;
+    let (site, timer) = deployed(&server, 8102).await?;
+    poll_schedulers(&app, &server, &scheduler(&site, "@9400", "@100")).await;
+    poll_schedulers(&app, &server, &scheduler(&site, "@9100", "@100")).await;
+    assert!(Daemon::find_or_fail(timer.id).await?.stopped_at.is_some());
+    assert_eq!(deliveries(&channel).await?.len(), 1);
+    Ok(())
+}
+
+async fn web_daemon(site: &Site, status: DaemonStatus) -> laravel::Result<Daemon> {
+    create!(site.daemons() {
+        kind: DaemonKind::Web,
+        unit_name: DaemonKind::Web.unit_name(&site.slug),
+        status,
+    })
+    .await
 }
 
 #[laravel::test]

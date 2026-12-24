@@ -149,6 +149,25 @@ fn files_of(web_server: WebServer) -> String {
     out
 }
 
+/// Before the first deploy there is no app. A restart of the server would start them again and again.
+#[test]
+fn what_starts_with_the_server_waits_for_a_first_deploy() {
+    for site in sites() {
+        let pool = site.php.map(|_| PhpPool {
+            processes: 8,
+            ready: true,
+        });
+        let files = templates(WebServer::Nginx)
+            .render(&site, WORKER_STOP_SECS, pool)
+            .unwrap();
+        let socket = files.php.map(|php| php.socket);
+        let line = format!("\nConditionPathExists={}/current\n", site.base_dir);
+        for file in [files.web, files.worker, files.scheduler].into_iter().chain(socket) {
+            assert!(file.contents.contains(&line), "{}", file.path);
+        }
+    }
+}
+
 #[test]
 fn the_answers_for_visitors_without_a_site_stay_the_same() {
     for (web_server, name) in [

@@ -7,6 +7,19 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A new site refuses a health path with `..` in it, such as `/api/../up`, and says so at the field. Before, the site was saved
+and its setup failed. One site with a wrong value no longer keeps Sokmo from noticing that the scheduler of another site on
+the server stopped.
+
+Restart on a site without a release says that there is nothing to restart yet. A server that Sokmo still reaches as root and
+that has sites switches only to sokmo-agent 0.16.0 or later. With an older one its sites stay as they are.
+
+A server with hundreds of sites keeps getting new readings, and the warning about a full disk comes. Sokmo saves the
+reading before it asks for the sites. It asks for the services of all sites with a few commands instead of one for each
+site, and the lists of kept releases take turns: the next run goes on where the last one ended.
+
+When the server cannot start the trial of a PHP change, Sokmo says so. Before, it named an extension that works.
+
 The sentence at the top of the Overview and of Backups is as small as the rest of the page. It was as large as the
 page's own title. A server that is not connected yet has no copy button without an address any more.
 
@@ -1408,8 +1421,20 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.15.0 — 2026-12-25
+### 0.16.0 — not published
 
+- `update` waits up to 2 minutes for each step while another program works with packages, also when that one fetches the
+  package lists. When it fails, it names the step, such as "apt-get update".
+- The web service and the workers of a site start with the server only when the site has a release. A site without a first
+  deploy no longer fails once a minute after a restart. Existing sites get this without a restart of their app.
+- The switch of a server from root knows the units of its sites from before this version, also after it was cut off.
+- The log of a new site begins with that site, also when an older one had the same name and user. The agent keeps the time
+  in `<id>.began` beside the record of the site. A site from before this version keeps its whole log.
+- The trial services of a PHP change have names that no site can have, such as `shop_trial-web.service`. Before, a site
+  named `shop-trial` stopped every change of PHP extensions on `shop`. When systemd does not start a trial, the job says
+  `trial_not_started` and names no extension.
+
+### 0.15.0 — 2026-12-25
 - An update of the agent no longer fails on Ubuntu 24.04 when nobody has connected with SSH since the server started.
 - A change that takes a lasting PHP extension away asks Composer first whether the live release needs it. If so, nothing is
   changed. Xdebug and PCOV still end without a question.

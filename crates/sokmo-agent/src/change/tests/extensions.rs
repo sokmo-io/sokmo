@@ -66,7 +66,7 @@ fn an_extension_is_tried_by_name_and_reaches_web_pages_and_workers() {
         at("link /etc/sokmo-php.d/app-1/"),
         at("/usr/sbin/php-fpm8.4 -m"),
         at("/usr/bin/php8.4 -m"),
-        at("ask /run/app-1-trial/web.sock"),
+        at("ask /run/app-1_trial/web.sock"),
         at("write /var/lib/sokmo/sites/1.changing"),
         at("restart app-1-web.service"),
         at("restart app-1-worker@1.service"),
@@ -98,6 +98,96 @@ fn an_extension_is_tried_by_name_and_reaches_web_pages_and_workers() {
     assert!(!server.file(WEB).contains("PHP_INI_SCAN_DIR") && on_now(&server).is_empty());
     let text = server.file(&registry::path(1));
     assert!(!text.contains("php_extensions"), "{text}");
+}
+
+#[test]
+fn a_site_with_trial_in_its_name_is_in_nobodys_way() {
+    let server = Server::new();
+    let unit = "/etc/systemd/system/app-1-trial-web.service".to_owned();
+    server
+        .files
+        .borrow_mut()
+        .insert(unit, "the web pages of app-1-trial".into());
+    let (told, problem) = server.run_to(&with(&["imagick"]));
+    assert_eq!((problem, missing(&told)), (None, Vec::new()));
+    assert_eq!(on_now(&server), ["imagick"]);
+    assert_eq!(server.called("app-1-trial-"), 0);
+}
+
+#[test]
+fn a_trial_that_systemd_does_not_start_blames_no_extension() {
+    for name in ["web", "terminal"] {
+        let server = Server::new();
+        let unit = format!("/etc/systemd/system/app-1_trial-{name}.service");
+        server.files.borrow_mut().insert(unit, "in use".into());
+        let (told, problem) = server.run_to(&with(&["imagick"]));
+        assert_eq!(
+            (problem, missing(&told)),
+            (Some(JobProblem::TrialNotStarted), Vec::new())
+        );
+        assert_eq!(server.called("write /etc/") + server.called(" restart "), 0);
+        assert!(on_now(&server).is_empty());
+    }
+}
+
+#[test]
+fn a_page_trial_that_systemd_does_not_start_blames_no_health_page() {
+    let server = Server::new();
+    let unit = "/etc/systemd/system/app-1_trial.service".to_owned();
+    server.files.borrow_mut().insert(unit, "in use".into());
+    let (told, problem) = server.run_to(&with(&["imagick"]));
+    assert_eq!((problem, health(&told)), (Some(JobProblem::TrialNotStarted), None));
+    assert_eq!(server.called("write /etc/") + server.called(" restart "), 0);
+    assert!(on_now(&server).is_empty());
+    // Whoever has the name keeps running.
+    assert_eq!(server.called("stop "), 0);
+    assert!(!server.files.borrow().contains_key("/run/app-1_trial.conf"));
+}
+
+#[test]
+fn a_trial_that_cannot_be_prepared_blames_no_health_page() {
+    let server = Server::new();
+    server.run_is_full.set(true);
+    let (told, problem) = server.run_to(&with(&["imagick"]));
+    assert_eq!((problem, health(&told)), (Some(JobProblem::TrialNotStarted), None));
+    assert_eq!(server.called("stop "), 0);
+}
+
+#[test]
+fn a_php_that_cannot_be_run_blames_no_extension() {
+    for code in [126, 127] {
+        let server = Server::new();
+        server.exit_code.set(code);
+        let (told, problem) = server.run_to(&with(&["imagick"]));
+        assert_eq!(
+            (problem, missing(&told)),
+            (Some(JobProblem::TrialNotStarted), Vec::new())
+        );
+        server.untouched();
+    }
+}
+
+#[test]
+fn a_list_of_modules_from_a_php_that_failed_does_not_count() {
+    let server = Server::new();
+    server.exit_code.set(1);
+    let (told, problem) = server.run_to(&with(&["imagick"]));
+    assert_eq!(problem, Some(JobProblem::ExtensionsNotLoaded));
+    assert_eq!(missing(&told), ["imagick"]);
+    server.untouched();
+}
+
+#[test]
+fn a_trial_of_an_older_agent_is_taken_away_too() {
+    let server = Server::new();
+    server
+        .files
+        .borrow_mut()
+        .insert("/run/app-1-trial.conf".into(), "trial".into());
+    repair(&server, &server.record()).unwrap();
+    assert_eq!(server.called("stop app-1-trial.service"), 1);
+    assert!(!server.files.borrow().contains_key("/run/app-1-trial.conf"));
+    server.whole(OLD);
 }
 
 #[test]

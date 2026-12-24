@@ -7,6 +7,85 @@ use sokmo_engine::database::DatabaseKind;
 
 use super::*;
 
+/// An apt-get that fails like the real one while the lists are locked.
+fn apt_get(dir: &std::path::Path) -> String {
+    let program = dir.join("apt-get");
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> {0}/asked\n[ -e {0}/lock ] || exit 0\n\
+         echo 'E: Could not get lock /var/lib/apt/lists/lock. It is held by process 7 (apt-get)' >&2\nexit 100\n",
+        dir.display()
+    );
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    program.display().to_string()
+}
+
+#[test]
+fn an_update_waits_while_the_package_lists_are_locked() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let program = apt_get(dir.path());
+    let lock = dir.path().join("lock");
+    fs::write(&lock, "")?;
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        fs::remove_file(lock)
+    });
+    apt(
+        &program,
+        "update",
+        &["-o", "APT::Get::List-Cleanup=0"],
+        Duration::from_secs(60),
+    )?;
+    other.join().unwrap()?;
+    let asked = fs::read_to_string(dir.path().join("asked"))?;
+    let mut waits = Vec::new();
+    for line in asked.lines() {
+        let words = line.strip_prefix("-q -o DPkg::Lock::Timeout=").context("no wait")?;
+        let (wait, rest) = words.split_once(' ').context("no step")?;
+        assert_eq!(rest, "update -o APT::Get::List-Cleanup=0");
+        waits.push(wait.parse::<u64>()?);
+    }
+    // One deadline for all tries: each waits only for what is left.
+    assert!(waits.len() > 1 && waits[0] <= 60, "{waits:?}");
+    assert!(waits.windows(2).all(|two| two[1] < two[0]), "{waits:?}");
+    Ok(())
+}
+
+/// The panel shows only the last line of a command that failed.
+#[test]
+fn the_last_line_of_a_failed_update_names_its_step() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let program = dir.path().join("apt-get");
+    fs::write(
+        &program,
+        "#!/bin/sh\necho 'W: Some index files are old.\nE: Could not get lock /x. It is held by process 7 (apt-get)\n\
+         N: Be aware of this.\nE: Unable to lock directory /var/lib/apt/lists/' >&2\nexit 100\n",
+    )?;
+    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let error = apt(program.to_str().unwrap(), "update", &[], Duration::ZERO).unwrap_err();
+    assert_eq!(
+        format!("Error: {error:?}").lines().last().unwrap(),
+        "Error: apt-get update failed: E: Could not get lock /x. It is held by process 7 (apt-get) \
+         E: Unable to lock directory /var/lib/apt/lists/"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_update_that_waited_too_long_names_its_step() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let program = apt_get(dir.path());
+    fs::write(dir.path().join("lock"), "")?;
+    let error = apt(&program, "update", &["-o", "APT::Get::List-Cleanup=0"], Duration::ZERO).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("apt-get update failed: E: Could not get lock"),
+        "{error}"
+    );
+    Ok(())
+}
+
 #[test]
 fn the_sudoers_rule_allows_only_the_helper_and_dash() {
     let rules: Vec<_> = SUDOERS.lines().filter(|line| line.starts_with("sokmo")).collect();
@@ -699,6 +778,44 @@ www.app1.example.com {
     Ok(())
 }
 
+/// A panel over SSH as root wrote these before 0.16.0. No record says so.
+#[test]
+fn a_site_of_a_server_on_root_can_switch_with_its_untouched_units() -> Result<()> {
+    use md5::{Digest, Md5};
+    let host = Machine::default();
+    let site = crate::tests::spec(1).target()?;
+    let files = registry::render(&host, &site)?;
+    let condition = "# Without a release there is nothing to start.\nConditionPathExists=/home/site_1/app-1/current\n";
+    for file in registry::all(&files) {
+        host.install(&file.path, Some(&file.contents))?;
+    }
+    let check = || registry::check_files(&host, &site, &files, registry::Access::Import);
+    for (file, hash) in [
+        (&files.web, "160ef69a46c7051c5c86f0c8045e0819"),
+        (&files.worker, "d40c41c3de7afd4d5a9aea83314e7260"),
+    ] {
+        let old = file.contents.replace(condition, "");
+        // The next change of a template needs the text of 0.15.0 in a file of its own.
+        let digest = Md5::digest(format!("{}\n{old}", file.path));
+        let found: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(found, hash);
+        host.install(&file.path, Some(&format!("{old}# mine\n")))?;
+        assert!(check().is_err());
+        host.install(&file.path, Some(&old))?;
+        check()?;
+    }
+
+    // The switch was cut off after its first save: the record is there, without any files.
+    let record: registry::Record =
+        serde_json::from_value(serde_json::json!({"site":crate::tests::spec(1),"user":"site_1","uid":1234}))?;
+    record.save(&host)?;
+    crate::apply(&host, crate::tests::spec(1), &[record])?;
+    for file in registry::all(&files) {
+        assert_eq!(host.config(&file.path)?.as_ref(), Some(&file.contents));
+    }
+    Ok(())
+}
+
 #[test]
 fn upgrades_registered_sites_without_restarting_apps_and_changes_nothing_twice() -> Result<()> {
     let (host, record) = upgrade();
@@ -1291,8 +1408,10 @@ fn a_removed_site_leaves_no_failed_unit() -> Result<()> {
     record.save(&host)?;
     configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record.clone()], None)));
     host.save("/var/lib/sokmo/site_1", b"owner-1:1234")?;
+    host.save(&registry::began_path(1), b"1700000000")?;
     host.calls.borrow_mut().clear();
     crate::unregister(&host, std::slice::from_ref(&record), 1, false)?;
+    assert!(!host.exists(&registry::began_path(1))?);
     let calls = host.calls.borrow();
     let first = |part: &str| calls.iter().position(|call| call.contains(part));
     let reset = first("reset-failed").expect("the failed state is cleared");

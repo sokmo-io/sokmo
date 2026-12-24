@@ -61,7 +61,7 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.7.1 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured"),
     );
     let (server, site) = existing().await?;
     let scheduler = create!(site.daemons() {
@@ -98,7 +98,7 @@ async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.7.1 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured"),
     );
     runner.on_key("site.apply", FakeResponse::exit(1).stderr("Unmanaged unit"));
     let (server, _) = existing().await?;
@@ -109,6 +109,42 @@ async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -
     assert!(!saved.switching_agent);
     assert!(saved.agent_error.unwrap().contains("Unmanaged unit"));
     assert!(!runner.keys().contains(&"agent.retire_key".into()));
+    Ok(())
+}
+
+/// 0.15.0 refuses the units of a site that this panel wrote as root.
+#[laravel::test]
+async fn a_server_with_sites_switches_only_to_an_agent_that_knows_them(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let old = FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured");
+    runner.on_key("agent.version", old);
+    let (server, _) = existing().await?;
+    app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
+    let mut saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.ssh_user, "root");
+    let error = saved.agent_error.clone().unwrap();
+    assert!(error.contains("needs sokmo-agent 0.16.0 or later"), "{error}");
+    assert_eq!(runner.keys(), ["provision.agent", "agent.version"]);
+
+    // The next try installs the agent again, so it gets the newer one.
+    let retry = compatible(&app);
+    update!(saved { switching_agent: true }).await?;
+    app.job(SwitchServerAgent::new(saved)).await.assert_succeeded();
+    assert_eq!(retry.keys()[0], "provision.agent");
+    assert_eq!(Server::find_or_fail(server.id).await?.ssh_user, "sokmo");
+
+    // Without a site that was set up there is nothing to import.
+    let runner = support::FakeRemote::new().install(&app);
+    let old = FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured");
+    runner.on_key("agent.version", old);
+    let (server, mut site) = existing().await?;
+    update!(site {
+        setup_status: SetupStatus::Pending
+    })
+    .await?;
+    let _queue = laravel::queue::fake();
+    app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
+    assert_eq!(Server::find_or_fail(server.id).await?.ssh_user, "sokmo");
     Ok(())
 }
 
@@ -187,7 +223,7 @@ fn compatible(app: &Application) -> sokmo_engine::FakeRunner {
     let runner = support::FakeRemote::new().install(app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.7.1 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured"),
     );
     runner
 }

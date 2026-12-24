@@ -153,6 +153,12 @@ PIN
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/sokmo.list -o Dir::Etc::sourceparts=- \
     -o APT::Get::List-Cleanup=0 >/dev/null || fail "Cannot read https://apt.sokmo.io."
+if [[ ${SOKMO_IMPORTS:-} ]]; then
+    # An older agent refuses the files of sites that a panel set up as root.
+    version=$(LC_ALL=C apt-cache policy sokmo-agent | awk '$1 == "Candidate:" {print $2}')
+    dpkg --compare-versions "$version" ge 0.16.0 ||
+        fail "This server has sites, so it needs sokmo-agent 0.16.0 or later. Its sites did not change. Try again later."
+fi
 apt-get install -y -q nftables sokmo-agent >/dev/null || fail "Cannot install nftables and sokmo-agent."
 if [[ $role != app_database ]]; then
     version=$(dpkg-query -W -f='${Version}' sokmo-agent)

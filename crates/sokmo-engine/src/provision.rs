@@ -1007,6 +1007,43 @@ echo "$desired""#
 
     #[cfg(unix)]
     #[test]
+    fn step_8_installs_no_agent_that_refuses_the_sites_of_a_root_server() {
+        let script = include_str!("../../../ops/provision/08-agent.sh");
+        let block = &script[script.find("if [[ ${SOKMO_IMPORTS:-} ]]").unwrap()
+            ..script.find("if [[ $role != app_database ]]").unwrap()];
+        let (major, minor, patch) = crate::agent::IMPORT_AGENT;
+        let needed = format!("{major}.{minor}.{patch}");
+        for (imports, offered, installs) in [
+            ("1:owner-1", "0.15.0", false),
+            ("1:owner-1", &*needed, true),
+            ("", "0.15.0", true),
+        ] {
+            let program = format!(
+                "set -euo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\n\
+                 apt-cache() {{ echo '  Candidate: {offered}'; }}\n\
+                 dpkg() {{ [[ $4 == {needed} && $2 == \"$4\" ]]; }}\n\
+                 apt-get() {{ echo installed >&2; }}\n{block}"
+            );
+            let output = std::process::Command::new("bash")
+                .env("SOKMO_IMPORTS", imports)
+                .args(["-c", &program])
+                .output()
+                .unwrap();
+            let said = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(
+                (output.status.success(), said.contains("installed")),
+                (installs, installs),
+                "{said}"
+            );
+            assert_eq!(
+                said.contains(&format!("needs sokmo-agent {needed} or later")),
+                !installs
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn step_8_records_another_web_server_and_never_changes_it_under_sites() {
         let script = include_str!("../../../ops/provision/08-agent.sh");
         let block = &script[script.find("web_server=${SOKMO_WEB_SERVER").unwrap()

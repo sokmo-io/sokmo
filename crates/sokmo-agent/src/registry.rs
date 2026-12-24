@@ -97,6 +97,16 @@ pub fn keys_version_path(id: u64) -> String {
     format!("{DIR}/{id}.keys-version")
 }
 
+/// When the site was set up here, in seconds since 1970. A file of its own, because an older agent has to
+/// read the record. Older sites have none.
+pub fn began_path(id: u64) -> String {
+    format!("{DIR}/{id}.began")
+}
+
+pub fn began(host: &impl Host, id: u64) -> Result<Option<u64>> {
+    Ok(host.config(&began_path(id))?.and_then(|text| text.trim().parse().ok()))
+}
+
 /// Takes away what a command left when it was killed while it wrote a file here.
 pub fn tidy(dir: &Path) -> Result<()> {
     for entry in fs::read_dir(dir)? {
@@ -290,6 +300,22 @@ pub fn previous(site: &SiteTarget) -> Result<SiteFiles> {
     Ok(files)
 }
 
+/// The web service and the workers of a site without PHP, as they were up to 0.15.0. A panel over SSH
+/// as root wrote them without a record. The next change of these templates needs that text as a file.
+fn without_condition(site: &SiteTarget, files: &SiteFiles, path: &str) -> Option<String> {
+    let units = site.php.is_none().then_some([&files.web, &files.worker])?;
+    let unit = units.into_iter().find(|file| file.path == path)?;
+    let added = |line: &&str| {
+        line.starts_with("ConditionPathExists=") || *line == "# Without a release there is nothing to start.\n"
+    };
+    Some(
+        unit.contents
+            .split_inclusive('\n')
+            .filter(|line| !added(line))
+            .collect(),
+    )
+}
+
 pub enum Access<'a> {
     Create,
     Import,
@@ -344,11 +370,15 @@ pub fn check_files(
                 pre_timer &= record.installed.is_empty() && !timer_file && previous;
                 current || installed || pre_timer
             }
-            Access::Import => text == file.contents || previous,
+            Access::Import => {
+                text == file.contents || previous || without_condition(site, files, &file.path) == Some(text)
+            }
             Access::Update(record, next) => {
                 text == file.contents
                     || record.wrote(&file.path, &text)
-                    || (record.installed.is_empty() && previous)
+                    // An import that was cut off after its first save.
+                    || (record.installed.is_empty()
+                        && (previous || without_condition(site, files, &file.path).as_ref() == Some(&text)))
                     || all(next).iter().any(|f| f.path == file.path && f.contents == text)
             }
         };

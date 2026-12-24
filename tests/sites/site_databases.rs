@@ -67,6 +67,24 @@ async fn error(app: &Application, user: &User, input: Value, field: &str) -> Str
         .to_owned()
 }
 
+#[laravel::test]
+async fn a_new_site_checks_its_health_path_like_the_page_that_changes_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, "web", ServerRole::AppDatabase, 4 * GIB).await?;
+    for path in ["/api/../up", "/.."] {
+        let input = form(&server, json!({ "health_path": path }));
+        let said = error(&app, &owner, input, "health_path").await;
+        assert_eq!(said, "Enter a path that starts with /, like /up.");
+    }
+    assert_eq!(Site::query().count().await?, 0);
+    post(&app, &owner, form(&server, json!({ "health_path": "/a..b" })))
+        .await
+        .assert_redirect();
+    assert_eq!(the_site().await?.health_path, "/a..b");
+    Ok(())
+}
+
 async fn the_site() -> laravel::Result<Site> {
     Site::query().first_or_fail().await
 }

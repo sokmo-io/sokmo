@@ -244,7 +244,11 @@ struct Entry {
 
 /// The error, and whether there was more to search than [`ERRORS`] lines.
 fn newest_error(host: &impl Host, site: &SiteTarget, uid: u32, since: i64) -> Result<(Option<ErrorLook>, bool)> {
-    let source = journal_source(site, uid, "web")?;
+    let source = journal_source(site, uid, "web", None)?;
+    let since = match registry::began(host, site.id)? {
+        Some(began) => since.max(began.try_into()?),
+        None => since,
+    };
     let (since, most) = (format!("--since=@{since}"), ERRORS.to_string());
     let grep = format!("--grep={MAYBE_ERROR}");
     let mut args = vec![

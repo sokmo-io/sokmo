@@ -436,6 +436,9 @@ pub fn version() -> RemoteCommand {
 /// helper operation or setting.
 pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 7, 1);
 
+/// Knows the units that a panel wrote as root, also those of this one. `08-agent.sh` has it too.
+pub const IMPORT_AGENT: (u64, u64, u64) = (0, 16, 0);
+
 /// The version in `sokmo-agent 0.3.0 protocol 1`, the output of [`version`].
 pub fn parse_version(output: &str) -> Option<(u64, u64, u64)> {
     let line = output.lines().rev().find(|line| line.starts_with("sokmo-agent "))?;

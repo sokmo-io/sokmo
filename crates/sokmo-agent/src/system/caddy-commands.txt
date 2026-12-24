@@ -99,6 +99,7 @@ write /etc/systemd/system/sokmo-guard.service
 write /etc/sokmo-guard.nft
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable sokmo-guard.service
+write /var/lib/sokmo/sites/1.began
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/sites/shop.pending
 write /var/lib/sokmo/sites/1.creating
@@ -136,6 +137,7 @@ write /var/lib/sokmo/sites/2.grants
 /usr/bin/systemctl stop app-2-scheduler.service
 /usr/bin/systemctl kill --kill-whom=all --signal=KILL app-2-scheduler.service
 /usr/bin/systemctl stop app-2-artisan.service
+/usr/bin/systemctl stop app-2_trial.service
 /usr/bin/systemctl stop app-2-trial.service
 /usr/bin/systemctl disable --now app-2-web.socket
 /usr/bin/systemctl disable --now app-2-web.service
@@ -154,10 +156,12 @@ write /etc/systemd/system/app-2-web.conf
 /usr/sbin/runuser -u shop -- /usr/bin/rm -rf --one-file-system -- /home/shop/app-2
 /usr/sbin/runuser -u shop -- /usr/bin/setfacl -x u:caddy -- /home/shop
 write /etc/sokmo-guard.nft
+write /run/app-2_trial.conf
 write /run/app-2-trial.conf
 write /var/lib/sokmo/sites/2.changing
 write /var/lib/sokmo/sites/2.deploying
 write /var/lib/sokmo/sites/2.keys-version
+write /var/lib/sokmo/sites/2.began
 write /var/lib/sokmo/sites/2.creating
 write /var/lib/sokmo/sites/2.json
 write /var/lib/sokmo/sites/2.removing
@@ -182,10 +186,12 @@ write /var/lib/sokmo/account.shop
 write /var/lib/sokmo/sites/shop.pending
 write /var/lib/sokmo/sites/shop.retired
 write /etc/sokmo-guard.nft
+write /run/app-1_trial.conf
 write /run/app-1-trial.conf
 write /var/lib/sokmo/sites/1.changing
 write /var/lib/sokmo/sites/1.deploying
 write /var/lib/sokmo/sites/1.keys-version
+write /var/lib/sokmo/sites/1.began
 write /var/lib/sokmo/sites/1.creating
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/sites/1.removing
@@ -196,6 +202,7 @@ write /etc/systemd/system/sokmo-guard.service
 write /etc/sokmo-guard.nft
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable sokmo-guard.service
+write /var/lib/sokmo/sites/1.began
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/sites/shop.pending
 write /var/lib/sokmo/sites/1.creating
@@ -275,6 +282,7 @@ write /var/lib/sokmo/sites/2.grants
 /usr/bin/systemctl stop app-2-scheduler.service
 /usr/bin/systemctl kill --kill-whom=all --signal=KILL app-2-scheduler.service
 /usr/bin/systemctl stop app-2-artisan.service
+/usr/bin/systemctl stop app-2_trial.service
 /usr/bin/systemctl stop app-2-trial.service
 /usr/bin/systemctl disable --now app-2-web.socket
 /usr/bin/systemctl disable --now app-2-web.service
@@ -292,10 +300,12 @@ write /etc/systemd/system/app-2-web.conf
 /usr/bin/systemctl reset-failed app-2-web.service app-2-worker@1.service app-2-worker@2.service app-2-scheduler.service
 /usr/sbin/runuser -u shop -- /usr/bin/rm -rf --one-file-system -- /home/shop/app-2
 write /etc/sokmo-guard.nft
+write /run/app-2_trial.conf
 write /run/app-2-trial.conf
 write /var/lib/sokmo/sites/2.changing
 write /var/lib/sokmo/sites/2.deploying
 write /var/lib/sokmo/sites/2.keys-version
+write /var/lib/sokmo/sites/2.began
 write /var/lib/sokmo/sites/2.creating
 write /var/lib/sokmo/sites/2.json
 write /var/lib/sokmo/sites/2.removing
@@ -306,6 +316,7 @@ write /var/lib/sokmo/sites/1.grants
 /usr/bin/systemctl stop app-1-scheduler.service
 /usr/bin/systemctl kill --kill-whom=all --signal=KILL app-1-scheduler.service
 /usr/bin/systemctl stop app-1-artisan.service
+/usr/bin/systemctl stop app-1_trial.service
 /usr/bin/systemctl stop app-1-trial.service
 /usr/bin/systemctl disable --now app-1-web.socket
 /usr/bin/systemctl disable --now app-1-web.service
@@ -326,10 +337,12 @@ write /var/lib/sokmo/account.shop
 write /var/lib/sokmo/sites/shop.pending
 write /var/lib/sokmo/sites/shop.retired
 write /etc/sokmo-guard.nft
+write /run/app-1_trial.conf
 write /run/app-1-trial.conf
 write /var/lib/sokmo/sites/1.changing
 write /var/lib/sokmo/sites/1.deploying
 write /var/lib/sokmo/sites/1.keys-version
+write /var/lib/sokmo/sites/1.began
 write /var/lib/sokmo/sites/1.creating
 write /var/lib/sokmo/sites/1.json
 write /var/lib/sokmo/sites/1.removing

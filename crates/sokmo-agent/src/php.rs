@@ -582,7 +582,7 @@ impl<'a, H: Host> Php<'a, H> {
 }
 
 /// Whether apt or dpkg gave up because another program works with packages.
-fn busy(errors: &str) -> bool {
+pub fn busy(errors: &str) -> bool {
     [
         "Could not get lock",
         " lock was locked by ",

@@ -338,6 +338,17 @@ fn a_database_that_is_down_or_elsewhere_is_told_apart() {
 }
 
 #[test]
+fn an_error_of_a_site_before_with_the_same_name_is_not_asked_for() {
+    let mut server = Server::new();
+    server
+        .config
+        .insert("/var/lib/sokmo/sites/1.began", "1700000100".into());
+    server.look(php());
+    let calls = server.calls.borrow().join("\n");
+    assert!(calls.contains("--since=@1700000100") && !calls.contains("--since=@1700000000"));
+}
+
+#[test]
 fn the_newest_error_is_counted_with_its_equals() {
     let refused = |at| {
         entry(

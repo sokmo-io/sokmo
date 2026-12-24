@@ -11,7 +11,7 @@ use crate::services::{
 
 pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result<()> {
     if server.ssh_user == agent::USER {
-        let connection = verify(remote, server).await?;
+        let (connection, _) = verify(remote, server).await?;
         if server.agent_phase == Some(AgentPhase::Verified) {
             let status = require(&connection, &agent::retirement()).await?;
             let key = bootstrap_key(server)?;
@@ -76,7 +76,19 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
         })
         .await?;
     }
-    let connection = verify(remote, &candidate(server)).await?;
+    let (connection, version) = verify(remote, &candidate(server)).await?;
+    if !imports.is_empty() && version < agent::IMPORT_AGENT {
+        // The next try installs the agent again.
+        update!(server {
+            agent_phase: Some(AgentPhase::KeyStored)
+        })
+        .await?;
+        let (major, minor, patch) = agent::IMPORT_AGENT;
+        return Err(laravel::Error::msg(format!(
+            "This server has sites, so it needs sokmo-agent {major}.{minor}.{patch} or later. Its sites did not \
+             change. Try again later."
+        )));
+    }
     for command in applications {
         require(&connection, &command).await?;
     }
@@ -113,7 +125,7 @@ fn bootstrap_key(server: &Server) -> laravel::Result<&str> {
         .ok_or_else(|| laravel::Error::msg("Missing bootstrap key."))
 }
 
-async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<Connection> {
+async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<(Connection, (u64, u64, u64))> {
     let connection = remote.connect(server).await?;
     let output = require(&connection, &agent::version()).await?;
     let text = output.lines.join("\n");
@@ -122,13 +134,14 @@ async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<Connect
     }
     // A new server must end up with the agent this panel needs, with its settings applied.
     let required = server.required_agent().await?;
-    if agent::parse_version(&text).is_none_or(|version| version < required) || !agent::is_configured(&text) {
+    let version = agent::parse_version(&text).filter(|version| *version >= required);
+    let Some(version) = version.filter(|_| agent::is_configured(&text)) else {
         return Err(laravel::Error::msg(format!(
             "The Sokmo agent on the server is not ready: {}",
             output.last_line().trim()
         )));
-    }
-    Ok(connection)
+    };
+    Ok((connection, version))
 }
 
 async fn retire(remote: &dyn Remote, server: &Server) -> laravel::Result<()> {

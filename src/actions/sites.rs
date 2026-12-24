@@ -1,6 +1,6 @@
 //! Site creation, unit restarts and journals.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use laravel::db;
 use laravel::model::{create, update};
@@ -14,7 +14,7 @@ use sokmo_engine::www_counterpart;
 use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::server_removal::LoginElsewhere;
 use crate::actions::server_visitors::{self, Wish};
-use crate::actions::{kept_databases, open_logins, php_versions, restores, server_removal};
+use crate::actions::{kept_databases, metrics, open_logins, php_versions, restores, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
     AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server, ServerDatabase,
@@ -30,6 +30,12 @@ use crate::support::site_name;
 /// Restarts one of the site's systemd units and returns its state afterwards, as `systemctl
 /// is-active` prints it. The unit's daemon row keeps that state.
 pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> laravel::Result<String> {
+    // After a deploy that was cut off, a release can be there without the panel knowing which.
+    if site.current_release_id.is_none() && site.running_release.is_none() && !site.release_unknown() {
+        return Err(laravel::Error::msg(
+            "this site has no release, so there is nothing to restart yet. Deploy it first.",
+        ));
+    }
     if site.environment_pending_at.is_some() {
         return Err(laravel::Error::msg("Wait for the environment update to finish."));
     }
@@ -83,19 +89,98 @@ pub(super) async fn unit_states(connection: &Connection, site: &Site) -> laravel
         )));
     }
 
-    Ok(lines
-        .into_iter()
-        .map(|line| match line {
-            "active" => DaemonStatus::Active,
-            "failed" => DaemonStatus::Failed,
-            _ => DaemonStatus::Inactive,
-        })
-        .collect())
+    Ok(lines.into_iter().map(state_of).collect())
 }
 
-/// The worker daemon aggregates all its instances on Overview.
+fn state_of(word: &str) -> DaemonStatus {
+    match word {
+        "active" => DaemonStatus::Active,
+        "failed" => DaemonStatus::Failed,
+        _ => DaemonStatus::Inactive,
+    }
+}
+
 pub async fn refresh_units(connection: &Connection, site: &Site) -> laravel::Result<()> {
-    let lines = unit_states(connection, site).await?;
+    let states = unit_states(connection, site).await?;
+    save_units(site, &states).await
+}
+
+/// How many sites one command asks for, so that it never gets too long.
+const UNITS_OF_SITES: usize = 50;
+
+/// After this time no other command starts. One can take [`commands::all_unit_states`]'s limit more.
+const UNITS_SECONDS: i64 = 45;
+
+/// [`refresh_units`] for all sites of a server. A site whose answer is not whole keeps what it had, and so
+/// does one whose setup did not end well: the server can have another number of workers than the panel.
+/// The next run goes on after the sites that this one reached.
+pub async fn refresh_all_units(connection: &Connection, mut sites: Vec<Site>) {
+    sites.retain(|site| site.setup_status == SetupStatus::Ok);
+    let Some(server_id) = sites.first().map(|site| site.server_id) else {
+        return;
+    };
+    let key = format!("server:{server_id}:units-of-site");
+    metrics::begin_after_last(&key, &mut sites).await;
+    let until = laravel::now().plus(UNITS_SECONDS.seconds());
+    for sites in sites.chunks(UNITS_OF_SITES) {
+        if until.is_past() {
+            tracing::warn!(
+                server_id = sites[0].server_id,
+                "no time left to read the other unit states"
+            );
+            break;
+        }
+        metrics::reached(&key, &sites[sites.len() - 1]).await;
+        if let Err(error) = Box::pin(refresh_units_of(connection, sites)).await {
+            tracing::warn!(server_id = sites[0].server_id, %error, "could not read unit states");
+        }
+    }
+}
+
+async fn refresh_units_of(connection: &Connection, sites: &[Site]) -> laravel::Result<()> {
+    let mut asked = Vec::with_capacity(sites.len());
+    for site in sites {
+        match site.target() {
+            Ok(target) => asked.push((site, target)),
+            Err(error) => tracing::warn!(site_id = site.id, %error, "could not name the units"),
+        }
+    }
+    if asked.is_empty() {
+        return Ok(());
+    }
+    let command = commands::all_unit_states(asked.iter().map(|(_, target)| target));
+    let read = commands::capture_data(&*connection.runner, &command).await?;
+    if !read.succeeded {
+        return Err(laravel::Error::msg(format!(
+            "systemctl show failed ({}): {}",
+            read.exit,
+            read.last_line()
+        )));
+    }
+    let states: HashMap<_, _> = read
+        .lines
+        .split(|line| line.is_empty())
+        .filter_map(|block| {
+            let field = |name| block.iter().find_map(|line| line.strip_prefix(name));
+            Some((field("Id=")?, state_of(field("ActiveState=")?)))
+        })
+        .collect();
+    for (site, target) in &asked {
+        let units = target.app_units().into_iter().chain([target.scheduler_timer()]);
+        let known: Option<Vec<_>> = units.map(|unit| states.get(unit.as_str()).copied()).collect();
+        let saved = match known {
+            Some(known) => Box::pin(save_units(site, &known)).await,
+            None => Err(laravel::Error::msg("the answer is not whole")),
+        };
+        if let Err(error) = saved {
+            tracing::warn!(site_id = site.id, %error, "could not save unit states");
+        }
+    }
+    Ok(())
+}
+
+/// `lines` as [`unit_states`] gives them. The worker daemon aggregates all its instances on Overview.
+async fn save_units(site: &Site, lines: &[DaemonStatus]) -> laravel::Result<()> {
     let workers = lines.len() - 2;
     let (web, rest) = lines.split_at(1);
     let (worker_lines, scheduler) = rest.split_at(workers);
@@ -367,6 +452,10 @@ async fn install_again(user: &User, site: &Site) -> laravel::Result<()> {
 /// Saves the site and queues its setup. When the server of its database lacks the program, that is
 /// installed first and the setup waits for it.
 pub async fn create(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
+    let path = input.health_path.as_deref().unwrap_or("/up");
+    if sokmo_engine::target::validate_health_path(path).is_err() {
+        invalid!(health_path => "Enter a path that starts with /, like /up.");
+    }
     let (site, server, installation) = Box::pin(save(user, team_id, input)).await?;
     if let Some(id) = installation {
         database_programs::dispatch(id).await;

@@ -2897,6 +2897,11 @@ async fn a_failed_change_says_which_extension_and_keeps_the_old_ones(app: Applic
         ),
         ("trial_failed", json!([]), "In a trial with the change of imagick,"),
         (
+            "trial_not_started",
+            json!([]),
+            "The server could not start the trial. The live site was not touched.",
+        ),
+        (
             "php_undone",
             json!([]),
             "The site did not work after the change of imagick, so it has its old extensions again.",
