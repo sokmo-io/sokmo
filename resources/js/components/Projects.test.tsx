@@ -267,12 +267,31 @@ const project: ProjectShowPageProps = {
             name: 'web-1',
             role: 'app_database',
             status: 'ready',
+            provider: 'custom',
+            region: null,
             unreachable_since: null,
+            reached_at: null,
             open_alerts: [],
             sites: 1,
+            sites_down: 0,
+            memory: null,
+            storage: null,
+            databases: [],
+            stopped: [],
         },
     ],
-    sites: [{ ...site(1), release_message: null }],
+    links: [],
+    sites: [
+        {
+            id: 's1',
+            name: 'blog',
+            domain: 'blog.example.com',
+            runtime: 'php',
+            status: 'up',
+            server_id: 'w1',
+            database: { server_id: 'w1', name: 'blog', kind: 'postgresql', bytes: null, measured_at: null },
+        },
+    ],
     deployments: [],
     status_page: null,
     backups: { sites: 2, fresh: 1, unplanned: 1, next_run_at: null, stored_bytes: null },
@@ -296,9 +315,9 @@ it('starts a project’s page with what is wrong, servers before sites', () => {
             />,
         ),
     );
+    expect(text()).toContain('web-1 does not answer 1 site runs on it.');
     const problems = document.querySelector('[aria-labelledby="problems-title"]')!;
     expect(Array.from(problems.querySelectorAll('a'), (a) => a.textContent)).toEqual([
-        'web-1 does not answer',
         'wiki is down',
         '2 more sites with a problem',
     ]);
@@ -314,13 +333,53 @@ it('hides what a viewer may not do on a project’s page', () => {
     expect(text()).not.toMatch(/Create|Add a server/);
 });
 
-it('shows ten servers of a large project until the person asks for all', () => {
+it('counts the sites of a large project and shows all its servers when asked', () => {
     const servers = Array.from({ length: 14 }, (_, i) => ({ ...project.servers[0], id: 'w' + i, name: 'web-' + i }));
-    act(() => root.render(<ProjectShow {...project} servers={servers} />));
-    const list = document.querySelector('[aria-labelledby="servers-title"]')!;
-    expect(list.querySelectorAll('a[href^="/servers/w"]')).toHaveLength(10);
+    act(() => root.render(<ProjectShow {...project} servers={servers} sites={null} />));
+    const list = document.querySelector('[aria-label="Servers"]')!;
+    const shown = list.querySelectorAll('a[href^="/servers/w"]').length;
+    expect(shown).toBeLessThan(14);
+    expect(text()).toContain('See all sites');
     click('Show all 14 servers');
     expect(list.querySelectorAll('a[href^="/servers/w"]')).toHaveLength(14);
+});
+
+it('puts a site beside its database and names the server that keeps it', () => {
+    const [server] = project.servers;
+    const [one] = project.sites!;
+    const keeper: ProjectShowPageProps['servers'][0] = {
+        ...server,
+        id: 'd1',
+        name: 'db-1',
+        role: 'database',
+        sites: 0,
+        databases: [{ kind: 'postgresql', version: '18', count: 1, bytes: 4.6e9 }],
+    };
+    const link: ProjectShowPageProps['links'][0] = {
+        server_id: 'w1',
+        database_server_id: 'd1',
+        state: 'works',
+        network: 'public',
+        sites: 1,
+        up: 1,
+        down: 0,
+    };
+    const page = (bytes: number | null) => (
+        <ProjectShow
+            {...project}
+            servers={[{ ...server, role: 'app' }, keeper]}
+            links={[link]}
+            sites={[{ ...one, database: { ...one.database!, server_id: 'd1', bytes } }]}
+        />
+    );
+    act(() => root.render(page(4.6e9)));
+    expect(text()).toContain('Everything works.');
+    expect(text()).toContain('Encrypted');
+    const card = document.querySelector('[aria-label="db-1"]')!;
+    expect(card.querySelector('li a')!.getAttribute('href')).toBe('/sites/s1/database');
+    expect(card.querySelector('li')!.textContent).toBe('blogPostgreSQL 184.6\u00a0GB');
+    act(() => root.render(page(null)));
+    expect(card.querySelector('li')!.textContent).toBe('blogPostgreSQL 18');
 });
 
 it('keeps the project in the links of a filtered overview', () => {

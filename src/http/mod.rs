@@ -9,6 +9,7 @@ pub mod handlers;
 pub mod middleware;
 pub mod outages;
 pub mod php_sites;
+pub mod project_map;
 pub mod resources;
 pub mod server_contents;
 pub mod server_logs;

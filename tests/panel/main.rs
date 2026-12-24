@@ -13,6 +13,7 @@ mod outside_hosts;
 mod overview;
 mod pages;
 mod panel_updates;
+mod project_map;
 mod projects;
 mod search_index;
 mod sign_of_life;

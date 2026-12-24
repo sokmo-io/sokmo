@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use laravel::db;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
@@ -13,10 +11,11 @@ use serde::Serialize;
 
 use crate::actions::projects;
 use crate::http::handlers::backups::{Of, SiteCoverage, Summary};
+use crate::http::handlers::status;
+use crate::http::project_map::ProjectMap;
 use crate::http::resources::ProjectRef;
 use crate::models::{
-    AuditLog, Deployment, DeploymentStatus, Project, ProjectPolicy, Runtime, Server, ServerRole, ServerStatus, Site,
-    SiteStatus, Team, User,
+    AuditLog, Deployment, DeploymentStatus, Project, ProjectPolicy, Server, Site, StatusPage, Team, User,
 };
 use crate::support::status::FleetCounts;
 
@@ -57,40 +56,9 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     Ok(inertia::render("Projects/Index", props! { rows, can_manage }))
 }
 
-/// How much of a project its page lists. The rest is one press away.
-const SITES_SHOWN: u64 = 12;
-const DEPLOYS_SHOWN: u64 = 5;
+/// As many as fit beside the servers. The page hides those that have no room.
+const DEPLOYS_SHOWN: u64 = 20;
 const PROBLEMS_SHOWN: i64 = 8;
-
-/// A server that runs the project's sites or belongs to the project.
-#[derive(Serialize)]
-struct ProjectServer {
-    id: Uuid,
-    name: String,
-    role: ServerRole,
-    status: ServerStatus,
-    unreachable_since: Option<Timestamp>,
-    open_alerts: Vec<&'static str>,
-    /// How many of the project's sites run on it.
-    sites: i64,
-    /// Its own project, when that is another one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    project: Option<String>,
-}
-
-#[derive(Serialize)]
-struct ProjectSite {
-    id: Uuid,
-    name: String,
-    domain: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    favicon_url: Option<String>,
-    runtime: Runtime,
-    status: SiteStatus,
-    server_id: Uuid,
-    server_name: String,
-    release_message: Option<String>,
-}
 
 #[derive(Serialize)]
 struct ProjectDeploy {
@@ -102,8 +70,8 @@ struct ProjectDeploy {
     created_at: Timestamp,
 }
 
-/// A site that is down or could not be set up, on a server that answers. The sites of a server that
-/// does not answer are counted on the server instead.
+/// A site that is down or could not be set up. Those of a server that does not answer are counted on that
+/// server instead, and so are the sites that are down while the server of their database does not answer.
 #[derive(db::FromRow, Serialize)]
 struct SiteProblem {
     id: Uuid,
@@ -115,21 +83,22 @@ struct SiteProblem {
     total: i64,
 }
 
-#[derive(db::FromRow, Serialize)]
+#[derive(Serialize)]
 struct ProjectStatusPage {
     id: Uuid,
     name: String,
     published: bool,
+    /// Where visitors find it, without `https://`.
+    address: String,
 }
 
 pub async fn show(Authenticated(user): Authenticated<User>, project: Project) -> laravel::Result<Page> {
     user.authorize(ProjectPolicy::view, &project).await?;
     let (team_id, project_id) = (project.team_id, Some(project.id));
 
-    let (counts, servers, sites, deployments, problems, status_page, coverage) = task::try_join!(
+    let (counts, map, deployments, problems, status_page, coverage) = task::try_join!(
         FleetCounts::for_project(team_id, project_id),
-        Box::pin(project_servers(&project)),
-        Box::pin(project_sites(&project)),
+        Box::pin(ProjectMap::load(&project)),
         Box::pin(project_deploys(&project)),
         site_problems(&project),
         status_page(&project),
@@ -142,67 +111,16 @@ pub async fn show(Authenticated(user): Authenticated<User>, project: Project) ->
         "Projects/Show",
         props! {
             project => ProjectRef::from(&project),
-            counts, servers, sites, deployments, status_page,
+            counts,
+            servers => map.servers,
+            links => map.links,
+            sites => map.sites,
+            deployments, status_page,
             site_problems => problems,
             site_problems_total,
             backups => Summary::of(&coverage, None),
         },
     ))
-}
-
-async fn project_servers(project: &Project) -> laravel::Result<Vec<ProjectServer>> {
-    let project_id = i64::try_from(project.id)?;
-    let sites: Vec<(i64, i64)> =
-        db::query!("SELECT server_id, count(*) FROM sites WHERE project_id = {project_id} GROUP BY server_id")
-            .select_as()
-            .await?;
-    let sites: HashMap<_, _> = sites.into_iter().collect();
-    let servers = Server::serving_project(project.team_id, Some(project.id))
-        .with(Server::project)
-        .order_by(Server::name)
-        .order_by(Server::id)
-        .get()
-        .await?;
-    Ok(servers
-        .into_iter()
-        .map(|server| ProjectServer {
-            id: server.public_id,
-            role: server.role,
-            status: server.status,
-            unreachable_since: server.unreachable_since(),
-            open_alerts: server.metric_alerts.open(),
-            sites: sites.get(&server.id.cast_signed()).copied().unwrap_or_default(),
-            project: (server.project_id != project.id).then(|| server.project.name.clone()),
-            name: server.name,
-        })
-        .collect())
-}
-
-/// Problems first, then by name.
-async fn project_sites(project: &Project) -> laravel::Result<Vec<ProjectSite>> {
-    let sites = Site::in_project(project.team_id, Some(project.id))
-        .order_by(db::raw!(
-            "array_position(ARRAY['down', 'deploying', 'waiting', 'up'], status::text)"
-        ))
-        .order_by(Site::name)
-        .limit(SITES_SHOWN)
-        .with((Site::server, Site::favicon_version, Site::current_release))
-        .get()
-        .await?;
-    Ok(sites
-        .into_iter()
-        .map(|site| ProjectSite {
-            id: site.public_id,
-            favicon_url: site.favicon_url(),
-            runtime: site.runtime,
-            status: site.status,
-            server_id: site.server.public_id,
-            server_name: site.server.name.clone(),
-            release_message: site.current_release.as_ref().map(|release| release.message.clone()),
-            name: site.name,
-            domain: site.domain,
-        })
-        .collect())
 }
 
 async fn project_deploys(project: &Project) -> laravel::Result<Vec<ProjectDeploy>> {
@@ -234,7 +152,10 @@ async fn site_problems(project: &Project) -> laravel::Result<Vec<SiteProblem>> {
          FROM sites s JOIN servers h ON h.id = s.server_id LEFT JOIN site_monitors m ON m.site_id = s.id
          WHERE s.project_id = {project_id} AND s.removing_at IS NULL
             AND (s.status = 'down' OR s.setup_status = 'failed')
-            AND NOT (h.status = 'ready' AND h.metrics_failures >= 2 AND h.metrics_failed_at IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM servers silent
+                WHERE silent.id IN (s.server_id, CASE WHEN s.database = 'server' AND s.status = 'down' THEN s.database_server_id END)
+                    AND silent.status = 'ready' AND silent.metrics_failures >= 2
+                    AND silent.metrics_failed_at IS NOT NULL)
          ORDER BY s.status = 'down' DESC, s.name LIMIT {PROBLEMS_SHOWN}"
     )
     .select_as::<SiteProblem>()
@@ -244,15 +165,27 @@ async fn site_problems(project: &Project) -> laravel::Result<Vec<SiteProblem>> {
 /// The status page about this project: one that shows most of its sites, as on the list of projects.
 async fn status_page(project: &Project) -> laravel::Result<Option<ProjectStatusPage>> {
     let project_id = i64::try_from(project.id)?;
-    db::query!(
-        "SELECT p.public_id AS id, p.name, p.published
-         FROM status_page_sites l JOIN status_pages p ON p.id = l.status_page_id JOIN sites s ON s.id = l.site_id
-         WHERE s.project_id = {project_id} GROUP BY p.id
+    let id = db::query!(
+        "SELECT l.status_page_id FROM status_page_sites l JOIN sites s ON s.id = l.site_id
+         WHERE s.project_id = {project_id} GROUP BY l.status_page_id
          HAVING count(*) * 2 > (SELECT count(*) FROM sites WHERE project_id = {project_id})
-         ORDER BY count(*) DESC, p.id LIMIT 1"
+         ORDER BY count(*) DESC, l.status_page_id LIMIT 1"
     )
-    .select_one_as::<ProjectStatusPage>()
-    .await
+    .select_one_as::<i64>()
+    .await?;
+    let Some(page) = StatusPage::find(id.unwrap_or_default().cast_unsigned()).await? else {
+        return Ok(None);
+    };
+    let address = match page.own_address() {
+        Some(address) => address,
+        None => route!(status::show, &page.slug)?,
+    };
+    Ok(Some(ProjectStatusPage {
+        id: page.public_id,
+        name: page.name,
+        published: page.published,
+        address: address.split_once("://").map_or(&*address, |(_, rest)| rest).to_owned(),
+    }))
 }
 
 /// `?project=` on the pages that list servers, sites or deploys.

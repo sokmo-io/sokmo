@@ -45,16 +45,20 @@ export function MeterBar({
     label,
     percent,
     tone,
+    lively = false,
     className,
 }: {
     label: string;
     percent: number | null | undefined;
+    /** The bar is part of a picture: green while there is room. */
+    lively?: boolean;
     /** When something other than the level decides the colour, such as how fast it fills. */
     tone?: ReturnType<typeof meterTone>;
     className?: string;
 }) {
     const has = typeof percent === 'number';
     const value = has ? Math.round(percent) : 0;
+    const level = tone ?? meterTone(value);
     return (
         <span
             role={has ? 'meter' : undefined}
@@ -70,7 +74,10 @@ export function MeterBar({
         >
             {has && (
                 <i
-                    className={cn('ui-meter block h-full rounded-[2px]', fill[tone ?? meterTone(value)])}
+                    className={cn(
+                        'ui-meter block h-full rounded-[inherit]',
+                        lively && level === 'ok' ? 'bg-cell-ok' : fill[level],
+                    )}
                     style={{ ['--v' as string]: `${clamp(value)}%` }}
                 />
             )}
