@@ -1,5 +1,6 @@
-import type { Backup, BackupNight, BackupSite, NightState, TeamNights } from '@/types/models';
+import type { Backup, BackupNight, BackupSite, DatabaseKind, NightState, TeamNights } from '@/types/models';
 
+import { databaseNames } from './findings';
 import { formatNumber, plural } from './format';
 import type { Tone } from './status';
 
@@ -178,4 +179,31 @@ export function worst(states: NightState[]): NightState {
         if (states.includes(state)) return state;
     }
     return 'unknown';
+}
+
+/** "MySQL 9.7.4": the program that made a copy, as far as the server said. */
+export const madeBy = ({ program, postgres_version, release }: Backup): string =>
+    [databaseNames[program], postgres_version ?? release].filter(Boolean).join(' ');
+
+/** "MySQL 9.7": the oldest version that reads a copy. */
+export const readBy = (backup: Backup): string =>
+    madeBy({ ...backup, release: backup.release?.split('.').slice(0, 2).join('.') ?? null });
+
+/** The commands that restore a copy without Sokmo. The names are words of a shell already. */
+export function byHand(program: DatabaseKind, file: string, database: string) {
+    const open = (to: string) => `age --decrypt -i sokmo-backup-key.txt -o ${to} ${file}`;
+    if (program === 'postgresql') {
+        return {
+            file: 'restore.dump',
+            open: open('restore.dump'),
+            create: `createdb -T template0 ${database}`,
+            read: `pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`,
+        };
+    }
+    return {
+        file: 'restore.sql.gz',
+        open: open('restore.sql.gz'),
+        create: `mysql -e 'CREATE DATABASE ${database} CHARACTER SET utf8mb4'`,
+        read: `gunzip -c restore.sql.gz | mysql --binary-mode ${database}`,
+    };
 }

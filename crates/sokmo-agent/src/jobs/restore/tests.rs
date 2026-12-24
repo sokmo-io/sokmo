@@ -61,21 +61,21 @@ fn a_list_can_leave_an_extension_and_its_comment_out() {
 
 /// What storage does with one request, in order. After the list it gives everything.
 #[derive(Clone, Copy)]
-enum Act {
+pub enum Act {
     Give,
     Answer(u16),
     /// Sends this many bytes and hangs up.
     HangUp(usize),
 }
 
-struct Storage {
-    url: String,
+pub struct Storage {
+    pub url: String,
     /// The first byte each request asked for.
     asked: Arc<Mutex<Vec<usize>>>,
 }
 
 impl Storage {
-    fn new(object: Vec<u8>, acts: impl IntoIterator<Item = Act, IntoIter: Send + 'static>) -> Self {
+    pub fn new(object: Vec<u8>, acts: impl IntoIterator<Item = Act, IntoIter: Send + 'static>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/acme/x.age?planted", listener.local_addr().unwrap());
         let asked = Arc::<Mutex<Vec<usize>>>::default();
@@ -134,7 +134,7 @@ impl age::Identity for Spy<'_> {
 }
 
 #[expect(deprecated)]
-fn seal(plain: &[u8]) -> (Vec<u8>, String) {
+pub fn seal(plain: &[u8]) -> (Vec<u8>, String) {
     let team = age::x25519::Identity::generate();
     let recipient = team.to_public();
     let mut sealed = Vec::new();
@@ -148,7 +148,7 @@ fn seal(plain: &[u8]) -> (Vec<u8>, String) {
     (sealed, spy.1.into_inner())
 }
 
-fn download(url: &str, bytes: usize, file_key: &str) -> Download {
+pub fn download(url: &str, bytes: usize, file_key: &str) -> Download {
     Download {
         url: url.into(),
         bytes: bytes as u64,
@@ -401,7 +401,7 @@ impl Drop for Fixture {
     }
 }
 
-fn status(id: &str) -> JobStatus {
+pub fn status(id: &str) -> JobStatus {
     JobStatus {
         id: id.into(),
         kind: JobKind::RestoreDatabase,
@@ -412,6 +412,9 @@ fn status(id: &str) -> JobStatus {
         finished_at: None,
         bytes: 0,
         postgres: None,
+        database: Default::default(),
+        release: None,
+        unsteady: Vec::new(),
         problem: None,
         missing: Vec::new(),
         health: None,

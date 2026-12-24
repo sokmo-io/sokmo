@@ -60,6 +60,10 @@ const backupRows = [
     actor: 'The schedule',
     bytes: null,
     postgres_version: 18,
+    program: 'postgresql',
+    release: null,
+    unsteady: [],
+    restore_off: null,
     storage: 'Acme Logistics Europe customer uploads and backups',
     bucket: 'acme-logistics-europe',
     object_key: 'production/sokmo/backups/customer-support.europe.acme-logistics.example.com/2026.dump.age',
@@ -1059,6 +1063,7 @@ const restoreTests = (state) => ({
         reason: testReasons[state] ?? null,
     })),
     overdue: state === 'overdue',
+    refused: null,
 });
 
 const gigabyte = 1024 ** 3;
@@ -1139,6 +1144,42 @@ const passwordChange = (state, change = {}) => ({
 const passwordError = 'With the new password, /up/with/a/long/health/path did not answer with 200.';
 /** The page of a site's database. The example server cannot be asked, so its answers stand here. */
 /** A site whose database is not PostgreSQL, from the installation of its program on. */
+const mysqlCopy = {
+    ...backupRows[1],
+    site_id: 'a',
+    postgres_version: null,
+    program: 'mysql',
+    release: '9.7.4',
+    unsteady: ['warehouse_shipment_tracking_event_histories', 'full_text_search_index_of_articles', 'legacy_sessions'],
+    restore_off: 'Sokmo cannot restore a backup of MySQL yet. Download it and restore it by hand.',
+    object_key: backupRows[1].object_key.replace('.dump.age', '.sql.gz.age'),
+    file_name: backupRows[1].file_name.replace('.dump.age', '.sql.gz.age'),
+};
+/** The Backups tab of a site in MySQL, whose copies cannot be restored here yet. */
+const mysqlBackups = (state, tests = {}) => ({
+    plan: {
+        every: 'daily',
+        keep_days: 30,
+        storage: 'a',
+        storage_name: 'Acme Logistics Europe customer uploads and backups',
+        time_zone: 'Europe/Berlin',
+        next_run_at: soon,
+        turned_on_by: 'Alexandra Featherstone-Richardson',
+        state: 'good',
+        failing: false,
+        keeps_old: false,
+    },
+    rows: [mysqlCopy],
+    total: 1,
+    nights: nights.map((night, day) => ({ ...night, state: 'saved', backup_id: day === 13 ? mysqlCopy.id : null })),
+    tests: { ...restoreTests(state), ...tests },
+    disk: disk(null),
+    restore: null,
+    last_good: mysqlCopy,
+    needs_agent: null,
+    can_start: true,
+    ...backupSetup,
+});
 const siteDatabases = (id) => {
     const waits = (state, more) => ({
         site: { setup_status: state === 'installing' ? 'pending' : 'failed', database_kind: 'mysql', ...more },
@@ -1171,7 +1212,27 @@ const siteDatabases = (id) => {
             tab: 'database',
             props: { site: { database_kind: 'sqlite' }, database_choice: 'file' },
         },
-        { name: 'site-backups-mysql', tab: 'backups', props: { site: { database_kind: 'mysql' } } },
+        {
+            name: 'site-backups-mysql',
+            tab: 'backups',
+            props: { site: { database_kind: 'mysql' }, backups: mysqlBackups('passed') },
+        },
+        {
+            name: 'site-backups-mysql-by-hand',
+            tab: 'backups',
+            props: { site: { database_kind: 'mysql' }, backups: mysqlBackups('passed') },
+            press: ['today', 'By hand'],
+        },
+        {
+            name: 'site-backups-mysql-newer',
+            tab: 'backups',
+            props: {
+                site: { database_kind: 'mysql' },
+                backups: mysqlBackups('passed', {
+                    refused: 'The backup comes from a newer MySQL than this server has. Restore it on a newer server.',
+                }),
+            },
+        },
         {
             name: 'site-backups-file',
             tab: 'backups',

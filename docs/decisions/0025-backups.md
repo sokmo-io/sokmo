@@ -89,6 +89,20 @@ pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.d
 - **A switch does not wait in line.** A person confirmed it for now. If a deploy or a backup is in the way, it is refused, not done later.
 - **The job for slice 5** is the same one without a name to keep: it restores, checks, counts and removes.
 
+## 5b. MySQL
+
+Settled 2026-12-24, with sokmo-agent 0.15.0 ([#50](https://github.com/sokmo-io/sokmo/issues/50)). The way of the file, the schedule, retention and the tests are those of PostgreSQL. Only the program is another one.
+
+- **`mysqldump`, not a copy of the files:** it reads into a newer MySQL and needs no room on the disk. One snapshot for all InnoDB tables, no locks, one row at a time in memory. Tables of another kind are named in the result.
+- **Its last line decides.** `mysqldump` can end with 0 after a cut-off pipe, so a dump without `-- Dump completed` is a failed backup.
+- **Not root of MySQL.** A site can put a view in the place of a table while a dump runs, and a function behind it would do what the reader may do. So each job makes an account that can only read this database and run its functions, or only change the copy. It has no password: MySQL lets it in when the Unix user on the socket is root.
+- **`DEFINER` is taken out at the dump.** Another server does not have that account. Whoever reads the dump becomes the owner of the views and routines, so a restore must read it with the rights of the site.
+- **gzip,** because every system can open it and the agent needs no new C library for it. zstd would be smaller.
+- **No `--hex-blob`.** It doubles binary data, and one row could then be too large to read back.
+- **Events are left out of a test.** MySQL would begin to run them, and one can send or delete something. So a test does not prove them.
+- **A dump of a newer main version is refused.** MySQL does not promise that it reads.
+- **No limit for a lock.** `mysqldump` waits behind a long `ALTER TABLE` as long as the job may run. Deploys stop the backup first, so this is only about changes by hand.
+
 ## 6. Alerts
 
 Three events on the existing channels: **Backup failed** (after the second try), **No good backup** for 2 days, and **Restore test failed**. One message follows when it works again. "No good backup" looks only at the date of the last good one, so it also covers a stopped queue or an unreachable server. Backups never pause after failures; this replaces the pause in the December plan. A panel that is down cannot send alerts.

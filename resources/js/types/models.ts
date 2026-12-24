@@ -1057,6 +1057,13 @@ export interface Backup {
     /** The size of the encrypted file; while it runs, what was sent so far. */
     bytes: number | null;
     postgres_version: number | null;
+    program: DatabaseKind;
+    /** The version of MySQL that made it, such as "9.7.4". */
+    release: string | null;
+    /** Tables that MySQL cannot hold still while the app writes. */
+    unsteady: string[];
+    /** Why Sokmo cannot restore it. */
+    restore_off: string | null;
     /** The connection's name; null once the connection is removed. */
     storage: string | null;
     bucket: string | null;
@@ -1220,6 +1227,8 @@ export interface RestoreTests {
     weeks: TestWeek[];
     /** Three weeks went by without a test. */
     overdue: boolean;
+    /** Why the server cannot test the newest backup. */
+    refused: string | null;
 }
 
 export type RestoreStep = 'check' | 'read' | 'index' | 'count' | 'switch' | 'remove';

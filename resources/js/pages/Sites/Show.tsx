@@ -69,7 +69,6 @@ import { isHostKeyMismatch } from '@/lib/hostKey';
 import { BackupsPanel, NoBackups } from '@/pages/Sites/Backups';
 import { passwordMoves } from '@/components/database/NewPassword';
 import { DatabaseFile, DatabasePanel } from '@/pages/Sites/Database';
-import { withoutBackups } from '@/lib/databaseChoice';
 import { partName } from '@/components/icons/Chips';
 import { LogsPanel } from '@/pages/Sites/Logs';
 import { PhpPanel } from '@/pages/Sites/Php';
@@ -974,8 +973,8 @@ export default function SitesShow({
                             canManage={can_manage}
                         />
                     )
-                ) : tab === 'backups' && database_choice !== 'none' && withoutBackups(site.database_kind) ? (
-                    <NoBackups kind={site.database_kind} />
+                ) : tab === 'backups' && database_choice !== 'none' && site.database_kind === 'sqlite' ? (
+                    <NoBackups />
                 ) : tab === 'backups' ? (
                     <BackupsPanel
                         key={site.id}

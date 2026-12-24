@@ -20,6 +20,7 @@ use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::tz::TimeZone;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{JobRequest, JobWork};
 use sokmo_engine::{FakeResponse, FakeRunner};
 
@@ -780,5 +781,66 @@ async fn a_site_that_is_removed_takes_its_test_along(app: Application) -> larave
     // Its server is free again.
     let backup = it.world.request().await?;
     assert!(it.world.start(&backup).await?.1);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_of_mysql_is_tested_too_unless_the_server_is_older(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-22T12:00:00Z"));
+    let world = Box::pin(World::ready(app)).await?;
+    in_mysql(&world, "8.4").await?;
+    let asked = world.request().await?;
+    let runner = server(AGENT);
+    runner.on_key("job.start", job(&asked, "running", 0, "null"));
+    world.start_on(&runner, &asked).await?;
+    let file = work(&upload(&runner), &dump());
+    let asked = Backup::find_or_fail(asked.id).await?;
+    let (mut backup, _) = world
+        .follow(&asked, mysql_job(&asked, file.len(), "8.4.2", "[]"))
+        .await?;
+    let it = Tests {
+        world,
+        backup: backup.clone(),
+    };
+    it.schedule("daily").await.assert_redirect();
+
+    let test = Box::pin(it.due()).await?;
+    assert_eq!(test.status, RestoreStatus::Queued);
+    it.world.app.travel(1.minute());
+    let runner = server(AGENT);
+    runner.on_key(
+        "site.database.status",
+        FakeResponse::ok()
+            .stdout(r#"{"version":8,"release":"8.4","bytes":2048,"connections":1,"tables":2,"largest":[]}"#),
+    );
+    runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
+    let test = Box::pin(it.advance(&runner)).await?;
+    assert_eq!(test.status, RestoreStatus::Restoring, "{:?}", test.error);
+    assert!(matches!(
+        sent_request(&runner).work,
+        JobWork::RestoreDatabase { database, keep_as: None, .. } if database.kind == DatabaseKind::Mysql
+    ));
+    let test = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
+    assert_eq!(test.status, RestoreStatus::Passed);
+
+    // One of a newer version is not offered, and the schedule leaves it out.
+    update!(backup {
+        database_release: Some("9.7.4")
+    })
+    .await?;
+    let page = it.page().await;
+    let refused = page["tests"]["refused"].as_str().unwrap().to_owned();
+    assert!(refused.contains("newer MySQL"), "{refused}");
+    it.world.app.travel(1.minute());
+    it.now(&it.world.owner)
+        .await
+        .assert_status(422)
+        .assert_invalid(&["test"]);
+    let before = it.count().await?;
+    let next = it.plan().await?.next_test_at.unwrap();
+    it.world.app.travel_to(next.plus(30.seconds()));
+    Box::pin(move_restores_along()).await?;
+    assert_eq!(it.count().await?, before);
+    assert!(it.plan().await?.next_test_at.unwrap() > next);
     Ok(())
 }

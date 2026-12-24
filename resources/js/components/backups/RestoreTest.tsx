@@ -121,13 +121,20 @@ function Verdict({ tests, planned }: { tests: RestoreTests; planned: boolean }) 
         if (!overdue) lines.push({ key: 'before', tone: 'text-fg-muted', text: lastGood });
     } else if (good) {
         lines.push({ key: 'good', tone: 'text-fg-2', text: good });
-    } else if (!running) {
+    } else if (!running && !tests.refused) {
         lines.push({
             key: 'never',
             tone: 'text-fg-2',
             text: planned
                 ? 'No copy was tested yet.'
                 : 'No copy was tested yet. With a schedule, Sokmo tests the newest one every week.',
+        });
+    }
+    if (tests.refused) {
+        lines.push({
+            key: 'refused',
+            tone: 'text-fg-2',
+            text: `The newest copy cannot be tested here. ${tests.refused}`,
         });
     }
     return (
@@ -171,7 +178,7 @@ export function RestoreTest({
                         </>
                     )}
                 </h3>
-                {canTest && (
+                {canTest && (running || !tests.refused) && (
                     <div className="flex shrink-0">
                         {running ? (
                             <Button

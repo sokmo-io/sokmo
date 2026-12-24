@@ -9,7 +9,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use super::databases::not_yet;
+use super::databases::no_backups;
 use super::status_report::array;
 use super::{backups, restore_tests};
 use crate::models::{
@@ -121,7 +121,7 @@ pub async fn configure(
                 changed.without_database += 1;
                 continue;
             }
-            if on && let Some(reason) = not_yet(site, "backups") {
+            if on && let Some(reason) = no_backups(site, "backups") {
                 changed.not_yet.get_or_insert(reason);
                 not_ready += 1;
                 continue;
@@ -298,7 +298,7 @@ async fn plan_new_sites() -> laravel::Result<()> {
          JOIN sites ON sites.team_id = defaults.team_id AND sites.removing_at IS NULL AND sites.setup_status = 'ok'
          JOIN site_databases ON site_databases.site_id = sites.id AND site_databases.created_at > defaults.created_at
          JOIN servers ON servers.id = COALESCE(sites.database_server_id, sites.server_id) AND servers.ssh_user = {agent}
-         WHERE defaults.storage_connection_id IS NOT NULL AND sites.database_kind = 'postgresql'
+         WHERE defaults.storage_connection_id IS NOT NULL AND sites.database_kind IN ('postgresql', 'mysql')
             AND NOT EXISTS (SELECT 1 FROM backup_plans WHERE backup_plans.site_id = sites.id)
          ORDER BY sites.id"
     )
@@ -318,7 +318,7 @@ async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
             .lock_for_update()
             .first()
             .await?;
-        let Some(site) = site.filter(|site| !site.removing() && not_yet(site, "backups").is_none()) else {
+        let Some(site) = site.filter(|site| !site.removing() && no_backups(site, "backups").is_none()) else {
             return Ok(());
         };
         let default = BackupDefault::first_where(BackupDefault::team_id.eq(site.team_id)).await?;
@@ -423,7 +423,7 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
             .first()
             .await?;
         let now = laravel::now().timestamp();
-        let site = site.filter(|site| !site.removing() && not_yet(site, "backups").is_none());
+        let site = site.filter(|site| !site.removing() && no_backups(site, "backups").is_none());
         let (Some(site), Some(mut plan)) = (site, plan) else {
             return Ok(());
         };

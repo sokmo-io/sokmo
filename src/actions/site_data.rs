@@ -47,6 +47,11 @@ impl Database {
     pub fn version(&self) -> u32 {
         self.facts.version
     }
+
+    /// The version of MySQL, such as `9.7`.
+    pub fn release(&self) -> Option<&str> {
+        self.facts.release.as_deref()
+    }
 }
 
 /// After a switch, the numbers are those of another database.

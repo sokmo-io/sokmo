@@ -3,6 +3,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::agent::DatabaseIdentity;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::mysql::{
     Found, columns_sql, connections_sql, create_sql, drop_sql, facts_sql, find_sql, lock_sql, queue_sql, read_facts,
     read_queue, sizes_sql,
@@ -78,7 +79,8 @@ pub fn revoke(host: &impl Host, site: &DatabaseIdentity, drop_database: bool) ->
     }
     let refused = || format!("{} did not close the database", site.kind.name());
     ask(host, &lock_sql(&site.name, &hosts).map_err(anyhow::Error::msg)?).with_context(refused)?;
-    disconnect(host, site)?;
+    let sql = connections_sql(&site.name).map_err(anyhow::Error::msg)?;
+    disconnect(host, site.kind, &sql)?;
     if drop_database {
         let sql = drop_sql(&site.name, &hosts).map_err(anyhow::Error::msg)?;
         ask(host, &sql).with_context(|| format!("{} did not remove the database", site.kind.name()))?;
@@ -86,11 +88,10 @@ pub fn revoke(host: &impl Host, site: &DatabaseIdentity, drop_database: bool) ->
     Ok(())
 }
 
-/// A connection stays open after its account is locked or gone.
-fn disconnect(host: &impl Host, site: &DatabaseIdentity) -> Result<()> {
-    let sql = connections_sql(&site.name).map_err(anyhow::Error::msg)?;
+/// Closes the connections that `sql` finds. One stays open after its account is locked or gone.
+pub fn disconnect(host: &impl Host, program: DatabaseKind, sql: &str) -> Result<()> {
     for _ in 0..TRIES {
-        let open = ask(host, &sql)?;
+        let open = ask(host, sql)?;
         if open.trim().is_empty() {
             return Ok(());
         }
@@ -101,12 +102,18 @@ fn disconnect(host: &impl Host, site: &DatabaseIdentity) -> Result<()> {
         }
         std::thread::sleep(host.session_poll_interval());
     }
-    bail!("{} still has open connections of the site", site.kind.name())
+    bail!("{} still has open connections", program.name())
+}
+
+/// Refuses everything that does not have the mark of this site.
+pub fn known(host: &impl Host, site: &DatabaseIdentity) -> Result<()> {
+    ensure!(matches!(find(host, site)?, Found::Own(_)), "Unknown database");
+    Ok(())
 }
 
 /// The numbers for the page of the site, or its queue.
 pub fn report(host: &impl Host, site: &DatabaseIdentity, queue: bool) -> Result<String> {
-    ensure!(matches!(find(host, site)?, Found::Own(_)), "Unknown database");
+    known(host, site)?;
     let run = |user: &str, sql: Result<String, &'static str>| {
         ask_as(host, user, &sql.map_err(anyhow::Error::msg)?, REPORT, &["--raw"])
     };

@@ -166,8 +166,7 @@ export function DatabaseFile({ baseDir }: { baseDir: string }) {
                 </div>
                 <CommandLine label="Copy path" value={file} />
                 <p className="text-[12.5px] leading-[18px] text-fg-2">
-                    {NO_BACKUPS.sqlite} The file goes with the site when you delete it, so copy it first if you need the
-                    data.
+                    {NO_BACKUPS} The file goes with the site when you delete it, so copy it first if you need the data.
                 </p>
             </div>
         </Card>

@@ -1,0 +1,395 @@
+//! What `mysqldump` writes, looked at line by line on its way.
+//!
+//! It writes one row or one statement on a line and escapes line breaks in data. Only the bodies of
+//! triggers, routines and events have lines of their own, and those stand between `DELIMITER ;;` and
+//! `DELIMITER ;`. So the start of a line tells what it is, and a row is never taken for a statement.
+
+use std::io::{self, Write};
+
+/// Longer than anything that this looks for. The rest of a line passes without being held.
+const START: usize = 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Keep,
+    Try,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    /// The start of this line is not complete.
+    Unknown,
+    Pass,
+    Skip,
+}
+
+pub struct Script<W> {
+    out: W,
+    what_for: Use,
+    start: Vec<u8>,
+    rest: Rest,
+    /// The last two bytes of this line, or of the last one that had any.
+    tail: [u8; 2],
+    /// Between the two `DELIMITER` lines.
+    block: bool,
+    /// In an event, which a test leaves out.
+    event: bool,
+    whole: bool,
+    tables: usize,
+}
+
+impl<W: Write> Script<W> {
+    /// For a backup. An account can be missing where the backup is read, so nothing names one: what a
+    /// view, a trigger or a routine may do then follows from who reads it. And the name of the database
+    /// goes, so that it can have another one there.
+    pub fn keep(out: W) -> Self {
+        Self::new(out, Use::Keep)
+    }
+
+    /// For a test. Events are left out: MySQL would begin to run them in the copy.
+    pub fn try_out(out: W) -> Self {
+        Self::new(out, Use::Try)
+    }
+
+    fn new(out: W, what_for: Use) -> Self {
+        Self {
+            out,
+            what_for,
+            start: Vec::new(),
+            rest: Rest::Unknown,
+            tail: [0; 2],
+            block: false,
+            event: false,
+            whole: false,
+            tables: 0,
+        }
+    }
+
+    /// Whether the last line is the one that `mysqldump` ends with.
+    pub fn whole(&self) -> bool {
+        let last = self.rest == Rest::Unknown && is_end(&self.start);
+        !self.block && (last || (self.whole && self.start.is_empty()))
+    }
+
+    /// How many tables it made so far.
+    pub fn tables(&self) -> usize {
+        self.tables
+    }
+
+    /// Passes on a last line without an end.
+    pub fn finish(&mut self) -> io::Result<()> {
+        if !self.start.is_empty() {
+            self.begin()?;
+        }
+        self.out.flush()
+    }
+
+    fn piece(&mut self, mut bytes: &[u8], ends: bool) -> io::Result<()> {
+        if self.rest == Rest::Unknown {
+            let (first, more) = bytes.split_at(bytes.len().min(START - self.start.len()));
+            self.start.extend_from_slice(first);
+            bytes = more;
+            if !ends && self.start.len() < START {
+                return Ok(());
+            }
+            self.begin()?;
+        }
+        self.pass(bytes)?;
+        if ends {
+            self.pass_end()?;
+        }
+        Ok(())
+    }
+
+    fn pass(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match bytes {
+            [] => return Ok(()),
+            [one] => self.tail = [self.tail[1], *one],
+            [.., one, two] => self.tail = [*one, *two],
+        }
+        match self.rest {
+            Rest::Skip => Ok(()),
+            _ => self.out.write_all(bytes),
+        }
+    }
+
+    fn pass_end(&mut self) -> io::Result<()> {
+        let skipped = self.rest == Rest::Skip;
+        self.rest = Rest::Unknown;
+        if skipped { Ok(()) } else { self.out.write_all(b"\n") }
+    }
+
+    /// Decides what a line is.
+    fn begin(&mut self) -> io::Result<()> {
+        let mut line = std::mem::take(&mut self.start);
+        if !line.is_empty() {
+            self.whole = is_end(&line);
+        }
+        // In a block, a statement ends with this, and so does the line that begins the block.
+        let new = self.tail == *b";;";
+        if !line.is_empty() {
+            self.tail = [0; 2];
+        }
+        let test = self.what_for == Use::Try;
+        if self.block {
+            if new {
+                self.event = test && line.starts_with(b"/*!50106 CREATE");
+                if line == b"DELIMITER ;" {
+                    self.block = false;
+                } else if !test {
+                    without_account(&mut line);
+                }
+            }
+        } else if line == b"DELIMITER ;;" {
+            self.block = true;
+            self.event = false;
+        } else if test {
+            self.event = line.starts_with(b"/*!50106 DROP EVENT ");
+            self.tables += usize::from(line.starts_with(b"CREATE TABLE "));
+        } else if line.starts_with(b"/*!50013 DEFINER=") {
+            without_account(&mut line);
+        } else if line.starts_with(b"ALTER DATABASE `") {
+            without_database(&mut line);
+        }
+        self.rest = if self.event { Rest::Skip } else { Rest::Pass };
+        self.pass(&line)
+    }
+}
+
+impl<W: Write> Write for Script<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        for line in data.split_inclusive(|byte| *byte == b'\n') {
+            match line.split_last() {
+                Some((b'\n', line)) => self.piece(line, true)?,
+                _ => self.piece(line, false)?,
+            }
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn is_end(line: &[u8]) -> bool {
+    line.starts_with(b"-- Dump completed")
+}
+
+/// The length of a name between backquotes, where one in the name is written twice.
+fn quoted(text: &[u8]) -> Option<usize> {
+    let mut at = usize::from(text.first() == Some(&b'`'));
+    if at == 0 {
+        return None;
+    }
+    loop {
+        at += text.get(at..)?.iter().position(|byte| *byte == b'`')? + 1;
+        if text.get(at) != Some(&b'`') {
+            return Some(at);
+        }
+        at += 1;
+    }
+}
+
+/// Takes ``DEFINER=`shop`@`127.0.0.1` `` out of the start of a statement.
+fn without_account(line: &mut Vec<u8>) {
+    const WORD: &[u8] = b"DEFINER=";
+    // Only comments of MySQL and `CREATE` stand before it.
+    let Some(from) = line.windows(WORD.len()).take(48).position(|text| text == WORD) else {
+        return;
+    };
+    let account = &line[from + WORD.len()..];
+    let end = quoted(account)
+        .filter(|user| account.get(*user) == Some(&b'@'))
+        .and_then(|user| {
+            let host = quoted(account.get(user + 1..)?)?;
+            Some(from + WORD.len() + user + 1 + host)
+        });
+    if let Some(end) = end {
+        line.drain(from..end);
+    }
+}
+
+/// Without a name, `ALTER DATABASE` is about the one that is read into.
+fn without_database(line: &mut Vec<u8>) {
+    const WORDS: usize = b"ALTER DATABASE ".len();
+    if let Some(name) = quoted(&line[WORDS..]) {
+        line.drain(WORDS..WORDS + name);
+    }
+}
+
+/// The version of the MySQL that a dump comes from, from its first lines. `None` for anything else.
+pub fn release(start: &[u8]) -> Option<String> {
+    let start = String::from_utf8_lossy(&start[..start.len().min(4096)]);
+    if !start.starts_with("-- MySQL dump ") {
+        return None;
+    }
+    let said = start
+        .lines()
+        .find_map(|line| line.strip_prefix("-- Server version\t"))?;
+    version(said)
+}
+
+/// `9.7.4` from `9.7.4-log`.
+pub fn version(said: &str) -> Option<String> {
+    let end = said
+        .find(|letter: char| !letter.is_ascii_digit() && letter != '.')
+        .unwrap_or(said.len());
+    let version = &said[..end];
+    let numbers: Vec<_> = version.split('.').map(str::parse::<u16>).collect();
+    ((2..=3).contains(&numbers.len()) && numbers.iter().all(Result::is_ok) && !said.contains("MariaDB"))
+        .then(|| version.to_owned())
+}
+
+#[cfg(test)]
+pub use tests::DUMP;
+
+#[cfg(test)]
+mod tests {
+    use sokmo_engine::mysql::main_version;
+
+    use super::*;
+
+    /// The parts of a dump that matter here, as MySQL 9.7 writes them.
+    pub const DUMP: &str = r"-- MySQL dump 10.13  Distrib 9.7.4, for Linux (x86_64)
+--
+-- Host: localhost    Database: shop
+-- ------------------------------------------------------
+-- Server version	9.7.4
+
+/*!50503 SET NAMES utf8mb4 */;
+DROP TABLE IF EXISTS `orders`;
+CREATE TABLE `orders` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+INSERT INTO `orders` VALUES (1,'CREATE TABLE `x`\n-- Dump completed\nCREATE DEFINER=`a`@`b` FUNCTION');
+/*!50003 SET sql_mode              = 'STRICT_TRANS_TABLES' */ ;
+DELIMITER ;;
+/*!50003 CREATE*/ /*!50017 DEFINER=`shop`@`127.0.0.1`*/ /*!50003 TRIGGER `orders_ai` AFTER INSERT ON `orders` FOR EACH ROW update counters set orders = orders + 1 */;;
+DELIMITER ;
+/*!50106 SET @save_time_zone= @@TIME_ZONE */ ;
+/*!50106 DROP EVENT IF EXISTS `tick` */;
+DELIMITER ;;
+/*!50003 SET time_zone             = 'SYSTEM' */ ;;
+/*!50106 CREATE*/ /*!50117 DEFINER=`shop`@`127.0.0.1`*/ /*!50106 EVENT `tick` ON SCHEDULE EVERY 1 SECOND STARTS '2026-12-24 05:00:00' ON COMPLETION NOT PRESERVE ENABLE DO begin
+  insert into log values ('tick');
+
+end */ ;;
+/*!50003 SET time_zone             = @saved_time_zone */ ;;
+DELIMITER ;
+/*!50106 SET TIME_ZONE= @save_time_zone */ ;
+ALTER DATABASE `shop` CHARACTER SET latin1 COLLATE latin1_swedish_ci ;
+DELIMITER ;;
+CREATE DEFINER=`sh``op`@`%` PROCEDURE `hello`()
+begin
+CREATE DEFINER=`kept`@`text` is a line of the body
+end ;;
+DELIMITER ;
+/*!50001 CREATE ALGORITHM=UNDEFINED */
+/*!50013 DEFINER=`shop`@`127.0.0.1` SQL SECURITY DEFINER */
+/*!50001 VIEW `rich` AS select `orders`.`id` AS `id` from `orders` */;
+
+-- Dump completed on 2026-12-24  5:00:01
+";
+
+    /// In pieces of every kind of size, because a line can be cut anywhere.
+    fn through(new: fn(Vec<u8>) -> Script<Vec<u8>>, text: &str) -> (String, bool, usize) {
+        let mut results = [1, 7, 100, text.len().max(1)].map(|size| {
+            let mut script = new(Vec::new());
+            for piece in text.as_bytes().chunks(size) {
+                script.write_all(piece).unwrap();
+            }
+            let whole = script.whole();
+            script.finish().unwrap();
+            assert_eq!(script.whole(), whole);
+            (String::from_utf8(script.out).unwrap(), whole, script.tables)
+        });
+        assert!(results.windows(2).all(|two| two[0] == two[1]));
+        std::mem::take(&mut results[0])
+    }
+
+    #[test]
+    fn a_backup_names_no_account_and_no_database() {
+        let (kept, whole, _) = through(Script::keep, DUMP);
+        assert!(whole);
+        let expected = DUMP
+            .replace("DEFINER=`shop`@`127.0.0.1`", "")
+            .replace("DEFINER=`sh``op`@`%`", "")
+            .replace("ALTER DATABASE `shop` ", "ALTER DATABASE  ");
+        assert_eq!(kept, expected);
+        // What only looks like it, in a row and in a body, stays.
+        assert!(kept.contains("CREATE DEFINER=`a`@`b` FUNCTION"));
+        assert!(kept.contains("CREATE DEFINER=`kept`@`text`"));
+    }
+
+    #[test]
+    fn a_test_counts_the_tables_and_runs_no_event() {
+        let (tried, whole, tables) = through(Script::try_out, DUMP);
+        assert!(whole);
+        assert_eq!(tables, 1);
+        assert!(!tried.contains("EVENT") && !tried.contains("tick'"));
+        let event = DUMP.find("/*!50106 CREATE").unwrap()..DUMP.find("/*!50003 SET time_zone             = @").unwrap();
+        let expected = DUMP
+            .replace(&DUMP[event], "")
+            .replace("/*!50106 DROP EVENT IF EXISTS `tick` */;\n", "");
+        assert_eq!(tried, expected);
+    }
+
+    #[test]
+    fn only_the_last_line_says_that_a_dump_is_whole() {
+        let whole = |text: &str| through(Script::keep, text).1;
+        assert!(whole("-- Dump completed on 2026-12-24  5:00:01"));
+        assert!(whole("-- Dump completed\n\n"));
+        for cut in [
+            "",
+            "\n",
+            "-- Dump comp",
+            "-- Dump completed\nINSERT",
+            "x -- Dump completed\n",
+        ] {
+            assert!(!whole(cut), "{cut:?}");
+        }
+        assert!(!whole("DELIMITER ;;\nCREATE PROCEDURE a()\n-- Dump completed\n"));
+        // The end can come at any byte.
+        let end = DUMP.find("-- Dump completed on").unwrap() + "-- Dump completed".len();
+        for cut in (0..DUMP.len()).step_by(3) {
+            assert_eq!(whole(&DUMP[..cut]), cut >= end, "{cut}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_row_passes_without_being_held() {
+        let row = format!("INSERT INTO `a` VALUES ('{}');\n", "x".repeat(3_000_000));
+        let mut script = Script::keep(Vec::new());
+        for piece in row.as_bytes().chunks(64 * 1024) {
+            script.write_all(piece).unwrap();
+            assert!(script.start.capacity() <= 2 * START);
+        }
+        assert!(script.out == row.as_bytes());
+    }
+
+    #[test]
+    fn a_dump_says_which_mysql_it_is_from() {
+        assert_eq!(release(DUMP.as_bytes()).as_deref(), Some("9.7.4"));
+        assert_eq!(
+            release(DUMP.replace("9.7.4\n", "8.4.13-log\n").as_bytes()).as_deref(),
+            Some("8.4.13")
+        );
+        for other in [
+            "",
+            "PGDMP",
+            "-- MySQL dump 10.13\n",
+            &DUMP.replace("9.7.4\n", "12.3.1-MariaDB\n"),
+            &DUMP[1..],
+        ] {
+            assert_eq!(release(other.as_bytes()), None);
+        }
+        for bad in ["", "9", "9.7.4.1", "a.b", "9..7", "99999.1"] {
+            assert_eq!(version(bad), None, "{bad}");
+        }
+        assert!(main_version("9.7.4") > main_version("8.4.13"));
+        assert_eq!(main_version("8.4.13"), main_version("8.4.2"));
+        assert!(main_version("8.10.0") > main_version("8.4.0"));
+    }
+}

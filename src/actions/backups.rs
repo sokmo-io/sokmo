@@ -1,13 +1,13 @@
 //! Backups of a site's database, from the click to the file in the team's bucket.
 //!
 //! The database's server does the work and goes on without the panel. The panel opens the upload,
-//! signs its parts, asks how the job is going, and completes the upload only when `pg_dump` ended
+//! signs its parts, asks how the job is going, and completes the upload only when the dump ended
 //! well and storage has every byte. So half a dump never becomes a backup.
 //! See `docs/decisions/0025-backups.md`.
 
 use std::time::Duration;
 
-use laravel::db;
+use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -15,14 +15,16 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload};
+use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload, plain_line};
+use sokmo_engine::mysql::{MYSQL_SITES_AGENT, main_version};
 
-use super::databases::not_yet;
+use super::databases::no_backups;
 use super::{agent_updates, backup_plans, database_programs, php_versions, restores, site_data, storage};
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupKind, BackupStatus, BackupTrigger, Deployment, Server, ServerStatus,
-    SetupStatus, Site, StopCause, StorageConnection, User,
+    SetupStatus, Site, StopCause, StorageConnection, User, ending,
 };
 use crate::services::jobs;
 use crate::services::object_storage::{Bucket, StorageError};
@@ -47,6 +49,9 @@ pub const DEPLOY_STOPS: i16 = 2;
 pub const QUIET_MINUTES: i64 = 30;
 
 const STOPPED_BY_DEPLOY: &str = "A deploy stopped it, because deploys go first. It runs again after the deploy.";
+
+/// The agent names no more tables than this.
+const MAX_UNSTEADY: usize = 20;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -95,8 +100,16 @@ impl BackupPart {
             .error
             .as_deref()
             .filter(|_| backup.status == BackupStatus::Failed)?;
-        let is = |problems: &[JobProblem]| problems.iter().any(|problem| problem.message() == reason);
-        if is(&[JobProblem::DumpFailed, JobProblem::TableLocked]) {
+        let is = |problems: &[JobProblem]| {
+            problems
+                .iter()
+                .any(|problem| problem.message_for(backup.program()) == reason)
+        };
+        if is(&[
+            JobProblem::DumpFailed,
+            JobProblem::TableLocked,
+            JobProblem::TableChanged,
+        ]) {
             Some(Self::Database)
         } else if is(&[
             JobProblem::UploadRefused,
@@ -141,7 +154,7 @@ pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Res
         if site.removing() || !site.databases().exists().await? {
             invalid!(backup => "This site has no database to back up.");
         }
-        if let Some(reason) = not_yet(&site, "backups") {
+        if let Some(reason) = no_backups(&site, "backups") {
             invalid!(backup => reason);
         }
         let server = Box::pin(Server::find_or_fail(database_server(&site))).await?;
@@ -167,6 +180,7 @@ pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Res
             site_name: &site.name,
             domain: &site.domain,
             database_name: site.database_name(),
+            database_kind: site.database_program().key(),
             actor: &user.name,
             status: BackupStatus::Queued,
             public_key: key.public_key,
@@ -208,6 +222,7 @@ pub(super) async fn enqueue_scheduled(site: &Site, connection_id: u64, key: Back
         site_name: &site.name,
         domain: &site.domain,
         database_name: site.database_name(),
+        database_kind: site.database_program().key(),
         actor: "The schedule",
         status: BackupStatus::Queued,
         public_key: key.public_key,
@@ -337,7 +352,7 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
     ) else {
         return Err("The site, its server or the storage connection was removed.".to_owned());
     };
-    if let Some(reason) = not_yet(&site, "backups") {
+    if let Some(reason) = no_backups(&site, "backups") {
         return Err(reason);
     }
     let mut server = server;
@@ -349,11 +364,15 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
     if !ssh.agent() {
         return Err(backup_plans::needs_agent(&[server.name]));
     }
-    let version = Box::pin(agent_updates::keep_current_now(&ssh, &mut server, BACKUP_AGENT))
+    let enough = match backup.program() {
+        DatabaseKind::Postgresql => BACKUP_AGENT,
+        DatabaseKind::Mysql | DatabaseKind::Mariadb => MYSQL_SITES_AGENT,
+    };
+    let version = Box::pin(agent_updates::keep_current_now(&ssh, &mut server, enough))
         .await
         .map_err(unexpected)?;
-    if version.is_none_or(|version| version < BACKUP_AGENT) {
-        let (major, minor, patch) = BACKUP_AGENT;
+    if version.is_none_or(|version| version < enough) {
+        let (major, minor, patch) = enough;
         return Err(format!(
             "Backups need sokmo-agent {major}.{minor}.{patch} on {}, and it could not be updated. Its server page says why.",
             server.name
@@ -380,9 +399,10 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
         .map_err(|error| error.to_string())?;
     let time = laravel::now().timestamp().strftime("%Y%m%d-%H%M%S").to_string();
     let key = connection.object_key(&format!(
-        "backups/{}/{time}-{}.dump.age",
+        "backups/{}/{time}-{}.{}",
         folder(&backup.domain),
-        backup.public_id
+        backup.public_id,
+        ending(backup.program())
     ));
     // Saved before the upload exists: if the panel stops now, the clean-up finds it by this name.
     update!(backup {
@@ -601,7 +621,9 @@ async fn check(remote: &dyn Remote, backup: &mut Backup) -> laravel::Result<Prog
         (JobState::Failed | JobState::Unknown, problem) => Progress::Ended(
             BackupStatus::Failed,
             problem
-                .map_or("The backup failed on the server.", |problem| problem.message())
+                .map_or("The backup failed on the server.", |problem| {
+                    problem.message_for(backup.program())
+                })
                 .to_owned(),
         ),
     };
@@ -609,11 +631,25 @@ async fn check(remote: &dyn Remote, backup: &mut Backup) -> laravel::Result<Prog
     update!(running {
         bytes: Some(i64::try_from(status.bytes)?),
         postgres_version: status.postgres.and_then(|version| i16::try_from(version).ok()),
+        database_release: status.release.filter(|release| a_release(release)),
+        unsteady_tables: Json(
+            status
+                .unsteady
+                .iter()
+                .take(MAX_UNSTEADY)
+                .map(|name| plain_line(name))
+                .collect()
+        ),
         error: None::<String>,
     })
     .await?;
     backup.bytes = Some(i64::try_from(status.bytes)?);
     Ok(progress)
+}
+
+/// Whether the server sent a version, such as `9.7.4`, and not something else.
+fn a_release(text: &str) -> bool {
+    text.len() <= 16 && text.bytes().all(|b| b.is_ascii_digit() || b == b'.') && main_version(text).is_some()
 }
 
 /// Turns the parts into the backup. The outer error is worth another try, the inner one is final.
@@ -747,6 +783,7 @@ async fn run_again(ended: &Backup) -> laravel::Result<()> {
         site_name: &ended.site_name,
         domain: &ended.domain,
         database_name: &ended.database_name,
+        database_kind: &ended.database_kind,
         actor: &ended.actor,
         status: BackupStatus::Queued,
         public_key: &ended.public_key,

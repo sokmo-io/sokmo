@@ -5577,6 +5577,7 @@ dependencies = [
  "age-core",
  "anyhow",
  "base64 0.23.1",
+ "flate2",
  "libc",
  "md-5",
  "serde",

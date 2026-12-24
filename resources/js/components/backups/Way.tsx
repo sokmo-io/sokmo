@@ -2,6 +2,7 @@ import { Fragment, type ReactNode } from 'react';
 
 import { Icon, type IconSource } from '@/components/Icon';
 import { StepIcon, type StepState } from '@/components/Steps';
+import { madeBy } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { formatBytes, formatDuration } from '@/lib/format';
 import type { Backup } from '@/types/models';
@@ -118,7 +119,7 @@ export function BackupWay({ backup }: { backup: Backup }) {
                         </span>,
                         backup.stopped_at === 'server' && backup.status === 'failed'
                             ? 'It was never read'
-                            : backup.postgres_version !== null && `PostgreSQL ${backup.postgres_version}`,
+                            : (backup.postgres_version !== null || backup.release !== null) && madeBy(backup),
                     ],
                 },
                 {

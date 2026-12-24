@@ -4,9 +4,10 @@
 //! small [`JobStatus`] file, which the panel reads whenever it is back. The same ID never runs twice.
 //!
 //! A status holds only numbers, times and fixed words. Nothing from the request's secrets, the
-//! work's data or another program's error text fits in it. There are two exceptions: the names of
-//! missing PHP or PostgreSQL extensions, which are few, short and checked, and what apt says while a
-//! PHP job works, of which the agent passes on only the lines it knows (see [`JobOutput`]).
+//! work's data or another program's error text fits in it. There are three exceptions: the names of
+//! missing PHP or PostgreSQL extensions, which are few, short and checked, the names of tables that a
+//! dump of MySQL cannot hold still, with the same limits, and what apt says while a PHP job works, of
+//! which the agent passes on only the lines it knows (see [`JobOutput`]).
 
 use std::time::Duration;
 
@@ -222,6 +223,21 @@ impl JobKind {
 }
 
 impl JobWork {
+    /// The site's database that it is about.
+    pub fn database(&self) -> Option<&DatabaseIdentity> {
+        match self {
+            Self::MeasureDump { database }
+            | Self::BackUp { database, .. }
+            | Self::RestoreDatabase { database, .. }
+            | Self::SwitchDatabase { database, .. }
+            | Self::RemoveCopy { database, .. } => Some(database),
+            Self::InstallPhp { .. }
+            | Self::InstallDatabase { .. }
+            | Self::RemovePhp { .. }
+            | Self::ChangePhp { .. } => None,
+        }
+    }
+
     /// The kind to show and store.
     pub fn kind(&self) -> JobKind {
         match self {
@@ -289,15 +305,16 @@ impl JobRequest {
             memory_mib,
             file_mib,
         } = self.limits;
-        // Backups and restores know only PostgreSQL. With another program they must never begin.
         let identity = |database: &DatabaseIdentity| {
-            database.kind == DatabaseKind::Postgresql
-                && crate::database::is_identifier(&database.name)
-                && crate::database::valid_owner(&database.owner)
+            crate::database::is_identifier(&database.name) && crate::database::valid_owner(&database.owner)
         };
+        // With a program that a job does not know, it must never begin. For MySQL there are backups and
+        // tests of them, and no copies that stay.
+        let postgresql = |database: &DatabaseIdentity| database.kind == DatabaseKind::Postgresql;
+        let backed_up = |database: &DatabaseIdentity| postgresql(database) || database.kind == DatabaseKind::Mysql;
         let work = match &self.work {
-            JobWork::MeasureDump { database } => identity(database),
-            JobWork::BackUp { database, upload } => identity(database) && upload.valid(),
+            JobWork::MeasureDump { database } => backed_up(database) && identity(database),
+            JobWork::BackUp { database, upload } => backed_up(database) && identity(database) && upload.valid(),
             JobWork::InstallPhp { .. } | JobWork::RemovePhp { .. } => true,
             JobWork::InstallDatabase { program, version } => {
                 *program != DatabaseKind::Postgresql && program.versions().contains(&version.as_str())
@@ -321,7 +338,8 @@ impl JobRequest {
                 download,
                 keep_as,
             } => {
-                identity(database)
+                (postgresql(database) || (backed_up(database) && keep_as.is_none()))
+                    && identity(database)
                     && download.valid()
                     && keep_as.as_ref().is_none_or(|name| is_copy_name(name, &database.name))
             }
@@ -330,11 +348,14 @@ impl JobRequest {
                 copy,
                 keep_as,
             } => {
-                identity(database)
+                postgresql(database)
+                    && identity(database)
                     && copy != keep_as
                     && [copy, keep_as].iter().all(|name| is_copy_name(name, &database.name))
             }
-            JobWork::RemoveCopy { database, copy } => identity(database) && is_copy_name(copy, &database.name),
+            JobWork::RemoveCopy { database, copy } => {
+                postgresql(database) && identity(database) && is_copy_name(copy, &database.name)
+            }
         };
         // A limit that is reached while dpkg works leaves apt broken.
         let work = work
@@ -388,7 +409,7 @@ pub enum JobState {
 pub enum JobStep {
     /// Accepted; its unit is not working yet.
     Starting,
-    /// Reading from `pg_dump`.
+    /// Reading from `pg_dump` or `mysqldump`.
     Dumping,
     /// Adding packages, or waiting for another program that uses apt.
     Installing,
@@ -408,7 +429,7 @@ pub enum JobStep {
     ReadingBackup,
     /// Reading the backup from storage into the new database.
     RestoringData,
-    /// All data is in. PostgreSQL builds the indexes and checks the keys.
+    /// All data is in. The database program builds the indexes and checks the keys.
     BuildingIndexes,
     /// Counting tables and rows in the new database.
     CountingRows,
@@ -427,10 +448,12 @@ pub enum JobStep {
 pub enum JobProblem {
     /// systemd did not start the unit.
     NotStarted,
-    /// `pg_dump` ended with an error.
+    /// `pg_dump` or `mysqldump` ended with an error, or before the end of the database.
     DumpFailed,
     /// Another session held a lock on a table for too long.
     TableLocked,
+    /// A table got other columns while MySQL was read, so the dump would not be whole.
+    TableChanged,
     /// The built-in key of the packages is not the expected one. Nothing was changed.
     WrongKey,
     /// apt cannot read the source of the packages.
@@ -492,7 +515,7 @@ pub enum JobProblem {
     BackupDamaged,
     /// The key does not open the file.
     BackupKey,
-    /// The backup comes from a newer PostgreSQL than the server has.
+    /// The backup comes from a newer PostgreSQL or MySQL than the server has.
     OlderPostgres,
     /// See [`JobStatus::missing`]: the server does not have these PostgreSQL extensions.
     MissingDatabaseExtensions,
@@ -501,7 +524,7 @@ pub enum JobProblem {
     ExtensionsNotAllowed,
     /// See [`JobStatus::space`].
     DiskSpace,
-    /// `pg_restore` ended with an error.
+    /// `pg_restore` or `mysql` ended with an error.
     RestoreFailed,
     /// The new database does not have what the backup lists.
     RestoreIncomplete,
@@ -523,12 +546,27 @@ pub enum JobProblem {
 }
 
 impl JobProblem {
-    /// What to tell a person.
+    /// What to tell a person about a job with a database in this program.
+    pub fn message_for(self, program: DatabaseKind) -> &'static str {
+        match (self, program) {
+            (Self::DumpFailed, DatabaseKind::Mysql) => "mysqldump stopped with an error. Check that MySQL is running.",
+            (Self::OlderPostgres, DatabaseKind::Mysql) => {
+                "The backup comes from a newer MySQL than this server has. Restore it on a newer server."
+            }
+            (Self::RestoreFailed, DatabaseKind::Mysql) => "MySQL refused a part of the backup.",
+            _ => self.message(),
+        }
+    }
+
+    /// What to tell a person. Where a program of databases has a name in it, that is PostgreSQL.
     pub fn message(self) -> &'static str {
         match self {
             Self::NotStarted => "The server could not start the job.",
             Self::DumpFailed => "pg_dump stopped with an error. Check that PostgreSQL is running.",
             Self::TableLocked => "A table stayed locked by another session, such as a migration.",
+            Self::TableChanged => {
+                "A table was changed while the backup ran, such as by a migration. Try again when that is done."
+            }
             Self::WrongKey => "The signing key for the packages is not the expected one. Nothing was changed.",
             Self::PackageSource => {
                 "The server could not read the source of the packages. Check its internet connection, and that no \
@@ -651,6 +689,17 @@ pub struct JobStatus {
     /// The major version of the PostgreSQL that made the dump. It restores into this one or newer.
     #[serde(default)]
     pub postgres: Option<u16>,
+    /// The program whose database this job is about.
+    #[serde(default, skip_serializing_if = "DatabaseKind::is_default")]
+    pub database: DatabaseKind,
+    /// The version of the MySQL that made the dump, such as `9.7.4`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    /// Tables that MySQL cannot hold still for a dump, because they are not InnoDB. What the app writes
+    /// into them meanwhile may be in the dump in part. The app chooses these names, so there are at most
+    /// [`crate::laravel_php::MAX_MISSING`], each a [`plain_line`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsteady: Vec<String>,
     /// Set when the job failed.
     pub problem: Option<JobProblem>,
     /// The PHP extensions the release needs and the server does not have, such as `gmp`. The app can
@@ -781,6 +830,7 @@ impl OldPhp {
 /// The agent's answer to every job command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "there is one for each command, never a list")]
 pub enum JobAnswer {
     /// The job with the ID that was asked for.
     Job(JobStatus),
@@ -1055,9 +1105,11 @@ mod tests {
         // Nothing new is said about work that an older panel started.
         let said = serde_json::to_string(&status).unwrap();
         assert!(
-            ["missing", "health", "old_php", "restored", "space", "output"]
-                .iter()
-                .all(|field| !said.contains(field))
+            [
+                "missing", "health", "old_php", "restored", "space", "output", "database", "release", "unsteady"
+            ]
+            .iter()
+            .all(|field| !said.contains(field))
         );
 
         status.old_php = Some(OldPhp {
@@ -1226,6 +1278,74 @@ mod tests {
     }
 
     #[test]
+    fn a_database_in_mysql_is_backed_up_and_tested_and_nothing_else() {
+        let start = |kind: DatabaseKind, work: &dyn Fn(DatabaseIdentity) -> JobWork| {
+            let database = DatabaseIdentity { kind, ..database() };
+            start(&JobRequest {
+                work: work(database),
+                ..request()
+            })
+        };
+        let dump = |database| JobWork::MeasureDump { database };
+        let upload = |database| JobWork::BackUp {
+            database,
+            upload: Upload {
+                recipient: format!("age1{}", "q".repeat(58)),
+                url: "https://s3.example.com/a?uploadId=u".into(),
+                part_mib: 16,
+                signatures: vec!["0a".repeat(32)],
+            },
+        };
+        let restore = |keep_as: Option<&str>| {
+            let keep_as = keep_as.map(str::to_owned);
+            move |database| JobWork::RestoreDatabase {
+                database,
+                download: Download {
+                    url: "https://s3.example.com/a?b".into(),
+                    bytes: 1,
+                    file_key: "0a".repeat(16),
+                },
+                keep_as: keep_as.clone(),
+            }
+        };
+        let (copy, before) = ("shop_restored_20261223_040506", "shop_before_20261223_040507");
+        let switch = |database| JobWork::SwitchDatabase {
+            database,
+            copy: copy.into(),
+            keep_as: before.into(),
+        };
+        let remove = |database| JobWork::RemoveCopy {
+            database,
+            copy: copy.into(),
+        };
+        let sent = start(DatabaseKind::Mysql, &dump).unwrap().stdin.unwrap();
+        assert!(String::from_utf8(sent).unwrap().contains(r#""kind":"mysql""#));
+        assert!(start(DatabaseKind::Mysql, &upload).is_ok());
+        assert!(start(DatabaseKind::Mysql, &restore(None)).is_ok());
+        assert!(start(DatabaseKind::Mysql, &restore(Some(copy))).is_err());
+        assert!(start(DatabaseKind::Mysql, &switch).is_err() && start(DatabaseKind::Mysql, &remove).is_err());
+        assert!(start(DatabaseKind::Postgresql, &switch).is_ok() && start(DatabaseKind::Postgresql, &remove).is_ok());
+        for work in [&dump as &dyn Fn(_) -> _, &upload, &restore(None)] {
+            assert!(start(DatabaseKind::Mariadb, work).is_err());
+        }
+    }
+
+    #[test]
+    fn a_reason_names_the_program_of_the_database() {
+        for problem in [
+            JobProblem::DumpFailed,
+            JobProblem::OlderPostgres,
+            JobProblem::RestoreFailed,
+        ] {
+            assert!(!problem.message_for(DatabaseKind::Mysql).contains("Postgre"));
+            assert!(problem.message_for(DatabaseKind::Mysql).contains("MySQL"));
+            assert_eq!(problem.message_for(DatabaseKind::Postgresql), problem.message());
+        }
+        let same = JobProblem::UploadFailed;
+        assert_eq!(same.message_for(DatabaseKind::Mysql), same.message());
+    }
+
+    #[test]
     fn answers_survive_the_trip_and_other_output_is_refused() {
         let status = JobStatus {
             id: ID.into(),
@@ -1237,6 +1357,9 @@ mod tests {
             finished_at: Some(2),
             bytes: 3,
             postgres: Some(18),
+            database: DatabaseKind::Mysql,
+            release: Some("9.7.4".into()),
+            unsteady: vec!["searches".into()],
             problem: Some(JobProblem::TimeLimit),
             missing: vec!["gmp".into()],
             health: Some(500),

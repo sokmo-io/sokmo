@@ -57,6 +57,11 @@ pub fn not_yet(site: &Site, what: &str) -> Option<String> {
         .then(|| format!("Sokmo cannot make {what} for {} yet.", kind.name()))
 }
 
+/// The same for backups and what tests them. Those work in MySQL too.
+pub fn no_backups(site: &Site, what: &str) -> Option<String> {
+    not_yet(site, what).filter(|_| site.database_program() != DatabaseKind::Mysql)
+}
+
 /// A site in MySQL needs a newer agent on each server that has a part in it. The older ones refuse the
 /// whole request.
 pub async fn ready_for(connection: &Connection, server: &mut Server, kind: DatabaseKind) -> laravel::Result<()> {

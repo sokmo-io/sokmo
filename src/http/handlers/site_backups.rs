@@ -124,7 +124,8 @@ impl SiteBackups {
             .map(|connection| connection.public_id);
         storage.sort_by_key(|option| Some(option.id) != used);
         let nights = backup_nights::of_site(site, plan.as_ref()).await?;
-        let tests = RestoreTests::load(site, plan.as_ref()).await?;
+        let server = Server::find_or_fail(backups::database_server(site)).await?;
+        let tests = RestoreTests::load(site, &server, good.as_ref(), plan.as_ref()).await?;
         let plan = plan.map(|plan| {
             let connection = plan.storage_connection.as_ref();
             PlanState {
@@ -157,9 +158,10 @@ impl SiteBackups {
         let mut rows = BackupRow::list(&recent).await?;
         let mut last_good = BackupRow::list(good.as_slice()).await?.pop();
         for row in rows.iter_mut().chain(&mut last_good) {
-            row.room_needed = row.bytes.map(|bytes| restores::room_needed(bytes, live_bytes));
+            row.room_needed = row
+                .bytes
+                .map(|bytes| restores::room_needed(site.database_program(), bytes, live_bytes));
         }
-        let server = Server::find_or_fail(backups::database_server(site)).await?;
         Ok(Some(Self {
             plan,
             nights,

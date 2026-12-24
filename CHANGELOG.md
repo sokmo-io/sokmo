@@ -23,13 +23,19 @@ The icon of the scheduler is a calendar with a clock now, so it is no longer tak
 **Deploy again** on the page of a site opens the review again. It always answered that the build was not found, because it
 asked for a shortened commit instead of the release.
 
+A site with its database in **MySQL** has the same backups as one with PostgreSQL: by hand and by schedule, encrypted for your
+key, in the same buckets, and with the weekly restore test. The plan for new sites counts for it too. A backup says which MySQL
+it is from, and names tables that are not in InnoDB, which MySQL cannot hold still while an app writes. A test leaves out
+scheduled events of MySQL. The panel cannot restore such a backup yet: you can download it, and **By hand** shows the commands.
+It needs sokmo-agent 0.15.0. See [backups](docs/backups.md#mysql).
+
 **Create a site** lets you choose the database: **MySQL**, **PostgreSQL** or **SQLite**. The one that your app uses is
 suggested, from `DB_CONNECTION` in its `.env.example`. Each card says what the program needs in memory on that server, or that it
 runs there already. When the server has no MySQL yet, you pick 9.7 or 8.4, and Sokmo installs it first. The setup of the site
 waits for it, and the page of the site shows both. When the installation fails, the site says why, and **Retry setup** does both
 again. The database can also be on a database server of the same project: the page shows what each of them runs. When MySQL cannot
 work on a server, its card says why. SQLite is one file in the `shared` folder of the site, so a deploy never replaces it.
-Sokmo does not back up MySQL and SQLite yet, and it cannot make logins for people in MySQL; the pages say so. AI agents choose
+Sokmo does not back up SQLite yet, and it cannot make logins for people in MySQL; the pages say so. AI agents choose
 with `database_kind` and `database_version` in `create_site`, and read `setup` from `site_status`.
 
 When the first deploy of a site fails, **Deploy now** offers the same build again and says at which step it failed. Before, it
@@ -101,7 +107,7 @@ A site can have its database in MySQL, on its own server or on a database server
 own there, and no other site can read it. A new password, the size and the largest tables, the queue, **Where it stops** and the
 removal of the site work as with PostgreSQL. On a database server Sokmo uses the private network when there is one. Otherwise the
 connection is encrypted and the app checks the server's certificate. When MySQL must restart for it and other apps have data
-there, Sokmo waits until a person restarts it. Backups, restores and logins for people are not there yet for such a site, and
+there, Sokmo waits until a person restarts it. Restores and logins for people are not there yet for such a site, and
 Sokmo says so. It needs sokmo-agent 0.15.0.
 
 The page of a site that is down shows **Where it stops**: visitors, the web server, the app and its database in a row, with a
@@ -954,7 +960,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - `sokmo-changes.timer` does this 2 minutes after a start of the server, and every 15 minutes notes which sites answer. A
   site that was down, is being deployed or is being changed does not count.
 
-- A new job installs MySQL 9.7 or 8.4 from repo.mysql.com, beside PostgreSQL or without it. The panel does not offer it yet.
+- A new job installs MySQL 9.7 or 8.4 from repo.mysql.com, beside PostgreSQL or without it.
   It listens on the server itself only, from its first start on. Only root of the server is its root, over the socket.
 - The job refuses before it changes anything: another MySQL or MariaDB, a processor without packages, too little memory or too
   little disk. After a cut at any point the same job goes on, and until it is done MySQL cannot start.
@@ -967,6 +973,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - Sites can reach port 3306 only on a server where Sokmo installed MySQL, and never 33060. No new site can take one of them.
 - It makes the database of a site in MySQL too: `db create`, `db status`, `db queue`, `db remote` and the removal of a site take
   the kind. A request without one is for PostgreSQL. A database or a login that Sokmo did not make for that site is never taken.
+- Backups of a database in MySQL, and tests of them, each with an account of its own that can reach nothing else.
 - On a database server, MySQL listens on one more address for sites elsewhere, with a firewall rule for each app server, and with
   TLS where the address is public. It starts also when the server lost one of these addresses. MySQL asks no name server who
   connects.

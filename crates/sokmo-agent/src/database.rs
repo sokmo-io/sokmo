@@ -29,7 +29,7 @@ pub const MYSQL_UNIT: &str = "mysql.service";
 const STATE: &str = "/var/lib/sokmo/database.json";
 const UNFINISHED: &str = "/var/lib/sokmo/database-unfinished";
 /// Both programs keep their data here.
-const DATA: &str = "/var/lib/mysql";
+pub const DATA: &str = "/var/lib/mysql";
 const MYSQLD: &str = "/usr/sbin/mysqld";
 /// The packages, the first data and the log for changes, with 1 GB left over. Measured: 540 MB and the log.
 const DISK: u64 = 2 * 1024 * 1024 * 1024;
@@ -517,7 +517,7 @@ fn ask_for(host: &impl Host, sql: &str, seconds: &str) -> Result<String> {
 }
 
 /// As an account that only root of the server can be.
-fn ask_as(host: &impl Host, user: &str, sql: &str, seconds: &str, options: &[&str]) -> Result<String> {
+pub fn ask_as(host: &impl Host, user: &str, sql: &str, seconds: &str, options: &[&str]) -> Result<String> {
     let user = format!("--user={user}");
     let mut args = vec![
         "--kill-after=2",

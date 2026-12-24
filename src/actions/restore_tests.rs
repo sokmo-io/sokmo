@@ -9,15 +9,16 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
-use sokmo_engine::job::{JobAnswer, JobState};
+use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::job::{JobAnswer, JobProblem, JobState};
 
-use super::databases::not_yet;
+use super::databases::no_backups;
 use super::restores::{End, Fault, Why, seconds};
 use super::status_report::array;
 use super::{backup_plans, backups};
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, RestorePurpose, RestoreStatus,
-    Server, SetupStatus, Site, User,
+    Server, ServerDatabase, SetupStatus, Site, User,
 };
 use crate::notifications::{FailedBackups, notify, restore_tests_failed, restore_tests_passed};
 use crate::services::jobs;
@@ -53,7 +54,10 @@ pub async fn start_due() -> laravel::Result<()> {
 /// The locks make a second scheduler wait, and then find that the next test is in the future.
 async fn start_one(site_id: u64) -> laravel::Result<()> {
     db::transaction(async |_| {
-        let Some(site) = locked(site_id).await?.filter(|site| not_yet(site, "tests").is_none()) else {
+        let Some(site) = locked(site_id)
+            .await?
+            .filter(|site| no_backups(site, "tests").is_none())
+        else {
             return Ok(());
         };
         let Some(mut plan) = plan_of(site.id).await?.filter(|plan| plan.every != BackupEvery::Off) else {
@@ -67,7 +71,7 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
             Some(_) if open(&site).await? => return Ok(()),
             Some(due) => {
                 let in_time = due > now.minus(START_WITHIN_HOURS.hours()).timestamp();
-                match newest(&site).await?.filter(|_| in_time) {
+                match testable(&site).await?.filter(|_| in_time) {
                     Some(backup) => {
                         enqueue(&site, &backup, "The schedule", RestorePurpose::WeeklyTest).await?;
                         next_week(&plan, &site)?
@@ -88,18 +92,21 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
 pub async fn start_now(user: &User, site: &Site) -> laravel::Result<()> {
     let restore = db::transaction(async |_| {
         let site = locked(site.id).await?.or_abort(404)?;
+        if let Some(reason) = no_backups(&site, "restore tests") {
+            invalid!(test => reason);
+        }
         let Some(backup) = newest(&site).await? else {
             invalid!(test => "There is no complete backup to test yet.");
         };
         if site.setup_status != SetupStatus::Ok || !site.databases().exists().await? {
             invalid!(test => "Finish the site setup first.");
         }
-        if let Some(reason) = not_yet(&site, "restore tests") {
-            invalid!(test => reason);
-        }
         let server = Box::pin(Server::find_or_fail(backups::database_server(&site))).await?;
         if !server.on_agent() {
             invalid!(test => backup_plans::needs_agent(&[server.name]));
+        }
+        if let Some(reason) = refused(&server, &backup).await? {
+            invalid!(test => reason);
         }
         if open(&site).await? {
             invalid!(test => "A test of this site is already waiting or running.");
@@ -153,11 +160,31 @@ async fn newest(site: &Site) -> laravel::Result<Option<Backup>> {
     Backup::query()
         .filter(Backup::site_id.eq(site.id) & Backup::status.eq(BackupStatus::Succeeded))
         .filter(Backup::storage_connection_id.is_not_null())
+        .filter(Backup::database_kind.eq(&site.database_kind))
         .order_by(Backup::finished_at.desc())
         .order_by(Backup::id.desc())
         .lock_for_update()
         .first()
         .await
+}
+
+/// The newest backup, unless the server cannot read it.
+async fn testable(site: &Site) -> laravel::Result<Option<Backup>> {
+    let Some(backup) = newest(site).await? else {
+        return Ok(None);
+    };
+    let server = Box::pin(Server::find_or_fail(backups::database_server(site))).await?;
+    Ok(refused(&server, &backup).await?.is_none().then_some(backup))
+}
+
+/// Why this server cannot test a backup: MySQL does not read a dump of a newer version.
+pub async fn refused(server: &Server, backup: &Backup) -> laravel::Result<Option<String>> {
+    if backup.program() != DatabaseKind::Mysql {
+        return Ok(None);
+    }
+    let here = ServerDatabase::on(server.id).await?;
+    let older = here.is_some_and(|here| backup.newer_than(Some(&here.version)));
+    Ok(older.then(|| JobProblem::OlderPostgres.message_for(DatabaseKind::Mysql).to_owned()))
 }
 
 async fn enqueue(site: &Site, backup: &Backup, actor: &str, purpose: RestorePurpose) -> laravel::Result<BackupRestore> {

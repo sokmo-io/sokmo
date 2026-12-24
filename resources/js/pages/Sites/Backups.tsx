@@ -45,13 +45,11 @@ function showCopies() {
     title.closest('section')?.scrollIntoView?.({ block: 'start', behavior: canMove() ? 'smooth' : 'auto' });
 }
 
-/** For a database that no backup can be made of. */
-export function NoBackups({ kind }: { kind: keyof typeof NO_BACKUPS }) {
+/** For a database in a file, which no backup can be made of. */
+export function NoBackups() {
     return (
-        <EmptyState art="storage" title={NO_BACKUPS[kind]}>
-            {kind === 'mysql'
-                ? 'It cannot restore it either. Make your own copies of the data until then.'
-                : 'It cannot restore it either. Make your own copies of shared/database.sqlite until then.'}
+        <EmptyState art="storage" title={NO_BACKUPS}>
+            It cannot restore it either. Make your own copies of shared/database.sqlite until then.
         </EmptyState>
     );
 }
@@ -156,6 +154,7 @@ function LoadedPanel({
                                 on the server, counts what is in it and removes it. The site is not touched.
                             </p>
                             <p>{notCovered}</p>
+                            {last_good?.restore_off && <p>{last_good.restore_off}</p>}
                         </Context>
                     </>
                 }
@@ -186,8 +185,8 @@ function LoadedPanel({
                                         size="sm"
                                         variant="default"
                                         aria-haspopup="dialog"
-                                        disabled={restoreBlocked !== undefined}
-                                        title={restoreBlocked}
+                                        disabled={Boolean(restoreBlocked ?? last_good.restore_off)}
+                                        title={restoreBlocked ?? last_good.restore_off ?? undefined}
                                         onClick={() => ask('restore', last_good)}
                                     >
                                         Restore

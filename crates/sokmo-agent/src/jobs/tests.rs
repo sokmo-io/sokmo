@@ -42,6 +42,7 @@ impl Host for Server {
             "/proc/self/cgroup" => Some(self.cgroup.borrow().clone()),
             "/usr/lib/os-release" => Some("VERSION_CODENAME=noble\n".into()),
             "/var/lib/sokmo/role.json" => None,
+            "/var/lib/sokmo/database.json" => Some(r#"{"kind":"mysql","version":"9.7"}"#.into()),
             _ if path.starts_with("/sys/fs/cgroup/system.slice/sokmo-job-")
                 && path.ends_with(".service/memory.events") =>
             {
@@ -82,6 +83,20 @@ impl Host for Server {
                 let sql = String::from_utf8_lossy(input).into_owned();
                 self.calls.borrow_mut().push(sql);
                 String::new()
+            }
+            ("/usr/bin/timeout", _) if args[2] == "/usr/bin/mysql" => {
+                let sql = String::from_utf8_lossy(input).into_owned();
+                ensure!(!self.damaged.get(), "MySQL is not up yet");
+                let answer = if sql.starts_with("SELECT 'database'") {
+                    let owner = if self.owned.get() { "planted-owner" } else { "another" };
+                    format!("database\t\t\naccount\tlocalhost\tsokmo:{owner}\n")
+                } else if sql.starts_with("SELECT 'account'") {
+                    "copy\tsokmo_restore_019b4d3c7a007c3e9b1a0123456789ab\n".into()
+                } else {
+                    String::new()
+                };
+                self.calls.borrow_mut().push(sql);
+                answer
             }
             ("/usr/sbin/runuser", _) => {
                 assert!(input.starts_with(b"SELECT count(*)"));
@@ -692,6 +707,11 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
         finished_at: None | Some(0..=u64::MAX),
         bytes: 0..=u64::MAX,
         postgres: None | Some(0..=u16::MAX),
+        database: DatabaseKind::Postgresql | DatabaseKind::Mysql | DatabaseKind::Mariadb,
+        release: _, // `script::version` lets only two or three numbers with dots between them pass
+        // Names of tables, at most 20 in plain letters. "Some tables were not copied at one moment" tells
+        // nobody which ones to look at.
+        unsteady: _,
         problem: _, // `JobProblem` is `Copy`, so it cannot hold text
         // Names from the app itself. `laravel_php::missing` lets only a few short, plain words pass,
         // because "an extension is missing" helps nobody without its name.
@@ -809,9 +829,19 @@ fn back_up(
     key: &age::x25519::Identity,
     script: &str,
 ) -> (JobStatus, Result<Option<JobProblem>>, String) {
+    back_up_with(DatabaseKind::Postgresql, storage, key, script)
+}
+
+fn back_up_with(
+    program: DatabaseKind,
+    storage: &Storage,
+    key: &age::x25519::Identity,
+    script: &str,
+) -> (JobStatus, Result<Option<JobProblem>>, String) {
     let fixture = Fixture::new();
     let id = id(NEW, 1);
     let mut status = job(fixture.start(&id).unwrap());
+    status.database = program;
     let recipient = key.to_public().to_string();
     let mut command = Command::new("/bin/sh");
     command.args(["-c", script]);
@@ -868,6 +898,130 @@ fn a_backup_that_fails_says_why_and_never_sends_its_end() {
             .is_err()
     );
     assert!(storage.object().is_empty());
+}
+
+/// What storage has, without its two covers.
+fn unpacked(storage: &Storage, key: &age::x25519::Identity) -> String {
+    let object = storage.object();
+    let opened = age::Decryptor::new(&object[..]).unwrap();
+    let opened = opened.decrypt(std::iter::once(key as _)).unwrap();
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(opened).read_to_string(&mut text).unwrap();
+    text
+}
+
+const MYSQL_ROWS: &str =
+    "echo '-- MySQL dump 10.13'; yes \"INSERT INTO t VALUES ('planted-row');\" | head -c 6000000; echo;";
+
+#[test]
+fn a_dump_of_mysql_is_packed_and_encrypted_and_names_no_account() {
+    let (key, storage) = (new_key(), Storage::new([]));
+    let script = format!(
+        "{MYSQL_ROWS} echo '/*!50013 DEFINER=`shop`@`127.0.0.1` SQL SECURITY DEFINER */'; echo '-- Dump completed on 2026-12-24'"
+    );
+    let (status, result, _) = back_up_with(DatabaseKind::Mysql, &storage, &key, &script);
+    assert_eq!(result.unwrap(), None);
+    assert_eq!(status.bytes, storage.object().len() as u64);
+    assert!(status.bytes < 600_000, "{}", status.bytes);
+    let text = unpacked(&storage, &key);
+    assert!(text.len() > 6_000_000 && text.starts_with("-- MySQL dump"));
+    assert!(text.ends_with("\n/*!50013  SQL SECURITY DEFINER */\n-- Dump completed on 2026-12-24\n"));
+}
+
+#[test]
+fn a_dump_of_mysql_without_its_last_line_is_no_backup() {
+    let key = new_key();
+    let end = "echo '-- Dump completed on 2026-12-24'";
+    for (script, expected) in [
+        // It says that all is well, and it is not.
+        (MYSQL_ROWS.to_owned(), JobProblem::DumpFailed),
+        (format!("{MYSQL_ROWS} {end}; echo more"), JobProblem::DumpFailed),
+        (format!("{MYSQL_ROWS} {end}; exit 2"), JobProblem::DumpFailed),
+        ("exit 0".into(), JobProblem::DumpFailed),
+        (
+            format!(
+                "{MYSQL_ROWS} echo 'mysqldump: Error 1412: Table definition has changed, please retry transaction when dumping table `t` at row: 0' >&2; exit 3"
+            ),
+            JobProblem::TableChanged,
+        ),
+        (
+            "echo 'mysqldump: Error in field count for table: `t` !  Aborting.' >&2; exit 3".into(),
+            JobProblem::TableChanged,
+        ),
+    ] {
+        let storage = Storage::new([]);
+        let (_, result, _) = back_up_with(DatabaseKind::Mysql, &storage, &key, &script);
+        assert_eq!(result.unwrap(), Some(expected), "{script}");
+        assert!(storage.object().is_empty(), "{script}");
+    }
+    // Killed, or storage says no in the middle.
+    let storage = Storage::new([]);
+    let killed = format!("{MYSQL_ROWS} kill -9 $$");
+    assert!(back_up_with(DatabaseKind::Mysql, &storage, &key, &killed).1.is_err());
+    assert!(storage.object().is_empty());
+    let storage = Storage::new([Act::Accept, Act::Answer(403)]);
+    let random = "head -c 14000000 /dev/urandom";
+    let (_, result, _) = back_up_with(DatabaseKind::Mysql, &storage, &key, random);
+    assert_eq!(result.unwrap(), Some(JobProblem::UploadRefused));
+}
+
+#[test]
+fn a_job_for_mysql_asks_for_the_mark_and_cleans_up_there() {
+    let fixture = Fixture::new();
+    let start = |last: u8, restore: bool| {
+        let mut request = request(&id(NEW, last));
+        let database = DatabaseIdentity {
+            kind: DatabaseKind::Mysql,
+            ..database()
+        };
+        request.work = if restore {
+            JobWork::RestoreDatabase {
+                database,
+                download: sokmo_engine::restore::Download {
+                    url: "https://s3.example.com/a?b".into(),
+                    bytes: 1,
+                    file_key: "0a".repeat(16),
+                },
+                keep_as: None,
+            }
+        } else {
+            JobWork::MeasureDump { database }
+        };
+        fixture.jobs().start(&serde_json::to_vec(&request).unwrap())
+    };
+    fixture.server.owned.set(false);
+    assert!(
+        start(1, true)
+            .unwrap_err()
+            .to_string()
+            .contains("no such site database")
+    );
+    assert_eq!(fixture.started(), 0);
+    fixture.server.owned.set(true);
+    let status = job(start(1, true).unwrap());
+    assert_eq!(
+        (status.state, status.database),
+        (JobState::Running, DatabaseKind::Mysql)
+    );
+
+    // The server restarted, and MySQL is slower than the panel.
+    fixture.server.state.set("inactive");
+    fixture.server.damaged.set(true);
+    assert!(fixture.jobs().status(&status.id).is_err());
+    fixture.server.damaged.set(false);
+    fixture.server.calls.borrow_mut().clear();
+    let ended = job(fixture.jobs().status(&status.id).unwrap());
+    assert_eq!(ended.problem, Some(JobProblem::Interrupted));
+    let calls = fixture.server.calls.borrow().join("\n");
+    assert!(calls.contains("DROP DATABASE IF EXISTS `sokmo_restore_019b4d3c7a007c3e9b1a0123456789ab`"));
+    assert!(!calls.contains("runuser"), "{calls}");
+
+    // A dump only had an account that reads. Its result does not wait for MySQL.
+    let status = job(start(2, false).unwrap());
+    fixture.server.state.set("inactive");
+    fixture.server.damaged.set(true);
+    let ended = job(fixture.jobs().status(&status.id).unwrap());
+    assert_eq!(ended.problem, Some(JobProblem::Interrupted));
 }
 
 #[test]

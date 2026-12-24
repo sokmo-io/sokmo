@@ -51,7 +51,7 @@ pub mod visitor_answer;
 pub use access_token::{AccessToken, AccessTokenPolicy, NewToken, TokenScope};
 pub use audit_log::{ActorType, AuditLog};
 pub use backup::{
-    Backup, BackupKey, BackupKeyPolicy, BackupKind, BackupPolicy, BackupStatus, BackupTrigger, StopCause,
+    Backup, BackupKey, BackupKeyPolicy, BackupKind, BackupPolicy, BackupStatus, BackupTrigger, StopCause, ending,
 };
 pub use backup_plan::{BackupDefault, BackupEvery, BackupPlan, KEEP_DAYS, KEEP_DAYS_DEFAULT};
 pub use backup_restore::{
