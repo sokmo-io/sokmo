@@ -7,6 +7,21 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Removing a server or a site closes a database login only when the dialog showed that login. A dialog that stayed open for a
+while could close another one: that of a new site with the same domain, or one on a database server that did not answer
+when the dialog was opened. Now nothing happens then, and the dialog shows what would go. A page that was open during the
+update of Sokmo asks you to reload it, also for a site whose server does not answer.
+
+Removing a server that does not answer now says which sites stop. When a site keeps its database on another server, Sokmo
+closes its login there, and a site that still runs stops working. The dialog names these sites and their database servers.
+If some sites still answer, it says first that probably only SSH is blocked. **Delete site** says the same. When a database
+server answers again before you confirm, so that more logins would be closed than the dialog named, nothing happens and the
+dialog shows them.
+
+**Delete site** no longer deletes files that the dialog said would stay. When a server did not answer and came back before
+you confirmed, the site went with its uploads. Now nothing happens, and the dialog shows what would go. The same holds
+when a server stops answering in the meantime. A page that was open during the update of Sokmo asks you to reload it.
+
 A restore no longer starts from a backup that is being deleted. Sokmo marks the backup first and deletes its file then, so
 a restore either comes first and keeps the file, or is told to take another one. When the storage does not delete the
 file, the backup is a good one again. The hourly clean-up looks for restores after it has locked a backup, not before.
@@ -103,6 +118,27 @@ another server.
 
 A site that is down gets its alert also while its database comes and goes. Before, each short stumble of the database set
 the count of failed checks back to zero, so the alert could stay away for ever.
+
+A site can be created again when its old database was kept. The panel remembers a database that stays without its site, and
+the new site gets another name, such as `shop_2`. Before, the setup failed each time. For a database that was kept earlier,
+the setup takes the next free name by itself, and the site keeps its files and its SSH access. **Databases** on the page of a
+server lists those that are kept.
+
+Sokmo says when an app uses another database than the one in the backups. The Backups pages and the security check name the
+site, and it does not count as safe. This looks at `DATABASE_URL`, and for Laravel PHP at `DB_URL` and the other `DB_` keys.
+Options in an address count too, such as `?dbname=orders`.
+Before, a site stayed green while nobody backed up its data.
+
+A new `DATABASE_URL` for a database on another server closes the old login last. The app starts with the new address first
+and has to answer. If it does not, the old address comes back and the app goes on. Before, the old login was closed first,
+so a wrong address left the app without a database. When this change is cut off, Sokmo never puts the old address back by
+itself, because the app may have saved data in its new database already. The old login stays open while Laravel PHP still
+uses it, through `DB_URL` or the other `DB_` keys. Sokmo looks at all keys of an update together, and once more right before
+it closes the login. While it does not know which release is live, it takes no new address. When the old login could not be
+closed, saving the same address again closes it.
+
+A deploy never replaces a `.env` that it cannot read. It stops and says so. Before, it wrote a new one with only an
+`APP_KEY`.
 
 A command of Sokmo no longer gets lost while somebody guesses SSH passwords on the server. The SSH server then hangs up on
 new connections at random. Sokmo tries again, up to three times, when the server hung up before the sign-in. A command that
@@ -1159,6 +1195,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   databases that a restore made for the same site.
 - A restore that is stopped, killed or cut off by a server restart removes what it made, also when PostgreSQL is still making
   the new database at that moment.
+- `site apply` can give a site another database name as long as it has no database on the server. Its account and its files
+  stay as they are.
 - A switch to a restored database that is cut off closes no more connections to the site's database afterwards.
 - Deleting a site with its database also deletes its copies.
 - PostgreSQL 15 and 16 are supported.

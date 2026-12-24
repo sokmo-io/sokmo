@@ -274,6 +274,20 @@ async fn a_release_with_a_link_out_of_the_site_is_refused() {
     assert!(succeeded(&outcome), "{outcome:?}");
 }
 
+#[tokio::test]
+async fn an_env_that_the_site_cannot_read_is_never_replaced() {
+    let lab = lab("php-unreadable-env");
+    std::fs::write(lab.root.join("site/shared/.env"), LIVE_ENV).unwrap();
+    if !env_is_unreadable(&lab) {
+        return;
+    }
+    let (outcome, _) = lab.deploy_php(1, 200).await;
+    assert_eq!(shared_after(&lab), (LIVE_ENV.to_owned(), vec![".env".to_owned()]));
+    let reason = stopped(&outcome, "link_shared");
+    assert!(reason.contains(UNREADABLE_ENV), "{reason}");
+    assert!(lab.asked().is_empty(), "no code of the release ran");
+}
+
 /// The app's own configuration names the links `storage:link` makes.
 #[tokio::test]
 async fn a_link_out_of_the_site_made_by_the_app_stops_the_switch() {

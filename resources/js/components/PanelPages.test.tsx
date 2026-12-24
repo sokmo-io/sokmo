@@ -640,7 +640,10 @@ it('takes an unreachable server off with its sites only after its exact name', (
     expect(submit.disabled).toBe(true);
     type(input, 'web-1');
     act(() => submit.click());
-    expect(remove).toHaveBeenCalledWith('/servers/web', expect.objectContaining({ data: { confirmation: 'web-1' } }));
+    expect(remove).toHaveBeenCalledWith(
+        '/servers/web',
+        expect.objectContaining({ data: { confirmation: 'web-1', logins: [] } }),
+    );
 });
 
 it('keeps a reachable server while it has sites', () => {
@@ -658,13 +661,18 @@ it('says what stays when a site or its database server does not answer', () => {
     let dialog = document.querySelector('dialog[open]')!;
     expect(dialog.textContent).toContain('Left on Its serverThe site and its files, if the server still runs');
     expect(dialog.querySelector('input[type=checkbox]')).toBeNull();
+    expect(dialog.textContent).not.toContain('it stops working');
+    const host = { id: 'db', name: 'db-1', database: 'site_1', network: 'private' as const, restart_required: false };
     act(() => root.unmount());
     root = createRoot(document.body.appendChild(document.createElement('div')));
-    renderSite(
-        'server',
-        {},
-        { id: 'db', name: 'db-1', database: 'site_1', network: 'private', restart_required: false, unreachable: true },
-    );
+    renderSite('server', { server_unreachable: true }, { ...host, unreachable: false });
+    click('Delete site');
+    dialog = document.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain('The site still answers. The server probably runs, and only SSH is blocked.');
+    expect(dialog.textContent).toContain('Its database login on db-1. If the site still runs, it stops working.');
+    act(() => root.unmount());
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    renderSite('server', {}, { ...host, unreachable: true });
     click('Delete site');
     dialog = document.querySelector('dialog[open]')!;
     expect(dialog.textContent).toContain('Its database on db-1, which does not answer now');
@@ -713,7 +721,12 @@ it.each(['local', 'server', 'none'] as const)('confirms and retries site deletio
     expect(remove).toHaveBeenCalledWith(
         '/sites/shop',
         expect.objectContaining({
-            data: { confirmation: 'Store', drop_database: database !== 'none' },
+            data: {
+                confirmation: 'Store',
+                drop_database: database !== 'none',
+                forget: false,
+                logins: [],
+            },
         }),
     );
     const visit = remove.mock.calls[0][1]!;

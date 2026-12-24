@@ -187,6 +187,7 @@ async fn taken(site: &Site) -> laravel::Result<Vec<String>> {
     };
     let mut names = super::sites::reserved_on_server(&sites);
     names.extend(names_of(&sites).await?);
+    names.extend(super::kept_databases::names_on(site.database_server_id.unwrap_or(site.server_id)).await?);
     Ok(names)
 }
 

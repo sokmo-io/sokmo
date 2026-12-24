@@ -12,8 +12,9 @@ use sokmo_engine::php::{PhpState, PhpVersion};
 use sokmo_engine::www_counterpart;
 
 use crate::actions::database_programs::{self, Asked, Standing};
+use crate::actions::server_removal::LoginElsewhere;
 use crate::actions::server_visitors::{self, Wish};
-use crate::actions::{database_people, php_versions, restores, server_removal};
+use crate::actions::{kept_databases, php_versions, restores, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
     AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server, ServerDatabase,
@@ -523,8 +524,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         }
 
         // Keep the two namespaces disjoint across sites because PostgreSQL supports peer login.
-        let mut taken = reserved_on_server(&existing);
-        taken.extend(database_people::names_of(&existing).await?);
+        let mut taken = kept_databases::taken_on(server.id, &existing).await?;
         let user_name = if let Some(id) = input.share_with {
             let Some(source) = existing.iter().find(|site| site.public_id == id && can_share(&server, site)) else {
                 invalid!(share_with => "Choose a site already set up on this server.");
@@ -544,9 +544,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
             name
         };
         if let Some(id) = database_server_id {
-            let guests = Site::query().filter(Site::database_server_id.eq(id)).get().await?;
-            taken.extend(guests.iter().filter_map(|site| site.database_role.clone()));
-            taken.extend(database_people::names_of(&guests).await?);
+            taken.extend(kept_databases::taken_on_host(id).await?);
         }
         let database_role = sokmo_engine::target::suggest_name(&input.domain, &taken, "_");
         let site = create!(Site {
@@ -735,6 +733,15 @@ pub enum Removal {
     Forgotten,
 }
 
+/// What the dialog said about servers that do not answer, or do.
+#[derive(Clone, Copy, Default)]
+pub struct Said<'a> {
+    /// The site's server does not answer, so only the panel's record goes.
+    pub forget: bool,
+    /// The logins on database servers that go too. A page from before an update names none.
+    pub logins: Option<&'a [LoginElsewhere]>,
+}
+
 /// `instead` takes the place of a site that visitors without a site get, see [`server_visitors`].
 /// `copy` names the second database that the person saw: a restore keeps one, and it goes with the first.
 pub async fn remove(
@@ -744,6 +751,7 @@ pub async fn remove(
     drop_database: bool,
     copy: Option<&str>,
     instead: Option<Wish>,
+    Said { forget, logins }: Said<'_>,
 ) -> laravel::Result<Removal> {
     use sokmo_engine::agent;
     let instead = match instead {
@@ -799,6 +807,13 @@ pub async fn remove(
         if app.switching_agent || busy(std::slice::from_ref(&site)).await? {
             invalid!(confirmation => "Wait for setup and deployments to finish.");
         }
+        let gone = app.unreachable_since().is_some();
+        if forget && !gone {
+            invalid!(forget => format!("{} answers again, so this would delete the files too. Look at the dialog once more.", app.name));
+        }
+        if gone && !forget {
+            invalid!(forget => format!("{} does not answer now, so the files would stay there. Look at the dialog once more.", app.name));
+        }
         if drop_database && let Some(gone) = servers.iter().find(|server| server.unreachable_since().is_some()) {
             invalid!(drop_database => format!("{} does not answer, so Sokmo cannot delete the database.", gone.name));
         }
@@ -810,12 +825,13 @@ pub async fn remove(
             let name = restore.copy();
             invalid!(drop_database => format!("This site also has the database {name}. Look again at what goes with it."));
         }
-        if app.unreachable_since().is_some() {
-            return Ok(Some(Box::pin(server_removal::forget(user, vec![site])).await?));
+        if gone {
+            return Ok(Some(Box::pin(server_removal::forget(user, &servers, vec![site], logins)).await?));
         }
         if app.ssh_user != agent::USER {
             invalid!(confirmation => "Switch the server to the Sokmo agent before removing this site.");
         }
+        server_removal::closes(&servers, std::slice::from_ref(&site), logins)?;
         if !VisitorAnswer::by_site(site.id).await?.is_empty() {
             let Some(answer) = &instead else {
                 invalid!("instead.answer" => "Visitors without a site see this one. Choose what they see instead.");

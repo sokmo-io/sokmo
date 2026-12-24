@@ -96,13 +96,14 @@ export function olderCopy(than: Backup, all: Backup[]): Backup | undefined {
 export const carriesTime = (name: string) => /\d{8}[-_]\d{6}(?!\d)/.test(name);
 
 /** How a site stands after last night. Every number on the team's page counts these. */
-export type SiteGroup = 'failed' | 'missed' | 'agent' | 'unplanned' | 'first' | 'covered';
+export type SiteGroup = 'other' | 'failed' | 'missed' | 'agent' | 'unplanned' | 'first' | 'covered';
 
 /** What wants a look comes first. */
-export const siteGroups: SiteGroup[] = ['failed', 'missed', 'agent', 'unplanned', 'first', 'covered'];
+export const siteGroups: SiteGroup[] = ['other', 'failed', 'missed', 'agent', 'unplanned', 'first', 'covered'];
 
 /** The mark of a group is the one its last night has. */
 export const groupMark: Record<SiteGroup, NightState> = {
+    other: 'failed',
     failed: 'failed',
     missed: 'missed',
     agent: 'unknown',
@@ -112,6 +113,8 @@ export const groupMark: Record<SiteGroup, NightState> = {
 };
 
 export function groupOf(site: BackupSite): SiteGroup {
+    // Its copies are fine, but they are not of the database that the app uses.
+    if (site.other_database) return 'other';
     const states = nightsOf(site);
     const last = states[lastNight(states)];
     if (covered(last)) return 'covered';
@@ -121,7 +124,7 @@ export function groupOf(site: BackupSite): SiteGroup {
 }
 
 export function countGroups(sites: BackupSite[]): Record<SiteGroup, number> {
-    const counts = { failed: 0, missed: 0, agent: 0, unplanned: 0, first: 0, covered: 0 };
+    const counts = { other: 0, failed: 0, missed: 0, agent: 0, unplanned: 0, first: 0, covered: 0 };
     sites.forEach((site) => (counts[groupOf(site)] += 1));
     return counts;
 }
@@ -133,7 +136,7 @@ export const troubled = (states: NightState[]) =>
 /** `test`: there is a copy, but it does not restore. */
 type CauseKey = Exclude<SiteGroup, 'covered'> | 'test';
 
-const causeOrder: CauseKey[] = ['failed', 'test', 'missed', 'agent', 'unplanned', 'first'];
+const causeOrder: CauseKey[] = ['other', 'failed', 'test', 'missed', 'agent', 'unplanned', 'first'];
 
 export interface Cause {
     key: string;

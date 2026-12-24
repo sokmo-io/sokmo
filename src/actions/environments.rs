@@ -13,6 +13,7 @@ use serde_json::json;
 use sokmo_engine::{ENV_NOT_REPLACED, env_write_command};
 use sokmo_mcp::{EnvKey, EnvType};
 
+use super::database_logins::OwnDatabase;
 use super::databases;
 use crate::jobs::PushEnvironment;
 use crate::models::{
@@ -21,6 +22,7 @@ use crate::models::{
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
+use crate::support::writes::once;
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
@@ -197,12 +199,28 @@ pub fn database_queue(site: &Site) -> bool {
     if !site.uses_program() {
         return false;
     }
-    contents(site)
+    last_line(contents(site), "QUEUE_CONNECTION").is_none_or(|value| unquote(value) == "database")
+}
+
+fn last_line<'a>(environment: &'a str, key: &str) -> Option<&'a str> {
+    let line = environment
         .lines()
         .rev()
-        .find(|line| environment_key(line) == Some("QUEUE_CONNECTION"))
-        .and_then(|line| line.split_once('='))
-        .is_none_or(|(_, value)| unquote(value.trim()) == "database")
+        .find(|line| environment_key(line) == Some(key))?;
+    line.split_once('=').map(|(_, value)| value.trim())
+}
+
+/// What the app reads for a key: `Some(None)` when it is made of others, which only a loader of `.env` can say.
+pub(super) fn last_value(environment: &str, key: &str) -> Option<Option<String>> {
+    let mut value = last_line(environment, key)?;
+    if value.trim_matches('"') == PHP_DATABASE_URL.trim_matches('"') {
+        value = last_line(environment, "DATABASE_URL")?;
+    }
+    let single = value.strip_prefix('\'').and_then(|value| value.strip_suffix('\''));
+    Some(match single {
+        Some(value) => Some(value.to_owned()),
+        None => (!value.contains("${")).then(|| unquote(value)),
+    })
 }
 
 /// Read only the literal line we wrote. A dotenv loader could expand references to other secrets.
@@ -296,8 +314,9 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
             invalid!(key => "Wait for deployment, setup or removal to finish.");
         }
         let ready = latest.setup_status == SetupStatus::Ok;
-        let restart = if changes.is_empty() {
-            latest.environment_error.is_none() || latest.environment_restart
+        let uncertain = latest.database_switch_open;
+        let mut restart = if changes.is_empty() {
+            latest.environment_error.is_none() || latest.environment_restart || switches_database(&latest)
         } else {
             changes.iter().any(|input| input.restart)
         };
@@ -310,7 +329,14 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                 && latest.environment_error.is_some()
                 && changes.iter().any(|input| input.key != "DATABASE_URL")
             {
-                invalid!(key => "Retry the failed DATABASE_URL change or replace it before editing another key.");
+                if keys.iter().any(|key| key == "DATABASE_URL") {
+                    invalid!(key => "Retry the failed DATABASE_URL change or replace it before editing another key.");
+                }
+                // The old address is back in the app, so the failed change is over.
+                update!(latest {
+                    pending_database_url: None::<String>
+                })
+                .await?;
             }
             let mut kinds = BTreeMap::new();
             for input in changes {
@@ -325,6 +351,14 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                     keys.push(input.key.clone());
                 }
             }
+            // One key alone does not say what the app will read.
+            if !keep_own_database(&mut latest).await?
+                && latest.pending_database_url.is_some()
+                && (!ready || latest.database_network.is_none())
+            {
+                invalid!(key => "Finish database setup before changing DATABASE_URL.");
+            }
+            restart |= uncertain || switches_database(&latest);
             let queue = ready
                 && changes
                     .iter()
@@ -353,6 +387,9 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
             if !ready || latest.environment_pending_at.is_some() {
                 invalid!(key => "Wait for setup or the current environment update to finish.");
             }
+            if latest.pending_database_url.is_some() && !keys.iter().any(|key| key == "DATABASE_URL") {
+                keys.push("DATABASE_URL".to_owned());
+            }
             AuditLog::for_team(
                 user,
                 latest.team_id,
@@ -362,6 +399,10 @@ pub async fn save(user: &User, site: &Site, changes: &[UpdateEnvironment]) -> la
                 Some(json!({"keys":keys, "key": diary_keys(&keys), "restart":restart, "restarted":false})),
             )
             .await?;
+        }
+        // Something runs, and there is no way to try the new address on it.
+        if latest.pending_database_url.is_some() && latest.release_unknown() {
+            invalid!(key => "Sokmo does not know which release is live. Deploy the site before changing DATABASE_URL.");
         }
         update!(latest {
             environment_id,
@@ -399,18 +440,17 @@ impl UpdateEnvironment {
         let environment = self.apply(contents(site), &mut config)?;
         let changed = environment != contents(site);
         if self.key == "DATABASE_URL" && site.database_server_id.is_some() {
-            if site.setup_status != SetupStatus::Ok || site.database_network.is_none() {
-                invalid!(key => "Finish database setup before changing DATABASE_URL.");
-            }
-            let replacement = changed.then(|| {
-                if self.remove {
-                    ""
-                } else {
-                    self.replacement().unwrap_or_default()
-                }
-            });
+            let replacement = if changed {
+                let value = (!self.remove).then(|| self.replacement()).flatten();
+                Some(value.unwrap_or_default().to_owned())
+            } else {
+                // The app has this address already, and the old login is still to close.
+                let pending = site.pending_database_url.as_deref().cloned();
+                pending.filter(|_| with_pending_url(site) == environment)
+            };
             update!(site {
-                pending_database_url: replacement
+                database_switch_open: site.database_switch_open && replacement.is_some(),
+                pending_database_url: replacement,
             })
             .await?;
         } else {
@@ -467,13 +507,134 @@ pub(crate) async fn cancel_revoke(site: &mut Site) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Whether an app with this `environment` uses the site's database on another server.
+async fn uses_own_database(site: &Site, environment: &str) -> laravel::Result<bool> {
+    let Some(id) = site.database_server_id else {
+        return Ok(false);
+    };
+    let Some(host) = Server::find(id).await? else {
+        return Ok(false);
+    };
+    let own = OwnDatabase {
+        kind: site.database_program(),
+        name: site.database_name(),
+        addresses: std::iter::once(host.ip_address)
+            .chain(host.private_ip_address)
+            .collect(),
+    };
+    let php = site.runtime == Runtime::Php;
+    let used = own.is_used(environment, php);
+    // Laravel before 11 reads `DATABASE_URL` without `DB_URL`.
+    if used == Some(true) || own.is_in(environment, "DATABASE_URL", php) == Some(true) {
+        return Ok(true);
+    }
+    let follows = last_line(environment, "DB_URL")
+        .is_some_and(|value| value.trim_matches('"') == PHP_DATABASE_URL.trim_matches('"'));
+    if used.is_none() && php && !follows && ["DB_URL", "DB_HOST"].iter().any(|key| has_value(environment, key)) {
+        invalid!(key => "Sokmo cannot tell which database the app uses. Write the whole address in DB_URL first.");
+    }
+    Ok(false)
+}
+
+/// A new `DATABASE_URL` is a key like the others while something in the environment still leads to the
+/// site's own database. Then no login ends. The caller holds the lock of the site.
+async fn keep_own_database(site: &mut Site) -> laravel::Result<bool> {
+    let Some(value) = site.pending_database_url.as_deref().cloned() else {
+        return Ok(false);
+    };
+    let mut config = site.environment_config_keys.0.clone();
+    let environment = with_url(contents(site), &mut config, &value);
+    if !uses_own_database(site, &environment).await? {
+        return Ok(false);
+    }
+    update!(site {
+        environment: environment.as_str(),
+        environment_config_keys: config,
+        pending_database_url: None::<String>,
+        database_switch_open: false,
+    })
+    .await?;
+    Ok(true)
+}
+
+/// Whether the running app has to work with a new `DATABASE_URL` before the old login ends.
+pub(crate) fn switches_database(site: &Site) -> bool {
+    site.pending_database_url.is_some() && site.current_release_id.is_some()
+}
+
+/// The environment with the address of another database. Doing it twice changes nothing.
+fn with_database_url(environment: &str, config: &mut Vec<String>, value: &str) -> String {
+    let environment = with_url(environment, config, value);
+    // The other database has another authority, or none.
+    if !config.iter().any(|key| key == MYSQL_AUTHORITY) {
+        return environment;
+    }
+    config.retain(|key| key != MYSQL_AUTHORITY);
+    without_key(&environment, MYSQL_AUTHORITY)
+}
+
+fn with_url(environment: &str, config: &mut Vec<String>, value: &str) -> String {
+    let mut environment = if value.is_empty() {
+        without_key(environment, "DATABASE_URL")
+    } else {
+        with_key(environment, "DATABASE_URL", value)
+    };
+    config.retain(|key| key != "DATABASE_URL");
+    // It would refer to nothing.
+    let reference = format!("DB_URL={PHP_DATABASE_URL}");
+    if value.is_empty() && environment.lines().any(|line| line == reference) {
+        environment = without_key(&environment, "DB_URL");
+        config.retain(|key| key != "DB_URL");
+    }
+    environment
+}
+
+/// What `.env` holds with the new `DATABASE_URL`.
+pub(crate) fn with_pending_url(site: &Site) -> String {
+    let value = site.pending_database_url.as_deref().map_or("", String::as_str);
+    with_database_url(contents(site), &mut site.environment_config_keys.0.clone(), value)
+}
+
+/// `environment` as the server has to have it. An app that may use its new database keeps that address.
+pub(crate) fn on_server(site: &Site, environment: &str) -> String {
+    match site.pending_database_url.as_deref() {
+        Some(url) if site.database_switch_open => {
+            with_database_url(environment, &mut site.environment_config_keys.0.clone(), url)
+        }
+        _ => environment.to_owned(),
+    }
+}
+
+pub(crate) async fn set_switch_open(site: &mut Site, open: bool) -> laravel::Result<()> {
+    once(update!(site {
+        database_switch_open: open
+    }))
+    .await?;
+    Ok(())
+}
+
+/// The app uses the new address now, so nothing may write the old one again.
+pub(crate) async fn keep_pending_url(site: &mut Site) -> laravel::Result<()> {
+    let value = site.pending_database_url.as_deref().cloned().unwrap_or_default();
+    modify(site, |current, config| Ok(with_database_url(current, config, &value))).await?;
+    set_switch_open(site, false).await
+}
+
 pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     let (claimed, host) = db::transaction(async |_| {
         let mut latest = databases::lock_placement(site).await?;
+        // Asked again: it was saved before the app started, and perhaps by an older panel.
+        if keep_own_database(&mut latest).await? {
+            return Ok((latest, None));
+        }
         let host = databases::begin_revoke(&mut latest).await?;
-        Ok((latest, host))
+        Ok((latest, Some(host)))
     })
     .await?;
+    let Some(host) = host else {
+        *site = claimed;
+        return Ok(());
+    };
     let result = async {
         let connection = remote.connect(&host).await?;
         if claimed.ssh_keys_version > claimed.ssh_keys_synced_version {
@@ -489,24 +650,8 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
                 .pending_database_url
                 .as_deref()
                 .ok_or_else(|| laravel::abort(409))?;
-            let mut environment = if value.is_empty() {
-                without_key(contents(&latest), "DATABASE_URL")
-            } else {
-                with_key(contents(&latest), "DATABASE_URL", value)
-            };
             let mut config = latest.environment_config_keys.0.clone();
-            config.retain(|key| key != "DATABASE_URL");
-            // The other database has another authority, or none.
-            if config.iter().any(|key| key == MYSQL_AUTHORITY) {
-                environment = without_key(&environment, MYSQL_AUTHORITY);
-                config.retain(|key| key != MYSQL_AUTHORITY);
-            }
-            // It would refer to nothing.
-            let reference = format!("DB_URL={PHP_DATABASE_URL}");
-            if value.is_empty() && environment.lines().any(|line| line == reference) {
-                environment = without_key(&environment, "DB_URL");
-                config.retain(|key| key != "DB_URL");
-            }
+            let environment = with_database_url(contents(&latest), &mut config, value);
             update!(latest {
                 database: "none",
                 database_server_id: None::<u64>,
@@ -643,7 +788,7 @@ pub async fn push(connection: &Connection, site: &mut Site) -> laravel::Result<(
 
 async fn push_inner(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
     take_app_key(connection, site).await?;
-    write(connection, site, contents(site)).await
+    write(connection, site, &on_server(site, contents(site))).await
 }
 
 pub(crate) fn app_key_saved(site: &Site) -> bool {

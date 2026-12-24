@@ -799,6 +799,9 @@ pub fn restart_environment(site: &SiteTarget) -> RemoteCommand {
 /// Full site cleanup and optional removal of the local database.
 pub const REMOVE_SITE_AGENT: (u64, u64, u64) = (0, 9, 0);
 
+/// Give a site that has no database yet another name for it. Older agents hold a site to its first one.
+pub const DATABASE_NAME_AGENT: (u64, u64, u64) = (0, 15, 0);
+
 /// Minimum on both servers for a public PostgreSQL placement.
 pub const DATABASE_TLS_AGENT: (u64, u64, u64) = (0, 8, 2);
 

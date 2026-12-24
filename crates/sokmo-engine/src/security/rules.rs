@@ -117,6 +117,8 @@ pub enum BackupState {
     Unplanned,
     /// There is none that worked for 2 days.
     Late,
+    /// The app uses another database than the one in the backups.
+    Elsewhere,
     /// The first one is still to come.
     Pending,
     /// The last one worked.
@@ -211,6 +213,7 @@ pub enum Kind {
     CertificateEnds,
     NoSchedule,
     BackupLate,
+    OtherDatabase,
     NotTested,
     TestFailed,
 }
@@ -276,6 +279,7 @@ impl Kind {
             Self::CertificateEnds => "certificates end soon",
             Self::NoSchedule => "sites have no backup schedule",
             Self::BackupLate => "sites have no new backup",
+            Self::OtherDatabase => "sites use a database without a backup",
             Self::NotTested => "sites have no tested backup",
             Self::TestFailed => "sites have a backup that could not be restored",
         };
@@ -1261,16 +1265,22 @@ fn backups(needs: &Needs) -> Said {
             let (kind, title) = match site.state {
                 BackupState::Unplanned => (Kind::NoSchedule, format!("{name} has no backup schedule")),
                 BackupState::Late => (Kind::BackupLate, format!("{name} has no new backup")),
+                BackupState::Elsewhere => (
+                    Kind::OtherDatabase,
+                    format!("{name} uses a database that Sokmo does not back up"),
+                ),
                 BackupState::Pending | BackupState::Good => return None,
             };
-            Some(
-                Finding::new(kind, site.site.to_string(), title, Step::open(Page::Backups))
-                    .label(name)
-                    .seen([match site.last {
-                        Some(at) => Seen::at("The last good one", at),
-                        None => Seen::text("There is none yet"),
-                    }]),
-            )
+            let finding = Finding::new(kind, site.site.to_string(), title, Step::open(Page::Backups))
+                .label(name)
+                .seen([match site.last {
+                    Some(at) => Seen::at("The last good one", at),
+                    None => Seen::text("There is none yet"),
+                }]);
+            Some(match kind {
+                Kind::OtherDatabase => finding.note("Its backups hold only the database that Sokmo made for it."),
+                _ => finding,
+            })
         })
         .collect();
     Said::of(findings, || {
@@ -1285,7 +1295,7 @@ fn restore_tests(needs: &Needs) -> Said {
     let mut planned = needs
         .backups
         .iter()
-        .filter(|site| site.state != BackupState::Unplanned)
+        .filter(|site| !matches!(site.state, BackupState::Unplanned | BackupState::Elsewhere))
         .peekable();
     if planned.peek().is_none() {
         return Said::DoesNotApply;

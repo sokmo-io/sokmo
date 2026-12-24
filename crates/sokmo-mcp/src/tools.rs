@@ -198,7 +198,7 @@ impl ToolName {
             Self::ListEnv => "List environment key names and types only.",
             Self::GetEnv => "Reveal one Config value. Admin only, recorded in the Diary. Secrets cannot be read.",
             Self::SetEnv => {
-                "Set one environment key and queue a push. Set restart=true to restart the units and check health (default false). Admin only. Making a Secret readable requires a replacement value. Returns metadata only."
+                "Set one environment key and queue a push. Set restart=true to restart the units and check health (default false). When a managed database is on another server, a new DATABASE_URL always restarts a deployed site: the old login closes only after the health check answers, and otherwise the old address comes back. Admin only. Making a Secret readable requires a replacement value. Returns metadata only."
             }
             Self::ListRepositories => "Search repositories on the team’s GitHub installation by owner or name",
             Self::ListBranches => "List branches of an accessible repository by owner/name",
@@ -302,7 +302,7 @@ impl ToolName {
                 .with_output_schema::<crate::EnvValue>(),
             Self::SetEnv => tool
                 .with_input_schema::<crate::SetEnv>()
-                .with_output_schema::<crate::EnvKey>(),
+                .with_output_schema::<crate::EnvSaved>(),
             Self::ListRepositories => tool
                 .with_input_schema::<SearchArguments>()
                 .with_output_schema::<crate::RepositoryList>(),

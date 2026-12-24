@@ -425,7 +425,7 @@ async fn a_site_that_answers_leaves_another_answer_behind(app: Application) -> l
             .delete(format!("/sites/{}", site.public_id))
             .acting_as(&shop.owner)
             .with_session(support::backups::confirmed())
-            .json(json!({ "confirmation": site.name, "instead": instead }))
+            .json(json!({ "confirmation": site.name, "instead": instead, "forget": false }))
     };
     for (instead, field) in [
         (Value::Null, "instead.answer"),
@@ -466,7 +466,7 @@ async fn a_site_that_answers_leaves_another_answer_behind(app: Application) -> l
         .delete(format!("/sites/{}", quiet.public_id))
         .acting_as(&shop.owner)
         .with_session(support::backups::confirmed())
-        .json(json!({ "confirmation": quiet.name }))
+        .json(json!({ "confirmation": quiet.name, "forget": false }))
         .await
         .assert_redirect();
     Ok(())

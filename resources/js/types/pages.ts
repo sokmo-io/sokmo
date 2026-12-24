@@ -527,6 +527,13 @@ export interface ServerContents {
     price_monthly?: string;
 }
 
+/** The database login of a site on another server than its own. */
+export interface LoginElsewhere {
+    site: PublicId;
+    domain: string;
+    server: string;
+}
+
 export interface ServerShowPageProps {
     /** Set while the team was told that it is down. */
     outage?: Outage | null;
@@ -544,6 +551,8 @@ export interface ServerShowPageProps {
     }[];
     /** Database programs that take no connections while sites need them. */
     stopped?: StoppedDatabase[];
+    /** On the databases tab: those that stayed here without a site. */
+    kept_databases?: Array<{ name: string; kind: DatabaseKind; domain: string; kept_at: Timestamp }>;
     /** On the databases tab. */
     database_programs?: ServerPrograms;
     server: ServerDetail;
@@ -576,6 +585,8 @@ export interface ServerShowPageProps {
     metric_limits?: { cpu: number; memory: number; disk: number };
     /** What visitors without a site get, on the settings tab. Null for a server without sites. */
     visitors?: ServerVisitors | null;
+    /** On the settings tab: what Sokmo closes when this silent server is removed with its sites. */
+    logins_elsewhere?: LoginElsewhere[];
     /** On the overview. */
     contents?: ServerContents;
     /** On the overview of a server with sites. */
@@ -904,6 +915,8 @@ export interface SiteShowPageProps {
 }
 
 export interface SiteBackups {
+    /** Says so when the app uses another database than the one in the backups. */
+    other_database?: string | null;
     /** Null when the site never had a schedule. */
     plan: BackupPlan | null;
     /** No backup can run before this server is on the Sokmo agent. */
@@ -1060,6 +1073,8 @@ export interface PlainSettings {
 
 export interface SiteEnvironmentPageProps {
     remoteDatabase?: boolean;
+    /** Sokmo backs up the database that it made for the site. */
+    backedUp?: boolean;
     site: SiteDetail;
     keys: EnvKey[];
     plain?: PlainSettings;

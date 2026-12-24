@@ -41,6 +41,7 @@ import type {
 import { Picker } from '@/components/Picker';
 
 const filterLabels: Record<SiteGroup, string> = {
+    other: 'Another database',
     failed: 'Failed',
     missed: 'Missed',
     agent: 'Needs the agent',
@@ -610,7 +611,9 @@ const PhoneSite = memo(function PhoneSite({
                 end={site.last_good_at ? <Time at={site.last_good_at} mode="near" /> : 'None yet'}
                 line={hasNights(states) ? <NightRow states={states} label={rowWords(states)} /> : site.domain}
                 lineEnd={
-                    site.needs_agent ? (
+                    site.other_database ? (
+                        <span className="text-danger-fg">{filterLabels.other}</span>
+                    ) : site.needs_agent ? (
                         <span className="text-attention-fg">Needs the agent</span>
                     ) : site.every === 'off' && groupOf(site) === 'unplanned' ? (
                         'No schedule'

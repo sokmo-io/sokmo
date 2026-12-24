@@ -8,7 +8,7 @@ use app::actions::{backup_plans, backups};
 use app::jobs::StartBackup;
 use app::models::{
     Backup, BackupDefault, BackupEvery, BackupPlan, BackupStatus, BackupTrigger, Deployment, DeploymentStatus, Project,
-    Release, Server, Site, TeamRole, Trigger, User,
+    Release, Runtime, Server, ServerRole, Site, TeamRole, Trigger, User,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, MinSeverity};
 use app::services::public_http::Resolver;
@@ -934,5 +934,156 @@ async fn the_page_counts_what_was_backed_up_in_a_day(app: Application) -> larave
         .scope("summary", |summary| {
             summary.equals("stored_bytes", backup.bytes).equals("sites", 2).etc()
         });
+    Ok(())
+}
+
+/// What each page says about the site's backups while its environment is this.
+async fn told(world: &World, environment: &str) -> laravel::Result<(serde_json::Value, serde_json::Value)> {
+    let mut site = Site::find_or_fail(world.site.id).await?;
+    let environment = environment.replace("NAME", &site.database_name());
+    update!(site { environment }).await?;
+    let page = world.app.get("/backups").acting_as(&world.owner).await;
+    let row = json!(page.assert_inertia().page().props)["sites"][0].clone();
+    let tab = world
+        .app
+        .get(format!("/sites/{}/backups", site.public_id))
+        .acting_as(&world.owner)
+        .await;
+    Ok((row, json!(tab.assert_inertia().page().props)["backups"].clone()))
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_database_that_sokmo_does_not_back_up_is_named(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    let first = next_night(&world).await?;
+    succeed(&world, &first).await?;
+    let name = world.site.database_name();
+    let own = [
+        "",
+        "DATABASE_URL=postgres://shop:secret@127.0.0.1:5432/NAME",
+        "DATABASE_URL=\"postgres://shop:secret@localhost/NAME?sslmode=disable\"",
+        // Nobody can say where these lead.
+        "DATABASE_URL=${OTHER_URL}",
+        "DATABASE_URL=nonsense",
+        "DATABASE_URL=postgres:///NAME?host=/var/run/postgresql",
+        // Only PHP reads this one.
+        "DATABASE_URL=postgres://shop:secret@localhost/NAME\nDB_URL=postgres://shop:secret@db.example.com/NAME",
+    ];
+    for environment in own {
+        let (row, tab) = told(&world, environment).await?;
+        assert_eq!(row["state"], "good", "{environment}");
+        assert_eq!(row["reason"], json!(null), "{environment}");
+        assert_eq!(tab["plan"]["state"], "good", "{environment}");
+        assert_eq!(tab["other_database"], json!(null), "{environment}");
+    }
+    let words = format!("The app uses another database. Sokmo backs up {name}, not that one.");
+    let others = [
+        "DATABASE_URL=postgres://shop:secret@db.example.com:5432/NAME",
+        "DATABASE_URL=postgres://shop:secret@localhost:6432/NAME",
+        "DATABASE_URL=postgres://shop:secret@localhost/other",
+        "DATABASE_URL=mysql://shop:secret@localhost/NAME",
+        "DATABASE_URL=sqlite://database.sqlite",
+    ];
+    for environment in others {
+        let (row, tab) = told(&world, environment).await?;
+        assert_eq!(row["state"], "problem", "{environment}");
+        assert_eq!(row["reason"], words, "{environment}");
+        assert_eq!(tab["plan"]["state"], "problem", "{environment}");
+        assert_eq!(tab["other_database"], words, "{environment}");
+    }
+    // It goes on as planned: the database is still there.
+    assert!(plan(&world.site).await?.next_run_at.is_some());
+    world
+        .app
+        .get("/backups")
+        .acting_as(&world.owner)
+        .await
+        .assert_inertia()
+        .scope("summary", |summary| summary.equals("fresh", 0).etc());
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn laravel_php_finds_its_database_in_other_keys(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    let first = next_night(&world).await?;
+    succeed(&world, &first).await?;
+    let mut site = Site::find_or_fail(world.site.id).await?;
+    update!(site { runtime: Runtime::Php }).await?;
+    let own = "DATABASE_URL=postgres://shop:secret@127.0.0.1:5432/NAME";
+    let cases = [
+        (
+            format!("{own}\nDB_CONNECTION=pgsql\nDB_URL=\"${{DATABASE_URL}}\""),
+            "good",
+        ),
+        // `DB_URL` decides over all others.
+        (
+            format!("{own}\nDB_URL=postgres://shop:secret@db.example.com/NAME"),
+            "problem",
+        ),
+        (
+            "DATABASE_URL=postgres://shop:secret@db.example.com/NAME\nDB_URL=\"${DATABASE_URL}\"".into(),
+            "problem",
+        ),
+        (
+            format!("{own}\nDB_HOST=db.example.com\nDB_DATABASE=other\nDB_URL=\"${{DATABASE_URL}}\""),
+            "good",
+        ),
+        // Without it, the parts do.
+        (
+            format!("{own}\nDB_CONNECTION=pgsql\nDB_HOST=db.example.com\nDB_DATABASE=NAME"),
+            "problem",
+        ),
+        (
+            format!("{own}\nDB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\nDB_DATABASE=NAME"),
+            "good",
+        ),
+        (
+            format!("{own}\nDB_CONNECTION=pgsql\nDB_PORT=6432\nDB_DATABASE=NAME"),
+            "problem",
+        ),
+        (format!("{own}\nDB_CONNECTION=sqlite"), "problem"),
+        (own.to_owned(), "good"),
+    ];
+    for (environment, state) in cases {
+        let (row, _) = told(&world, &environment).await?;
+        assert_eq!(row["state"], state, "{environment}");
+    }
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_database_on_its_own_server_is_known_by_its_address(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    let first = next_night(&world).await?;
+    succeed(&world, &first).await?;
+    let mut host = Server::factory()
+        .recycle(&world.team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    update!(host {
+        ip_address: "203.0.113.40".parse::<std::net::IpAddr>()?
+    })
+    .await?;
+    let mut site = Site::find_or_fail(world.site.id).await?;
+    update!(site {
+        database: "server",
+        database_server_id: host.id,
+        database_network: "public"
+    })
+    .await?;
+    for (address, state) in [
+        ("203.0.113.40", "good"),
+        ("203.0.113.41", "problem"),
+        ("localhost", "problem"),
+    ] {
+        let (row, _) = told(
+            &world,
+            &format!("DATABASE_URL=postgres://shop:secret@{address}:5432/NAME"),
+        )
+        .await?;
+        assert_eq!(row["state"], state, "{address}");
+    }
     Ok(())
 }

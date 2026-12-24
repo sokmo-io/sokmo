@@ -1171,8 +1171,10 @@ export interface BackupSite {
     /** The database's server, while it is not on the Sokmo agent: no backup can run there. */
     needs_agent: OldServer | null;
     active: 'queued' | 'running' | null;
-    /** Why the last one failed, while they fail. */
+    /** Why the last one failed, while they fail, or that the app uses another database. */
     reason: string | null;
+    /** The app uses another database than the one in the backups. */
+    other_database?: true;
     /** Why the newest backup did not restore in its test, while that is so. */
     test_failed?: string;
     /** One letter for each night: s, t, f, m, r, d or u, as in `NightState`. */

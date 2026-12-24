@@ -235,7 +235,7 @@ impl PanelApi for InMemoryPanel {
     async fn get_env(&self, _: &Caller, _: i64, _: &str) -> Result<crate::EnvValue, PanelError> {
         Err(PanelError::NotFound("No environment in memory".into()))
     }
-    async fn set_env(&self, _: &Caller, _: crate::SetEnv) -> Result<crate::EnvKey, PanelError> {
+    async fn set_env(&self, _: &Caller, _: crate::SetEnv) -> Result<crate::EnvSaved, PanelError> {
         Err(PanelError::Conflict("No environment in memory".into()))
     }
 

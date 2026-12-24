@@ -1269,6 +1269,9 @@ built_with
         let body = format!(
             r#"{header}complete "$folder" || fail "Release $folder was not downloaded completely."
 [ -f shared/.env ] || fail "shared/.env is missing. Save the site's environment before deploying."
+key_missing=0
+grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env || key_missing=$?
+[ "$key_missing" -le 1 ] || fail "Sokmo cannot read shared/.env as the site's user. Check who owns the file."
 mkdir -p shared/storage
 for item in .env storage; do
   if [ -L "$rel/$item" ] && [ "$(readlink "$rel/$item")" = "$base/shared/$item" ]; then
@@ -1278,12 +1281,12 @@ for item in .env storage; do
   ln -s "$base/shared/$item" "$rel/$item"
 done
 echo "Linked shared/.env and shared/storage into $rel"
-{prepare}if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env; then
+{prepare}if [ "$key_missing" -eq 1 ]; then
 {new_key}  case "$key" in
     base64:?*) ;;
     *) fail "key:generate --show did not print a key." ;;
   esac
-  (umask 077; {{ grep -v '^APP_KEY=' shared/.env || true; printf 'APP_KEY=%s\n' "$key"; }} > shared/.env.sokmo-new)
+  (umask 077; {{ grep -v '^APP_KEY=' shared/.env || [ $? -eq 1 ]; printf 'APP_KEY=%s\n' "$key"; }} > shared/.env.sokmo-new)
   mv -f shared/.env.sokmo-new shared/.env
   echo "Generated APP_KEY on the server and saved it in shared/.env. It is not shown here."
 fi

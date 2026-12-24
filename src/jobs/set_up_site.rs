@@ -7,7 +7,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
 
 use crate::actions::database_programs::{self, Standing};
-use crate::actions::{environments, php_versions, restore_tests};
+use crate::actions::{environments, kept_databases, php_versions, restore_tests};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
 };
@@ -55,6 +55,18 @@ impl SetUpSite {
         let initial_remote = site.database_server_id.is_some() && site.database_network.is_none();
         // Boxed: the setup future is large enough to overflow a worker thread's stack in debug builds.
         let mut result = Box::pin(set_up(&*remote, &mut site)).await;
+        let mut tried = Vec::new();
+        while tried.len() < kept_databases::TRIES {
+            let Err(error) = &result else { break };
+            match Box::pin(kept_databases::take_next_name(&*remote, &mut site, error, &mut tried)).await {
+                Ok(true) => result = Box::pin(set_up(&*remote, &mut site)).await,
+                Ok(false) => break,
+                Err(error) => {
+                    tracing::warn!(site_id = site.id, %error, "could not take another name for the database");
+                    break;
+                }
+            }
+        }
         let mut site = Site::find_or_fail(site.id).await?;
         // A later file or environment failure must not leave a new site reachable.
         if initial_remote

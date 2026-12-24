@@ -462,6 +462,8 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         Some(version) => Some(Php::new(host, Duration::ZERO).reserve(version)?),
         None => None,
     };
+    let renamed = rename_database(host, &spec, records)?;
+    let records = renamed.as_deref().unwrap_or(records);
     let site = validate(&spec, records, registry::panel_port()?)?;
     let web_server = system::web_server(host)?;
     ensure!(spec.web_server == web_server, "This server runs {}", web_server.name());
@@ -539,6 +541,31 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         systemctl(host, &["start"], &units)?;
     }
     Ok(())
+}
+
+/// The records with the new name, when a site that has no database here yet asks for another one: a
+/// database server said that the first is in use. Its account and files stay as they are.
+fn rename_database(host: &impl Host, spec: &SiteSpec, records: &[Record]) -> Result<Option<Vec<Record>>> {
+    let Some(old) = records.iter().find(|r| r.site.id == spec.id) else {
+        return Ok(None);
+    };
+    let name = old.site.database_name();
+    if name == spec.database_name() {
+        return Ok(None);
+    }
+    ensure!(
+        old.site.database_kind == DatabaseKind::default(),
+        "The site has its database already"
+    );
+    if system::role(host)?.needs("postgresql") {
+        postgres(host, &unused_role_sql(&name).map_err(anyhow::Error::msg)?)
+            .context("The site has its database already")?;
+    }
+    let mut records = records.to_vec();
+    for record in records.iter_mut().filter(|r| r.site.id == spec.id) {
+        record.site.database = spec.database.clone();
+    }
+    Ok(Some(records))
 }
 
 /// The web server may read only what visitors may see. Only the site's user may touch paths below its

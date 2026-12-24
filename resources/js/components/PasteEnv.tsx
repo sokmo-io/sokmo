@@ -30,18 +30,20 @@ interface PasteEnvProps {
     /** The app runs, so it can be restarted. */
     live: boolean;
     healthPath: string;
-    /** Sokmo made the site's database on a database server. */
-    remoteDatabase?: boolean;
     locked?: boolean;
+    /** The site's database is on another server, where its login ends with a new address. */
+    remoteDatabase?: boolean;
     onClose: () => void;
 }
 
-/** Said wherever the address of a managed database can be replaced. */
-export function ManagedUrlNote() {
+/** What a new DATABASE_URL does to a database that Sokmo keeps on another server. */
+export function MovesDatabase({ live, healthPath }: { live: boolean; healthPath: string }) {
     return (
         <p className="text-ui text-attention-fg">
-            Replacing or removing DATABASE_URL disconnects the managed database and revokes access when the update runs.
-            The database and role are retained.
+            {live
+                ? `Sokmo restarts the app and ends the access to the old database when ${healthPath} answers with the new setting. If it does not, the old setting comes back.`
+                : 'The access to the old database ends when you save this.'}{' '}
+            The old database keeps its data.
         </p>
     );
 }
@@ -74,8 +76,8 @@ function Body({
     initial = '',
     live,
     healthPath,
-    remoteDatabase = false,
     locked = false,
+    remoteDatabase = false,
     onClose,
     step,
     setStep,
@@ -95,6 +97,8 @@ function Body({
     const file = useMemo(() => readEnv(text), [text]);
     const area = useRef<HTMLTextAreaElement>(null);
     const count = file.entries.length;
+    const moves = remoteDatabase && chosen.has('DATABASE_URL');
+    const restarts = live && (moves || restart);
     const body = (entries: EnvEntry[]) => entries.map(({ key, value, expand }) => ({ key, value, expand }));
 
     async function preview(event: FormEvent) {
@@ -133,7 +137,7 @@ function Body({
     function save() {
         router.post(
             `/sites/${siteId}/environment/import`,
-            { entries: body(file.entries.filter(({ key }) => chosen.has(key))), restart: live && restart },
+            { entries: body(file.entries.filter(({ key }) => chosen.has(key))), restart: restarts },
             {
                 preserveScroll: true,
                 onStart: () => {
@@ -247,8 +251,8 @@ function Body({
                 )}
             </div>
             {leftOut}
-            {remoteDatabase && chosen.has('DATABASE_URL') && <ManagedUrlNote />}
-            {live && chosen.size > 0 && (
+            {moves && <MovesDatabase live={live} healthPath={healthPath} />}
+            {live && !moves && chosen.size > 0 && (
                 <CheckboxCard
                     label="Restart after saving"
                     description={`One restart for all of them, then a check of ${healthPath}. Requests may briefly fail.`}
@@ -267,7 +271,7 @@ function Body({
                     <Button onClick={onClose}>Nothing to save</Button>
                 ) : (
                     <Button disabled={chosen.size === 0 || locked} loading={busy} loadingText="Saving" onClick={save}>
-                        {`Save ${plural(chosen.size, 'key')}${live && restart ? ' and restart' : ''}`}
+                        {`Save ${plural(chosen.size, 'key')}${restarts ? ' and restart' : ''}`}
                     </Button>
                 )}
             </ActionBar>

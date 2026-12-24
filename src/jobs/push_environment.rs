@@ -1,15 +1,20 @@
+use laravel::config::Section;
 use laravel::container::Inject;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue::{Queueable, job};
 use laravel::str::Uuid;
 use serde_json::json;
-use sokmo_engine::agent;
+use sokmo_engine::{DeployOptions, agent};
 
 use crate::actions::{agent_updates, environments, health, sites};
+use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
-use crate::services::{commands, remote::Remote};
+use crate::services::{
+    commands,
+    remote::{Connection, Remote},
+};
 
 #[derive(Queueable)]
 pub struct PushEnvironment {
@@ -25,6 +30,8 @@ struct Outcome {
     restarted: bool,
     health: Option<i32>,
     error: Option<String>,
+    /// The change of `DATABASE_URL` failed, and `.env` on the server has the old one.
+    old_url: bool,
 }
 
 impl PushEnvironment {
@@ -33,12 +40,14 @@ impl PushEnvironment {
 
 #[job(name = "sites.push_environment", queue = "high", tries = 1, timeout = PushEnvironment::TIMEOUT_MINUTES.minutes())]
 impl PushEnvironment {
-    async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
+    async fn handle(self, remote: Inject<dyn Remote>, config: Section<Sokmo>) -> laravel::Result<()> {
         let Some(mut site) = Box::pin(self.claim()).await? else {
             return Ok(());
         };
         let mut outcome = Outcome::default();
-        outcome.error = Box::pin(apply(&*remote, &mut site, &mut outcome)).await.err();
+        outcome.error = Box::pin(apply(&*remote, &config.deploy_options(), &mut site, &mut outcome))
+            .await
+            .err();
         Box::pin(self.finish(outcome, true)).await
     }
 
@@ -145,6 +154,8 @@ impl Outcome {
         .await?;
         let changes = if self.restarted && self.error.is_none() {
             Vec::new()
+        } else if self.error.is_some() && self.old_url {
+            keys.iter().filter(|key| *key != "DATABASE_URL").cloned().collect()
         } else {
             keys.clone()
         };
@@ -160,7 +171,14 @@ impl Outcome {
 }
 
 // Never copy SSH output into the Diary or notifications. Even a failed write can echo .env.
-async fn apply(remote: &dyn Remote, site: &mut Site, outcome: &mut Outcome) -> Result<(), String> {
+async fn apply(
+    remote: &dyn Remote,
+    options: &DeployOptions,
+    site: &mut Site,
+    outcome: &mut Outcome,
+) -> Result<(), String> {
+    let switches = environments::switches_database(site);
+    outcome.old_url = switches && !site.database_switch_open;
     let mut server = Server::query()
         .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
         .first_or_fail()
@@ -174,13 +192,16 @@ async fn apply(remote: &dyn Remote, site: &mut Site, outcome: &mut Outcome) -> R
         .await
         .map_err(|_| "Could not connect to the server. Check SSH and retry.")?;
     Box::pin(agent_updates::ready_for(&connection, &mut server, site)).await?;
-    if site.environment_restart && connection.agent() {
+    if (site.environment_restart || switches) && connection.agent() {
         let version = agent_updates::keep_current_now(&connection, &mut server, agent::ENVIRONMENT_AGENT).await;
         if !matches!(version, Ok(Some(v)) if v >= agent::ENVIRONMENT_AGENT) || server.agent_update_error.is_some() {
             return Err(
                 "Restart requires a configured sokmo-agent 0.10.0 or later. Check the server page and retry.".into(),
             );
         }
+    }
+    if switches {
+        return Box::pin(switch_database(remote, options, &connection, site, outcome)).await;
     }
     if site.pending_database_url.is_some() {
         environments::replace_database_url(remote, site).await.map_err(
@@ -219,5 +240,128 @@ async fn apply(remote: &dyn Remote, site: &mut Site, outcome: &mut Outcome) -> R
         200 => Ok(()),
         0 => Err(format!("Restarted but {} did not respond.", site.health_path)),
         code => Err(format!("Restarted but {} returned HTTP {code}.", site.health_path)),
+    }
+}
+
+/// The old login ends last, when the app answers with the new address. Until then there is a way back.
+async fn switch_database(
+    remote: &dyn Remote,
+    options: &DeployOptions,
+    connection: &Connection,
+    site: &mut Site,
+    outcome: &mut Outcome,
+) -> Result<(), String> {
+    let target = site
+        .target()
+        .map_err(|_| "Check the site settings before restarting.")?;
+    environments::take_app_key(connection, site)
+        .await
+        .map_err(|_| "Could not read APP_KEY on the server. Nothing was changed. Check the server and retry.")?;
+    let old = environments::contents(site).to_owned();
+    let new = environments::with_pending_url(site);
+    // An earlier update came this far, and only the login is still to close.
+    let switched = new == old;
+    // An earlier update was cut off, and nobody knows whether the app saved data in the new database.
+    let uncertain = site.database_switch_open;
+    if !switched && !uncertain {
+        environments::set_switch_open(site, true)
+            .await
+            .map_err(|_| "Could not begin the change of DATABASE_URL. Nothing was changed. Retry.")?;
+    }
+    outcome.old_url = false;
+    if environments::write(connection, site, &new).await.is_err() {
+        // Perhaps only the answer was lost, and not the write.
+        outcome.old_url = !switched && !uncertain && environments::write(connection, site, &old).await.is_ok();
+        if outcome.old_url {
+            old_url_is_back(site).await;
+        }
+        return Err(
+            "Could not write shared/.env. The app was not restarted and runs as before. Check the disk and the file \
+             permissions, then retry."
+                .into(),
+        );
+    }
+    let restart = async || {
+        let command = commands::restart_environment(&target, connection.agent());
+        commands::require(connection, &command).await.ok()?;
+        Some(health::wait_for_app(&target, &*remote.health(), options).await)
+    };
+    outcome.restart_attempted = true;
+    let answer = restart().await;
+    let code = answer
+        .as_ref()
+        .map(|answer| answer.as_ref().map_or(0, |answer| i32::from(answer.status)));
+    outcome.health = code;
+    let failed = match code {
+        Some(200) => {
+            outcome.restarted = true;
+            environments::keep_pending_url(site)
+                .await
+                .map_err(|_| "The app uses its new database, but Sokmo could not save the address. Retry.")?;
+            record(connection, site, answer).await;
+            return environments::replace_database_url(remote, site).await.map_err(|_| {
+                "The app uses its new database, but Sokmo could not close the old login. Check the database server \
+                 and retry."
+                    .into()
+            });
+        }
+        Some(0) => format!("{} did not respond", site.health_path),
+        Some(code) => format!("{} returned HTTP {code}", site.health_path),
+        None => "the app did not restart".to_owned(),
+    };
+    if switched {
+        outcome.restarted = answer.is_some();
+        record(connection, site, answer).await;
+        return Err(format!(
+            "The app uses its new database, but {failed}. The old login is still open. Check the site logs and retry."
+        ));
+    }
+    if uncertain {
+        outcome.restarted = answer.is_some();
+        record(connection, site, answer).await;
+        return Err(format!(
+            "An earlier change of DATABASE_URL was cut off, and now {failed}. The app may have saved data in its new \
+             database already, so Sokmo keeps the new address. The old login is still open. Check the site logs and \
+             retry, or enter the address that the app must use."
+        ));
+    }
+    let with = match site.pending_database_url.as_deref() {
+        Some(url) if !url.is_empty() => "With the new DATABASE_URL",
+        _ => "Without DATABASE_URL",
+    };
+    if environments::write(connection, site, &old).await.is_err() {
+        record(connection, site, answer).await;
+        return Err(format!(
+            "{with}, {failed}. Sokmo could not put the old one back, so the app may be without its database. Check \
+             the server and retry, or enter another address."
+        ));
+    }
+    outcome.old_url = true;
+    let answer = restart().await;
+    old_url_is_back(site).await;
+    let works = matches!(&answer, Some(Ok(answer)) if answer.is_up());
+    record(connection, site, answer).await;
+    Err(if works {
+        format!("{with}, {failed}. The old one is back, and the app works with it.")
+    } else {
+        format!("{with}, {failed}. The old one is back, but the app does not answer. Check the site logs.")
+    })
+}
+
+/// The change is over, and the next one is a new one.
+async fn old_url_is_back(site: &mut Site) {
+    if let Err(error) = environments::set_switch_open(site, false).await {
+        tracing::warn!(site_id = site.id, %error, "could not record that the old DATABASE_URL is back");
+    }
+}
+
+async fn record(connection: &Connection, site: &Site, answer: Option<health::Answer>) {
+    let units = sites::refresh_units(connection, site).await.map(drop);
+    let health = match answer {
+        Some(answer) => health::record_answer(site, answer).await.map(drop),
+        None => Ok(()),
+    };
+    if let Err(error) = units.and(health) {
+        tracing::warn!(site_id = site.id, %error, "could not record the site after a new DATABASE_URL");
     }
 }

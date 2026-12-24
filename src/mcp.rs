@@ -784,7 +784,7 @@ impl PanelApi for Panel {
             .await
     }
 
-    async fn set_env(&self, caller: &Caller, input: sokmo_mcp::SetEnv) -> Result<sokmo_mcp::EnvKey> {
+    async fn set_env(&self, caller: &Caller, input: sokmo_mcp::SetEnv) -> Result<sokmo_mcp::EnvSaved> {
         use crate::actions::environments::UpdateEnvironment;
         use laravel::validation::Validate;
         self.context
@@ -814,10 +814,10 @@ impl PanelApi for Panel {
                         internal(error)
                     }
                 })?;
-                Ok(actions::environments::metadata(
-                    change.key,
-                    &site.environment_config_keys,
-                ))
+                Ok(sokmo_mcp::EnvSaved {
+                    key: actions::environments::metadata(change.key, &site.environment_config_keys),
+                    restarts: site.environment_pending_at.is_some() && site.environment_restart,
+                })
             })
             .await
     }

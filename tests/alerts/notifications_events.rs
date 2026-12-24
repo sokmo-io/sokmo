@@ -580,7 +580,7 @@ async fn removal_failure_notifies_subscribed_channels_without_ssh_details(app: A
     let site = Site::factory().recycle(&team).create().await?;
     let mut server = Server::find_or_fail(site.server_id).await?;
     update!(server { ssh_user: "sokmo" }).await?;
-    actions::sites::remove(&user, &site, &site.name, false, None, None).await?;
+    actions::sites::remove(&user, &site, &site.name, false, None, None, Default::default()).await?;
     let queued = Site::find_or_fail(site.id).await?;
     app.job(app::jobs::RemoveSite {
         site_id: site.id,

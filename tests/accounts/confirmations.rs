@@ -144,7 +144,11 @@ async fn every_sensitive_action_asks_first_and_changes_nothing(app: Application)
         ),
         ("PUT", member_url.clone(), json!({"role": "viewer"})),
         ("DELETE", member_url.clone(), json!({})),
-        ("DELETE", site_url.clone(), json!({"confirmation": site.name})),
+        (
+            "DELETE",
+            site_url.clone(),
+            json!({"confirmation": site.name, "forget": false}),
+        ),
         ("DELETE", server_url.clone(), json!({})),
     ] {
         let request = match method {

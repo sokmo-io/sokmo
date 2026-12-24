@@ -902,6 +902,44 @@ async fn real_scripts_keep_current_when_migrate_fails() {
     assert_eq!(lab.current(), format!("releases/{}", sha(1)));
 }
 
+/// Takes the read rights of `shared/.env` away, and says whether that keeps this user out. Root reads all.
+fn env_is_unreadable(lab: &Lab) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let env = lab.root.join("site/shared/.env");
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::read(&env).is_err()
+}
+
+/// What stands in `shared/` after a deploy that could not read `.env`.
+fn shared_after(lab: &Lab) -> (String, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt;
+    let shared = lab.root.join("site/shared");
+    let env = shared.join(".env");
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
+    (std::fs::read_to_string(env).unwrap(), hidden_entries(&shared))
+}
+
+const LIVE_ENV: &str = "APP_KEY=base64:b2xkLWtleQ==\nDB_PASSWORD=example-password\n";
+const UNREADABLE_ENV: &str = "Sokmo cannot read shared/.env as the site's user. Check who owns the file.";
+
+#[tokio::test]
+async fn real_scripts_never_replace_an_env_they_cannot_read() {
+    let lab = Lab::new("unreadable-env");
+    std::fs::write(lab.root.join("site/shared/.env"), LIVE_ENV).unwrap();
+    if !env_is_unreadable(&lab) {
+        return;
+    }
+    let plan = lab.plan(Runtime::Rust, lab.artifact(&sha(1), Runtime::Rust, true), fast());
+    let outcome = run_deploy(&plan, &lab.runner(), &FakeHealthChecker::always(200), &mut |_| {}).await;
+    assert_eq!(shared_after(&lab), (LIVE_ENV.to_owned(), vec![".env".to_owned()]));
+    let DeployOutcome::Failed { step, reason, live, .. } = outcome else {
+        panic!("expected a failure")
+    };
+    assert_eq!((step, live), ("link_shared", LiveRelease::Unchanged));
+    assert!(reason.contains(UNREADABLE_ENV), "{reason}");
+    assert!(!lab.log().contains("key:generate"));
+}
+
 #[tokio::test]
 async fn real_scripts_roll_back_when_the_health_check_fails() {
     let lab = Lab::new("rollback");

@@ -49,17 +49,23 @@ and its place on status pages. Gone from the server: its files, its workers, and
 What stays:
 
 - **The database**, unless you choose to delete it too. It stays on its server with its login switched off. The logins that
-  you made for people and tools are deleted in any case. A SQLite database is a file of the site, so it goes with the site.
+  you made for people and tools are deleted in any case. The panel remembers its name, its domain and the day: the
+  **Databases** page of the server lists it, and a new site gets another name, such as `shop_2`. A SQLite database is a file of the site, so it goes with the site.
 - **Backups and restores.** Backups stay in your storage until you delete them under **Backups**.
 - **The diary**, for a year: lines with the domain and who did it.
 - **Alerts that were sent**, until newer ones push them out. Copies in Slack, email and other services are theirs.
 - **Log lines on the server**, until newer ones push them out.
 
+When its server does not answer, the panel only forgets the site, and its files stay. If the server answers again before
+you confirm, nothing happens, and the dialog shows what would go now.
+
 ## After a server is removed
 
 The panel forgets the server, its readings and its setup. Nothing on the server itself changes: it goes on running with
 your sites, the agent and the panel's SSH key, until you delete it at its provider. Backups and diary lines stay as above.
-A server that no longer answers can be removed together with its sites. Then the panel forgets those too.
+A server that no longer answers can be removed together with its sites. Then the panel forgets those too. If one of them
+keeps its database on another server, Sokmo closes its login there. The data stays, but a site that still runs stops
+working. The dialog names these sites first.
 
 ## After a person leaves
 

@@ -966,6 +966,10 @@ export default function SitesShow({
                 ) : tab === 'environment' ? (
                     <EnvironmentPanel
                         remoteDatabase={database_choice === 'server'}
+                        backedUp={
+                            (database_choice === 'local' || database_choice === 'server') &&
+                            site.database_kind !== 'mariadb'
+                        }
                         site={site}
                         keys={env_keys}
                         plain={env_plain}

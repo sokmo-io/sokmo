@@ -57,6 +57,8 @@ Sites have no schedule until you turn it on.
 
 Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text. A site with fewer than three nights shows the way of its copy instead. Below the nights stands the [restore test](#the-weekly-restore-test).
 
+**Another database.** Sokmo backs up only the database that it made for the site. If the site's **Environment** leads the app to another one, by address, port or name, the site is not green any more: "The app uses another database. Sokmo backs up `shop_12`, not that one." The schedule goes on. To have a backup of the data that the app uses, make your own copies of that database, or go back to the one from Sokmo. Sokmo reads `DATABASE_URL`, and for Laravel PHP also `DB_URL` and the other `DB_` keys. It does not see an address that is written in the app's code, and it says nothing when it cannot read one.
+
 **All sites.** The **Backups** page says how many sites have a copy from last night: the newest night whose time has passed. Under it stands every cause with one action, such as "35 sites have no schedule" or "2 sites have a copy that does not restore". With two or more servers, a table shows each server by night. A mark is the worst of its sites, and opens the list of them. The number beside it counts the sites without a copy, failed and missed together. A project's page counts good backups from the last 24 hours.
 
 **One server.** The **Backups** page of a server is the same list for its sites only, wherever their databases are. On a database server it lists the sites whose databases it keeps. **All** goes back to every server with the same search and filters. The schedule for new sites belongs to the team, so it is only on the page for all sites. A server without a site that has a database does not have this page.
@@ -65,6 +67,7 @@ Below that stands every site with a database, problems first. The filters count 
 
 | Filter | Meaning |
 |---|---|
+| Another database | The app uses a database that Sokmo does not back up |
 | Failed | Last night's backup failed. The reason is below the name |
 | Missed | The schedule was on last night, but no copy was made |
 | Needs the agent | Its server must switch to the Sokmo agent first |

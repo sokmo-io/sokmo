@@ -240,6 +240,29 @@ async fn the_www_redirect_is_one_of_the_domains(app: Application) -> laravel::Re
     Ok(())
 }
 
+/// After a change of `DATABASE_URL` that was cut off, the app may use the new database.
+#[laravel::test]
+async fn a_new_main_domain_keeps_the_database_that_the_app_may_use(app: Application) -> laravel::Result<()> {
+    const NEW_URL: &str = "postgres://shop:other@db.example.com/shop";
+    let _queue = queue::fake();
+    let mut shop = shop(&app, up()).await?;
+    shop.with_names(&[NEW], &[]).await?;
+    let site = &mut shop.site;
+    update!(site {
+        pending_database_url: Some(NEW_URL),
+        database_switch_open: true
+    })
+    .await?;
+    shop.make_main(&app, NEW, "serve", true).await.assert_redirect();
+    shop.run(&app).await?;
+    let sent = shop.sent("site.env");
+    assert!(
+        !sent.is_empty() && sent.iter().all(|text| text.contains(NEW_URL)),
+        "{sent:?}"
+    );
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_name_of_somebody_else_is_refused(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();

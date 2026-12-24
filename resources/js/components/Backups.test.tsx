@@ -446,6 +446,33 @@ it('answers whether every site is safe, and puts the ones with the same cause to
     expect(text()).toContain('All 2 sites have a copy from last night.');
 });
 
+it('does not call a site safe whose app uses another database', () => {
+    const nights = { dates, reasons: [] };
+    const reason = 'The app uses another database. Sokmo backs up shop_12, not that one.';
+    const other: Partial<BackupSite> = {
+        ...daily,
+        nights: 'ssssssssssssss',
+        state: 'problem',
+        other_database: true,
+        reason,
+    };
+    const show = (sites: BackupSite[]) =>
+        act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} nights={nights} />));
+    show([site(1, other), site(2, { ...daily, nights: 'ssssssssssssss' })]);
+    expect(text()).toContain('1 of 2 sites have a copy from last night.');
+    expect(document.querySelector('[aria-label="What needs a look"]')!.textContent).toBe(
+        'Site 1 uses a database that Sokmo does not back upOpen the site',
+    );
+    expect(document.querySelector('[aria-label="Sites"]')!.textContent).toContain(reason);
+    show([site(1, other)]);
+    expect(text()).toContain('Your site uses a database that has no backup.');
+
+    act(() =>
+        root.render(<BackupsPanel siteId="a" siteName="shop" ready backups={{ ...tab, other_database: reason }} />),
+    );
+    expect(text()).toContain(reason);
+});
+
 it('names the sites whose copy does not restore, also when last night was good', () => {
     const nights = { dates, reasons: [] };
     const broken = { ...daily, nights: 'ssssssssssssss', test_failed: 'It needs postgis.' };

@@ -44,12 +44,12 @@ pub use panel::{
     AppCommand, AppLog, AppPhp, BackupState, Backups, BranchList, BuildState, BuildWorkflow, Caller, ChangedBefore,
     CommandResult, ConnectCommand, Daemon, DaemonKind, DaemonRestarted, DatabaseChoice, DatabaseKindChoice,
     DatabaseQueued, DeployLog, Deployment, DeploymentStarted, DeploymentStatus, DeploymentStep, DnsRecord, DnsStatus,
-    EnvKey, EnvList, EnvType, EnvValue, FailedJob, FailureKind, FolderApp, Found, HealthCheck, InstalledProgram,
-    JobRetried, MAX_APP_LOG_LINES, MeasurementStatus, Member, MemberList, MemberRole, MetricPoint, MetricsSnapshot,
-    MetricsWindow, NewServer, NewSite, PanelApi, PanelError, Provider, QueueCounts, QueueState, QueueStatus, Release,
-    Repository, RepositoryApp, RepositoryList, Runtime, SecurityAccepted, SecurityThing, Server, ServerDatabase,
-    ServerInstall, ServerList, ServerMetrics, ServerSecurity, ServerStatus, SetEnv, SetVisitors, Site, SiteChange,
-    SiteCreated, SiteList, SiteSetup, SiteState, SiteStatus, StepStatus, StoppedDatabase, StopsAt, Trigger,
+    EnvKey, EnvList, EnvSaved, EnvType, EnvValue, FailedJob, FailureKind, FolderApp, Found, HealthCheck,
+    InstalledProgram, JobRetried, MAX_APP_LOG_LINES, MeasurementStatus, Member, MemberList, MemberRole, MetricPoint,
+    MetricsSnapshot, MetricsWindow, NewServer, NewSite, PanelApi, PanelError, Provider, QueueCounts, QueueState,
+    QueueStatus, Release, Repository, RepositoryApp, RepositoryList, Runtime, SecurityAccepted, SecurityThing, Server,
+    ServerDatabase, ServerInstall, ServerList, ServerMetrics, ServerSecurity, ServerStatus, SetEnv, SetVisitors, Site,
+    SiteChange, SiteCreated, SiteList, SiteSetup, SiteState, SiteStatus, StepStatus, StoppedDatabase, StopsAt, Trigger,
     VisitorAnswer, VisitorChoice, VisitorQuestion, Visitors, WebServer, WrongDnsRecord,
 };
 pub use scope::{ParseScopeError, Scope, authorize};

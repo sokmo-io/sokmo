@@ -325,6 +325,56 @@ fn retirement_requires_the_root_record_and_the_completed_rename() {
 }
 
 #[test]
+fn only_a_site_without_a_database_takes_another_name_for_it() {
+    struct Server {
+        role: &'static str,
+        taken: bool,
+    }
+    impl Host for Server {
+        fn config(&self, path: &str) -> Result<Option<String>> {
+            Ok((path == "/var/lib/sokmo/role.json").then(|| format!("\"{}\"", self.role)))
+        }
+        fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+            assert_eq!((program, args[1]), ("/usr/sbin/runuser", "postgres"));
+            assert!(std::str::from_utf8(input)?.contains("rolname = 'site_1'"));
+            ensure!(!self.taken, "A role exists");
+            Ok(String::new())
+        }
+    }
+    let records: Vec<Record> = [1, 2]
+        .map(|id| Record {
+            site: spec(id),
+            user: format!("site_{id}"),
+            uid: 1234 + id as u32,
+            installed: Default::default(),
+        })
+        .into();
+    let asked = SiteSpec {
+        database: Some("shop_2".into()),
+        ..spec(1)
+    };
+    let web = Server {
+        role: "app",
+        taken: true,
+    };
+    let both = |taken| Server {
+        role: "app_database",
+        taken,
+    };
+    for host in [&web, &both(false)] {
+        assert!(rename_database(host, &spec(1), &records).unwrap().is_none());
+        let renamed = rename_database(host, &asked, &records).unwrap().unwrap();
+        assert_eq!(validate(&asked, &renamed, None).unwrap().database, "shop_2");
+        assert_eq!((renamed[0].uid, &renamed[1].site), (records[0].uid, &records[1].site));
+    }
+    assert!(rename_database(&both(true), &asked, &records).is_err());
+
+    let mut records = records;
+    records[0].site.database_kind = DatabaseKind::Mysql;
+    assert!(rename_database(&web, &asked, &records).is_err());
+}
+
+#[test]
 fn a_foreign_role_stops_registration_before_any_account_access() {
     struct Conflict {
         import: bool,

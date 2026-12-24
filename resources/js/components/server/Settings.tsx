@@ -14,7 +14,15 @@ import { EditServer, ServerProject, useServerProject } from './EditServer';
 import { RemoveServer } from './RemoveServer';
 
 export function Settings({ page, setup }: { page: ServerShowPageProps; setup: ChecklistItem[] }) {
-    const { server, sites, databases = [], metric_limits: limits, visitors, can_manage: manage } = page;
+    const {
+        server,
+        sites,
+        databases = [],
+        metric_limits: limits,
+        visitors,
+        logins_elsewhere: logins,
+        can_manage: manage,
+    } = page;
     const project = useServerProject(server);
     return (
         <>
@@ -70,7 +78,7 @@ export function Settings({ page, setup }: { page: ServerShowPageProps; setup: Ch
                     </details>
                 </Card>
             )}
-            {manage && <RemoveServer server={server} sites={sites} databases={databases.length} />}
+            {manage && <RemoveServer server={server} sites={sites} databases={databases.length} logins={logins} />}
         </>
     );
 }

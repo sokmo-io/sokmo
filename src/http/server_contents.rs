@@ -14,7 +14,7 @@ use crate::models::{Server, ServerRole};
 pub struct ServerLists {
     /// Sites that run on it.
     pub sites: bool,
-    /// Databases that it keeps, or a database program beside the PostgreSQL of its setup.
+    /// Databases that it keeps, also without a site, or a database program beside the PostgreSQL of its setup.
     pub databases: bool,
     /// Databases to back up: those it keeps for others, or those of its own sites, wherever they are.
     pub backups: bool,
@@ -37,7 +37,8 @@ impl ServerLists {
         let keeps = ServerRole::Database;
         let rows: Vec<(Uuid, bool, bool, bool)> = db::query!(
             "SELECT o.public_id, own.sites > 0,
-                own.here > 0 OR hosted.sites > 0 OR EXISTS (SELECT FROM server_databases p WHERE p.server_id = o.id),
+                own.here > 0 OR hosted.sites > 0 OR EXISTS (SELECT FROM server_databases p WHERE p.server_id = o.id)
+                    OR EXISTS (SELECT FROM kept_databases k WHERE k.server_id = o.id),
                 CASE WHEN o.role = {keeps} THEN hosted.databases > 0 ELSE own.databases > 0 END
              FROM servers o
              CROSS JOIN LATERAL (

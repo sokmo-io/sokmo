@@ -224,7 +224,7 @@ export default function ServersShow(page: ServerShowPageProps) {
             server.switching_agent,
         2000,
         // Once it is set up, `tab` brings the pages of the server.
-        ['server', 'steps', 'sites', 'databases', 'fleet', 'tab'],
+        ['server', 'steps', 'sites', 'logins_elsewhere', 'databases', 'fleet', 'tab'],
     );
     function provision() {
         router.post(
@@ -911,7 +911,14 @@ export default function ServersShow(page: ServerShowPageProps) {
                 <>
                     {sites.length > 0 && <ServerSites server={server} sites={sites} />}
                     {(pinned || failed) && <HostKeyCard server={server} mismatch={hostKeyMismatch} />}
-                    {canManage && <RemoveServer server={server} sites={sites} databases={databases.length} />}
+                    {canManage && (
+                        <RemoveServer
+                            server={server}
+                            sites={sites}
+                            databases={databases.length}
+                            logins={page.logins_elsewhere}
+                        />
+                    )}
                 </>
             )}
 

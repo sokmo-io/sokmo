@@ -536,6 +536,7 @@ async fn backups(server: &Server) -> laravel::Result<Vec<SiteBackup>> {
             Some(SiteBackup {
                 site: u64::try_from(tested.site_id).ok()?,
                 state: match site.state {
+                    _ if site.other_database => BackupState::Elsewhere,
                     Coverage::Problem => BackupState::Late,
                     Coverage::Unplanned => BackupState::Unplanned,
                     Coverage::Pending => BackupState::Pending,

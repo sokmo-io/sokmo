@@ -3,6 +3,7 @@
 
 use laravel::validation::invalid;
 use serde::Serialize;
+use sokmo_engine::database::DatabaseKind;
 
 use super::environments::{self, UpdateEnvironment};
 use crate::models::{Runtime, SetupStatus, Site, User, environment_key};
@@ -54,6 +55,7 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
     } else {
         environments::baseline(site, None)
     };
+    let backed_up = site.uses_program() && site.database_program() != DatabaseKind::Mariadb;
     pasted
         .iter()
         .map(|entry| {
@@ -80,6 +82,9 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
             let hold = match key {
                 "SERVER_HOST" | "SERVER_PORT" => Some("Sokmo sets this itself and ignores the one in .env."),
                 _ if state != Difference::Changed => None,
+                _ if own_database && backed_up => {
+                    Some("Sokmo sets this for the site’s own database, and backs up only that one.")
+                }
                 _ if own_database => Some("Sokmo sets this for the site’s own database."),
                 "APP_KEY" => Some("With another key, the app can’t read what it encrypted before."),
                 "APP_ENV" | "APP_DEBUG" | "APP_URL" => Some("The site’s own value fits a live site."),

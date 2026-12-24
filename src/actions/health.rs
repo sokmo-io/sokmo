@@ -4,7 +4,7 @@ use laravel::db;
 use laravel::model::update;
 use laravel::task;
 use laravel::time::{Dates, ToSpan};
-use sokmo_engine::{HealthChecker, HealthError, HealthResponse};
+use sokmo_engine::{DeployOptions, HealthChecker, HealthError, HealthResponse, SiteTarget};
 
 use crate::actions::incidents;
 use crate::models::{ANSWER_DAYS, DomainChangeState, HealthCheck, PULSE_LENGTH, Site, SiteDomainChange, SiteStatus};
@@ -12,7 +12,7 @@ use crate::notifications;
 use crate::services::remote::Remote;
 use crate::support::writes::once;
 
-type Answer = Result<HealthResponse, HealthError>;
+pub(crate) type Answer = Result<HealthResponse, HealthError>;
 
 /// How many sites are checked at once.
 const CONCURRENCY: usize = 16;
@@ -72,7 +72,21 @@ pub(crate) async fn check_once(site: &Site, health: &dyn HealthChecker) -> larav
     record_answer(site, answer).await
 }
 
-async fn record_answer(site: &Site, answer: Answer) -> laravel::Result<i32> {
+/// The first 200 after a restart, or the last answer when the time is over. Nothing is recorded.
+pub(crate) async fn wait_for_app(target: &SiteTarget, health: &dyn HealthChecker, options: &DeployOptions) -> Answer {
+    let url = target.health_url();
+    let started = std::time::Instant::now();
+    loop {
+        let answer = health.check(&url).await;
+        let up = answer.as_ref().is_ok_and(|answer| answer.is_up());
+        if up || started.elapsed() >= options.health_timeout {
+            return answer;
+        }
+        tokio::time::sleep(options.health_interval).await;
+    }
+}
+
+pub(crate) async fn record_answer(site: &Site, answer: Answer) -> laravel::Result<i32> {
     let (status_code, response_ms) = match &answer {
         Ok(response) => (
             i32::from(response.status),

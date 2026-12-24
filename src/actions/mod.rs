@@ -24,6 +24,7 @@ pub mod favicons;
 pub mod found_programs;
 pub mod health;
 pub mod incidents;
+pub mod kept_databases;
 pub mod log_sources;
 pub mod metric_alerts;
 pub mod metrics;

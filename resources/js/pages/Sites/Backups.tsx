@@ -368,7 +368,7 @@ function SafetyCard({
     onOpen: (id: string) => void;
 }) {
     const [table, setTable] = useState(false);
-    const { rows, plan, last_good, tests, storage } = backups;
+    const { rows, plan, last_good, tests, storage, other_database } = backups;
     // A copy that is no longer in the list cannot be opened.
     const nights = useMemo(
         () =>
@@ -390,7 +390,7 @@ function SafetyCard({
     const good: NightState = last_good ? (last_good.tested_at ? 'tested' : 'saved') : 'unknown';
     // A copy that does not restore is as bad as none.
     const broken = tests.last?.status === 'failed';
-    const state = running ? 'running' : (trouble ?? (broken ? 'failed' : good));
+    const state = running ? 'running' : (trouble ?? (broken || other_database ? 'failed' : good));
     const tone = trouble && toneText[nightWords[trouble].tone];
 
     return (
@@ -399,6 +399,11 @@ function SafetyCard({
                 <div className="flex min-w-0 flex-[1_1_300px] gap-3">
                     <NightMark state={state} size={14} className="mt-[5px]" />
                     <div className="flex min-w-0 flex-col gap-1">
+                        {other_database && (
+                            <p className={cn('text-[13.5px] leading-6 font-medium text-pretty', toneText.bad)}>
+                                {other_database}
+                            </p>
+                        )}
                         <h2 id="safety-title" className="text-[15px] leading-6 font-medium text-pretty text-fg">
                             {without > 1 && <span className={cn(tone)}>No copy for {plural(without, 'night')}. </span>}
                             {broken && without <= 1 && <span className={toneText.bad}>A copy did not restore. </span>}

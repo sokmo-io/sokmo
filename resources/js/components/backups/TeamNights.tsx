@@ -37,6 +37,7 @@ const LEAST_SHARE = 1.5;
 
 const fills: Record<SiteGroup, string> = {
     covered: 'bg-cell-quiet',
+    other: 'bg-cell-bad',
     failed: 'bg-cell-bad',
     missed: 'bg-cell-warn',
     agent: 'cell-hollow',
@@ -44,7 +45,8 @@ const fills: Record<SiteGroup, string> = {
     first: 'bg-cell-neutral',
 };
 
-function sentence(sites: number, safe: number): string {
+function sentence(sites: number, safe: number, other: number): string {
+    if (sites === 1 && other === 1) return 'Your site uses a database that has no backup.';
     if (sites === 1) return safe ? 'Your site has a copy from last night.' : 'Your site has no copy from last night.';
     if (safe === sites) return `All ${formatNumber(sites)} sites have a copy from last night.`;
     if (safe === 0) return `None of ${formatNumber(sites)} sites has a copy from last night.`;
@@ -56,6 +58,8 @@ const nameOf = (sites: BackupSite[]) => (sites.length === 1 ? sites[0].name : pl
 function causeWords({ kind, sites }: Cause): string {
     const one = sites.length === 1;
     switch (kind) {
+        case 'other':
+            return one ? 'uses a database that Sokmo does not back up' : 'use a database that Sokmo does not back up';
         case 'failed':
             return 'failed last night';
         case 'missed':
@@ -102,7 +106,7 @@ export function TeamSafety({
                     role="status"
                     className="display text-[19px] leading-7 text-balance text-fg max-sm:text-[17px] max-sm:leading-6"
                 >
-                    {sentence(sites.length, counts.covered)}
+                    {sentence(sites.length, counts.covered, counts.other)}
                 </h2>
                 {summary && (
                     <p className="nums text-[12.5px] text-fg-muted">
