@@ -355,6 +355,10 @@ mod tests {
         .replace("/sys/class/dmi/id", ".")
         .replace("/etc/ssh/ssh_host_ed25519_key.pub", "host.pub")
         .replace("/etc/os-release", "./os")
+        // The machine that runs this test can have them.
+        .replace("/etc/postgresql/", "./postgresql/")
+        .replace("/etc/nginx/", "./nginx/")
+        .replace("/etc/caddy/", "./caddy/")
         .replace("/etc/apt/sources.list.d/ubuntu.sources", "ubuntu.sources")
         .replace("/etc/apt/sources.list", "sources.list")
         .replace("/proc/1/comm", "init")

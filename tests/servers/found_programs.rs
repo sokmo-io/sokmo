@@ -331,7 +331,12 @@ async fn a_server_that_was_typed_in_is_looked_at_by_the_first_step(app: Applicat
 fn the_first_step_stops_only_at_what_nobody_agreed_to() {
     let script = include_str!("../../ops/provision/01-connect.sh");
     let find = script.split("# Who serves the network").nth(1).unwrap();
-    let find = find.split("# END CONNECT CHECKS").next().unwrap();
+    // Not the programs of the machine that runs this test.
+    let find = find
+        .split("# END CONNECT CHECKS")
+        .next()
+        .unwrap()
+        .replace("/etc/", "./none/");
     let guard = script
         .split("# The panel's own server is checked by its installer.")
         .nth(1)
