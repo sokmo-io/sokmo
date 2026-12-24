@@ -20,7 +20,7 @@ interface ImageFieldProps {
 }
 
 /** What the server says about a file it does not take. */
-function reason(error: unknown): string {
+export function whyRefused(error: unknown): string {
     if (error instanceof HttpResponseError) {
         if (error.response.status === 429) return 'Too many pictures at once. Wait a minute, then try again.';
         if (error.response.status === 422) {
@@ -59,7 +59,7 @@ export function ImageField({ kind, label, hint, image, error, onChoose, onRemove
             });
             onChoose(file, JSON.parse(response.data) as StatusPageImage);
         } catch (failure) {
-            setRefused(reason(failure));
+            setRefused(whyRefused(failure));
         } finally {
             setBusy(false);
         }

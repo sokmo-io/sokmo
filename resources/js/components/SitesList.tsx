@@ -23,6 +23,7 @@ import { SortPicker } from '@/components/SortPicker';
 import { cellLabel, siteCellState, siteRank } from '@/lib/siteState';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
+import { DefaultMark } from '@/components/visitors/DefaultSite';
 import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useGroupedList } from '@/hooks/useGroupedList';
@@ -648,6 +649,7 @@ const SiteLine = memo(function SiteLine({
                             </label>
                         )}
                         <SiteKind site={site} />
+                        {site.default_site && <DefaultMark />}
                         {php && (
                             // Without room for the whole word it goes to the second line, which is hidden.
                             <span

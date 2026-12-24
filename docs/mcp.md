@@ -32,7 +32,7 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 
 | Tool | Version | Access | What it does |
 |---|---|---|---|
-| `list_servers` | v0.1 | read | Servers with status, role (`app_database`, `app` or `database`), `ip_address` and, when they have one of the other family, `second_ip_address`, and `databases`: the database programs on it with `kind` (`postgresql` or `mysql`), `version` and `state` (`ready`, `installing` or `failed`) |
+| `list_servers` | v0.1 | read | Servers with status, role (`app_database`, `app` or `database`), `ip_address` and, when they have one of the other family, `second_ip_address`, and `databases`: the database programs on it with `kind` (`postgresql` or `mysql`), `version` and `state` (`ready`, `installing` or `failed`). `visitors` says what people get who come to the server but not to a site: `address` and `domain`, each empty while nobody has chosen |
 | `list_sites` | v0.1 | read | Sites with domain, project, server, `php_version` (Laravel PHP only), `database_kind` (`postgresql`, `mysql` or `sqlite`, when it has a database), current release and `/up` status |
 | `site_status` | v0.1 | read | Current release, `php_version` (Laravel PHP only), last deploy, what built them (`built_with`, when known), unit states, `/up` result, `database_kind`, `database_server` name and `database_network` (local, private or public), and `backups`: how they are doing, the schedule, the last good one and why they fail. Until the site is on its server also `setup`: its `state` (`installing_database`, `waiting`, `running` or `failed`) and the `error`. While the site is down also `changed_before`: what Sokmo knows that changed in the 2 days before, with names of keys and never a value, and `stops_at`: where it stops when a fact shows it (`reason`), when the server was asked, and the newest error of the app's log with its count |
 | `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default), and what built its release |
@@ -54,6 +54,7 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 | `server_metrics` | v0.2 | read | Read stored CPU, memory, disk, load and uptime for a `server_id`, and in `installed` the last 10 updates and restarts of the server: which programs, from which version to which, which sites stopped answering and which services did not come back. A token for some sites sees only the names of its own |
 | `run_command` | v0.2 | deploy | Run one fixed application command for a `site_id` |
 | `create_database` | v0.2 | admin | Queue setup to create a site's missing PostgreSQL database and role |
+| `set_visitors` | v0.2 | admin | Choose what visitors without a site get on a `server_id`. `question` is `address` (somebody opens the IP address) or `domain` (a domain points here that no site has). `answer` is `page` (a short page, with `title` and `text` of your own if you want), `site` (with a `site_id` on that server), `send` (with a web address in `to`) or `nothing`. The server tries it before it counts. Needs sokmo-agent 0.15.0. A logo can only be added in the panel |
 | `list_members` | v0.2 | read | People in the team with name, role and when they last used the panel. No email addresses. Changes are made in the panel. |
 
 ### A new site
@@ -90,6 +91,6 @@ Follow setup on the site page. Once setup finishes, see the site's Database tab 
 - Both environment admin tools check that the token owner is still an owner or admin of the active team.
 - Tokens are stored hashed and shown once. OAuth grants stop working when the person who allowed them leaves the workspace or loses the owner or admin role.
 - They can be revoked from the panel.
-- An access token can be limited to chosen sites. It then lists only those sites and their servers, answers "not found" for other sites, and may not call `create_site`, `create_connect_command`, `list_repositories`, `list_branches`, `inspect_repository` or `dns_status`. If all its sites are deleted, it reaches none. `list_members` works with any token, because it names people and not sites.
+- An access token can be limited to chosen sites. It then lists only those sites and their servers, answers "not found" for other sites, and may not call `create_site`, `create_connect_command`, `set_visitors`, `list_repositories`, `list_branches`, `inspect_repository` or `dns_status`. If all its sites are deleted, it reaches none. `list_members` works with any token, because it names people and not sites.
 - Each token and each connected app may make 120 requests a minute. Beyond that the endpoint answers `429` with `Retry-After`.
 - Treat the install command as a secret. It expires in one hour or on the first report. Keep it out of logs and chat transcripts.

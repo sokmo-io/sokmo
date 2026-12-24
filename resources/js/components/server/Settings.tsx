@@ -5,6 +5,7 @@ import { ProviderChip } from '@/components/icons/Chips';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
+import { VisitorsCard } from '@/components/visitors/VisitorsCard';
 import type { ServerShowPageProps } from '@/types/pages';
 
 import { AlertLimits } from './AlertLimits';
@@ -13,7 +14,7 @@ import { EditServer, ServerProject, useServerProject } from './EditServer';
 import { RemoveServer } from './RemoveServer';
 
 export function Settings({ page, setup }: { page: ServerShowPageProps; setup: ChecklistItem[] }) {
-    const { server, sites, databases = [], metric_limits: limits, can_manage: manage } = page;
+    const { server, sites, databases = [], metric_limits: limits, visitors, can_manage: manage } = page;
     const project = useServerProject(server);
     return (
         <>
@@ -49,6 +50,9 @@ export function Settings({ page, setup }: { page: ServerShowPageProps; setup: Ch
                     )}
                 </dl>
             </Card>
+            {visitors && (
+                <VisitorsCard key={`visitors-${server.id}`} server={server} visitors={visitors} manage={manage} />
+            )}
             {manage && limits && <AlertLimits key={server.id} id={server.id} limits={limits} />}
             {setup.length > 0 && (
                 <Card as="section" aria-label="Setup steps">

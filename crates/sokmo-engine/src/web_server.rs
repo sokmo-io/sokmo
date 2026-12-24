@@ -10,6 +10,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::target::SiteTarget;
+use crate::visitors::{Question, Reply, VisitorsError};
 
 mod caddy;
 mod nginx;
@@ -163,6 +164,30 @@ impl WebServer {
         }
     }
 
+    /// The file that answers visitors without a site. With a panel on the same server, Caddy reads
+    /// another one, from inside the panel's own.
+    pub fn visitors_path(self, panel: bool) -> &'static str {
+        match self {
+            Self::Caddy if panel => caddy::PANEL_VISITORS,
+            Self::Caddy => caddy::VISITORS,
+            Self::Nginx => nginx::VISITORS,
+        }
+    }
+
+    /// That file. `targets` are the hosts that visitors are sent to: one who comes to this server with
+    /// such a name gets no answer, or would go round in circles.
+    pub(crate) fn visitors(
+        self,
+        replies: &[(Question, Reply<'_>)],
+        targets: &[String],
+        panel: Option<u16>,
+    ) -> Result<String, VisitorsError> {
+        match self {
+            Self::Caddy => caddy::visitors(replies, targets, panel),
+            Self::Nginx => nginx::visitors(replies, targets, panel),
+        }
+    }
+
     /// The main configuration with Sokmo's server-wide settings. Everything else in it stays.
     pub fn tune(self, config: &str) -> Result<Tuned, &'static str> {
         match self {
@@ -204,6 +229,7 @@ mod tests {
             let folder = |path: &str| path.rsplit_once('/').unwrap().0.to_owned();
             assert_eq!(folder(server.config()), main);
             assert_eq!(folder(&server.site_path("shop")), sites);
+            assert_eq!(folder(server.visitors_path(false)), sites);
         }
     }
 }

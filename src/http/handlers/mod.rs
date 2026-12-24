@@ -50,6 +50,7 @@ pub mod server_pairs;
 pub mod server_projects;
 pub mod server_provisions;
 pub mod server_root_keys;
+pub mod server_visitors;
 pub mod servers;
 pub mod sessions;
 pub mod settings;

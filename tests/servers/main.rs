@@ -21,5 +21,6 @@ mod server_pairs;
 mod server_removal;
 mod server_tabs;
 mod server_updates;
+mod server_visitors;
 mod ssh_access;
 mod web_server_choice;

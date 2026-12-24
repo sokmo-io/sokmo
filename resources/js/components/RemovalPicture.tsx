@@ -4,12 +4,12 @@ import { Icon } from '@/components/Icon';
 import { cn } from '@/lib/cn';
 import type { IconName } from '@/lib/status';
 
-/** The two steps of a removal: the picture, then the name typed. */
-export function StepOf({ step }: { step: 1 | 2 }) {
+/** The steps of a removal: the picture first, and the name typed last. */
+export function StepOf({ step, of = 2 }: { step: number; of?: number }) {
     return (
         <span className="flex items-center gap-2">
             <span aria-hidden="true" className="flex gap-1">
-                {[1, 2].map((at) => (
+                {Array.from({ length: of }, (_, index) => index + 1).map((at) => (
                     <i
                         key={at}
                         className={cn(
@@ -19,7 +19,8 @@ export function StepOf({ step }: { step: 1 | 2 }) {
                     />
                 ))}
             </span>
-            Step {step} of 2: {step === 1 ? 'see what goes' : 'confirm the name'}
+            Step {step} of {of}:{' '}
+            {step === 1 ? 'see what goes' : step === of ? 'confirm the name' : 'choose what visitors see'}
         </span>
     );
 }

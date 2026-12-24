@@ -526,6 +526,9 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
                     reconcile(host, record, &records, port),
                 );
             }
+            if role.has_sites() {
+                report.step("visitors", crate::visitors::refresh(host, &records, port, None));
+            }
         }
         Err(error) => report.step("registry", Err(error)),
     }

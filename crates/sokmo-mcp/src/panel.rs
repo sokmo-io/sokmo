@@ -372,6 +372,12 @@ pub trait PanelApi: Send + Sync + 'static {
         server_id: i64,
         domain: &str,
     ) -> impl Future<Output = Result<DnsStatus, PanelError>> + Send;
+    /// Change what visitors of a server without a site get.
+    fn set_visitors(
+        &self,
+        caller: &Caller,
+        input: SetVisitors,
+    ) -> impl Future<Output = Result<Visitors, PanelError>> + Send;
     /// Queue a site's setup.
     fn create_site(
         &self,
@@ -705,6 +711,79 @@ pub struct Server {
     pub status: ServerStatus,
     /// The provisioning step reached, 0 to 8.
     pub provision_step: u8,
+    /// What visitors get who come to the server and to none of its sites. Null on a database server.
+    pub visitors: Option<Visitors>,
+}
+
+/// What visitors without a site get. Null where nobody has chosen: the web server then sends them to
+/// https://, which ends in a browser error.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Visitors {
+    /// When somebody opens the IP address.
+    pub address: Option<VisitorAnswer>,
+    /// When a domain points to the server and no site has it.
+    pub domain: Option<VisitorAnswer>,
+}
+
+/// One answer for visitors without a site.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct VisitorAnswer {
+    /// `page`, `site`, `send` or `nothing`.
+    pub answer: VisitorChoice,
+    /// The site that answers, when this token may see it.
+    pub site_id: Option<i64>,
+    /// Where visitors are sent.
+    pub to: Option<String>,
+    /// The title of the team's own page. Null on the standard page.
+    pub title: Option<String>,
+    /// The text under it.
+    pub text: Option<String>,
+    /// False while the server does not have this answer yet.
+    pub applied: bool,
+}
+
+/// What visitors without a site get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VisitorChoice {
+    /// A short page that says there is no site. It has its own title and text when you give them.
+    Page,
+    /// One of the sites on this server. Anybody can point a domain here, and the site then shows under it.
+    Site,
+    /// Another address. Visitors land exactly there.
+    Send,
+    /// The connection closes.
+    Nothing,
+}
+
+/// Which visitors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VisitorQuestion {
+    /// Somebody opens the IP address of the server.
+    Address,
+    /// A domain points to the server, and no site has it.
+    Domain,
+}
+
+/// Change what visitors without a site get.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetVisitors {
+    /// Server from list_servers.
+    pub server_id: i64,
+    /// Which visitors. The answer for the others stays.
+    pub question: VisitorQuestion,
+    /// What they get.
+    pub answer: VisitorChoice,
+    /// Required for `site`: a site on this server, from list_sites.
+    pub site_id: Option<i64>,
+    /// Required for `send`: a web address with a domain, such as https://www.example.com.
+    pub to: Option<String>,
+    /// Only for `page`: an own title of at most 80 characters. Leave title and text out for the standard page.
+    pub title: Option<String>,
+    /// Only for `page`: a text of at most 400 characters. A logo that is there stays with an own page.
+    pub text: Option<String>,
 }
 
 /// A database program on a server.

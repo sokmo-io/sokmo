@@ -23,6 +23,7 @@ use crate::http::daily;
 use crate::http::disk::DiskOutlook;
 use crate::http::handlers::backups::ServerBackups;
 use crate::http::handlers::projects::ProjectFilter;
+use crate::http::handlers::server_visitors::ServerVisitors;
 use crate::http::handlers::sites::site_rows;
 use crate::http::outages::OutageRow;
 use crate::http::resources::{
@@ -711,6 +712,11 @@ pub async fn show(
     } else {
         None
     };
+    let visitors = if on(&[ServerTab::Settings]) {
+        ServerVisitors::of(&server).await?
+    } else {
+        None
+    };
     let carrier = server.clone();
     let trends = tab == Some(ServerTab::Overview) && server.role != ServerRole::Database;
     let (team_id, now) = (server.team_id, daily::local_now(&request));
@@ -733,6 +739,7 @@ pub async fn show(
             tab,
             if on(&[ServerTab::Settings]) {
                 steps,
+                visitors,
             }
             lists,
             if let Some((rows, total)) = rows {

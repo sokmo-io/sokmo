@@ -1,0 +1,356 @@
+##### the standard pages
+=== /var/lib/sokmo-visitors/address.html
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>There is no site at this address</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><span class="i"><svg viewBox="0 0 16 16" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5a2 2 0 0 1 2-2h4L13 5.5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 1.75V5.5h3.75M5.75 8.5h4.5M5.75 11h3"/></svg></span><h1 dir="auto">There is no site at this address</h1><p dir="auto">Check the address, or try again later.</p></main></body></html>
+
+=== /var/lib/sokmo-visitors/domain.html
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>No site here yet</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><span class="i"><svg viewBox="0 0 16 16" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5a2 2 0 0 1 2-2h4L13 5.5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 1.75V5.5h3.75M5.75 8.5h4.5M5.75 11h3"/></svg></span><h1 dir="auto">No site here yet</h1><p dir="auto">This domain points to this server, but it is not connected to a site yet.</p></main></body></html>
+
+=== /etc/caddy/sites/_visitors.caddy
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# Caddy answers the names of the sites, and the questions of certificate authorities, before this.
+http:// {
+	@sokmo_address not header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_address {
+		method GET
+		root * /var/lib/sokmo-visitors
+		rewrite * /address.html
+		header {
+			Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			X-Robots-Tag noindex
+			Cache-Control no-store
+		}
+		file_server {
+			status 404
+		}
+	}
+	@sokmo_domain header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_domain {
+		method GET
+		root * /var/lib/sokmo-visitors
+		rewrite * /domain.html
+		header {
+			Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			X-Robots-Tag noindex
+			Cache-Control no-store
+		}
+		file_server {
+			status 404
+		}
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+	header -Server
+}
+
+##### a page of one's own, and no answer
+=== /var/lib/sokmo-visitors/address.html
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>We open soon</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><img class="l" alt="" src="data:image/png;base64,iVBORw0KGgoAAA=="><h1 dir="auto">We open soon</h1><p dir="auto">Questions? &lt;hello@example.com&gt;</p></main></body></html>
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/caddy/sites/_visitors.caddy
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# Caddy answers the names of the sites, and the questions of certificate authorities, before this.
+http:// {
+	@sokmo_address not header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_address {
+		method GET
+		root * /var/lib/sokmo-visitors
+		rewrite * /address.html
+		header {
+			Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			X-Robots-Tag noindex
+			Cache-Control no-store
+		}
+		file_server {
+			status 404
+		}
+	}
+	@sokmo_domain header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_domain {
+		abort
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+	header -Server
+}
+
+##### both send on
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/caddy/sites/_visitors.caddy
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# Caddy answers the names of the sites, and the questions of certificate authorities, before this.
+http:// {
+	@sokmo_address not header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_address {
+		route {
+			@sokmo_circle host www.example.com example.net
+			abort @sokmo_circle
+			header Cache-Control no-store
+			redir * "https://www.example.com/" 302
+		}
+	}
+	@sokmo_domain header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_domain {
+		route {
+			@sokmo_circle host www.example.com example.net
+			abort @sokmo_circle
+			header Cache-Control no-store
+			redir * "http://example.net/hello?from=%7B#top" 302
+		}
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+	header -Server
+}
+
+##### both send on to one name
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/caddy/sites/_visitors.caddy
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# Caddy answers the names of the sites, and the questions of certificate authorities, before this.
+http:// {
+	@sokmo_address not header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_address {
+		route {
+			@sokmo_circle host www.example.com
+			abort @sokmo_circle
+			header Cache-Control no-store
+			redir * "https://www.example.com/" 302
+		}
+	}
+	@sokmo_domain header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_domain {
+		route {
+			@sokmo_circle host www.example.com
+			abort @sokmo_circle
+			header Cache-Control no-store
+			redir * "https://www.example.com/hello" 302
+		}
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+	header -Server
+}
+
+##### an app on a port
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/caddy/sites/_visitors.caddy
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# Caddy answers the names of the sites, and the questions of certificate authorities, before this.
+http:// {
+	@sokmo_domain header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_domain {
+		request_header Host everything.example.com
+		encode zstd gzip
+
+		reverse_proxy 127.0.0.1:8016 {
+			transport http {
+				keepalive 60s
+			}
+
+			lb_try_duration 10s
+			lb_try_interval 250ms
+			lb_retry_match expression false
+		}
+
+		header {
+			?Referrer-Policy "strict-origin-when-cross-origin"
+			-Server
+		}
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+	header -Server
+}
+
+##### a PHP site
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/caddy/sites/_visitors.caddy
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# Caddy answers the names of the sites, and the questions of certificate authorities, before this.
+http:// {
+	@sokmo_address not header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_address {
+		request_header Host aliases.example.org
+		encode zstd gzip
+		root /home/site_32/aliases-example-org/current/public
+
+		request_body {
+			max_size 64MB
+		}
+
+		header {
+			?Referrer-Policy "strict-origin-when-cross-origin"
+			?X-Content-Type-Options "nosniff"
+			?X-Frame-Options "SAMEORIGIN"
+			-Server
+		}
+
+		route {
+			@dotfile {
+				path_regexp /\.
+				not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+			}
+			respond @dotfile 404
+			@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+			respond @php 404
+
+			@asset {
+				file {path}
+				not path */
+			}
+			file_server @asset
+
+			rewrite * /index.php
+			reverse_proxy unix//run/aliases-example-org-web.sock {
+				transport fastcgi {
+					split .php
+					resolve_root_symlink
+				}
+				lb_try_duration 10s
+				lb_try_interval 250ms
+				lb_retry_match expression false
+			}
+		}
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+	header -Server
+}
+
+##### beside the panel
+=== /var/lib/sokmo-visitors/address.html
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>There is no site at this address</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><span class="i"><svg viewBox="0 0 16 16" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5a2 2 0 0 1 2-2h4L13 5.5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 1.75V5.5h3.75M5.75 8.5h4.5M5.75 11h3"/></svg></span><h1 dir="auto">There is no site at this address</h1><p dir="auto">Check the address, or try again later.</p></main></body></html>
+
+=== /var/lib/sokmo-visitors/domain.html
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>No site here yet</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><span class="i"><svg viewBox="0 0 16 16" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5a2 2 0 0 1 2-2h4L13 5.5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 1.75V5.5h3.75M5.75 8.5h4.5M5.75 11h3"/></svg></span><h1 dir="auto">No site here yet</h1><p dir="auto">This domain points to this server, but it is not connected to a site yet.</p></main></body></html>
+
+=== /etc/caddy/visitors/answers.caddy
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# Imported by the panel's own file, inside its block for http://.
+@sokmo_address not header_regexp Host ^[^\[]*[^0-9.:\[]
+handle @sokmo_address {
+	method GET
+	root * /var/lib/sokmo-visitors
+	rewrite * /address.html
+	header {
+		Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		X-Content-Type-Options nosniff
+		X-Robots-Tag noindex
+		Cache-Control no-store
+	}
+	file_server {
+		status 404
+	}
+}
+@sokmo_domain header_regexp Host ^[^\[]*[^0-9.:\[]
+handle @sokmo_domain {
+	reverse_proxy 127.0.0.1:8000 {
+		method GET
+		rewrite /internal/certificates?domain={host}
+		header_up Host 127.0.0.1
+		header_up -X-Forwarded-*
+		@sokmo_known status 2xx
+		handle_response @sokmo_known {
+			redir https://{host}{uri} 308
+		}
+		handle_response {
+			method GET
+			root * /var/lib/sokmo-visitors
+			rewrite * /domain.html
+			header {
+				Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+				X-Content-Type-Options nosniff
+				X-Robots-Tag noindex
+				Cache-Control no-store
+			}
+			file_server {
+				status 404
+			}
+		}
+	}
+}
+
+##### a site beside the panel
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/caddy/visitors/answers.caddy
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# Imported by the panel's own file, inside its block for http://.
+@sokmo_address not header_regexp Host ^[^\[]*[^0-9.:\[]
+handle @sokmo_address {
+	abort
+}
+@sokmo_domain header_regexp Host ^[^\[]*[^0-9.:\[]
+handle @sokmo_domain {
+	reverse_proxy 127.0.0.1:8000 {
+		method GET
+		rewrite /internal/certificates?domain={host}
+		header_up Host 127.0.0.1
+		header_up -X-Forwarded-*
+		@sokmo_known status 2xx
+		handle_response @sokmo_known {
+			redir https://{host}{uri} 308
+		}
+		handle_response {
+			request_header Host plain.example.net
+			encode zstd gzip
+
+			reverse_proxy 127.0.0.1:8021 {
+				transport http {
+					keepalive 60s
+				}
+
+				lb_try_duration 10s
+				lb_try_interval 250ms
+				lb_retry_match expression false
+			}
+
+			header {
+				?Referrer-Policy "strict-origin-when-cross-origin"
+				-Server
+			}
+		}
+	}
+}
+

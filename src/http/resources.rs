@@ -22,7 +22,7 @@ use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupRestore, BackupStatus, BackupTrigger, ConnectToken, Deployment,
     DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, Provider, RestoreLine,
     RestoreStatus, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole,
-    short_sha,
+    VisitorAnswer, VisitorQuestion, short_sha,
 };
 use crate::support::counted;
 
@@ -670,6 +670,8 @@ pub struct SiteDetail {
     /// Queues in priority order; empty means the default queue...
     pub queues: Vec<String>,
     pub to_look_at: SiteToLookAt,
+    /// The questions that it answers for visitors without a site.
+    pub default_for: Vec<VisitorQuestion>,
 }
 
 /// What somebody has to look at, by the part of the site's page that has it. Its menu marks those.
@@ -711,6 +713,7 @@ impl SiteDetail {
     pub async fn load(site: &Site) -> laravel::Result<Self> {
         let mut detail = Self::from(site);
         detail.to_look_at = SiteToLookAt::load(site).await?;
+        detail.default_for = VisitorAnswer::by_site(site.id).await?;
         detail.repeated_releases = crate::actions::releases::repeated(site).await?;
         detail.project_id = Project::query()
             .filter(Project::id.eq(site.project_id))
@@ -779,6 +782,7 @@ impl From<&Site> for SiteDetail {
             workers: site.workers,
             queues: site.queues.0.clone(),
             to_look_at: SiteToLookAt::default(),
+            default_for: Vec::new(),
         }
     }
 }
@@ -2056,6 +2060,10 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "server.reboot_window" => ("changed the reboot window of", "change the reboot window of"),
         "server.root_key.add" => ("added an SSH key to root on", "add an SSH key to root on"),
         "server.update" => ("changed the settings of", "change the settings of"),
+        "server.visitors" | "set_visitors" => (
+            "changed what visitors without a site get on",
+            "change what visitors without a site get on",
+        ),
         "set_env" => ("changed the environment of", "change the environment of"),
         "site.queue.flush" => ("deleted all failed jobs on", "delete all failed jobs on"),
         "site.queue.forget" => ("deleted a failed job on", "delete a failed job on"),

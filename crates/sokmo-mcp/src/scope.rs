@@ -94,6 +94,7 @@ mod tests {
                         | ToolName::CreateSite
                         | ToolName::GetEnv
                         | ToolName::SetEnv
+                        | ToolName::SetVisitors
                 ),
                 "{tool}"
             );

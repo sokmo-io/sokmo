@@ -17,6 +17,7 @@ mod remote_db;
 mod system;
 mod updates;
 mod usage;
+mod visitors;
 mod worker;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -64,6 +65,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let limit = match args.as_slice() {
         ["job", "start"] => sokmo_engine::job::START_LIMIT,
+        ["visitors", "apply"] => sokmo_engine::visitors::REQUEST_LIMIT,
         _ => LIMIT,
     };
     let data = match args.as_slice() {
@@ -199,6 +201,14 @@ fn main() -> Result<()> {
     let records = registry::load()?;
     if args == ["site", "apply"] {
         return apply(&System, serde_json::from_slice(&data)?, &records);
+    }
+    if args == ["visitors", "apply"] {
+        return visitors::apply(
+            &System,
+            &serde_json::from_slice(&data)?,
+            &records,
+            registry::panel_port()?,
+        );
     }
     let id: u64 = match args.as_slice() {
         ["unit", id, _, _]
@@ -492,6 +502,9 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     installed?;
     record.remember(&files);
     record.save(host)?;
+    if old.is_some() {
+        visitors::follow(host, record.site.id);
+    }
     if old.is_none() && site.php.is_some() {
         share_memory(host);
     }
@@ -1205,6 +1218,8 @@ fn remove_services(
         let workers = site.worker_units();
         systemctl(host, &["disable", "--now"], &workers)?;
     }
+    // Before the site's file, or the web server would refuse what is left.
+    visitors::forget(host, records, registry::panel_port()?, site.id)?;
     if host.exists(&files.site.path)? {
         site_file(host, files.web_server, &files.site, false)?;
     } else {

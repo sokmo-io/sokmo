@@ -46,6 +46,7 @@ mod storage_connection;
 mod team;
 mod team_invitation;
 mod user;
+pub mod visitor_answer;
 
 pub use access_token::{AccessToken, AccessTokenPolicy, NewToken, TokenScope};
 pub use audit_log::{ActorType, AuditLog};
@@ -105,3 +106,4 @@ pub use storage_connection::{StorageConnection, StorageConnectionPolicy, Storage
 pub use team::{Membership, Team, TeamFactory, TeamPolicy, TeamRole, team_access};
 pub use team_invitation::TeamInvitation;
 pub use user::{User, UserFactory};
+pub use visitor_answer::{VisitorAnswer, VisitorChoice, VisitorQuestion};

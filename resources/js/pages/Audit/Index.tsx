@@ -215,6 +215,11 @@ const verbs: Record<string, Verb> = {
     'server.host_key.reset': verb('removed the host key of', 'remove the host key of'),
     'server.host_key': verb('re-trusted the host key of', 're-trust the host key of'),
     'environment.update': verb('changed the environment of', 'change the environment of'),
+    'server.visitors': verb(
+        'changed what visitors without a site get on',
+        'change what visitors without a site get on',
+    ),
+    set_visitors: verb('changed what visitors without a site get on', 'change what visitors without a site get on'),
     set_env: verb('changed the environment of', 'change the environment of'),
     list_env: verb('listed the environment keys on', 'list the environment keys on'),
     'env.update': verb('changed the environment of', 'change the environment of'),

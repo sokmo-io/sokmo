@@ -1,0 +1,596 @@
+##### the standard pages
+=== /var/lib/sokmo-visitors/address.html
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>There is no site at this address</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><span class="i"><svg viewBox="0 0 16 16" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5a2 2 0 0 1 2-2h4L13 5.5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 1.75V5.5h3.75M5.75 8.5h4.5M5.75 11h3"/></svg></span><h1 dir="auto">There is no site at this address</h1><p dir="auto">Check the address, or try again later.</p></main></body></html>
+
+=== /var/lib/sokmo-visitors/domain.html
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>No site here yet</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><span class="i"><svg viewBox="0 0 16 16" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5a2 2 0 0 1 2-2h4L13 5.5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 1.75V5.5h3.75M5.75 8.5h4.5M5.75 11h3"/></svg></span><h1 dir="auto">No site here yet</h1><p dir="auto">This domain points to this server, but it is not connected to a site yet.</p></main></body></html>
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-address;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        return 404;
+    }
+    location = /.sokmo-address {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        charset utf-8;
+        alias /var/lib/sokmo-visitors/address.html;
+        add_header Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Robots-Tag noindex always;
+        add_header Cache-Control no-store always;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-domain;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        return 404;
+    }
+    location = /.sokmo-domain {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        charset utf-8;
+        alias /var/lib/sokmo-visitors/domain.html;
+        add_header Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Robots-Tag noindex always;
+        add_header Cache-Control no-store always;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+##### a page of one's own, and no answer
+=== /var/lib/sokmo-visitors/address.html
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>We open soon</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><img class="l" alt="" src="data:image/png;base64,iVBORw0KGgoAAA=="><h1 dir="auto">We open soon</h1><p dir="auto">Questions? &lt;hello@example.com&gt;</p></main></body></html>
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-address;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        return 404;
+    }
+    location = /.sokmo-address {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        charset utf-8;
+        alias /var/lib/sokmo-visitors/address.html;
+        add_header Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Robots-Tag noindex always;
+        add_header Cache-Control no-store always;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        return 444;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+##### both send on
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        if ($host = www.example.com) {
+            return 444;
+        }
+        if ($host = example.net) {
+            return 444;
+        }
+        add_header Cache-Control no-store always;
+        return 302 "https://www.example.com/";
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        if ($host = www.example.com) {
+            return 444;
+        }
+        if ($host = example.net) {
+            return 444;
+        }
+        add_header Cache-Control no-store always;
+        return 302 "http://example.net/hello?from=%7B#top";
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+##### both send on to one name
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        if ($host = www.example.com) {
+            return 444;
+        }
+        add_header Cache-Control no-store always;
+        return 302 "https://www.example.com/";
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        if ($host = www.example.com) {
+            return 444;
+        }
+        add_header Cache-Control no-store always;
+        return 302 "https://www.example.com/hello";
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+##### an app on a port
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+    add_header Referrer-Policy $sokmo_referrer always;
+    proxy_set_header Host everything.example.com;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host everything.example.com;
+    proxy_set_header Upgrade $sokmo_upgrade;
+    proxy_set_header Connection $sokmo_connection;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-everything-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+##### a PHP site
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+    root /home/site_32/aliases-example-org/current/public;
+    client_max_body_size 64000000;
+
+    disable_symlinks if_not_owner;
+
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        gzip_static on;
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/aliases-example-org-web.sock;
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME aliases.example.org;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTP_HOST aliases.example.org;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST aliases.example.org;
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+##### beside the panel
+=== /var/lib/sokmo-visitors/address.html
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>There is no site at this address</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><span class="i"><svg viewBox="0 0 16 16" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5a2 2 0 0 1 2-2h4L13 5.5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 1.75V5.5h3.75M5.75 8.5h4.5M5.75 11h3"/></svg></span><h1 dir="auto">There is no site at this address</h1><p dir="auto">Check the address, or try again later.</p></main></body></html>
+
+=== /var/lib/sokmo-visitors/domain.html
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>No site here yet</title><style>:root{color-scheme:light dark;--bg:#fff;--fg:#17191d;--mu:#5d6470;--ic:#f1f2f4}@media (prefers-color-scheme:dark){:root{--bg:#0f1012;--fg:#eceef1;--mu:#a0a6b1;--ic:#1d1f23}}*{box-sizing:border-box;margin:0}body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:32px 24px;background:var(--bg);color:var(--fg);font:400 17px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{max-width:30rem;text-align:center;overflow-wrap:anywhere}.i{display:grid;place-items:center;width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ic);color:var(--mu)}.l{display:block;max-width:100%;height:56px;object-fit:contain;margin:0 auto 24px}h1{font-size:clamp(1.5rem,1.2rem + 1.4vw,2rem);line-height:1.25;letter-spacing:-.02em;font-weight:650;text-wrap:balance}p{margin-top:10px;color:var(--mu);text-wrap:balance;white-space:pre-line}</style></head><body><main><span class="i"><svg viewBox="0 0 16 16" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5a2 2 0 0 1 2-2h4L13 5.5v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 1.75V5.5h3.75M5.75 8.5h4.5M5.75 11h3"/></svg></span><h1 dir="auto">No site here yet</h1><p dir="auto">This domain points to this server, but it is not connected to a site yet.</p></main></body></html>
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-address;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        return 404;
+    }
+    location = /.sokmo-address {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        charset utf-8;
+        alias /var/lib/sokmo-visitors/address.html;
+        add_header Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Robots-Tag noindex always;
+        add_header Cache-Control no-store always;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+
+    set $sokmo_secure "";
+    if (-f /etc/nginx/certificates/$host.pem) {
+        set $sokmo_secure 1;
+    }
+    if ($uri ~ ^/\.well-known/(acme-challenge/|sokmo-status-page$)) {
+        set $sokmo_secure "";
+    }
+    if ($sokmo_secure) {
+        return 301 https://$host$request_uri;
+    }
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-domain;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location = /.well-known/sokmo-status-page {
+        js_header_filter sokmo.quiet;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Upgrade $sokmo_upgrade;
+        proxy_set_header Connection $sokmo_connection;
+        proxy_pass http://sokmo-panel;
+    }
+    location / {
+        return 404;
+    }
+    location = /.sokmo-domain {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        charset utf-8;
+        alias /var/lib/sokmo-visitors/domain.html;
+        add_header Content-Security-Policy "default-src 'none'; img-src data:; style-src 'sha256-abnegmHMaiPGsYkagqujYFuaiPgLR4an8IdzEAsJ25E='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Robots-Tag noindex always;
+        add_header Cache-Control no-store always;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+##### a site beside the panel
+=== /var/lib/sokmo-visitors/address.html
+(no file)
+
+=== /var/lib/sokmo-visitors/domain.html
+(no file)
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        return 444;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+
+    set $sokmo_secure "";
+    if (-f /etc/nginx/certificates/$host.pem) {
+        set $sokmo_secure 1;
+    }
+    if ($uri ~ ^/\.well-known/(acme-challenge/|sokmo-status-page$)) {
+        set $sokmo_secure "";
+    }
+    if ($sokmo_secure) {
+        return 301 https://$host$request_uri;
+    }
+    add_header Referrer-Policy $sokmo_referrer always;
+    proxy_set_header Host plain.example.net;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host plain.example.net;
+    proxy_set_header Upgrade $sokmo_upgrade;
+    proxy_set_header Connection $sokmo_connection;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location = /.well-known/sokmo-status-page {
+        js_header_filter sokmo.quiet;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Upgrade $sokmo_upgrade;
+        proxy_set_header Connection $sokmo_connection;
+        proxy_pass http://sokmo-panel;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-plain-example-net;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+

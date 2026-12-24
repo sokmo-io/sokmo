@@ -517,6 +517,8 @@ export interface ServerShowPageProps {
     /** What it installed, on the updates tab. */
     installs?: ServerInstalls;
     metric_limits?: { cpu: number; memory: number; disk: number };
+    /** What visitors without a site get, on the settings tab. Null for a server without sites. */
+    visitors?: ServerVisitors | null;
     /** On the overview. */
     contents?: ServerContents;
     /** On the overview of a server with sites. */
@@ -526,6 +528,43 @@ export interface ServerShowPageProps {
     reading?: ServerReading | null;
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
+}
+
+/** `address`: somebody opens the IP address. `domain`: a domain leads here, and no site has it. */
+export type VisitorQuestion = 'address' | 'domain';
+
+export type VisitorChoice = 'page' | 'site' | 'send' | 'nothing';
+
+/** A site that can answer for its server. */
+export interface VisitorSite extends SiteOption {
+    favicon_url?: string;
+}
+
+/** The short page with the owner's own words. */
+export interface OwnPage {
+    title: string;
+    text: string;
+    /** The version of a saved logo, or a new picture in base64. */
+    logo: string | null;
+}
+
+export interface VisitorAnswer {
+    answer: VisitorChoice;
+    site: PublicId | null;
+    to: string | null;
+    /** Null is the standard page. */
+    page: OwnPage | null;
+}
+
+export interface ServerVisitors {
+    /** The agent version that the server still needs for this. */
+    agent_needed?: string;
+    /** The server does not have these answers yet. */
+    waiting: boolean;
+    /** Null while nobody has answered: the web server does what it did before. */
+    address: VisitorAnswer | null;
+    domain: VisitorAnswer | null;
+    sites: VisitorSite[];
 }
 
 /** Used and total bytes. */
@@ -713,6 +752,8 @@ export interface SiteShowPageProps {
     /** The part that the address names. */
     tab: SiteTab;
     site: SiteDetail;
+    /** On the settings tab of a site that visitors without a site see: what can take its place. */
+    instead_sites?: VisitorSite[] | null;
     /** Set while the team was told that it is down. */
     outage?: Outage | null;
     /** Only on the overview of a site that is down. */

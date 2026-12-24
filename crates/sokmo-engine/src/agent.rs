@@ -299,6 +299,19 @@ pub fn site_look(id: u64, health_path: &str, since: i64) -> Result<RemoteCommand
     })
 }
 
+/// Writes what visitors without a site get. The agent tries it, and puts back what was there when it
+/// does not work. Needs [`crate::visitors::VISITORS_AGENT`].
+pub fn visitors(visitors: &crate::visitors::Visitors) -> Result<RemoteCommand, crate::visitors::VisitorsError> {
+    visitors.validate()?;
+    Ok(RemoteCommand {
+        key: "visitors.apply".into(),
+        script: format!("{HELPER} visitors apply"),
+        display: "Set what visitors without a site get".into(),
+        stdin: Some(serde_json::to_vec(visitors).unwrap_or_default()),
+        timeout: std::time::Duration::from_secs(150),
+    })
+}
+
 /// The public key that signs apt.sokmo.io. The bootstrap installs it only if its fingerprint
 /// matches the one in `ops/provision/08-agent.sh`.
 pub const APT_KEY: &str = include_str!("../../../ops/provision/sokmo-archive-keyring.asc");

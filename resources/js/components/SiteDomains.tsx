@@ -20,6 +20,7 @@ import { useNow } from '@/hooks/useNow';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { panelJson } from '@/lib/panelHttp';
+import { DefaultSiteRow } from '@/components/visitors/DefaultSite';
 import type { Tone } from '@/lib/status';
 import { checkDomain, domainFrom } from '@/lib/validate';
 import type { DomainCheck, DomainRole, SiteDetail, SiteDomains } from '@/types/models';
@@ -373,6 +374,7 @@ export function SiteDomainsCard({
                     );
                 })}
             </ul>
+            <DefaultSiteRow site={site} />
             {domains && (
                 <>
                     <AddDomain

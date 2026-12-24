@@ -10,11 +10,11 @@ use crate::http::handlers::{
     github_settings, invitations, oauth, overview, owner_setup, panel_releases, panel_updates, passkey_sessions,
     passkeys, project_hints, projects, remembered_devices, search, server_agents, server_databases, server_host_keys,
     server_log_streams, server_logs, server_maintenance, server_metric_limits, server_pairs, server_projects,
-    server_provisions, server_root_keys, servers, sessions, settings, site_backups, site_database_logins,
-    site_database_passwords, site_database_people, site_deployments, site_environments, site_favicons,
-    site_log_streams, site_logs, site_projects, site_queue, site_restarts, site_rollbacks, site_setups, site_sources,
-    site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections, team_invitations,
-    team_members, team_switches, teams, two_factor, two_factor_challenges,
+    server_provisions, server_root_keys, server_visitors, servers, sessions, settings, site_backups,
+    site_database_logins, site_database_passwords, site_database_people, site_deployments, site_environments,
+    site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts, site_rollbacks, site_setups,
+    site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections,
+    team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
@@ -177,6 +177,14 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(60).bucket("server-log-streams"));
         route.put("/servers/{server}", servers::update);
         route.put("/servers/{server}/metric-limits", server_metric_limits::update);
+        route
+            .put("/servers/{server}/visitors", server_visitors::update)
+            .middleware(Throttle::per_minute(20).bucket("server-visitors"));
+        route
+            .post("/servers/{server}/visitors/logos", server_visitors::logos::store)
+            .middleware(LimitUploads::megabytes(2))
+            .middleware(Throttle::per_minute(20).bucket("server-visitor-logos"));
+        route.get("/servers/{server}/visitors/logos/{file}", server_visitors::logos::show);
         route.post("/servers/{server}/agent", server_agents::store);
         route.post("/servers/{server}/maintenance", server_maintenance::store);
         route

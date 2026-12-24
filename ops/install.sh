@@ -865,6 +865,8 @@ http:// {
 	handle /.well-known/sokmo-status-page {
 		reverse_proxy 127.0.0.1:$port
 	}
+	# What visitors without a site get, when somebody chose it in the panel. The agent writes it.
+	import /etc/caddy/visitors/*.caddy
 	handle {
 		redir https://{host}{uri} 308
 	}
@@ -901,6 +903,28 @@ server {
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-panel;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $domain;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://\$host\$request_uri;
     }
     location = /.sokmo-error {
         internal;

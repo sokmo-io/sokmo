@@ -1,0 +1,489 @@
+//! What visitors get who come to a server and to none of its sites. The server gets an answer first,
+//! and the panel remembers it once it works there. See `docs/decisions/0031-visitors-without-a-site.md`.
+
+use std::time::Duration;
+
+use base64ct::{Base64, Encoding};
+use laravel::cache;
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::str::Uuid;
+use laravel::time::ToSpan;
+use laravel::validation::{InvalidInput, invalid};
+use serde_json::{Value, json};
+use sokmo_engine::agent;
+use sokmo_engine::visitors::{self, Answer, LOGO_LIMIT, OwnPage, VISITORS_AGENT, Visitors};
+
+use super::log_sources::has_agent;
+use super::status_domains;
+use super::status_images;
+use crate::models::visitor_answer::visitors as all;
+use crate::models::{
+    AuditLog, ImageKind, Server, ServerStatus, SetupStatus, Site, User, VisitorAnswer, VisitorChoice, VisitorQuestion,
+};
+use crate::services::commands;
+use crate::services::dns::Resolver;
+use crate::services::remote::{Connection, Remote};
+
+const LOOKUP: Duration = Duration::from_secs(3);
+
+/// An answer as a person or an agent asks for it.
+#[laravel::input]
+#[derive(Clone, Debug)]
+pub struct Wish {
+    #[validate(required)]
+    pub answer: VisitorChoice,
+    /// For `site`.
+    pub site: Option<Uuid>,
+    /// For `send`.
+    pub to: Option<String>,
+    /// For `page`. Without all three it is the standard page.
+    pub title: Option<String>,
+    pub text: Option<String>,
+    /// The version of a logo that this server has already, or a new picture in base64.
+    pub logo: Option<String>,
+}
+
+/// An answer that was checked, ready for its row.
+#[derive(Clone, Debug)]
+pub struct Checked {
+    answer: VisitorChoice,
+    site_id: Option<u64>,
+    address: Option<String>,
+    title: Option<String>,
+    text: Option<String>,
+    logo: Option<(Vec<u8>, String)>,
+}
+
+/// The server has a web server, and an agent new enough to change what it answers.
+pub fn supported(server: &Server) -> bool {
+    server.role.can_create_site() && has_agent(server, VISITORS_AGENT)
+}
+
+/// Why nothing can be changed on this server now, for the person who tries.
+pub fn refusal(server: &Server) -> Option<String> {
+    if !server.role.can_create_site() {
+        return Some("This server has no sites, and so no visitors.".into());
+    }
+    if server.status != ServerStatus::Ready
+        || server.ssh_user != agent::USER
+        || server.switching_agent
+        || server.agent_phase.is_some()
+    {
+        return Some("Switch this server to the Sokmo agent first.".into());
+    }
+    if server.agent_version.is_none() {
+        return Some("Sokmo is still getting to know this server. Try again in a few minutes.".into());
+    }
+    (!has_agent(server, VISITORS_AGENT)).then(|| {
+        format!(
+            "This needs sokmo-agent {} or newer. The server installs it by itself within a day.",
+            needed()
+        )
+    })
+}
+
+/// The agent version that this needs, such as `0.15.0`.
+pub fn needed() -> String {
+    let (major, minor, patch) = VISITORS_AGENT;
+    format!("{major}.{minor}.{patch}")
+}
+
+/// The sites of a server that can answer for it.
+pub async fn sites(server_id: u64) -> laravel::Result<Vec<Site>> {
+    Site::query()
+        .filter(Site::server_id.eq(server_id) & Site::setup_status.eq(SetupStatus::Ok))
+        .filter(Site::removing_at.is_null())
+        .with(Site::favicon_version)
+        .order_by(Site::domain)
+        .get()
+        .await
+}
+
+impl Wish {
+    /// Checks everything that the web server's file will hold. Each problem comes with its field.
+    pub async fn check(self, server: &Server, dns: &dyn Resolver) -> laravel::Result<Result<Checked, Problem>> {
+        let mut checked = Checked {
+            answer: self.answer,
+            site_id: None,
+            address: None,
+            title: None,
+            text: None,
+            logo: None,
+        };
+        let problem = match self.answer {
+            VisitorChoice::Nothing => None,
+            VisitorChoice::Site => match self.site {
+                None => Some(("site", "Choose a site.".to_owned())),
+                Some(id) => {
+                    let found = Site::query()
+                        .filter(Site::public_id.eq(id) & Site::server_id.eq(server.id))
+                        .filter(Site::setup_status.eq(SetupStatus::Ok) & Site::removing_at.is_null())
+                        .value(Site::id)
+                        .await?;
+                    checked.site_id = found;
+                    found
+                        .is_none()
+                        .then(|| ("site", "Choose a site that is set up on this server.".to_owned()))
+                }
+            },
+            VisitorChoice::Send => match visitors::parse_address(self.to.as_deref().unwrap_or_default()) {
+                Err(error) => Some(("to", format!("{error}."))),
+                Ok(to) => {
+                    let circle = leads_back(server, &to, dns).await?;
+                    checked.address = Some(to);
+                    circle.map(|why| ("to", why))
+                }
+            },
+            VisitorChoice::Page => {
+                let (title, text) = (words(self.title), words(self.text));
+                if title.is_some() || text.is_some() || self.logo.is_some() {
+                    match page(server, title, text, self.logo).await? {
+                        Err(problem) => Some(problem),
+                        Ok((own, logo)) => {
+                            checked.title = Some(own.title);
+                            checked.text = Some(own.text).filter(|text| !text.is_empty());
+                            checked.logo = logo;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+        };
+        Ok(match problem {
+            Some(problem) => Err(problem),
+            None => Ok(checked),
+        })
+    }
+}
+
+/// A field of [`Wish`], and what is wrong with it.
+pub type Problem = (&'static str, String);
+
+/// Browsers send a new line as two characters.
+fn words(text: Option<String>) -> Option<String> {
+    text.map(|text| text.replace("\r\n", "\n").replace('\r', "\n").trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+type Page = (OwnPage, Option<(Vec<u8>, String)>);
+
+async fn page(
+    server: &Server,
+    title: Option<String>,
+    text: Option<String>,
+    logo: Option<String>,
+) -> laravel::Result<Result<Page, Problem>> {
+    let own = OwnPage {
+        title: title.unwrap_or_default(),
+        text: text.unwrap_or_default(),
+        logo: None,
+    };
+    if let Err(error) = own.validate() {
+        let field = if error == visitors::VisitorsError::Title {
+            "title"
+        } else {
+            "text"
+        };
+        return Ok(Err((field, format!("{error}."))));
+    }
+    let Some(logo) = logo else { return Ok(Ok((own, None))) };
+    if logo.len() == 16 {
+        let kept = VisitorAnswer::query()
+            .filter(VisitorAnswer::server_id.eq(server.id) & VisitorAnswer::logo_version.eq(&logo))
+            .value(VisitorAnswer::logo)
+            .await?
+            .flatten();
+        return Ok(kept
+            .map(|bytes| (own, Some((bytes, logo))))
+            .ok_or_else(|| ("logo", "This logo is not here any more. Choose it again.".into())));
+    }
+    let Ok(bytes) = Base64::decode_vec(&logo) else {
+        return Ok(Err(("logo", "Choose the picture again.".into())));
+    };
+    Ok(self::logo(bytes)
+        .await?
+        .map(|logo| (own, Some(logo)))
+        .map_err(|why| ("logo", why)))
+}
+
+/// A picture that somebody chose, drawn again as a PNG, with its version.
+pub async fn logo(bytes: Vec<u8>) -> laravel::Result<Result<(Vec<u8>, String), String>> {
+    Ok(match status_images::clean(ImageKind::Logo, bytes).await? {
+        Err(refused) => Err(refused.to_string()),
+        Ok(clean) if clean.bytes.len() > LOGO_LIMIT => {
+            Err("This picture is too detailed. Choose one with fewer colours, or a smaller one.".into())
+        }
+        Ok(clean) => Ok((clean.bytes, clean.version)),
+    })
+}
+
+/// Why visitors would come back to this same server and still find no site.
+async fn leads_back(server: &Server, to: &str, dns: &dyn Resolver) -> laravel::Result<Option<String>> {
+    let Some(host) = visitors::address_host(to) else {
+        return Ok(None);
+    };
+    let used = Site::query()
+        .filter(Site::server_id.eq(server.id) & Site::removing_at.is_null())
+        .get()
+        .await?;
+    if used.iter().any(|site| site.hostnames().contains(&host))
+        || status_domains::panel_host().is_some_and(|panel| panel == host)
+        || status_domains::may_have_certificate(&host).await?
+    {
+        return Ok(None);
+    }
+    // Without an answer the DNS says nothing about the name, and the server closes a circle itself.
+    let Ok(Ok(found)) = tokio::time::timeout(LOOKUP, dns.addresses(&host)).await else {
+        return Ok(None);
+    };
+    Ok(if found.is_empty() {
+        Some(format!(
+            "{host} leads nowhere yet. Check the spelling, or add its DNS record first."
+        ))
+    } else if found.contains(&server.ip_address)
+        || server.second_ip_address.is_some_and(|address| found.contains(&address))
+    {
+        Some(format!(
+            "{host} leads to this same server, and no site here has it. Visitors would go round in circles."
+        ))
+    } else {
+        None
+    })
+}
+
+/// Gives the server these answers and remembers them. A question that is not named keeps its own.
+pub async fn change(
+    user: &User,
+    server: &Server,
+    wishes: Vec<(VisitorQuestion, Wish)>,
+    remote: &dyn Remote,
+    dns: &dyn Resolver,
+) -> laravel::Result<()> {
+    if let Some(why) = refusal(server) {
+        invalid!(visitors => why);
+    }
+    if wishes.is_empty() {
+        invalid!(visitors => "Choose an answer first.");
+    }
+    let mut checked = Vec::new();
+    let mut errors = InvalidInput::new();
+    for (question, wish) in wishes {
+        match wish.check(server, dns).await? {
+            Ok(answer) => checked.push((question, answer)),
+            Err((field, why)) => {
+                errors.add(format!("{}.{field}", question.engine().as_str()), why);
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.into());
+    }
+
+    let done = turn(server.id)?
+        .block(10.seconds())
+        .get(async || {
+            let mut wanted = all(&VisitorAnswer::on(server.id).await?);
+            for (question, answer) in &checked {
+                let slot = match question {
+                    VisitorQuestion::Address => &mut wanted.address,
+                    VisitorQuestion::Domain => &mut wanted.domain,
+                };
+                *slot = Some(answer.engine());
+            }
+            let result = async { send(&remote.connect(server).await?, &wanted).await }.await;
+            let outcome = if result.is_ok() { "succeeded" } else { "failed" };
+            db::transaction(async |_| {
+                if result.is_ok() {
+                    for (question, answer) in &checked {
+                        answer.keep(server.id, *question, true).await?;
+                    }
+                    // The server has the other answer now too.
+                    VisitorAnswer::query()
+                        .filter(VisitorAnswer::server_id.eq(server.id) & VisitorAnswer::applied_at.is_null())
+                        .update()
+                        .applied_at(laravel::now())
+                        .await?;
+                }
+                let meta = Some(described(&checked).await?);
+                AuditLog::for_team(user, server.team_id, "server.visitors", &server.name, outcome, meta).await
+            })
+            .await?;
+            Ok::<_, laravel::Error>(result)
+        })
+        .await;
+    match done {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => {
+            tracing::warn!(server_id = server.id, %error, "could not change what visitors without a site get");
+            invalid!(visitors => format!("Nothing changed for visitors. {error}"))
+        }
+        Err(error) if error.is::<cache::LockTimeout>() => {
+            invalid!(visitors => "Somebody else is changing this right now. Try again in a moment.")
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Gives a server the answers that wait: those of a new server, and those that take the place of a
+/// site before it goes.
+pub async fn apply_waiting(connection: &Connection, server: &Server) -> laravel::Result<()> {
+    if !supported(server) {
+        return Ok(());
+    }
+    turn(server.id)?
+        .block(3.minutes())
+        .get(async || {
+            let answers = VisitorAnswer::on(server.id).await?;
+            if answers.iter().all(|answer| answer.applied_at.is_some()) {
+                return Ok(());
+            }
+            send(connection, &all(&answers)).await?;
+            VisitorAnswer::query()
+                .filter(VisitorAnswer::server_id.eq(server.id) & VisitorAnswer::applied_at.is_null())
+                .update()
+                .applied_at(laravel::now())
+                .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+}
+
+/// A new server starts with the short page for both questions. The upkeep a few minutes later brings it
+/// there, see [`apply_waiting`].
+pub async fn start(server: &Server) -> laravel::Result<()> {
+    if !server.role.can_create_site() || !VisitorAnswer::on(server.id).await?.is_empty() {
+        return Ok(());
+    }
+    // One that was set up before and has sites is not new.
+    if Site::query().filter(Site::server_id.eq(server.id)).exists().await? {
+        return Ok(());
+    }
+    for question in VisitorQuestion::ALL {
+        create!(VisitorAnswer {
+            server_id: server.id,
+            question,
+            answer: VisitorChoice::Page,
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Puts this answer in the place of a site that goes. Its server gets it before the site leaves.
+pub async fn replace(user: &User, server: &Server, site: &Site, answer: &Checked) -> laravel::Result<()> {
+    let questions = VisitorAnswer::by_site(site.id).await?;
+    for question in &questions {
+        answer.keep(server.id, *question, false).await?;
+    }
+    let answers: Vec<_> = questions.iter().map(|question| (*question, answer.clone())).collect();
+    let mut meta = described(&answers).await?;
+    meta["instead_of"] = json!(site.domain);
+    AuditLog::for_team(
+        user,
+        server.team_id,
+        "server.visitors",
+        &server.name,
+        "started",
+        Some(meta),
+    )
+    .await?;
+    Ok(())
+}
+
+impl Checked {
+    fn engine(&self) -> Answer {
+        match (self.answer, self.site_id, &self.address) {
+            (VisitorChoice::Site, Some(id), _) => Answer::Site { id },
+            (VisitorChoice::Send, _, Some(to)) => Answer::Send { to: to.clone() },
+            (VisitorChoice::Nothing, ..) => Answer::Nothing,
+            _ => Answer::Page {
+                own: self.title.as_ref().map(|title| OwnPage {
+                    title: title.clone(),
+                    text: self.text.clone().unwrap_or_default(),
+                    logo: self.logo.as_ref().map(|(bytes, _)| Base64::encode_string(bytes)),
+                }),
+            },
+        }
+    }
+
+    pub fn is_site(&self, site: &Site) -> bool {
+        self.site_id == Some(site.id)
+    }
+
+    async fn keep(&self, server_id: u64, question: VisitorQuestion, applied: bool) -> laravel::Result<()> {
+        let (logo, logo_version) = self.logo.clone().unzip();
+        let applied_at = applied.then(laravel::now);
+        let row = VisitorAnswer::query()
+            .filter(VisitorAnswer::server_id.eq(server_id) & VisitorAnswer::question.eq(question))
+            .lock_for_update()
+            .first()
+            .await?;
+        // The lists of sites show which one answers, and ask only for the sites that changed.
+        let touched = [row.as_ref().and_then(|row| row.site_id), self.site_id];
+        match row {
+            Some(mut row) => {
+                update!(row {
+                    answer: self.answer,
+                    site_id: self.site_id,
+                    address: self.address.clone(),
+                    title: self.title.clone(),
+                    text: self.text.clone(),
+                    logo,
+                    logo_version,
+                    applied_at,
+                })
+                .await?;
+            }
+            None => {
+                create!(VisitorAnswer {
+                    server_id,
+                    question,
+                    answer: self.answer,
+                    site_id: self.site_id,
+                    address: self.address.clone(),
+                    title: self.title.clone(),
+                    text: self.text.clone(),
+                    logo,
+                    logo_version,
+                    applied_at,
+                })
+                .await?;
+            }
+        }
+        let touched: Vec<u64> = touched.into_iter().flatten().collect();
+        if !touched.is_empty() {
+            Site::query()
+                .filter(Site::id.is_in(touched))
+                .update()
+                .updated_at(laravel::now())
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+fn turn(server_id: u64) -> laravel::Result<cache::Lock> {
+    cache::lock(&format!("server:visitors:{server_id}"), 4.minutes())
+}
+
+async fn send(connection: &Connection, visitors: &Visitors) -> laravel::Result<()> {
+    commands::require(connection, &agent::visitors(visitors)?).await?;
+    Ok(())
+}
+
+/// For the audit log: what was chosen, without the words of the page.
+async fn described(answers: &[(VisitorQuestion, Checked)]) -> laravel::Result<Value> {
+    let mut meta = json!({});
+    for (question, answer) in answers {
+        let to = match answer.site_id {
+            Some(id) => Site::query().filter(Site::id.eq(id)).value(Site::domain).await?,
+            None => answer.address.clone(),
+        };
+        let own = answer.title.is_some();
+        meta[question.engine().as_str()] = json!({ "answer": answer.answer, "to": to, "own_page": own });
+    }
+    Ok(meta)
+}
