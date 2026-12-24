@@ -12,6 +12,8 @@
 //! 4. `switch`: point `current` at the release with `ln -sfn` plus `mv -T` (one atomic rename),
 //!    A release has the mark `.sokmo-not-live` from its download until its switch, and again after
 //!    step 8. Only the newest marked one stays.
+//!    Just before it, the release gets the hashed scripts and styles of the releases that were live
+//!    before, for pages that are still open.
 //! 5. `restart`: for Go, `./<bin> queue:restart` first, once (a warning if it fails), then
 //!    `systemctl restart <slug>-web.service <slug>-worker@1.service ...`, every worker instance.
 //! 6. `schedule_interrupt`: `./<bin> schedule:interrupt` (a warning if it fails).
@@ -1061,6 +1063,52 @@ prune_not_live() {
 }
 "#;
 
+/// A page that was open before a deploy still asks for the scripts and styles it was built with. So the
+/// release that goes live also gets those of the other releases that were live, as hard links, which take
+/// no space. Only files with a hash in their name: another content always has another name.
+/// `.sokmo-older-files` names what came from elsewhere. It is made anew each time and never handed on, so
+/// the files of a release that is gone stay for a few deploys at most.
+const OLDER_FILES: &str = r#"
+older_files() {
+  at=public/build/assets
+  list="$rel/.sokmo-older-files"
+  hashed='^[A-Za-z0-9_][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8}[.][a-z0-9]+([.](map|gz|br))?$'
+  for dir in public public/build "$at"; do
+    if [ -L "$rel/$dir" ]; then return 0; fi
+  done
+  if [ -f "$list" ]; then
+    if [ -d "$rel/$at" ]; then
+      grep -E "$hashed" "$list" | (cd "$rel/$at" && xargs rm -f --) || return 1
+    fi
+    rm -f -- "$list"
+  fi
+  for name in $(kept); do
+    from="releases/$name"
+    if [ "$name" = "$folder" ] || [ ! -d "$from/$at" ] || [ -L "$from/$at" ]; then continue; fi
+    if [ -f "$from/.sokmo-not-live" ] && [ "$name" != "$previous" ]; then continue; fi
+    not_its_own=/dev/null
+    if [ -f "$from/.sokmo-older-files" ]; then not_its_own="$from/.sokmo-older-files"; fi
+    find "$from/$at" -maxdepth 1 -type f | sed 's|.*/||' | grep -E "$hashed" | grep -vxF -f "$not_its_own" |
+      while read -r file; do
+        # A web server sends app.js.gz in place of app.js, so both have to come from one build.
+        plain=${file%.gz}
+        plain=${plain%.br}
+        if [ -e "$rel/$at/$file" ] || [ -e "$rel/$at/$plain" ]; then continue; fi
+        printf '%s\n' "$file"
+      done > "$list.new"
+    if [ ! -s "$list.new" ]; then continue; fi
+    mkdir -p -- "$rel/$at" || return 1
+    cat "$list.new" >> "$list" || return 1
+    (cd "$from/$at" && xargs sh -c 'ln -- "$@" "$0"' "$base/$rel/$at") < "$list.new" || return 1
+  done
+  rm -f -- "$list.new"
+  if [ -f "$list" ]; then
+    echo "Kept $(wc -l < "$list" | tr -d ' ') scripts and styles of earlier releases for pages that are still open"
+  fi
+}
+older_files || echo "Pages that are open now may miss their old scripts and styles." >&2
+"#;
+
 /// The build workflow writes one line, such as `Go 1.27.1`, next to the binary. Older builds have no such file.
 const BUILT_WITH: &str = r#"
 built_with() {
@@ -1379,7 +1427,7 @@ fi
 rm -f -- "$tmp/.artifact"
 {app_check}{views_check}rm -f -- "$tmp/.sokmo-release"
 printf '%s\n' "$folder" > "$tmp/.sokmo-release"
-rm -rf -- "$tmp/.sokmo-not-live"
+rm -rf -- "$tmp/.sokmo-not-live" "$tmp/.sokmo-older-files"
 : > "$tmp/.sokmo-not-live"
 rm -rf -- "$rel"
 mv -T -- "$tmp" "$rel"
@@ -1545,7 +1593,7 @@ elif [ -e current ]; then
   fail "current is not a symlink. Move it away by hand."
 fi
 echo "sokmo:previous=$previous"
-touch "$rel/.sokmo-release"
+{OLDER_FILES}touch "$rel/.sokmo-release"
 rm -f -- "$rel/.sokmo-not-live"
 ln -sfn "$rel" current.sokmo-new
 mv -T -- current.sokmo-new current

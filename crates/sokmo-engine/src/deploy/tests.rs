@@ -984,6 +984,125 @@ async fn builds_that_never_went_live_do_not_push_out_good_releases() {
     assert!(!not_live(10).exists());
 }
 
+/// Whoever opened a page before a deploy clicks on, and the page asks for the scripts it was built with.
+#[tokio::test]
+async fn an_open_page_still_finds_its_scripts_after_a_deploy() {
+    let lab = Lab::new("open-page");
+    let runner = lab.runner();
+    // Each build has a script of its own, one that is the same in all, and one without a hash.
+    let deploy = async |n: usize, status: u16| {
+        let assets = lab.root.join("staging").join(sha(n)).join("public/build/assets");
+        std::fs::create_dir_all(assets.join("deep")).unwrap();
+        for (name, text) in [
+            (format!("page-{n:08}.js"), format!("page {n}")),
+            (format!("page-{n:08}.js.map"), format!("map {n}")),
+            ("vendor-C9-fZCjQ.js".to_owned(), "vendor".to_owned()),
+            ("app.js".to_owned(), format!("app {n}")),
+            (format!("only{n}.js"), format!("no hash {n}")),
+            (format!("deep/page-{n:08}.js"), "deep".to_owned()),
+        ] {
+            std::fs::write(assets.join(name), text).unwrap();
+        }
+        let plan = lab.plan(Runtime::Rust, lab.artifact(&sha(n), Runtime::Rust, true), fast());
+        let outcome = run_deploy(&plan, &runner, &FakeHealthChecker::always(status), &mut |_| {}).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        outcome
+    };
+    let read = |name: &str| std::fs::read_to_string(lab.root.join("site/current/public/build/assets").join(name)).ok();
+    let has = |n: usize| read(&format!("page-{n:08}.js")) == Some(format!("page {n}"));
+
+    for n in 1..=3 {
+        assert!(matches!(deploy(n, 200).await, DeployOutcome::Succeeded { .. }));
+    }
+    assert!((1..=3).all(has));
+    assert_eq!(read("page-00000001.js.map").as_deref(), Some("map 1"));
+    assert_eq!(read("vendor-C9-fZCjQ.js").as_deref(), Some("vendor"));
+    // Without a hash, the name says nothing about the content.
+    assert_eq!(read("app.js").as_deref(), Some("app 3"));
+    assert_eq!(read("only1.js"), None);
+    // A link takes no space.
+    use std::os::unix::fs::MetadataExt;
+    let file = |n: usize| {
+        let release = lab.root.join("site/releases").join(sha(n));
+        std::fs::metadata(release.join("public/build/assets/page-00000001.js")).unwrap()
+    };
+    assert_eq!(file(1).ino(), file(3).ino());
+
+    // A release that was taken back leaves nothing in the one that serves.
+    assert!(matches!(deploy(4, 502).await, DeployOutcome::RolledBack { .. }));
+    assert_eq!(lab.current(), format!("releases/{}", sha(3)));
+    assert!((1..=3).all(has) && !has(4));
+
+    // Files are not handed on, so those of a release that is gone go too.
+    for n in 5..=9 {
+        assert!(matches!(deploy(n, 200).await, DeployOutcome::Succeeded { .. }));
+    }
+    assert_eq!(lab.releases(), [4, 5, 6, 7, 8, 9].map(sha));
+    assert!((5..=9).all(has));
+    assert!(![1, 2, 4].into_iter().any(has));
+    assert!(matches!(deploy(10, 200).await, DeployOutcome::Succeeded { .. }));
+    assert!((5..=10).all(has) && !has(3));
+
+    // Going back keeps the way for the pages of the release that was live.
+    let plan = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), &sha(6), fast()).unwrap();
+    assert!(matches!(
+        run_rollback(&plan, &runner, &FakeHealthChecker::always(200), &mut |_| {}).await,
+        RollbackOutcome::Succeeded { .. }
+    ));
+    assert_eq!(read("app.js").as_deref(), Some("app 6"));
+    assert!((6..=10).all(has));
+    // It had the files of the second one, whose release is gone.
+    assert!(!has(2) && !has(3));
+}
+
+/// The compressed file of another build would be sent in place of the new script.
+#[tokio::test]
+async fn an_older_file_never_stands_in_for_a_new_one() {
+    let lab = Lab::new("older-files");
+    let runner = lab.runner();
+    let health = FakeHealthChecker::always(200);
+    let at = |place: &str, n: usize| lab.root.join(place).join(sha(n)).join("public/build/assets");
+    let deploy = async |n: usize, files: &[(&str, &str)]| {
+        for (name, text) in files {
+            std::fs::create_dir_all(at("staging", n)).unwrap();
+            std::fs::write(at("staging", n).join(name), text).unwrap();
+        }
+        let plan = lab.plan(Runtime::Rust, lab.artifact(&sha(n), Runtime::Rust, true), fast());
+        let outcome = run_deploy(&plan, &runner, &health, &mut |_| {}).await;
+        assert!(matches!(outcome, DeployOutcome::Succeeded { .. }), "{outcome:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let read = |n: usize, name: &str| std::fs::read_to_string(at("site/releases", n).join(name)).ok();
+
+    // "settings" looks like a hash.
+    let old = [
+        ("app-settings.js", "old"),
+        ("app-settings.js.gz", "old, packed"),
+        ("chunk-Ab12Cd34.js", "chunk"),
+        ("chunk-Ab12Cd34.js.gz", "chunk, packed"),
+    ];
+    deploy(1, &old).await;
+    deploy(2, &[("app-settings.js", "new")]).await;
+    assert_eq!(read(2, "app-settings.js").as_deref(), Some("new"));
+    assert_eq!(read(2, "app-settings.js.gz"), None);
+    assert_eq!(read(2, "chunk-Ab12Cd34.js.gz").as_deref(), Some("chunk, packed"));
+
+    // A switch that was cut off can leave the mark on the live release. Its pages are open all the same.
+    std::fs::write(lab.root.join("site/current/.sokmo-not-live"), "").unwrap();
+    // This build has no scripts at all.
+    deploy(3, &[]).await;
+    assert_eq!(read(3, "app-settings.js").as_deref(), Some("new"));
+    assert_eq!(read(3, "chunk-Ab12Cd34.js").as_deref(), Some("chunk"));
+
+    // Nothing is written through a link.
+    let elsewhere = lab.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(at("staging", 4).parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, at("staging", 4)).unwrap();
+    deploy(4, &[]).await;
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
 #[tokio::test]
 async fn a_release_that_is_taken_back_pushes_out_no_good_one() {
     let lab = Lab::new("taken-back");
