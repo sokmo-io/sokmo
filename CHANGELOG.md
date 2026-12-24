@@ -1401,7 +1401,7 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.15.0 — not published yet
+### 0.15.0 — 2026-12-25
 
 - A change that takes a lasting PHP extension away asks Composer first whether the live release needs it. If so, nothing is
   changed. Xdebug and PCOV still end without a question.
@@ -1576,7 +1576,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   server: packages, sums and errors, at most 100 short lines, without what a package's own script prints.
 - `visitors apply` sets what people get who come to the server but not to a site, and tries it before it counts.
 
-### 0.14.0 — not published yet
+### 0.14.0 — not published, part of 0.15.0
 
 - A new job changes the PHP version of a live Laravel site. It installs the version when it is missing, checks the live
   release for it, and names the PHP extensions that are missing. The panel does not offer it yet.
@@ -1602,7 +1602,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   no longer keeps an unused PHP version from being removed.
 - Removing a site while its scheduler runs no longer leaves a failed unit in `systemctl list-units`.
 
-### 0.13.0 — not published yet
+### 0.13.0 — not published, part of 0.15.0
 
 - `site apply` also sets up Laravel PHP sites, each on its own PHP version: PHP-FPM in the same sandbox as other sites,
   a socket that only Caddy can open, workers and the scheduler. The panel does not offer PHP sites yet.
