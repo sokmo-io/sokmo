@@ -157,7 +157,7 @@ function Account({
                     question="Remove the DigitalOcean token?"
                     description="Sokmo can’t create droplets until you connect an account again. Your droplets and servers stay as they are. Delete the token at DigitalOcean too."
                     confirmLabel="Remove token"
-                    busyLabel="Removing…"
+                    busyLabel="Removing"
                     busy={busy}
                     onConfirm={() =>
                         router.delete('/digitalocean', {
@@ -397,7 +397,7 @@ function Order({
                 <FormAlert messages={[errors.attempt, errors.replaces, errors.price_monthly]} />
                 <ActionBar cancel="/servers" busy={form.processing}>
                     <Button type="submit" disabled={!catalog || missing_address !== null}>
-                        Create droplet…
+                        Create droplet
                     </Button>
                 </ActionBar>
             </form>
@@ -418,7 +418,7 @@ function Order({
                         <dd>{image?.name}</dd>
                     </dl>
                     <ActionBar cancel={() => setConfirming(false)} busy={form.processing} focusCancel>
-                        <Button loading={form.processing} loadingText="Creating…" onClick={create}>
+                        <Button loading={form.processing} loadingText="Creating" onClick={create}>
                             Create for {price(size.price_monthly)} a month
                         </Button>
                     </ActionBar>

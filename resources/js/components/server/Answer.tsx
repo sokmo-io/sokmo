@@ -155,7 +155,7 @@ export function Answer({
             );
             actions = manage && (
                 <Button variant="primary" onClick={() => onFix('disk')} aria-haspopup="dialog">
-                    Get the disk usage command…
+                    Get the disk usage command
                 </Button>
             );
             break;
@@ -193,7 +193,7 @@ export function Answer({
                 .join(' ');
             actions = manage && (
                 <Button href={`${tabHref(server.id, 'settings')}#limits`} variant="default">
-                    Change the limit…
+                    Change the limit
                 </Button>
             );
             break;

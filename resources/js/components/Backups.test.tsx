@@ -148,7 +148,7 @@ it('keeps the list calm, and opens the way, the facts and the actions of a copy'
         expect.stringMatching(/Read and sent in 2\smin$/),
         expect.stringContaining('Offsite (acme-files)'),
     ]);
-    expect(actions()).toEqual(['Delete', 'By hand', 'DownloadPreparing…', 'Restore']);
+    expect(actions()).toEqual(['Delete', 'By hand', 'DownloadPreparing', 'Restore']);
     inDialog('By hand');
     expect(text()).toContain('age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-2026.dump.age');
     expect(text()).toContain('createdb -T template0 shop_example_com_restored');
@@ -293,7 +293,7 @@ it('filters many sites, and sets the schedule of the ones that were picked', () 
     expect(names()).toEqual(['Site 1', 'Site 2', 'Site 3', 'Site 4', 'Site 5']);
     act(() => button('Select')!.click());
     act(() => button('Select all 5')!.click());
-    act(() => button('Set schedule…')!.click());
+    act(() => button('Set schedule')!.click());
     expect(radio('daily').checked).toBe(true);
     expect(picker('Keep each backup for').textContent).toContain('30 days');
     act(() => radio('off').click());

@@ -183,7 +183,7 @@ export function RestartOldFiles({
     serverId,
     serverName,
     rows,
-    children = 'Restart…',
+    children = 'Restart',
 }: {
     serverId: string;
     serverName: string;
@@ -211,7 +211,7 @@ export function RestartOldFiles({
             question={`Restart ${what} on ${serverName}?`}
             description={effects.filter(Boolean).join(' ')}
             confirmLabel="Restart"
-            busyLabel="Restarting…"
+            busyLabel="Restarting"
             confirmVariant="primary"
             busy={busy}
             onConfirm={() =>

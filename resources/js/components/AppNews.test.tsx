@@ -32,7 +32,7 @@ it('names an extension that PHP does not load, with a button that tries it again
     const imagick = { id: 'imagick', name: 'imagick', by: 'acme/images' };
     const gmp = { id: 'gmp', name: 'gmp', by: 'composer.json' };
     expect(text({ failing: [imagick] })).toBe(
-        'PHP does not load the extension imagick, which the package acme/images needs. Parts of the app can fail.Try againStarting…',
+        'PHP does not load the extension imagick, which the package acme/images needs. Parts of the app can fail.Try againStarting',
     );
     expect(text({ failing: [imagick, gmp] }, false)).toBe(
         'PHP does not load the extensions imagick and gmp, which release a1b2c3d needs. Parts of the app can fail.',

@@ -126,7 +126,7 @@ export function RemoveSite({ site, database, databaseHost, access }: RemoveSiteP
                             variant={typing ? 'destructive' : 'danger'}
                             disabled={(typing && !confirmed) || form.processing}
                             loading={form.processing}
-                            loadingText="Removing…"
+                            loadingText="Removing"
                         >
                             {!typing ? 'Continue' : error ? 'Retry deletion' : 'Delete site'}
                         </Button>

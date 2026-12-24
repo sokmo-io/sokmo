@@ -388,7 +388,7 @@ export function PairOrder({
                 </p>
                 <ActionBar cancel="/servers" busy={form.processing} className="w-auto! shrink-0 max-sm:*:flex-auto!">
                     <Button type="submit" disabled={!catalog || missing_address !== null}>
-                        Create both servers…
+                        Create both servers
                     </Button>
                 </ActionBar>
             </div>
@@ -432,7 +432,7 @@ export function PairOrder({
                         </dd>
                     </dl>
                     <ActionBar cancel={() => setConfirming(false)} busy={form.processing} focusCancel>
-                        <Button loading={form.processing} loadingText="Creating…" onClick={create}>
+                        <Button loading={form.processing} loadingText="Creating" onClick={create}>
                             Create both for {price(total)} a month
                         </Button>
                     </ActionBar>

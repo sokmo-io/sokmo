@@ -69,7 +69,7 @@ export default function ShowStatusPage({
                                     question={`Unpublish ${page.name}?`}
                                     description="The link and the badge stop working for visitors at once. You can publish it again at the same address."
                                     confirmLabel="Unpublish"
-                                    busyLabel="Unpublishing…"
+                                    busyLabel="Unpublishing"
                                     busy={busy === 'publish'}
                                     onConfirm={() => publish(false)}
                                 >
@@ -80,7 +80,7 @@ export default function ShowStatusPage({
                                     variant="primary"
                                     onClick={() => publish(true)}
                                     loading={busy === 'publish'}
-                                    loadingText="Publishing…"
+                                    loadingText="Publishing"
                                     disabled={page.sites.length === 0}
                                 >
                                     Publish
@@ -166,7 +166,7 @@ export default function ShowStatusPage({
                             question={`Delete ${page.name}?`}
                             description="The link and the badge stop working. Your sites, their uptime and their incidents stay."
                             confirmLabel="Delete page"
-                            busyLabel="Deleting…"
+                            busyLabel="Deleting"
                             busy={busy === 'delete'}
                             onConfirm={() => router.delete(`/status-pages/${page.id}`, visit('delete'))}
                         >
@@ -273,7 +273,7 @@ function DomainCard({
             <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
                 <DomainStatus domain={domain} published={page.published} record={record}>
                     {canManage && (
-                        <Button variant="default" size="sm" onClick={check} loading={checking} loadingText="Checking…">
+                        <Button variant="default" size="sm" onClick={check} loading={checking} loadingText="Checking">
                             Check now
                         </Button>
                     )}

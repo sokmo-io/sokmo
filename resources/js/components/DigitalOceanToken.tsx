@@ -102,7 +102,7 @@ export function DigitalOceanToken({
                 )}
             </Field>
             <ActionBar cancel={cancel} busy={form.processing}>
-                <Button type="submit" loading={form.processing} loadingText="Checking…">
+                <Button type="submit" loading={form.processing} loadingText="Checking">
                     {label}
                 </Button>
             </ActionBar>

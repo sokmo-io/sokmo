@@ -141,7 +141,7 @@ export function AttachStorage({
                                 type="submit"
                                 variant="primary"
                                 loading={form.processing}
-                                loadingText="Saving…"
+                                loadingText="Saving"
                                 disabled={disabled}
                             >
                                 {live && form.data.restart ? 'Save and restart' : 'Save'}

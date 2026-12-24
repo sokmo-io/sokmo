@@ -675,7 +675,7 @@ function Review({
                 </ul>
                 <FormAlert messages={Object.values(errors)} />
                 <ActionBar cancel={close} busy={saving}>
-                    <Button onClick={save} data-autofocus loading={saving} loadingText="Starting…">
+                    <Button onClick={save} data-autofocus loading={saving} loadingText="Starting">
                         {onlyJobs ? 'Save' : 'Try and save'}
                     </Button>
                 </ActionBar>

@@ -219,7 +219,7 @@ function PlanForm({
             )}
             <FormAlert messages={[errors.plan, errors.sites]} />
             <ActionBar cancel={onClose} busy={processing}>
-                <Button type="submit" variant="primary" loading={processing} loadingText="Saving…">
+                <Button type="submit" variant="primary" loading={processing} loadingText="Saving">
                     {off ? 'Turn off' : on ? 'Save schedule' : 'Turn on backups'}
                 </Button>
             </ActionBar>

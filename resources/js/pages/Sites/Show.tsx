@@ -460,7 +460,7 @@ export default function SitesShow({
                     </>
                 }
                 confirmLabel="Restart"
-                busyLabel="Restarting…"
+                busyLabel="Restarting"
                 icon="restart"
                 onConfirm={() => restart(kind)}
                 busy={restarting === kind}
@@ -479,7 +479,7 @@ export default function SitesShow({
             icon="settings"
             onClick={() => runSetup()}
             loading={settingUp}
-            loadingText="Starting…"
+            loadingText="Starting"
             className="self-end"
         >
             Run setup again
@@ -661,7 +661,7 @@ export default function SitesShow({
                             label={`More actions for ${site.name}`}
                             items={[
                                 {
-                                    label: deploying ? 'Deploying…' : 'Deploy now',
+                                    label: deploying ? 'Deploying' : 'Deploy now',
                                     icon: 'rocket',
                                     disabled: noDeploy || deploying,
                                     onSelect: () => previewDeploy(site.id),
@@ -796,7 +796,7 @@ export default function SitesShow({
                                     aria-keyshortcuts={ariaKeys('d')}
                                     onClick={() => previewDeploy(site.id)}
                                     loading={deploying}
-                                    loadingText="Deploying…"
+                                    loadingText="Deploying"
                                     disabled={noDeploy}
                                     className="max-sm:order-last"
                                 >
@@ -1328,7 +1328,7 @@ export default function SitesShow({
                         variant="destructive"
                         icon="restart"
                         loading={restarting !== null}
-                        loadingText="Restarting…"
+                        loadingText="Restarting"
                         onClick={() => restart(lastAsk.current)}
                     >
                         Restart
@@ -1690,7 +1690,7 @@ function SiteSettingsCard({
                             }}
                             busy={form.processing}
                         >
-                            <Button type="submit" loading={form.processing} loadingText="Saving…">
+                            <Button type="submit" loading={form.processing} loadingText="Saving">
                                 Save {plural(changedCount, 'change')}
                             </Button>
                         </ActionBar>
@@ -1851,7 +1851,7 @@ function SetupBanner({
                                     variant={hostKey ? 'default' : 'primary'}
                                     onClick={() => onRetry()}
                                     loading={busy}
-                                    loadingText="Retrying…"
+                                    loadingText="Retrying"
                                 >
                                     Retry setup
                                 </Button>

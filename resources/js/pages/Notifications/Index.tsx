@@ -590,7 +590,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
                 <Button
                     variant="destructive"
                     loading={busy !== null}
-                    loadingText={asking === 'rotate' ? 'Rotating…' : 'Deleting…'}
+                    loadingText={asking === 'rotate' ? 'Rotating' : 'Deleting'}
                     onClick={() => {
                         if (asking) {
                             sent.current = true;
@@ -650,7 +650,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
                                         icon={Send}
                                         onClick={() => request('test')}
                                         loading={busy === 'test'}
-                                        loadingText="Sending…"
+                                        loadingText="Sending"
                                         disabled={locked && busy !== 'test'}
                                     >
                                         Send test
@@ -698,7 +698,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
                             icon={Send}
                             onClick={() => request('test')}
                             loading={busy === 'test'}
-                            loadingText="Sending…"
+                            loadingText="Sending"
                             disabled={busy !== null && busy !== 'test'}
                         >
                             Send test
@@ -1010,7 +1010,7 @@ function AddChannel({ types, eventTypes, signal, mailReady, onClose }: AddChanne
                 />
 
                 <ActionBar sticky cancel={onClose} busy={form.processing}>
-                    <Button type="submit" loading={form.processing} loadingText="Adding…">
+                    <Button type="submit" loading={form.processing} loadingText="Adding">
                         Add channel
                     </Button>
                 </ActionBar>
@@ -1180,7 +1180,7 @@ function EditChannel({
                 onChange={(changes) => form.setData((data) => ({ ...data, ...changes }))}
             />
             <ActionBar sticky cancel={onDone} busy={form.processing}>
-                <Button type="submit" loading={form.processing} loadingText="Saving…" disabled={!form.isDirty}>
+                <Button type="submit" loading={form.processing} loadingText="Saving" disabled={!form.isDirty}>
                     Save changes
                 </Button>
             </ActionBar>

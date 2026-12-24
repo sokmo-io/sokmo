@@ -69,7 +69,7 @@ function Steps({ invitation }: { invitation: OpenInvitation }) {
         case 'join':
             return (
                 <Intro invitation={invitation}>
-                    <Go label="Join team" busyLabel="Joining…" visit={(done) => router.post('/invitation', {}, done)} />
+                    <Go label="Join team" busyLabel="Joining" visit={(done) => router.post('/invitation', {}, done)} />
                 </Intro>
             );
         case 'switch_account':
@@ -126,7 +126,7 @@ function WrongAccount({ invitation }: { invitation: OpenInvitation }) {
             </div>
             <Go
                 label="Sign out and continue"
-                busyLabel="Signing out…"
+                busyLabel="Signing out"
                 visit={(done) => router.delete('/invitation/session', done)}
             />
             <Button href="/" variant="invisible" className="self-center">
@@ -216,7 +216,7 @@ function NewAccount({ email }: { email: string }) {
                 )}
             </Field>
             <ActionBar>
-                <Button type="submit" loading={form.processing} loadingText="Joining…">
+                <Button type="submit" loading={form.processing} loadingText="Joining">
                     Create account and join
                 </Button>
             </ActionBar>

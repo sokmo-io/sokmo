@@ -138,7 +138,7 @@ export function ChangeExtensions({
                         aria-describedby={refused ? why : undefined}
                         data-autofocus={refused ? undefined : ''}
                         loading={sending}
-                        loadingText="Starting…"
+                        loadingText="Starting"
                     >
                         {adds ? 'Add' : 'Remove'} {ids.length > 1 ? plural(ids.length, 'extension') : what}
                     </Button>

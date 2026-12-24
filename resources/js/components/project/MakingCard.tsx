@@ -231,7 +231,7 @@ function Stopped({ pair, role, manage }: { pair: MakingPair; role: 'app' | 'data
                     <Button
                         variant={failure?.scopes ? 'default' : 'primary'}
                         loading={busy}
-                        loadingText="Trying…"
+                        loadingText="Trying"
                         onClick={retry}
                     >
                         Try again

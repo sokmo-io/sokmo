@@ -126,14 +126,14 @@ it('asks for a token with exactly the listed scopes, and never sends an empty on
 it('shows the price before it creates one droplet with the same attempt', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     act(() => root.render(<CreateDroplet {...props} />));
-    act(() => button('Create droplet…')!.click());
+    act(() => button('Create droplet')!.click());
     expect(text()).toContain('Pick a region.');
     expect(text()).toContain('Pick a size.');
 
     fill(field('Name'), 'sg-prod-1');
     pick('Region', 'New York 3');
     act(() => document.querySelector<HTMLInputElement>('input[value="s-1vcpu-1gb"]')!.click());
-    act(() => button('Create droplet…')!.click());
+    act(() => button('Create droplet')!.click());
     expect(post).not.toHaveBeenCalled();
     expect(text()).toContain('Create sg-prod-1 for $5.00 a month?');
     expect(text()).toContain('DigitalOcean bills you, not Sokmo');

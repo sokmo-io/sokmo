@@ -167,7 +167,7 @@ function Leftover({
                         variant="default"
                         onClick={remove}
                         loading={sending || removes}
-                        loadingText="Removing…"
+                        loadingText="Removing"
                     >
                         Remove PHP {version}
                     </Button>
@@ -350,7 +350,7 @@ export function ChangePhp({
                 </ul>
                 <FormAlert messages={[errors.version]} />
                 <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" disabled={!chosen} loading={form.processing} loadingText="Starting…">
+                    <Button type="submit" disabled={!chosen} loading={form.processing} loadingText="Starting">
                         {chosen ? `Try PHP ${chosen.version}` : 'Choose a version'}
                     </Button>
                 </ActionBar>

@@ -152,7 +152,7 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                             variant="default"
                             onClick={() => check.post(CHECKS, { preserveScroll: true })}
                             loading={check.processing}
-                            loadingText="Checking…"
+                            loadingText="Checking"
                             disabled={active}
                         >
                             Check now

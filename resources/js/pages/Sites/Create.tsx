@@ -1449,7 +1449,7 @@ export default function SitesCreate({
                                         variant="primary"
                                         disabled={!hasBranch || waiting || !ready.length}
                                         loading={form.processing}
-                                        loadingText="Creating…"
+                                        loadingText="Creating"
                                     >
                                         Create site
                                     </Button>

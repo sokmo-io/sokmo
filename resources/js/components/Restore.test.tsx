@@ -112,11 +112,11 @@ function show(restore: Restore | null, more: Partial<SiteBackups> = {}) {
     act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={backups} />));
 }
 const text = () => document.body.textContent ?? '';
-// A button that can load also holds the words it shows then, such as "RestoreStarting…".
+// A button that can load also holds the words it shows then, such as "RestoreStarting".
 const buttons = (label: string) =>
     Array.from(document.querySelectorAll('button')).filter((item) => {
         const words = item.textContent?.trim() ?? '';
-        return words.startsWith(label) && /^([A-Z].*…)?$/.test(words.slice(label.length));
+        return words.startsWith(label) && /^([A-Z].*)?$/.test(words.slice(label.length));
     });
 const inDialog = (label: string) => buttons(label).find((item) => item.closest('dialog[open]'))!;
 

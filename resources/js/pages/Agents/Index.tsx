@@ -216,7 +216,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                 }}
                 busy={form.processing}
             >
-                <Button type="submit" icon={Plus} loading={form.processing} loadingText="Creating…">
+                <Button type="submit" icon={Plus} loading={form.processing} loadingText="Creating">
                     Create token
                 </Button>
             </ActionBar>
@@ -794,7 +794,7 @@ function RevokeButton({
                     <Button
                         variant="destructive"
                         loading={busy}
-                        loadingText="Revoking…"
+                        loadingText="Revoking"
                         onClick={() => {
                             confirmed.current = true;
                             onConfirm();

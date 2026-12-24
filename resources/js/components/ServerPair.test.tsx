@@ -109,11 +109,11 @@ it('shows the price of each server and the sum before it orders both', () => {
     const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     act(() => root.render(<CreateDroplet {...order} />));
     expect([chosen('servers'), chosen('app_size'), chosen('database_size')]).toEqual(['two', 's-2gb', 's-4gb']);
-    press('Create both servers…');
+    press('Create both servers');
     expect(text()).toContain('Pick a region.');
 
     pick('RegionThe same for both', 'Frankfurt 1');
-    press('Create both servers…');
+    press('Create both servers');
     expect(text()).toContain('Create both servers for $36.10 a month?');
     expect(text()).toMatch(/app-1.*\$12\.00.*db-1.*\$24\.10.*Both, a month\$36\.10/);
     expect(post).not.toHaveBeenCalled();
@@ -157,7 +157,7 @@ it('puts a size from the whole list on the card, and says what the server refuse
     choose('app_all_sizes', 's-1gb');
     expect(chosen('app_size')).toBe('s-1gb');
     pick('RegionThe same for both', 'Amsterdam 3');
-    press('Create both servers…');
+    press('Create both servers');
     press('Create both for');
     expect(text()).toContain('The price changed. Look at it again.');
 });
@@ -169,7 +169,7 @@ it('makes one server alone as before', () => {
     expect(chosen('role')).toBe('app');
     choose('servers', 'one');
     expect(document.querySelector('input[name="role"]')).toBeNull();
-    expect(text()).toContain('Create droplet…');
+    expect(text()).toContain('Create droplet');
 });
 
 const step = (label: string, status: 'ok' | 'running' | 'failed' | 'pending' = 'ok') => ({ label, status });

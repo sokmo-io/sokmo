@@ -515,7 +515,7 @@ export function EnvironmentPanel({
                                 }
                                 confirmLabel="Show them"
                                 confirmVariant="primary"
-                                busyLabel="Saving…"
+                                busyLabel="Saving"
                                 onConfirm={showSettings}
                                 busy={showing}
                             >
@@ -537,7 +537,7 @@ export function EnvironmentPanel({
                         question={`Restart ${site.name}?`}
                         description={`Sokmo writes the saved .env, restarts the web service, workers and scheduler for ${site.domain}, then checks ${healthPath}. Requests may briefly fail.`}
                         confirmLabel="Restart the app"
-                        busyLabel="Restarting…"
+                        busyLabel="Restarting"
                         onConfirm={restart}
                         busy={restarting}
                         disabled={locked}
@@ -761,7 +761,7 @@ export function EnvironmentPanel({
                                     }
                                     confirmLabel={live && restartOnSave ? 'Remove and restart' : 'Remove key'}
                                     disabled={locked || form.processing}
-                                    busyLabel="Removing…"
+                                    busyLabel="Removing"
                                     dialogIcon="env"
                                     variant="invisible"
                                     className="mr-auto text-danger-fg! hover:bg-danger-muted!"
@@ -778,7 +778,7 @@ export function EnvironmentPanel({
                                     variant="primary"
                                     disabled={locked || removing !== null}
                                     loading={form.processing}
-                                    loadingText="Saving…"
+                                    loadingText="Saving"
                                 >
                                     {metadataOnly ? 'Make secret' : live && restartOnSave ? 'Save and restart' : 'Save'}
                                 </Button>

@@ -1353,7 +1353,7 @@ export function pages({
         {
             name: 'server-settings',
             path: `/servers/${longServer}/settings`,
-            open: ['Edit provider', 'Move…', 'Remove server'],
+            open: ['Edit provider', 'Move', 'Remove server'],
         },
         { name: 'server', path: `/servers/${server}` },
         {

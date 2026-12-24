@@ -63,7 +63,7 @@ export function StartDialog({
                 </Field>
                 <FormAlert messages={[errors.backup]} />
                 <ActionBar cancel={close} busy={form.processing}>
-                    <Button type="submit" variant="primary" loading={form.processing} loadingText="Starting…">
+                    <Button type="submit" variant="primary" loading={form.processing} loadingText="Starting">
                         Back up now
                     </Button>
                 </ActionBar>

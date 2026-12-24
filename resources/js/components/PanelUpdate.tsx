@@ -255,7 +255,7 @@ export function NewReleaseCard({
                             question={`Update Sokmo to ${release.version}?`}
                             description={`Running deploys and setups finish first, and new ones wait. The panel is away for a moment while it restarts. Your apps keep running. The database is backed up first, and if the new version doesn’t start, v${panel_version} comes back.`}
                             confirmLabel="Update now"
-                            busyLabel="Starting…"
+                            busyLabel="Starting"
                             busy={processing}
                             onConfirm={() => post(UPDATE, { preserveScroll: true })}
                         >

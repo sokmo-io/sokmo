@@ -87,7 +87,7 @@ function KeyButton({ first, reload }: { first: boolean; reload: string[] }) {
                 size="sm"
                 variant={first ? 'primary' : 'default'}
                 loading={busy}
-                loadingText="Preparing…"
+                loadingText="Preparing"
                 onClick={download}
             >
                 {first ? 'Download the key' : 'Download again'}
@@ -183,7 +183,7 @@ export function AgentNotice({ servers }: { servers: OldServer[] }) {
                         size="sm"
                         variant="primary"
                         loading={server.switching || starting}
-                        loadingText="Switching…"
+                        loadingText="Switching"
                         onClick={() =>
                             router.post(
                                 `/servers/${server.id}/agent`,
@@ -474,7 +474,7 @@ function BackupRow({
                         size="sm"
                         variant="default"
                         loading={busy}
-                        loadingText="Stopping…"
+                        loadingText="Stopping"
                         onClick={stop}
                         className="relative z-[1]"
                     >
@@ -678,7 +678,7 @@ function DetailsDialog({
                             </Button>
                         )}
                         {saved && canManage && shown.storage && (
-                            <Button variant="default" loading={busy} loadingText="Preparing…" onClick={download}>
+                            <Button variant="default" loading={busy} loadingText="Preparing" onClick={download}>
                                 Download
                             </Button>
                         )}
@@ -823,7 +823,7 @@ function DeleteDialog({ backup, onClose }: { backup: Backup | null; onClose: () 
                 <Button
                     variant={saved ? 'destructive' : 'primary'}
                     loading={busy}
-                    loadingText={saved && !listOnly ? 'Deleting…' : 'Removing…'}
+                    loadingText={saved && !listOnly ? 'Deleting' : 'Removing'}
                     onClick={remove}
                 >
                     {saved && !listOnly ? 'Delete backup' : 'Remove from list'}

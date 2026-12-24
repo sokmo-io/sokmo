@@ -242,7 +242,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                             type="submit"
                                             icon="github"
                                             loading={leaving}
-                                            loadingText="Opening GitHub…"
+                                            loadingText="Opening GitHub"
                                         >
                                             Register on GitHub
                                         </Button>
@@ -397,7 +397,7 @@ function OrganizationForm({ current }: { current: string | null }) {
                 }
                 busy={busy}
             >
-                <Button type="submit" loading={busy} loadingText="Switching…">
+                <Button type="submit" loading={busy} loadingText="Switching">
                     {value.trim() === '' ? 'Use my account' : 'Use this organization'}
                 </Button>
             </ActionBar>

@@ -56,7 +56,7 @@ export default function NoTeam() {
                         )}
                     </Field>
                     <ActionBar>
-                        <Button type="submit" loading={form.processing} loadingText="Creating…">
+                        <Button type="submit" loading={form.processing} loadingText="Creating">
                             Create team
                         </Button>
                     </ActionBar>

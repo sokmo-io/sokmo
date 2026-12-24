@@ -165,7 +165,7 @@ export function ServerProject({
                 onClick={() => setOpen(true)}
             >
                 {/* The padding leaves room below the letters, which `truncate` would cut off. */}
-                <span className="-my-1 block truncate py-1">{row ? 'Move…' : name}</span>
+                <span className="-my-1 block truncate py-1">{row ? 'Move' : name}</span>
             </Button>
             <MoveToProject
                 open={open}

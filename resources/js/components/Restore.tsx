@@ -147,7 +147,7 @@ export function RestoreStartDialog({
                     variant={tight ? 'default' : 'primary'}
                     data-autofocus={!tight || undefined}
                     loading={busy}
-                    loadingText="Starting…"
+                    loadingText="Starting"
                     onClick={() => backup && router.post(`/backups/${backup.id}/restore`, {}, visit(close))}
                 >
                     {tight ? 'Try anyway' : 'Restore'}
@@ -212,7 +212,7 @@ export function RestoreCard({
                             <Button
                                 variant="default"
                                 loading={busy}
-                                loadingText="Stopping…"
+                                loadingText="Stopping"
                                 onClick={() => router.delete(`${path}/run`, visit())}
                             >
                                 Stop
@@ -242,7 +242,7 @@ export function RestoreCard({
                             <Button
                                 variant="default"
                                 loading={busy}
-                                loadingText="Starting…"
+                                loadingText="Starting"
                                 onClick={() => router.post(`/backups/${restore.backup_id}/restore`, {}, visit())}
                             >
                                 Try again
@@ -578,7 +578,7 @@ function SwitchDialog({
                         variant="primary"
                         disabled={!confirmed}
                         loading={form.processing}
-                        loadingText="Switching…"
+                        loadingText="Switching"
                     >
                         Switch the site
                     </Button>
@@ -639,7 +639,7 @@ function GoBackDialog({
                 <Button
                     variant="primary"
                     loading={busy}
-                    loadingText="Going back…"
+                    loadingText="Going back"
                     onClick={() => router.delete(`/restores/${restore.id}/switch`, visit(close))}
                 >
                     Go back to the old data
@@ -696,7 +696,7 @@ function RemoveDialog({
                 <Button
                     variant="destructive"
                     loading={busy}
-                    loadingText="Removing…"
+                    loadingText="Removing"
                     onClick={() => router.delete(`/restores/${restore.id}`, visit(close))}
                 >
                     Remove database

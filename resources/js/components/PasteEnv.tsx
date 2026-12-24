@@ -195,7 +195,7 @@ function Body({
                 </Field>
                 {leftOut}
                 <ActionBar cancel={onClose} busy={busy}>
-                    <Button type="submit" loading={busy} loadingText="Comparing…">
+                    <Button type="submit" loading={busy} loadingText="Comparing">
                         {count > 0 ? `Check ${plural(count, 'key')}` : 'Check the keys'}
                     </Button>
                 </ActionBar>
@@ -252,7 +252,7 @@ function Body({
                 {same.length === compared.length ? (
                     <Button onClick={onClose}>Nothing to save</Button>
                 ) : (
-                    <Button disabled={chosen.size === 0 || locked} loading={busy} loadingText="Saving…" onClick={save}>
+                    <Button disabled={chosen.size === 0 || locked} loading={busy} loadingText="Saving" onClick={save}>
                         {`Save ${plural(chosen.size, 'key')}${live && restart ? ' and restart' : ''}`}
                     </Button>
                 )}

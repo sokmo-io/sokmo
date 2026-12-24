@@ -53,7 +53,7 @@ export function RestartRow({
             serverName={server.name}
             rows={[...restarts.phpSites, ...restarts.services]}
         >
-            {both ? 'Restart both…' : 'Restart…'}
+            {both ? 'Restart both' : 'Restart'}
         </RestartOldFiles>
     );
     const waits = restarts.server === true || partsNeedRestart(restarts);
@@ -70,9 +70,7 @@ export function RestartRow({
                     ) : restarts.server ? (
                         <Line
                             action={
-                                onFix && (
-                                    <FixButton onClick={() => onFix('restart')}>Get the restart command…</FixButton>
-                                )
+                                onFix && <FixButton onClick={() => onFix('restart')}>Get the restart command</FixButton>
                             }
                         >
                             <span className="inline-flex items-center gap-1.5 text-attention-fg">
@@ -146,7 +144,7 @@ export function RestartRow({
                         <Line
                             action={
                                 onFix && (
-                                    <FixButton onClick={() => onFix('services')}>Get the restart command…</FixButton>
+                                    <FixButton onClick={() => onFix('services')}>Get the restart command</FixButton>
                                 )
                             }
                         >

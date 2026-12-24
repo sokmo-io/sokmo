@@ -57,7 +57,7 @@ export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: N
                                 variant="default"
                                 icon="refresh"
                                 loading={sending.length > 0}
-                                loadingText="Starting…"
+                                loadingText="Starting"
                                 onClick={() => retry(failing.flatMap(({ id }) => (id ? [id] : [])))}
                             >
                                 Try again

@@ -43,7 +43,7 @@ export function Reaction({
             size={size}
             variant={taken || quiet ? 'default' : 'primary'}
             loading={busy}
-            loadingText="Saving…"
+            loadingText="Saving"
             onClick={send}
             aria-label={taken ? `Nobody is on ${outage.name}` : `I am on it: ${outage.name}`}
         >

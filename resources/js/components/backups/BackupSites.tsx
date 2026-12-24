@@ -440,7 +440,7 @@ export function SitesView({
                         aria-haspopup="dialog"
                         onClick={() => setPlanning([...selection.chosen])}
                     >
-                        Set schedule…
+                        Set schedule
                     </Button>
                 </ChosenBar>
             </Card>

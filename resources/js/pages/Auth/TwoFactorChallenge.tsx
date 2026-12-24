@@ -134,7 +134,7 @@ export default function TwoFactorChallenge({
                                 )}
                             </Field>
                         )}
-                        <Button type="submit" loading={form.processing} loadingText="Verifying…">
+                        <Button type="submit" loading={form.processing} loadingText="Verifying">
                             Verify
                         </Button>
                     </form>

@@ -111,7 +111,7 @@ export function WorkflowHelp({ repository, branch, packages, files, again, busy,
                             <Button external newTab variant="default" href={github.href}>
                                 {github.filled ? 'Add it on GitHub' : 'Open GitHub'}
                             </Button>
-                            <Button variant="invisible" loading={busy} loadingText="Checking…" onClick={again}>
+                            <Button variant="invisible" loading={busy} loadingText="Checking" onClick={again}>
                                 I added it
                             </Button>
                         </div>
