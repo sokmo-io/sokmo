@@ -6,6 +6,7 @@ pub mod backup_retention;
 pub mod backups;
 pub mod builds;
 pub mod connect;
+pub mod database_answers;
 pub mod database_logins;
 pub mod database_passwords;
 pub mod database_people;

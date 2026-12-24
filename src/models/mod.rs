@@ -5,6 +5,7 @@ mod backup_plan;
 mod backup_restore;
 mod connect_token;
 mod daemon;
+mod database_monitor;
 mod deployment;
 mod deployment_change;
 mod digitalocean_account;
@@ -59,6 +60,7 @@ pub use backup_restore::{
 };
 pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
+pub use database_monitor::DatabaseMonitor;
 pub use deployment::{
     Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,
 };

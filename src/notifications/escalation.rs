@@ -109,7 +109,7 @@ fn still_down(outages: &[Outage]) -> Message {
         url: Some(panel_url(&url)),
         facts: outages
             .iter()
-            .map(|outage| Fact::new(outage.name(), format!("Down for {}", down_for(outage))))
+            .map(|outage| Fact::new(&outage.name(), format!("Down for {}", down_for(outage))))
             .collect(),
     }
 }

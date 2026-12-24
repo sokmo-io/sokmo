@@ -63,7 +63,7 @@ const down = (n: number): OverviewTrouble => ({
 const large: OverviewPageProps = {
     summary: {
         sites: { down: 7, slow: 10, deploying: 5, waiting: 7, up: 371 },
-        servers: { total: 20, waiting: 0, unreachable: 0, failed: 0 },
+        servers: { total: 20, waiting: 0, unreachable: 0, failed: 0, stopped: 0 },
         last_check_seconds: 20,
     },
     troubles: Array.from({ length: 7 }, (_, n) => down(n)),

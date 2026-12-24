@@ -9,7 +9,9 @@ use laravel::str::Uuid;
 use laravel::task;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
+use sokmo_engine::database::DatabaseKind;
 
+use crate::actions::database_answers;
 use crate::http::resources::METRICS_FRESH_SECONDS;
 use crate::models::{Server, ServerMetric, ServerRole, ServerStatus, SiteStatus};
 
@@ -91,6 +93,8 @@ pub struct ServerCounts {
     pub waiting: usize,
     pub unreachable: usize,
     pub failed: usize,
+    /// Those with a database program that takes no connections.
+    pub stopped: usize,
 }
 
 #[derive(Serialize)]
@@ -141,6 +145,16 @@ pub enum Trouble {
         server_name: String,
         step: i16,
     },
+    /// The database programs of a server that take no connections.
+    Database {
+        server_id: Uuid,
+        server_name: String,
+        programs: Vec<DatabaseKind>,
+        since: Option<Timestamp>,
+        /// How many sites use them, on any server, and how many of those are down.
+        sites: i64,
+        down: i64,
+    },
     Alerts {
         server_id: Uuid,
         server_name: String,
@@ -174,6 +188,7 @@ pub enum Trouble {
 pub enum ServerProblem {
     Unreachable,
     Failed,
+    Database,
     Alerts,
 }
 
@@ -235,6 +250,8 @@ struct MapServer {
     unreachable_since: Option<Timestamp>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     open_alerts: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stopped: Vec<DatabaseKind>,
     states: States,
     /// Sites that are down, or that could not be set up or deleted.
     failing: usize,
@@ -311,6 +328,7 @@ impl FoundSite {
 
 struct Host {
     server: Server,
+    stopped: Option<StoppedPrograms>,
     sites: Vec<FoundSite>,
 }
 
@@ -357,22 +375,54 @@ impl Host {
             (0, states.down)
         } else if self.server.status == ServerStatus::Failed {
             (1, 0)
-        } else if states.down > 0 {
+        } else if self.stopped.is_some() {
             (2, states.down)
+        } else if states.down > 0 {
+            (3, states.down)
         } else if failing > 0 {
-            (3, failing)
+            (4, failing)
         } else if !self.server.metric_alerts.open().is_empty() {
-            (4, 0)
+            (5, 0)
         } else if states.slow > 0 {
-            (5, states.slow)
+            (6, states.slow)
         } else if self.server.status != ServerStatus::Ready {
-            (6, 0)
+            (7, 0)
         } else if states.unsettled() {
-            (7, states.deploying)
+            (8, states.deploying)
         } else {
             return None;
         };
         Some((rank, Reverse(sites)))
+    }
+}
+
+#[derive(Clone, Default)]
+struct StoppedPrograms {
+    programs: Vec<DatabaseKind>,
+    since: Option<Timestamp>,
+    sites: i64,
+    down: i64,
+}
+
+impl StoppedPrograms {
+    /// By the ID of the server.
+    async fn on(servers: &[Server]) -> laravel::Result<HashMap<u64, Self>> {
+        let ids: Vec<u64> = servers.iter().map(|server| server.id).collect();
+        let mut found = HashMap::new();
+        for (id, monitors) in database_answers::stopped_on(&ids).await? {
+            let mut here = Self {
+                since: monitors.iter().map(|monitor| monitor.failing_since).min(),
+                ..Self::default()
+            };
+            for monitor in &monitors {
+                let (sites, down) = database_answers::uses(id, monitor.program()).await?;
+                here.programs.push(monitor.program());
+                here.sites += sites;
+                here.down += down;
+            }
+            found.insert(id, here);
+        }
+        Ok(found)
     }
 }
 
@@ -386,6 +436,7 @@ impl FleetMap {
                 .get(),
         )?;
         Server::load_latest_metric(&mut servers).await?;
+        let mut stopped = StoppedPrograms::on(&servers).await?;
         let states = States::of(&found);
         let last_check = found.iter().filter_map(|site| site.checked_at).max();
 
@@ -397,6 +448,7 @@ impl FleetMap {
             .into_iter()
             .map(|server| Host {
                 sites: by_server.remove(&server.id.cast_signed()).unwrap_or_default(),
+                stopped: stopped.remove(&server.id),
                 server,
             })
             .collect();
@@ -414,6 +466,7 @@ impl FleetMap {
                 .iter()
                 .filter(|host| host.server.unreachable_since().is_some())
                 .count(),
+            stopped: stopped_hosts(&hosts).len(),
         };
         let mut troubles = troubles(&hosts);
         let troubles_total = troubles.len();
@@ -487,9 +540,10 @@ fn names<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
     names.take(NAMES).cloned().collect()
 }
 
-/// One line for each cause: what is down, with the most sites first, then servers, then what can wait.
+/// One line for each cause: databases that stopped, what is down, with the most sites first, then servers, then what can wait.
 fn troubles(hosts: &[Host]) -> Vec<Trouble> {
-    let mut lines = down(hosts);
+    let mut lines = stopped_databases(hosts);
+    lines.extend(down(hosts));
     lines.extend(failed_servers(hosts));
     lines.extend(warnings(hosts));
     lines
@@ -541,7 +595,7 @@ fn down(hosts: &[Host]) -> Vec<Trouble> {
     }
 
     for host in reachable() {
-        let Host { server, sites } = host;
+        let Host { server, sites, .. } = host;
         if host.own(together).len() >= FOLD_FROM {
             // The link shows all of them, so they all count.
             let (down, failing) = (host.down(), host.failing());
@@ -615,6 +669,28 @@ fn failed_servers(hosts: &[Host]) -> Vec<Trouble> {
         step: host.server.provision_step,
     }));
     lines
+}
+
+fn stopped_hosts(hosts: &[Host]) -> Vec<&Host> {
+    hosts
+        .iter()
+        .filter(|host| host.stopped.is_some() && host.server.unreachable_since().is_none())
+        .collect()
+}
+
+/// Before the sites: it is why some of them are down.
+fn stopped_databases(hosts: &[Host]) -> Vec<Trouble> {
+    fold(&stopped_hosts(hosts), ServerProblem::Database, |host| {
+        let stopped = host.stopped.clone().unwrap_or_default();
+        Trouble::Database {
+            server_id: host.server.public_id,
+            server_name: host.server.name.clone(),
+            programs: stopped.programs,
+            since: stopped.since,
+            sites: stopped.sites,
+            down: stopped.down,
+        }
+    })
 }
 
 fn warnings(hosts: &[Host]) -> Vec<Trouble> {
@@ -708,11 +784,12 @@ impl ServerMap {
 impl From<Host> for MapServer {
     fn from(host: Host) -> Self {
         let failing = host.failing();
-        let Host { server, sites } = host;
+        let Host { server, stopped, sites } = host;
         let states = States::of(&sites);
         Self {
             unreachable_since: server.unreachable_since(),
             open_alerts: server.metric_alerts.open(),
+            stopped: stopped.map(|stopped| stopped.programs).unwrap_or_default(),
             id: server.public_id,
             name: server.name,
             role: server.role,

@@ -288,6 +288,7 @@ export default function SitesShow({
     storage_connections = [],
     backups,
     outage,
+    database_stopped,
     what_changed,
     where_it_stops,
     failed_build,
@@ -429,6 +430,7 @@ export default function SitesShow({
             'uptime_days',
             'site',
             'outage',
+            'database_stopped',
             'what_changed',
             'where_it_stops',
             'failed_build',
@@ -591,6 +593,7 @@ export default function SitesShow({
         toldDown: Boolean(outage),
         changed: what_changed,
         reason: where_it_stops?.reason,
+        databaseStopped: database_stopped,
     });
     const lastCheck = pulse[pulse.length - 1];
     const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);

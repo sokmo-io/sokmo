@@ -75,7 +75,7 @@ fn units(host: &impl Host, site: &SiteTarget) -> Result<(Option<UnitLook>, Optio
     Ok((blocks.next().flatten(), app))
 }
 
-fn unit(block: &str) -> Option<UnitLook> {
+pub fn unit(block: &str) -> Option<UnitLook> {
     let field = |key: &str| block.lines().find_map(|line| line.strip_prefix(key));
     Some(UnitLook {
         state: UnitState::from_active_state(field("ActiveState=")?)?,

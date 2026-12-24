@@ -468,3 +468,42 @@ it('opens what the machine is made of in a sheet on a phone', () => {
     expect(document.querySelector('[aria-label="The machine"]')!.textContent).toContain('Caddy');
     act(() => root.unmount());
 });
+
+it('names a database program that stopped, who needs it, and starts it', () => {
+    const stopped = [
+        {
+            kind: 'mysql' as const,
+            since: at,
+            runs: false,
+            sites: [
+                { id: 's9', name: 'shop' },
+                { id: 's8', name: 'blog' },
+            ],
+            used_by: 5,
+            down: 1,
+        },
+    ];
+    const answer = (more: Partial<ServerShowPageProps> = {}) =>
+        page('overview', 0, { stopped, ...more }).querySelector('[aria-labelledby="answer-title"]')!;
+    expect(answer().querySelector('h2')!.textContent).toBe('MySQL does not run');
+    expect(answer().textContent).toContain('shop, blog and 3 more need it. 1 is down. Pages that need data fail');
+    expect(answer().querySelector('button')!.textContent).toMatch(/^Start MySQL/);
+    expect(answer({ can_manage: false }).querySelector('button')).toBeNull();
+    expect(answer({ stopped: [{ ...stopped[0], runs: true }] }).querySelector('button')!.textContent).toMatch(
+        /^Restart MySQL/,
+    );
+
+    const post = vi.spyOn(router, 'post').mockImplementation((_, __, options) => {
+        options?.onFlash?.({ not_started: { kind: 'mysql', starting: false, log: ['No space left on device'] } });
+    });
+    const box = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(box);
+    act(() => root.render(<Show {...props('overview', 0, { stopped })} />));
+    const start = [...box.querySelectorAll('button')].find((one) => one.textContent?.startsWith('Start MySQL'))!;
+    act(() => start.click());
+    expect(post.mock.calls[0][0]).toBe('/servers/one/databases/mysql/start');
+    const said = box.querySelector('[aria-labelledby="answer-title"] [role="alert"]')!;
+    expect(said.textContent).toContain('MySQL did not start. Its log says:');
+    expect(said.querySelector('pre')!.textContent).toBe('No space left on device');
+    act(() => root.unmount());
+});

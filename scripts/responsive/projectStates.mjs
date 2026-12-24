@@ -146,6 +146,29 @@ function down() {
     return state;
 }
 
+/** The server answers, its MySQL does not. */
+function databaseDown() {
+    const state = pair({ down: 1 });
+    Object.assign(state.servers[0], { sites_down: 1 });
+    Object.assign(state.servers[1], { stopped: ['mysql'], stopped_for: [3, 1] });
+    Object.assign(state.links[0], { state: 'broken', up: 3, down: 1 });
+    state.sites[1].status = 'down';
+    return state;
+}
+
+function severalDatabaseDown() {
+    const state = several();
+    Object.assign(state.servers.at(-1), { stopped: ['mysql', 'postgresql'], stopped_for: [6, 0] });
+    for (const one of state.links) one.state = 'broken';
+    return state;
+}
+
+function singleDatabaseDown() {
+    const state = single();
+    Object.assign(state.servers[0], { stopped: ['mysql'], stopped_for: [2, 0] });
+    return state;
+}
+
 function several() {
     const apps = [
         ['app-1', [1.4, 1.9], [18, 48], ['shop', 'admin', 'bookings'], 'private'],
@@ -325,6 +348,10 @@ const states = {
     'pair-long': () => long(pair()),
     down,
     'down-long': () => long(down()),
+    'database-down': databaseDown,
+    'database-down-long': () => long(databaseDown()),
+    'database-down-several': severalDatabaseDown,
+    'database-down-single': singleDatabaseDown,
     several,
     'several-long': () => long(several()),
     single,

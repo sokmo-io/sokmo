@@ -11,6 +11,8 @@ import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import type { Outage } from '@/types/models';
 
+const downWords = { site: 'site down', server: 'server down', database: 'database stopped' } as const;
+
 /** "I am on it", or the way back. While somebody is on it, no second channel is told. */
 export function Reaction({
     outage,
@@ -93,7 +95,7 @@ export function DownNow({ outages, canReact }: { outages: Outage[]; canReact: bo
                                         {outage.name}
                                     </Link>
                                     <StatusChip tone={outage.reacted_at ? 'warn' : 'bad'}>
-                                        {outage.kind === 'site' ? 'site down' : 'server down'}
+                                        {downWords[outage.kind]}
                                     </StatusChip>
                                 </span>
                                 <span className="text-[12px] text-fg-muted">
@@ -120,7 +122,7 @@ function PhoneOutage({ outage, canReact }: { outage: Outage; canReact: boolean }
                 )}
             >
                 <Icon name={outage.kind} size={14} />
-                <span className="sr-only">{outage.kind === 'site' ? 'site down' : 'server down'}</span>
+                <span className="sr-only">{downWords[outage.kind]}</span>
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <Link href={outage.url} className="stretch-link truncate text-[14px] leading-5 font-medium text-fg">

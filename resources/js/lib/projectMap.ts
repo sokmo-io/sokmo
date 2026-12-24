@@ -1,7 +1,7 @@
-import { partName } from '@/components/icons/Chips';
 import type { ProjectLink, ProjectServer, ProjectShowPageProps, ProjectSite, Use } from '@/types/pages';
 import type { PublicId } from '@/types/models';
 
+import { stoppedOn } from './databasePrograms';
 import { compareText, formatNumber, plural } from './format';
 
 export interface MapApp {
@@ -63,9 +63,9 @@ const ALMOST_FULL = 90;
 const isAre = (count: number) => (count === 1 ? 'is' : 'are');
 
 /** "All 4 sites that use it are down." Only what the panel knows. */
-function affected(sites: number, down: number, what: 'use' | 'run on'): string {
+function affected(sites: number, down: number, what: 'use' | 'run on', it = 'it'): string {
     if (sites === 0) return '';
-    const verb = sites === 1 ? (what === 'use' ? 'uses it' : 'runs on it') : `${what} it`;
+    const verb = sites === 1 ? (what === 'use' ? `uses ${it}` : `runs on ${it}`) : `${what} ${it}`;
     if (down === 0) return `${plural(sites, 'site')} ${verb}.`;
     if (down < sites) return `${plural(sites, 'site')} ${verb}, and ${formatNumber(down)} ${isAre(down)} down.`;
     return sites === 1
@@ -86,18 +86,24 @@ export function serverTroubles({ servers, links }: Pick<ProjectShowPageProps, 's
         .map((server) => {
             const uses = links.filter((link) => link.database_server_id === server.id);
             const sum = (of: 'sites' | 'down') => uses.reduce((total, link) => total + link[of], 0);
-            const facts = [affected(sum('sites'), sum('down'), 'use')];
-            // One that answers runs its own sites, whose data may not be in the program that stopped.
-            facts.push(affected(server.sites, server.sites_down, 'run on'));
-            if (server.unreachable_since) {
-                if ((percentOf(server.memory) ?? 0) >= ALMOST_FULL) facts.push('Its memory was almost full.');
-                if ((percentOf(server.storage) ?? 0) >= ALMOST_FULL) facts.push('Its storage was almost full.');
+            if (!server.unreachable_since) {
+                const [sites, down] = server.stopped_for ?? [0, 0];
+                const it = server.stopped.length > 1 ? 'them' : 'it';
+                return {
+                    server,
+                    title: stoppedOn(server.stopped, server.name),
+                    detail: affected(sites, down, 'use', it),
+                };
             }
+            const facts = [
+                affected(sum('sites'), sum('down'), 'use'),
+                affected(server.sites, server.sites_down, 'run on'),
+            ];
+            if ((percentOf(server.memory) ?? 0) >= ALMOST_FULL) facts.push('Its memory was almost full.');
+            if ((percentOf(server.storage) ?? 0) >= ALMOST_FULL) facts.push('Its storage was almost full.');
             return {
                 server,
-                title: server.unreachable_since
-                    ? `${server.name} does not answer`
-                    : `${server.stopped.map(partName).join(' and ')} on ${server.name} does not run`,
+                title: `${server.name} does not answer`,
                 detail: facts.filter(Boolean).join(' '),
             };
         });

@@ -11,8 +11,8 @@ use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS};
 use crate::actions::server_changes;
 use crate::actions::what_changed::WhatChanged;
 use crate::models::{
-    Deployment, DeploymentStatus, LostService, PROVISION_STEPS, Release, Server, ServerChange, Site, SiteStatus,
-    Trigger,
+    DatabaseMonitor, Deployment, DeploymentStatus, LostService, PROVISION_STEPS, Release, Server, ServerChange, Site,
+    SiteStatus, Trigger,
 };
 use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify_quietly, panel_url, truncate};
 use crate::support::redact::Redactor;
@@ -442,6 +442,109 @@ pub(crate) fn services_stopped(server: &Server, change: &ServerChange) -> Notice
             text: format!("{who} did not come back after {after}."),
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/servers/{}/updates", server.public_id))),
+            facts,
+        },
+    }
+}
+
+/// The one alert for a database program that takes no connections. `change` is an update or a restart of
+/// the server that it did not come back from.
+pub(crate) fn database_down(
+    server: &Server,
+    monitor: &DatabaseMonitor,
+    sites: &[Site],
+    change: Option<&ServerChange>,
+) -> Notice {
+    let name = monitor.program().name();
+    let since = clock(monitor.failing_since);
+    let mut text = if monitor.runs() {
+        format!("{name} runs, but it has taken no connections since {since}.")
+    } else {
+        format!("It has taken no connections since {since}.")
+    };
+    if let Some(change) = change {
+        text.push_str(&match change.said_programs() {
+            Some(programs) if !change.restarted => format!(" {programs} at {}.", clock(change.happened_at)),
+            _ => format!(" {} was started again at {}.", server.name, clock(change.happened_at)),
+        });
+    }
+    let domains: Vec<String> = sites.iter().map(|site| site.domain.clone()).collect();
+    let down: Vec<String> = sites
+        .iter()
+        .filter(|site| site.status == SiteStatus::Down)
+        .map(|site| site.domain.clone())
+        .collect();
+    text.push_str(match (sites.len(), down.len()) {
+        (_, 0) => " Pages that need data fail, also on a site that still answers its check.",
+        (all, down) if all == down => " Every site that uses it is down.",
+        _ => " Pages that need data fail, also on the sites that still answer their check.",
+    });
+    let verb = if monitor.runs() { "Restart" } else { "Start" };
+    text.push_str(&format!(" {verb} it on the server's page; you'll hear when it's back."));
+    let mut facts = vec![
+        Fact::new("Server", &server.name),
+        Fact::new(
+            if domains.len() == 1 {
+                "Site that uses it"
+            } else {
+                "Sites that use it"
+            },
+            some_of(&domains),
+        ),
+    ];
+    if !down.is_empty() && down.len() < domains.len() {
+        facts.push(Fact::new("Down now", some_of(&down)));
+    }
+    facts.extend(change.map(about_change).unwrap_or_default());
+
+    Notice {
+        team_id: server.team_id,
+        event: EventType::DatabaseDown,
+        also: Some(EventType::SiteDown),
+        message: Message {
+            title: if monitor.runs() {
+                format!("{name} does not answer on {}", server.name)
+            } else {
+                format!("{name} does not run on {}", server.name)
+            },
+            text,
+            severity: Severity::Danger,
+            url: Some(panel_url(&format!("/servers/{}", server.public_id))),
+            facts,
+        },
+    }
+}
+
+pub(crate) fn database_recovered(server: &Server, monitor: &DatabaseMonitor, sites: &[Site]) -> Notice {
+    let name = monitor.program().name();
+    let lasted = laravel::now()
+        .timestamp()
+        .duration_since(monitor.failing_since)
+        .unsigned_abs();
+    let mut text = format!("It takes connections again after {}.", minutes(lasted));
+    let mut facts = vec![Fact::new("Server", &server.name)];
+    if !sites.is_empty() {
+        text.push_str(" A site that stays down gets its own alert in a few minutes.");
+        let domains: Vec<String> = sites.iter().map(|site| site.domain.clone()).collect();
+        facts.push(Fact::new(
+            if domains.len() == 1 {
+                "Site that uses it"
+            } else {
+                "Sites that use it"
+            },
+            some_of(&domains),
+        ));
+    }
+
+    Notice {
+        team_id: server.team_id,
+        event: EventType::DatabaseRecovered,
+        also: Some(EventType::SiteRecovered),
+        message: Message {
+            title: format!("{name} works again on {}", server.name),
+            text,
+            severity: Severity::Success,
+            url: Some(panel_url(&format!("/servers/{}", server.public_id))),
             facts,
         },
     }

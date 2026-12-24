@@ -35,6 +35,21 @@ The message counts as "Site down". Each site then sends its own message when it 
 the server to say what it installed, and then goes out as usual. "Service did not come back" is for a service, such as Redis
 or a queue worker, that no longer runs while the sites answer. Both need agent 0.15.0 on the server.
 
+## When a database stops
+
+Sokmo asks every server that keeps the data of a site once a minute whether PostgreSQL and MySQL take connections. After as many
+failed checks as for a site (3, or `SOKMO_DOWN_AFTER_CHECKS`) you get one message for the server: "MySQL does not run on db-1", with
+the sites that use it. "Database answers again" ends it. Channels that hear "Site down" and "Site recovered" hear these too.
+
+- A site can be up at that moment, because `/up` often needs no data. Its page then says both.
+- A site that is down at the same time sends no message of its own. It is in the one about the database. If it is still down when
+  the database is back, its own checks begin again.
+- Nothing counts while Sokmo or apt works on the server (for at most 10 minutes), or in the first 3 minutes after its start.
+- A database that no site uses sends nothing. The **Databases** page of the server shows that it is stopped.
+
+The page of the server has **Start MySQL**. When that does not help, it shows the last lines of the log. It needs agent 0.15.0;
+a server with an older one is not asked.
+
 ## Quiet hours
 
 Pick a start, an end and a time zone. They may run over midnight, and summer time is taken care of. Messages that come in

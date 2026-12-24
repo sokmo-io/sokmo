@@ -20,6 +20,7 @@ use crate::php::{self, Php};
 use crate::remote_db::{self, query};
 use crate::system::{self, Tuning, change, install_files, mysql_config, role};
 
+pub mod answers;
 pub mod listen;
 pub mod sites;
 
@@ -179,6 +180,16 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     match args {
         ["status"] => {
             println!("{}", serde_json::to_string(&status(&System))?);
+            Ok(())
+        }
+        // Asked every minute, also while another command holds the locks.
+        ["answers"] => {
+            println!("{}", serde_json::to_string(&answers::read(&System)?)?);
+            Ok(())
+        }
+        ["start", kind] => {
+            let kind = DatabaseKind::from_key(kind).context("Unknown database program")?;
+            println!("{}", serde_json::to_string(&answers::start(&System, kind)?)?);
             Ok(())
         }
         ["restart", kind] => {

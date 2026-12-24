@@ -3,6 +3,7 @@
  * A step is only there if it can work now and this person may take it.
  */
 
+import { partName } from '@/components/icons/Chips';
 import { formatList, plural, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { stepName } from '@/lib/status';
@@ -20,6 +21,7 @@ import type {
     WhatChanged,
     WhereItStops,
 } from '@/types/models';
+import type { SiteDatabaseStopped } from '@/types/pages';
 
 export type StoryStep =
     | { kind: 'rollback'; sha: string }
@@ -114,6 +116,11 @@ function buildSentence({ sha, reason }: FailedBuild): string {
     }
 }
 
+const stoppedSentence = ({ kind, runs, server_name: server }: SiteDatabaseStopped) =>
+    runs
+        ? `${partName(kind)} on ${server} runs, but it takes no connections.`
+        : `${partName(kind)} on ${server} does not run.`;
+
 const stopped = (daemon: Daemon) =>
     Boolean(daemon.stopped_at) || ['failed', 'inactive'].includes(daemon.status.toLowerCase());
 
@@ -130,6 +137,7 @@ export function siteStory({
     toldDown = false,
     changed,
     reason,
+    databaseStopped,
 }: {
     site: SiteDetail;
     latest?: DeploymentRow;
@@ -147,6 +155,8 @@ export function siteStory({
     changed?: WhatChanged | null;
     /** Where it stops, when a fact says so. */
     reason?: WhereItStops['reason'];
+    /** The program with its data takes no connections. The check of a site often does not notice. */
+    databaseStopped?: SiteDatabaseStopped | null;
 }): SiteStory | null {
     const down = siteDown(site) || (toldDown && !site.release_unknown);
     const running = latest?.status === 'running' || latest?.status === 'queued';
@@ -191,6 +201,14 @@ export function siteStory({
             if (broken.restored_healthy === false && known.length === 0) known.push(MAYBE_SERVER);
             return story('bad', [outcome(broken, steps, site.release_sha), ...known], server, log);
         }
+        if (databaseStopped) {
+            return story(
+                'bad',
+                [`Its database does not answer: ${stoppedSentence(databaseStopped)}`],
+                { kind: 'server', server: databaseStopped.server_id },
+                { kind: 'app-log' },
+            );
+        }
         const web = daemons.find((daemon) => daemon.kind === 'web');
         const webStopped = web && stopped(web) ? ['The web process does not run.'] : [];
         // Only a deploy that is live can be why the site is down.
@@ -229,6 +247,18 @@ export function siteStory({
         );
     }
 
+    if (databaseStopped && site.release_sha) {
+        return {
+            ...story('bad', [`${stoppedSentence(databaseStopped)} Pages that need data fail.`], {
+                kind: 'server',
+                server: databaseStopped.server_id,
+            }),
+            title:
+                site.status === 'up'
+                    ? 'The site is up, but its database does not answer.'
+                    : 'The database of this site does not answer.',
+        };
+    }
     if (running) return null;
     const fine = isFine(site);
     const buildIsNewer = failedBuild && (!broken || Date.parse(failedBuild.failed_at) >= Date.parse(broken.created_at));

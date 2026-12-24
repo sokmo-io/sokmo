@@ -17,13 +17,13 @@ export function ServerPlace({
     page: ServerShowPageProps;
     back: ComponentProps<typeof PlaceMenu>['back'] | null;
 }) {
-    const { server, sites, disk, reading, tab } = page;
+    const { server, sites, disk, reading, stopped, tab } = page;
     const switcher = useServerSwitcher(server, tab);
     return (
         <PlaceMenu
             kind="This server"
             name={server.name}
-            look={serverAnswer(server, sites, disk, reading).look}
+            look={serverAnswer(server, sites, disk, reading, stopped).look}
             mark={<ProviderMark provider={server.provider} size={20} />}
             foot={
                 <>

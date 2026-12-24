@@ -243,7 +243,7 @@ export default function ServersShow(page: ServerShowPageProps) {
 
     const canRetrust = owner && pinned;
     const switcher = useServerSwitcher(server, tab);
-    const answer = serverAnswer(server, sites, disk, page.reading);
+    const answer = serverAnswer(server, sites, disk, page.reading, page.stopped);
 
     if (creating) {
         return (

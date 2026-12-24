@@ -6,6 +6,7 @@ import { PlaceName } from '@/components/icons/Flag';
 import { MeterBar } from '@/components/Meters';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
+import { areDown } from '@/lib/databasePrograms';
 import { formatDiskUse, formatMemoryUse, UNKNOWN } from '@/lib/format';
 import { placeOf } from '@/lib/places';
 import { percentOf } from '@/lib/projectMap';
@@ -80,6 +81,14 @@ export function ServerFacts({
     if (server.status !== 'ready') {
         const { label, tone } = lookFor(serverStatus, server.status);
         return <span className={cn('truncate', tone === 'bad' && 'text-danger-fg')}>{label}</span>;
+    }
+    if (server.stopped.length > 0) {
+        return (
+            <>
+                <span className="truncate text-danger-fg">{areDown(server.stopped)}</span>
+                {from}
+            </>
+        );
     }
     return (
         <>

@@ -289,7 +289,7 @@ pub(super) async fn begin(
 }
 
 /// The sites that have, or will have, their database in this program of the server.
-fn sites_in(server_id: u64, kind: DatabaseKind) -> db::Builder<Site> {
+pub fn sites_in(server_id: u64, kind: DatabaseKind) -> db::Builder<Site> {
     let here = Site::server_id.eq(server_id) & Site::database.eq("local");
     Site::query()
         .filter(Site::database_kind.eq(kind.key()) & Site::removing_at.is_null())

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::support;
 
 use app::models::{
-    Project, Server, ServerDatabase, ServerDatabaseReport, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site,
-    SiteDatabase, SiteStatus, Team, User,
+    DatabaseMonitor, Project, Server, ServerDatabase, ServerDatabaseReport, ServerMetric, ServerRole, ServerStatus,
+    SetupStatus, Site, SiteDatabase, SiteStatus, Team, User,
 };
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -262,6 +262,47 @@ async fn the_line_works_only_as_long_as_the_facts_say_so(app: Application) -> la
     // An old answer is no answer.
     shop.app.travel(31.minutes());
     assert_eq!(shop.state().await, "works");
+    Ok(())
+}
+
+/// An agent that answers every minute knows better than the reading of five minutes ago.
+#[laravel::test]
+async fn a_database_that_is_asked_every_minute_breaks_the_line(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(app).await?;
+    let web = shop.server("app-1", ServerRole::App).await?;
+    let mut db = shop.server("db-1", ServerRole::Database).await?;
+    shop.site("shop", &web, &db, None).await?;
+    let now = laravel::now().timestamp();
+    let stopped = json!([{ "kind": "postgresql", "version": "18.1", "running": false }]);
+    create!(ServerDatabaseReport {
+        server_id: db.id,
+        programs: laravel::db::Json(serde_json::from_value(stopped)?),
+        answered_at: now,
+    })
+    .await?;
+    assert_eq!(shop.state().await, "broken");
+    update!(db {
+        ssh_user: "sokmo",
+        agent_version: Some("0.15.0"),
+    })
+    .await?;
+    assert_eq!(shop.state().await, "works");
+
+    let mut monitor = create!(DatabaseMonitor {
+        server_id: db.id,
+        kind: "postgresql",
+        consecutive_failures: 2,
+        failing_since: now,
+        checked_at: now,
+    })
+    .await?;
+    assert_eq!(shop.state().await, "works");
+    update!(monitor { down_since: now }).await?;
+    assert_eq!(shop.state().await, "broken");
+    let page = shop.page().await;
+    assert_eq!(page["servers"][1]["stopped"], json!(["postgresql"]));
+    assert_eq!(page["servers"][1]["stopped_for"], json!([1, 0]));
+    assert_eq!(page["servers"][0].get("stopped_for"), None);
     Ok(())
 }
 

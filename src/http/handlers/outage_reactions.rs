@@ -49,15 +49,16 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, mut outage: Outag
 }
 
 async fn record(user: &User, outage: &Outage, action: &str) -> laravel::Result<()> {
-    let target = match (outage.site_id, outage.server_id) {
-        (Some(id), _) => format!("site:{id}"),
-        (None, Some(id)) => format!("server:{id}"),
-        (None, None) => return Ok(()),
+    let target = match (outage.site_id, outage.server_id, &outage.database_kind) {
+        (Some(id), _, _) => format!("site:{id}"),
+        (None, Some(id), Some(kind)) => format!("server:{id}:{kind}"),
+        (None, Some(id), None) => format!("server:{id}"),
+        (None, None, _) => return Ok(()),
     };
     AuditLog::user(
         user,
         action,
-        outage.name(),
+        &outage.name(),
         "succeeded",
         Some(json!({ "target": target })),
     )

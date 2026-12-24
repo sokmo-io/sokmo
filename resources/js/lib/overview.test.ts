@@ -6,7 +6,7 @@ import { overviewLayout, overviewLine, overviewSentence, restWord, serverWord } 
 const none: SiteStates = { down: 0, slow: 0, deploying: 0, waiting: 0, up: 0 };
 const summary = (sites: Partial<SiteStates>, servers = {}, seconds: number | undefined = 20): OverviewSummary => ({
     sites: { ...none, ...sites },
-    servers: { total: 20, waiting: 0, unreachable: 0, failed: 0, ...servers },
+    servers: { total: 20, waiting: 0, unreachable: 0, failed: 0, stopped: 0, ...servers },
     last_check_seconds: seconds,
 });
 const silent: OverviewTrouble = {
@@ -163,5 +163,28 @@ describe('overviewLayout', () => {
     it('puts the servers below when they are much higher than what is beside them', () => {
         expect(layout(1, 0, 3, true)).toEqual([false, 0]);
         expect(layout(5, 0, 6, false, true)).toEqual([true, 0]);
+    });
+});
+
+describe('a database that does not answer', () => {
+    const line: OverviewTrouble = {
+        kind: 'database',
+        server_id: 'db',
+        server_name: 'db-1',
+        programs: ['mysql'],
+        since: null,
+        sites: 4,
+        down: 0,
+    };
+    it('ends "everything is up"', () => {
+        expect(overviewSentence(summary({ up: 4 }, { stopped: 1 }), [line])).toBe(
+            'No site is down, but MySQL on db-1 does not answer',
+        );
+    });
+    it('says how many sites use it', () => {
+        const detail = (down: number) => overviewLine({ ...line, down }, (path) => path).detail;
+        expect(detail(0)).toBe('4 sites use it. Pages that need data fail');
+        expect(detail(1)).toBe('4 sites use it, and 1 of them is down');
+        expect(detail(4)).toBe('4 sites use it, and all of them are down');
     });
 });

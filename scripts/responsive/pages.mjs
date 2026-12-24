@@ -28,6 +28,7 @@ const buildFiles = {
     go: buildFile('go', 'go-npm-no-lock-file'),
 };
 const soon = new Date(Date.now() + 9e6).toISOString();
+const minutesAgo = (minutes) => new Date(Date.now() - minutes * 6e4).toISOString();
 const before = new Date(Date.now() - 9e6).toISOString();
 
 const longText =
@@ -171,11 +172,57 @@ const mysqlJob = (state, more) => ({
     ...more,
 });
 /** The databases page of a server; `programs` as the server itself has them in its head. */
+/** A database program that takes no connections, and what it says when it does not start. */
+const stoppedProgram = (used_by, down, more = {}) => ({
+    kind: 'mysql',
+    since: minutesAgo(4),
+    runs: false,
+    sites: ['customer-support-and-warehouse-synchronisation-portal', 'shop', 'billing']
+        .slice(0, used_by)
+        .map((name) => ({ id: name, name })),
+    used_by,
+    down,
+    ...more,
+});
+const databaseOutage = {
+    id: 'outage',
+    kind: 'database',
+    name: 'MySQL on acme-logistics-eu-central-production-db-01',
+    url: '/servers/one',
+    since: minutesAgo(4),
+    reacted_at: null,
+    reacted_by: null,
+};
+const notStarted = {
+    kind: 'mysql',
+    starting: false,
+    log: [
+        '2026-12-24T06:14:02.117403Z 0 [ERROR] [MY-012592] [InnoDB] Operating system error number 28 in a file operation.',
+        '2026-12-24T06:14:02.117411Z 0 [ERROR] [MY-012595] [InnoDB] The error means the disk is full: No space left on device',
+        '2026-12-24T06:14:02.118022Z 0 [ERROR] [MY-010020] [Server] Data Dictionary initialization failed.',
+        '2026-12-24T06:14:02.118090Z 0 [ERROR] [MY-010119] [Server] Aborting',
+    ],
+};
+const silentDatabase = {
+    kind: 'mysql',
+    since: minutesAgo(4),
+    runs: false,
+    server_id: 'db',
+    server_name: 'acme-logistics-eu-central-production-db-01',
+};
+
 const programsPage = (programs, more, server) => ({
     server: { ...server, programs: programs.map(({ kind, version, state }) => ({ kind, version, state })) },
     lists: { sites: true, databases: true, backups: true },
     can_manage: true,
-    database_programs: { programs, memory: databaseMemory(), offer: null, installation: null, ...more },
+    database_programs: {
+        programs,
+        can_start: true,
+        memory: databaseMemory(),
+        offer: null,
+        installation: null,
+        ...more,
+    },
 });
 
 const longDatabases = Array.from({ length: 9 }, (_, id) => ({
@@ -918,7 +965,6 @@ const testWeeks = {
     failed: ['passed', 'passed', 'not_run', 'passed', 'skipped', 'none', 'passed', 'failed'],
     overdue: ['passed', 'passed', 'passed', 'skipped', 'none', 'not_run', 'skipped', 'skipped'],
 };
-const minutesAgo = (minutes) => new Date(Date.now() - minutes * 6e4).toISOString();
 const change = (kind, ago, what, note, by, more = {}) => ({
     kind,
     what,
@@ -1014,6 +1060,11 @@ const refusedLogin = [
         line: 'bad',
         cut: 'Password refused',
     }),
+];
+const silentParts = [
+    ...stopStart,
+    stopPart('app', 'bad', 'It answers with error 500', { line: 'ok' }),
+    stopPart('database', 'bad', 'MySQL 9.7 does not run', { line: 'bad', cut: 'No answer' }),
 ];
 const refusedLine =
     'SQLSTATE[08006] [7] connection to server at "acme-logistics-europe-production-database-01.internal" (10.0.0.4), port 5432 failed: FATAL: password authentication failed for user "customer_support_europe_acme_logistics" (Connection: pgsql, SQL: select * from "warehouse_shipment_tracking_event_histories" where "shipment_id" = 44210 limit 1)';
@@ -1206,7 +1257,11 @@ const siteDatabases = (id) => {
         {
             name: 'site-database-mysql',
             tab: 'database',
-            props: { ...databaseProps, site: { database_kind: 'mysql' } },
+            props: {
+                ...databaseProps,
+                site: { database_kind: 'mysql' },
+                database: database({ version: 9, release: '9.7' }),
+            },
         },
         {
             name: 'site-database-file',
@@ -1394,6 +1449,34 @@ export function pages({
             props: { app: null },
         },
         { name: 'overview', path: '/' },
+        {
+            name: 'overview-database',
+            path: '/',
+            props: {
+                summary: { servers: { stopped: 2 } },
+                troubles: [
+                    {
+                        kind: 'database',
+                        server_id: 'one',
+                        server_name: 'acme-logistics-eu-central-production-db-01',
+                        programs: ['mysql'],
+                        since: minutesAgo(4),
+                        sites: 12,
+                        down: 5,
+                    },
+                    {
+                        kind: 'database',
+                        server_id: 'two',
+                        server_name: 'db-2',
+                        programs: ['postgresql', 'mysql'],
+                        since: minutesAgo(9),
+                        sites: 1,
+                        down: 0,
+                    },
+                ],
+                troubles_total: 2,
+            },
+        },
         { name: 'toast', path: '/', flash: { error: `Couldn’t deploy. ${longText}` } },
         { name: 'projects', path: '/projects', open: ['New project', 'Rename'] },
         { name: 'project', path: `/projects/${longProject}`, open: ['Rename'] },
@@ -1501,6 +1584,53 @@ export function pages({
                 ),
                 databases: [],
             },
+        },
+        {
+            name: 'server-mysql-unused',
+            path: `/servers/${server}/databases`,
+            props: programsPage([postgres, { ...mysql, running: false }], { memory: both }),
+        },
+        {
+            name: 'server-mysql-stopped-tab',
+            path: `/servers/${longServer}/databases`,
+            props: {
+                ...programsPage([postgres, { ...mysql, running: false }], { memory: both }),
+                stopped: [stoppedProgram(12, 5)],
+            },
+        },
+        {
+            name: 'server-database-stopped',
+            path: `/servers/${longServer}`,
+            props: { can_manage: true, stopped: [stoppedProgram(12, 5)], outage: databaseOutage },
+        },
+        {
+            name: 'server-database-stopped-one',
+            path: `/servers/${server}`,
+            props: {
+                can_manage: true,
+                stopped: [{ ...stoppedProgram(2, 0), sites: [{ id: 'shop', name: 'shop' }], used_by: 1 }],
+                sites: [],
+            },
+        },
+        {
+            name: 'server-database-stopped-both',
+            path: `/servers/${longServer}`,
+            props: {
+                can_manage: true,
+                stopped: [stoppedProgram(3, 3, { kind: 'postgresql', runs: true }), stoppedProgram(2, 2)],
+                outage: { ...databaseOutage, reacted_at: minutesAgo(1), reacted_by: 'Alexandra Featherstone' },
+            },
+        },
+        {
+            name: 'server-database-not-started',
+            path: `/servers/${longServer}`,
+            props: {
+                can_manage: true,
+                stopped: [stoppedProgram(12, 12)],
+                outage: databaseOutage,
+                disk: { used_percent: 99.6, almost_full: true, grew_bytes: 61e9, over_days: 6, full_at: soon },
+            },
+            flash: { not_started: notStarted },
         },
         {
             name: 'server-mysql-overview',
@@ -1905,6 +2035,29 @@ export function pages({
                     said: { line: refusedLine, count: 38, more: false, first: minutesAgo(6), last: minutesAgo(1) },
                 }),
             ),
+        },
+        {
+            name: 'site-database-silent',
+            path: `/sites/${longSite}`,
+            props: { site: { status: 'up' }, database_stopped: silentDatabase },
+        },
+        {
+            name: 'site-database-silent-down',
+            path: `/sites/${longSite}`,
+            props: {
+                ...siteDown(
+                    4,
+                    [],
+                    0,
+                    stops(silentParts, { reason: { part: 'database', text: 'The database does not answer.' } }),
+                ),
+                database_stopped: silentDatabase,
+            },
+        },
+        {
+            name: 'site-database-silent-tab',
+            path: `/sites/${longSite}/logs`,
+            props: { site: { status: 'up' }, database_stopped: silentDatabase },
         },
         {
             name: 'site-down-hours',

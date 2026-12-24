@@ -67,6 +67,16 @@ Every server has at most one PostgreSQL, and at most one of MySQL and MariaDB be
 - **Readings.** The agent tells which programs run, their exact version, their memory and their connections. The panel asks every five minutes and keeps only the newest answer. Numbers older than half an hour are not shown.
 - **The panel's own database** is always PostgreSQL. None of this changes it.
 
+### Does the database answer
+
+`/up` of a site often needs no data, so it stays 200 while the database is away. `src/jobs/ask_databases.rs` therefore asks once a minute ([#491](https://github.com/sokmo-io/sokmo/issues/491)). The code is in `src/actions/database_answers.rs` and `crates/sokmo-agent/src/database/answers.rs`.
+
+- **What it costs.** One SSH connection and one small command per minute, for each server with a program that a site uses. Nothing else travels over SSH each minute: the checks of sites are HTTPS, and the reading of a server comes every 5 minutes. A connection held open would keep a session in the memory of each small server. `scripts/test-agent-database-down.sh cost` measures one question on a server.
+- **What counts as running.** It takes connections: `pg_isready` and `mysqladmin ping`, over the socket. Both need no password and write nothing, and a program with all its connections in use still answers. systemd is asked only about a silent one, to tell a stopped program from one that hangs.
+- **When it counts.** `database_monitors` has a row for a program that failed. Pages and messages wait for the same number of checks as for a site. A check does not count while the locks of the agent or of dpkg are held, for at most 10 minutes, or in the first 3 minutes of the server. After 5 minutes without an answer the count begins again.
+- **One message.** The sites on that database stay quiet while its checks fail, and `server_changes` leaves the program out of its own message.
+- **Start.** `POST /servers/{server}/databases/{kind}/start` runs `database start`, which waits 45 seconds. A program that runs and does not answer is restarted. The log lines pass the redactor of the server's sites.
+
 ## An app server and a database server together
 
 "App and database on two servers" saves both servers, both droplets and one row in `server_pairs` in one transaction, so the same

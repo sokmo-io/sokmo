@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { Time } from '@/components/Time';
 import type { useListNav } from '@/hooks/useHotkeys';
 import { cn } from '@/lib/cn';
+import { stoppedOn } from '@/lib/databasePrograms';
 import { formatNumber, plural } from '@/lib/format';
 import type { Trouble } from '@/lib/troubles';
 
@@ -28,6 +29,7 @@ const affected = (sites: number) => (sites > 0 ? `${plural(sites, 'site')} affec
 const manyServers = {
     unreachable: (servers: number) => `${formatNumber(servers)} servers do not answer`,
     failed: (servers: number) => `Setup of ${formatNumber(servers)} servers failed`,
+    database: (servers: number) => `The database of ${formatNumber(servers)} servers stopped`,
     alerts: (servers: number) => `${formatNumber(servers)} servers have open alerts`,
 };
 
@@ -40,7 +42,7 @@ function lineOf(trouble: Trouble, filtered: Filtered): LookLine {
                 href: filtered('/servers', { status: state }),
                 title: manyServers[state](servers.length),
                 detail:
-                    state === 'alerts'
+                    state === 'alerts' || state === 'database'
                         ? servers.map((server) => server.name).join(', ')
                         : affected(servers.reduce((sum, server) => sum + server.sites, 0)),
                 tone: state === 'alerts' ? 'warn' : 'bad',
@@ -59,6 +61,9 @@ function lineOf(trouble: Trouble, filtered: Filtered): LookLine {
             }
             if (state === 'failed') {
                 return { ...line, title: `Setup of ${server.name} failed`, tone: 'bad' };
+            }
+            if (state === 'database') {
+                return { ...line, title: stoppedOn(server.marks?.stopped ?? [], server.name), tone: 'bad' };
             }
             const sites = affected(server.sites);
             return {

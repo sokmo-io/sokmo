@@ -21,6 +21,8 @@ import { formatGigabytes, formatMonth, formatNumber, plural } from '@/lib/format
 import type { Tone } from '@/lib/status';
 import type { ServerPrograms as Programs, ServerShowPageProps } from '@/types/pages';
 
+import { StartButton, StartFailed, useStartDatabase } from './StartDatabase';
+
 type Program = Programs['programs'][number];
 type Memory = NonNullable<Programs['memory']>;
 
@@ -64,6 +66,11 @@ function Known({ known, page, onAdd }: { known: Programs; page: ServerShowPagePr
     const roomy = useRoomy();
     const failed = useFailed(known);
     const { installation } = known;
+    const starting = useStartDatabase(page.server.id);
+    // Those that sites use say it on the overview too, with the sites.
+    const silent = known.programs
+        .filter(({ running, state }) => running === false && state === 'ready')
+        .map(({ kind }) => page.stopped?.find((program) => program.kind === kind) ?? { kind, runs: false });
     const memory = whileRunning(known);
     // The one that is being installed has its own card.
     const programs = known.programs.filter(({ state }) => state === 'ready');
@@ -85,6 +92,23 @@ function Known({ known, page, onAdd }: { known: Programs; page: ServerShowPagePr
                         {failed.error}
                     </Banner>
                     <OutputLines lines={failed.log} live={false} />
+                </div>
+            )}
+            {silent.length > 0 && known.can_start && (
+                <div className="flex flex-col gap-2">
+                    {silent.map((program) => (
+                        <Banner
+                            key={program.kind}
+                            tone={page.stopped?.some(({ kind }) => kind === program.kind) ? 'danger' : 'info'}
+                            title={`${partName(program.kind)} does not ${program.runs ? 'answer' : 'run'}`}
+                            actions={<StartButton program={program} size="sm" start={starting} />}
+                        >
+                            {page.stopped?.some(({ kind }) => kind === program.kind)
+                                ? 'Pages that need data from it fail.'
+                                : 'No site uses it.'}
+                        </Banner>
+                    ))}
+                    {starting.failed && <StartFailed server={page.server.id} failed={starting.failed} />}
                 </div>
             )}
             {running && (

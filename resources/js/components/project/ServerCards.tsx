@@ -23,7 +23,7 @@ import {
     SiteRow,
     SiteState,
 } from './Rows';
-import { CutName, Level, Levels, ServerFacts, ServerHead } from './ServerParts';
+import { CutName, Level, Levels, ServerFacts, ServerHead, serverTone } from './ServerParts';
 import { Branch, linkWords, Wire, WireLabel } from './Wire';
 
 interface PartProps {
@@ -291,7 +291,11 @@ export function Solo({
     const own = sitesOn(sites, server.id, server.id);
     const nameOf = (id: string) => servers.find((other) => other.id === id);
     return (
-        <Card as="section" aria-label={server.name} className={cn(server.unreachable_since && 'border-danger-line')}>
+        <Card
+            as="section"
+            aria-label={server.name}
+            className={cn(serverTone(server) === 'bad' && 'border-danger-line')}
+        >
             <ServerHead
                 server={server}
                 className="@max-[640px]/page:h-auto @max-[640px]/page:flex-wrap @max-[640px]/page:py-3.5"

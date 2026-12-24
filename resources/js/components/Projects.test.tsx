@@ -110,7 +110,10 @@ const overview = (
             })),
             rest: { servers: 1, states: { ...states, up: 2 }, unsettled: false },
         }}
-        summary={{ sites: { ...states, up: 14 }, servers: { total: 7, waiting: 0, unreachable: 0, failed: 0 } }}
+        summary={{
+            sites: { ...states, up: 14 },
+            servers: { total: 7, waiting: 0, unreachable: 0, failed: 0, stopped: 0 },
+        }}
     />
 );
 const add = (

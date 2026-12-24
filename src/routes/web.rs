@@ -192,6 +192,12 @@ pub fn routes(route: &mut Router) {
         route
             .post("/servers/{server}/databases", server_databases::store)
             .middleware(Throttle::per_minute(10).bucket("server-databases"));
+        route
+            .post(
+                "/servers/{server}/databases/{kind}/start",
+                server_databases::starts::store,
+            )
+            .middleware(Throttle::per_minute(10).bucket("server-databases"));
         route.post("/servers/{server}/provision", server_provisions::store);
         route
             .post(

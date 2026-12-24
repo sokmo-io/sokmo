@@ -76,3 +76,17 @@ it('only says that everything works when every line is known to work', () => {
     expect(says([link('app-1', 'db-1', 4, { state: 'unknown' })])).toBe('4 of 4 sites are up.');
     expect(says([link('app-1', 'db-1', 0, { state: 'waiting' })])).toBe('app-1 has no database yet.');
 });
+
+it('counts only the sites whose database program does not answer', () => {
+    const says = (more: Partial<ProjectServer>) => {
+        const servers = [server('app-1', 'app', { sites: 4 }), server('db-1', 'database', more)];
+        const [{ title, detail }] = serverTroubles({ servers, links: [link('app-1', 'db-1', 4)] });
+        return `${title}. ${detail}`;
+    };
+    expect(says({ stopped: ['mysql'], stopped_for: [3, 1] })).toBe(
+        'MySQL on db-1 does not answer. 3 sites use it, and 1 is down.',
+    );
+    expect(says({ stopped: ['postgresql', 'mysql'], stopped_for: [4, 0] })).toBe(
+        'PostgreSQL and MySQL on db-1 do not answer. 4 sites use them.',
+    );
+});
