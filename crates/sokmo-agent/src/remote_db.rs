@@ -610,13 +610,14 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
-    /// The certificate script targets OpenSSL 3 on Ubuntu (servers and CI). Other builds, such as
-    /// LibreSSL on macOS, cannot run it, so these tests are skipped there with a note.
+    /// The certificate script targets OpenSSL 3 on Ubuntu (servers and CI), and works with 4 too. Other
+    /// builds, such as LibreSSL on macOS, cannot run it, so these tests are skipped there with a note.
     fn openssl_3() -> bool {
-        let found = Command::new("openssl")
-            .arg("version")
-            .output()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).starts_with("OpenSSL 3"));
+        let found = Command::new("openssl").arg("version").output().is_ok_and(|out| {
+            ["OpenSSL 3", "OpenSSL 4"]
+                .iter()
+                .any(|v| out.stdout.starts_with(v.as_bytes()))
+        });
         if !found {
             eprintln!("skipped: needs OpenSSL 3 on PATH, as on Ubuntu");
         }
@@ -648,6 +649,7 @@ mod tests {
             let result = Command::new("/bin/sh")
                 .args(["-c", sokmo_engine::agent::INSTALL_DATABASE_CA, "pg-ca"])
                 .arg(path)
+                .arg("pg-ca.pem")
                 .stdin(fs::File::open(path.join(input))?)
                 .status()?;
             assert_eq!(result.success(), success);
