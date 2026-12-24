@@ -13,6 +13,7 @@ mod remote_db;
 mod system;
 mod updates;
 mod usage;
+mod worker;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -122,6 +123,8 @@ fn main() -> Result<()> {
         ["updates", rest @ ..] => return updates::execute(rest, &data),
         // No site has a part in these, so a deploy must not wait for them.
         ["log", rest @ ..] => return logs::execute(&System, rest, &data),
+        // A worker also ends while another command holds the locks.
+        ["worker", rest @ ..] if data.is_empty() => return worker::execute(&System, rest),
         ["configure"] if data.is_empty() => return system::configure(),
         ["update"] if data.is_empty() => return system::update(),
         _ => {}

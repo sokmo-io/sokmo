@@ -97,7 +97,7 @@ A change takes 1 to 2 seconds, after a trial of about 2. OPcache starts empty. T
 
 ## 6. Workers and scheduler
 
-- **Workers:** the same units, with `php8.5 artisan queue:work --max-time=3600`. A restart waited for the job in hand. **Horizon** needs Redis ([#49](https://github.com/sokmo-io/sokmo/issues/49)).
+- **Workers:** the same units, with `php8.5 artisan queue:work --max-time=3600`. A restart waited for the job in hand. systemd starts a worker again after a second, and waits longer after each crash, up to a minute. A worker that ended on purpose is not a crash ([#448](https://github.com/sokmo-io/sokmo/issues/448)): `sokmo-agent worker ended` sets the wait back when it ran for a minute or ended for its memory (exit code 12). Laravel also ends without an error when the database is away, so a quick end does not count. **Horizon** needs Redis ([#49](https://github.com/sokmo-io/sokmo/issues/49)).
 - **Scheduler:** the same timer, with `KillMode=process`. Without it systemd ended every `runInBackground()` task; with it they finished, also when the next run started meanwhile. Removing a site must end them with `systemctl kill --kill-whom=all`.
 
 ## 7. Caddy

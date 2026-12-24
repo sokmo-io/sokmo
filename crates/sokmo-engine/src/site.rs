@@ -1039,6 +1039,12 @@ mod tests {
                 unit != &files.scheduler
             );
         }
+        assert!(
+            files
+                .worker
+                .contents
+                .contains("ExecStopPost=-+/usr/sbin/sokmo-agent worker ended %n ${EXIT_CODE} ${EXIT_STATUS}\n")
+        );
         let plan = SitePlan::new(&server("root"), &site(), &files, None).unwrap();
         let script = &plan.commands()[3].script;
         assert!(script.contains("cmp -s"));

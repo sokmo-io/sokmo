@@ -16,11 +16,14 @@ Environment=DB_MAX_CONNECTIONS=2
 # The app reads its .env itself, as the site's user (see the web unit).
 ExecStart={{app}} queue:work{{queue_args}}
 # A worker exits after `queue:restart` (and runs the code it started with), so
-# systemd must always start it again.
+# systemd must always start it again. It waits longer after each crash, and the agent sets
+# that back when the worker ended on purpose. Laravel ends with 12 when it holds much memory.
 Restart=always
-RestartSec=5
+RestartSec=1
 RestartSteps=5
 RestartMaxDelaySec=60s
+SuccessExitStatus=12
+ExecStopPost=-+/usr/sbin/sokmo-agent worker ended %n ${EXIT_CODE} ${EXIT_STATUS}
 # On SIGTERM the worker stops claiming jobs and finishes the ones it holds.
 # Keep this above twice the longest job timeout (60 s by default).
 KillSignal=SIGTERM
