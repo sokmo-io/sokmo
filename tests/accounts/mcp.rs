@@ -1565,3 +1565,61 @@ async fn a_deploy_waits_for_a_command_to_finish(app: Application) -> laravel::Re
     queue.assert_pushed_times::<app::jobs::RunDeployment>(1);
     Ok(())
 }
+
+#[laravel::test]
+async fn site_status_says_where_a_site_that_is_down_stops(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (user, team) = support::member(TeamRole::Owner).await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let token = AccessToken::issue(&user, "status", TokenScope::Read).await?;
+    let look = json!({
+        "web_server": { "state": "running", "since": null },
+        "app": { "state": "failed", "since": null },
+        "answer": 0,
+        "postgres": null,
+        "login": null,
+        "log_read": true,
+        "error": { "line": "panic: no config", "count": 3, "more": false, "first": 1, "last": 2 },
+    });
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.look", sokmo_engine::FakeResponse::ok().stdout(look.to_string()));
+    let stops = async || {
+        mcp(
+            &app,
+            Some(&token.plain_text),
+            call("site_status", json!({"site_id": site.id})),
+        )
+        .await
+        .json()["result"]["structuredContent"]["stops_at"]
+            .clone()
+    };
+    assert_eq!(stops().await, Value::Null);
+
+    let now = laravel::now().timestamp();
+    create!(SiteMonitor {
+        site_id: site.id,
+        failing_since: now,
+    })
+    .await?;
+    update!(Site::query().filter(Site::id.eq(site.id)) {
+        status: SiteStatus::Down
+    })
+    .await?;
+    update!(app::models::Server::query().filter(app::models::Server::id.eq(site.server_id)) {
+        ssh_user: "sokmo",
+        agent_private_key: "test-key",
+        agent_version: "0.15.0",
+    })
+    .await?;
+
+    assert_eq!(
+        stops().await,
+        json!({
+            "reason": "The app stopped by itself.",
+            "asked_at": now.to_string(),
+            "last_error": "panic: no config",
+            "last_error_count": 3,
+        })
+    );
+    Ok(())
+}

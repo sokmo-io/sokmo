@@ -731,7 +731,46 @@ const downChanges = [
     change('server', 900, 'PostgreSQL was restarted on acme-logistics-europe-web-1', null, 'Jo', { server: 'a' }),
     change('php', 2400, 'PHP changed from 8.4 to 8.5', null, 'Jo'),
 ];
-const siteDown = (minutes, changes, more = 0) => ({
+const stopPart = (kind, state, fact, more = {}) => ({
+    kind,
+    state,
+    fact,
+    since: null,
+    line: state,
+    cut: null,
+    ...more,
+});
+/** The way to the database of a site that is down, and what its app says. */
+const stops = (parts, more = {}) => ({
+    asked_at: minutesAgo(0),
+    silence: null,
+    web_server: 'Nginx',
+    parts,
+    reason: null,
+    server: { id: 'a', name: 'acme-logistics-europe-production-web-server-01' },
+    room: { cpu_percent: 100, mem_used_percent: 97, disk_used_percent: 88, at: minutesAgo(2) },
+    database_server: null,
+    database_elsewhere: false,
+    log_read: true,
+    said: null,
+    ...more,
+});
+const stopStart = [
+    stopPart('visitors', 'ok', 'The domain and HTTPS work'),
+    stopPart('web_server', 'ok', 'Nginx runs and answers visitors'),
+];
+const refusedLogin = [
+    ...stopStart,
+    stopPart('app', 'bad', 'It answers with error 500', { line: 'ok' }),
+    stopPart('database', 'ok', 'PostgreSQL 18 runs. 397 of 400 connections are used', {
+        line: 'bad',
+        cut: 'Password refused',
+    }),
+];
+const refusedLine =
+    'SQLSTATE[08006] [7] connection to server at "acme-logistics-europe-production-database-01.internal" (10.0.0.4), port 5432 failed: FATAL: password authentication failed for user "customer_support_europe_acme_logistics" (Connection: pgsql, SQL: select * from "warehouse_shipment_tracking_event_histories" where "shipment_id" = 44210 limit 1)';
+const siteDown = (minutes, changes, more = 0, where_it_stops = null) => ({
+    where_it_stops,
     site: { status: 'down', server_unreachable: false },
     pulse: Array.from({ length: 60 }, (_, i) => ({
         status_code: 59 - i < minutes ? 500 : 200,
@@ -1390,9 +1429,90 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                 app_news: { sha: 'a1b2c3d', live: true, php: null, extensions: [imagick], failing: [], queue: null },
             },
         },
-        { name: 'site-down', path: `/sites/${longSite}`, props: siteDown(6, downChanges) },
-        { name: 'site-down-hours', path: `/sites/${longSite}`, props: siteDown(400, downChanges.slice(1), 12) },
-        { name: 'site-down-unknown', path: `/sites/${longSite}`, props: siteDown(6, []) },
+        {
+            name: 'site-down',
+            path: `/sites/${longSite}`,
+            props: siteDown(
+                6,
+                downChanges,
+                0,
+                stops(refusedLogin, {
+                    reason: { part: 'database', text: 'The database refuses the password of the app.' },
+                    said: { line: refusedLine, count: 38, more: false, first: minutesAgo(6), last: minutesAgo(1) },
+                }),
+            ),
+        },
+        {
+            name: 'site-down-hours',
+            path: `/sites/${longSite}`,
+            props: siteDown(
+                400,
+                downChanges.slice(1),
+                12,
+                stops(refusedLogin, {
+                    database_server: { id: 'b', name: 'acme-logistics-europe-production-database-server-01' },
+                    reason: { part: 'database', text: 'The database refuses the password of the app.' },
+                    said: { line: 'Out of memory', count: 2000, more: true, first: null, last: minutesAgo(1) },
+                }),
+            ),
+        },
+        {
+            name: 'site-down-stopped',
+            path: `/sites/${longSite}`,
+            props: siteDown(
+                6,
+                downChanges,
+                0,
+                stops(
+                    [
+                        ...stopStart,
+                        stopPart('app', 'bad', 'It stopped by itself', { since: minutesAgo(6), line: 'unknown' }),
+                        stopPart('database', 'ok', 'PostgreSQL answers'),
+                    ],
+                    { database_elsewhere: true, reason: { part: 'app', text: 'The app stopped by itself.' } },
+                ),
+            ),
+        },
+        {
+            name: 'site-down-outside',
+            path: `/sites/${longSite}`,
+            props: siteDown(
+                6,
+                [],
+                0,
+                stops(
+                    [
+                        stopPart('visitors', 'unknown', 'The last check got no answer'),
+                        stopPart('web_server', 'ok', 'Nginx runs', { line: 'bad', cut: 'No answer' }),
+                        stopPart('app', 'ok', 'It answers on the server'),
+                    ],
+                    {
+                        reason: {
+                            part: 'web_server',
+                            text: 'Nginx and the app work on the server, but the last check from outside got no answer.',
+                        },
+                    },
+                ),
+            ),
+        },
+        {
+            name: 'site-down-unknown',
+            path: `/sites/${longSite}`,
+            props: siteDown(
+                6,
+                [],
+                0,
+                stops(
+                    [
+                        stopStart[0],
+                        stopPart('web_server', 'ok', 'Nginx answered the last check'),
+                        stopPart('app', 'bad', 'Visitors get 500', { line: 'ok' }),
+                        stopPart('database', 'unknown', 'Not known'),
+                    ],
+                    { asked_at: null, silence: 'old_agent', room: null, log_read: false },
+                ),
+            ),
+        },
         {
             name: 'site-app-news',
             path: `/sites/${longSite}`,

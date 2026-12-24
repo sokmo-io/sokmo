@@ -17,6 +17,7 @@ use crate::actions::environments::PlainSettings;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
 use crate::actions::php_usage::PhpLimit;
+use crate::actions::site_look::WhereItStops;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
@@ -705,6 +706,13 @@ pub async fn show(
                     return Ok(None);
                 }
                 WhatChanged::load(&page.site).await
+            })),
+            // It asks the server, which can take seconds, so the page asks for it by itself, after it is shown.
+            where_it_stops => inertia::optional(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Overview) {
+                    return Ok(None);
+                }
+                WhereItStops::load(&page.site).await
             })),
             failed_build => inertia::lazy(async move || {
                 Ok::<_, laravel::Error>(failed_builds::open(team_id, None, Some(site_id)).await?.into_iter().next())

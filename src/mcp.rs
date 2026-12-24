@@ -21,6 +21,7 @@ use sokmo_mcp::{
 
 use crate::actions;
 use crate::actions::deployments::{Actor, NotSetUp, SiteBusy};
+use crate::actions::site_look::WhereItStops;
 use crate::actions::what_changed::WhatChanged;
 use crate::http::handlers::backups::{Coverage, Of, SiteCoverage};
 use crate::models::{
@@ -1045,6 +1046,7 @@ impl PanelApi for Panel {
                 let kept = kept_releases(&site).await?;
                 let coverage = SiteCoverage::load(Of::Site(site.id)).await.map_err(internal)?;
                 let changed = WhatChanged::load(&site).await.map_err(internal)?;
+                let stops = WhereItStops::load(&site).await.map_err(internal)?;
 
                 Ok(sokmo_mcp::SiteStatus {
                     backups: coverage.into_iter().next().map(backups),
@@ -1079,6 +1081,12 @@ impl PanelApi for Panel {
                         })
                         .collect(),
                     releases_kept: kept.iter().map(release).collect(),
+                    stops_at: stops.map(|stops| sokmo_mcp::StopsAt {
+                        reason: stops.reason.map(|reason| reason.text),
+                        asked_at: stops.asked_at.map(time),
+                        last_error_count: stops.said.as_ref().map(|said| said.count),
+                        last_error: stops.said.map(|said| said.line),
+                    }),
                     changed_before: changed.map(|changed| sokmo_mcp::ChangedBefore {
                         since: time(changed.since),
                         hours: changed.hours,

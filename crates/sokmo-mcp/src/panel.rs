@@ -853,6 +853,23 @@ pub struct SiteStatus {
     /// Only while the site is down: what Sokmo knows that changed before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed_before: Option<ChangedBefore>,
+    /// Only while the site is down: where it stops, asked on its server at most 25 seconds ago.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stops_at: Option<StopsAt>,
+}
+
+/// Where the way from a visitor to the database of a site that is down stops. It says what is, not why.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct StopsAt {
+    /// One sentence, or `null` when no fact explains the outage.
+    pub reason: Option<String>,
+    /// When the server was asked, in RFC 3339 format. `null` when it did not answer.
+    pub asked_at: Option<String>,
+    /// The first line of the newest error in the app's own log, with secrets removed.
+    pub last_error: Option<String>,
+    /// How many equal errors the log has since the site went down, or in the last 24 hours when that is
+    /// longer ago.
+    pub last_error_count: Option<u32>,
 }
 
 /// What changed on a site and its server in the hours before its health check began to fail. It says

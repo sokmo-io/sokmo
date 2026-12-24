@@ -46,9 +46,10 @@ import { useHotkey } from '@/hooks/useHotkeys';
 import { useChangedKeys } from '@/hooks/useChanges';
 import { useListMotion } from '@/hooks/useListMotion';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { useOnDemand } from '@/hooks/useOnDemand';
 import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
 import { useUrlState } from '@/hooks/useUrlState';
-import { useRoomy, useWide } from '@/hooks/useWide';
+import { useRoomy, useTwoColumns, useWide } from '@/hooks/useWide';
 import {
     formatDuration,
     formatLatency,
@@ -75,6 +76,8 @@ import { releaseLook } from '@/components/Release';
 import { ReleaseTrack, servingDeploy } from '@/components/ReleaseTrack';
 import { SshAccessCard } from '@/components/SshAccessCard';
 import { WhatChangedCard } from '@/components/WhatChangedCard';
+import { WhatTheAppSays } from '@/components/WhatTheAppSays';
+import { WhereItStopsCard } from '@/components/WhereItStopsCard';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
 import type {
@@ -281,6 +284,7 @@ export default function SitesShow({
     backups,
     outage,
     what_changed,
+    where_it_stops,
     failed_build,
     app_news,
     php_limit,
@@ -290,6 +294,7 @@ export default function SitesShow({
     const canDeploy = can_deploy === true && !site.removing;
     const roomy = useRoomy();
     const wide = useWide();
+    const twoColumns = useTwoColumns();
     const switcher = useSiteSwitcher(site, tab);
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [busy, setBusy] = useState(false);
@@ -419,6 +424,7 @@ export default function SitesShow({
             'site',
             'outage',
             'what_changed',
+            'where_it_stops',
             'failed_build',
             'app_news',
             'php_limit',
@@ -428,6 +434,9 @@ export default function SitesShow({
         ],
         'pause',
     );
+    // Its server answers in its own time, and also when somebody comes from another tab.
+    const asksServer = tab === 'overview' && Boolean(what_changed);
+    useOnDemand(asksServer ? 'where_it_stops' : undefined, !asksServer || where_it_stops !== undefined);
     const [logSource, setLogSource] = useUrlState('source', 'web');
     /** The restart that ⌘K or the banner asks about. The buttons under Processes have their own dialogs. */
     const [restartAsk, setRestartAsk] = useState<RestartTarget | null>(null);
@@ -574,6 +583,7 @@ export default function SitesShow({
         canRestart,
         toldDown: Boolean(outage),
         changed: what_changed,
+        reason: where_it_stops?.reason,
     });
     const lastCheck = pulse[pulse.length - 1];
     const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);
@@ -581,6 +591,9 @@ export default function SitesShow({
     const noRollback = !rollback_target || deploying || environmentPending || busy;
     const noDeploy = busy || environmentPending || setupBusy || !setUp;
 
+    const appSays = what_changed && where_it_stops !== null && (
+        <WhatTheAppSays stops={where_it_stops} onOpenLog={() => openTab('logs')} />
+    );
     const uptime = uptime_days.length > 0 && (
         <Card as="section" aria-labelledby="uptime-title" className="px-4 pt-3.5 pb-3.5">
             <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5">
@@ -1040,6 +1053,15 @@ export default function SitesShow({
                             </>
                         )}
 
+                        {what_changed && where_it_stops !== null && (
+                            <WhereItStopsCard
+                                stops={where_it_stops}
+                                site={site}
+                                hasDatabase={database_choice !== 'none'}
+                                checkedAt={pulse.at(-1)?.checked_at}
+                            />
+                        )}
+
                         <div className="grid grid-cols-1 items-start gap-3.5 xl:grid-cols-[minmax(0,1fr)_400px]">
                             <div className="flex min-w-0 flex-col gap-3.5">
                                 {what_changed && (
@@ -1050,6 +1072,7 @@ export default function SitesShow({
                                         day={answers_day}
                                     />
                                 )}
+                                {!twoColumns && appSays}
                                 {latest_steps.length > 0 && latest && (
                                     <Card as="section" aria-labelledby="last-deploy-title">
                                         <CardHeader
@@ -1132,6 +1155,7 @@ export default function SitesShow({
                                         'md:max-xl:grid-cols-[auto_minmax(0,1fr)] md:max-xl:[&>:nth-child(n+3)]:col-span-full',
                                 )}
                             >
+                                {twoColumns && appSays}
                                 {what_changed && uptime}
                                 <Card as="section" aria-labelledby="daemons-title" className="flex flex-col">
                                     <CardHeader

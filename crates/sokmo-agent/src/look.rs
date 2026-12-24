@@ -1,0 +1,254 @@
+//! `site look <id> <health path> <since>`: which part of the way from a visitor to the database works,
+//! for a site that is down. It only reads, and takes no lock: a deploy must not wait for it.
+//!
+//! Each part has a short limit of its own, and one that fails leaves the others alone.
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use sokmo_engine::SiteTarget;
+use sokmo_engine::look::{
+    DatabaseAddress, ErrorLook, LoginLook, PostgresLook, SiteLook, TRY_LOGIN, UnitLook, UnitState, error_in,
+};
+use sokmo_engine::target::validate_health_path;
+
+use crate::fastcgi::Page;
+use crate::host::{Host, account};
+use crate::registry::{self, Record, validate};
+use crate::{JOURNALCTL, SYSTEMCTL, journal_source, release, system};
+
+const ANSWER: Duration = Duration::from_secs(2);
+const TIMEOUT: &str = "/usr/bin/timeout";
+const RUNUSER: &str = "/usr/sbin/runuser";
+/// Errors that are read. A site that fails on every visit can write thousands.
+const ERRORS: usize = 2000;
+/// Longer than any line that the panel shows. It hides the secrets first and cuts after that.
+const LINE: usize = 8 * 1024;
+/// For journalctl, to leave out the thousands of lines of a trace. [`error_in`] decides.
+const MAYBE_ERROR: &str =
+    "ERROR|CRITICAL|ALERT|EMERGENCY|FATAL|[Ff]atal error|panic|\"(error|critical|alert|emergency|fatal)\"";
+
+pub fn look(host: &impl Host, records: &[Record], id: u64, path: &str, since: i64) -> Result<SiteLook> {
+    validate_health_path(path)?;
+    ensure!(since > 0, "Expected a time");
+    ensure!(!host.exists(&registry::removing(id))?, "Site removal in progress");
+    let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
+    // The managed files are not checked: a missing one is a reason to look, not to refuse.
+    let site = validate(&record.site, records, registry::panel_port()?)?;
+    account(host, &site.user, Some(record.uid), None, false)?;
+
+    let (web_server, app) = units(host, &site).unwrap_or_default();
+    let error = newest_error(host, &site, record.uid, since);
+    Ok(SiteLook {
+        web_server,
+        app,
+        answer: answer(host, &site, path, app),
+        postgres: postgres(host).ok().flatten(),
+        login: login(host, &site).ok().flatten(),
+        log_read: error.is_ok(),
+        error: error.ok().flatten(),
+    })
+}
+
+fn units(host: &impl Host, site: &SiteTarget) -> Result<(Option<UnitLook>, Option<UnitLook>)> {
+    let web_server = system::web_server(host).ok().map(|server| server.unit());
+    let app = site.web_unit();
+    let mut args = vec![
+        "show",
+        "--timestamp=unix",
+        "-p",
+        "Id,ActiveState,StateChangeTimestamp",
+        "--",
+        &app,
+    ];
+    args.extend(web_server);
+    let shown = host.exec(SYSTEMCTL, &args)?;
+    let mut blocks = shown.trim().split("\n\n").map(unit);
+    let app = blocks.next().flatten();
+    Ok((blocks.next().flatten(), app))
+}
+
+fn unit(block: &str) -> Option<UnitLook> {
+    let field = |key: &str| block.lines().find_map(|line| line.strip_prefix(key));
+    Some(UnitLook {
+        state: UnitState::from_active_state(field("ActiveState=")?)?,
+        since: field("StateChangeTimestamp=@").and_then(|time| time.parse().ok()),
+    })
+}
+
+/// `Some(0)` when it gives no answer, and `None` when it was not asked.
+fn answer(host: &impl Host, site: &SiteTarget, path: &str, app: Option<UnitLook>) -> Option<u16> {
+    match app?.state {
+        UnitState::Running => {}
+        // A request to the socket of a PHP site would start it, and this only reads.
+        _ => return Some(0),
+    }
+    if site.php.is_none() {
+        return Some(host.web_page(site.port, &site.domain, path, ANSWER).unwrap_or(0));
+    }
+    let folder = release::live(host, site).ok()??;
+    let page = Page {
+        domain: &site.domain,
+        path,
+        release: &format!("{}/releases/{folder}", site.base_dir),
+    };
+    let socket = format!("/run/{}-web.sock", site.slug());
+    Some(host.page(&socket, None, &page, ANSWER).unwrap_or(0))
+}
+
+/// The status of a page on a port of this server, as the web server would ask for it.
+pub fn web_page(port: u16, domain: &str, path: &str, limit: Duration) -> Result<u16> {
+    let give_up = Instant::now() + limit;
+    let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), limit)?;
+    stream.set_write_timeout(Some(limit))?;
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {domain}\r\nUser-Agent: sokmo-agent\r\nAccept: */*\r\n\
+         X-Forwarded-For: 127.0.0.1\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: {domain}\r\n\
+         Connection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes())?;
+    let mut start = Vec::new();
+    let mut part = [0; 64];
+    // "HTTP/1.1 500" is all it needs.
+    while start.len() < 12 {
+        let left = give_up.saturating_duration_since(Instant::now());
+        ensure!(!left.is_zero(), "No answer in time");
+        stream.set_read_timeout(Some(left))?;
+        let read = stream.read(&mut part)?;
+        ensure!(read > 0, "The answer was cut off");
+        start.extend(&part[..read]);
+    }
+    let start = String::from_utf8_lossy(&start);
+    let (version, status) = start.split_once(' ').context("Not an HTTP answer")?;
+    ensure!(version.starts_with("HTTP/1."), "Not an HTTP answer");
+    Ok(status.get(..3).context("Not an HTTP answer")?.parse()?)
+}
+
+fn postgres(host: &impl Host) -> Result<Option<PostgresLook>> {
+    if !system::role(host)?.needs("postgresql") {
+        return Ok(None);
+    }
+    let clusters = host.exec("/usr/bin/pg_lsclusters", &["--no-header"])?;
+    let Some((version, state)) = clusters.lines().find_map(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        match fields[..] {
+            [version, "main", "5432", state, ..] => Some((version.parse().ok()?, state.to_owned())),
+            _ => None,
+        }
+    }) else {
+        return Ok(None);
+    };
+    let runs = state.split(',').next() == Some("online");
+    let count = || {
+        let query = "SELECT count(*), current_setting('max_connections') FROM pg_stat_activity \
+                     WHERE backend_type = 'client backend'";
+        let args = [
+            "2",
+            RUNUSER,
+            "-u",
+            "postgres",
+            "--",
+            "/usr/bin/psql",
+            "-XAtqw",
+            "-p",
+            "5432",
+            "-d",
+            "postgres",
+            "-c",
+        ];
+        let said = host.exec(TIMEOUT, &[&args[..], &[query]].concat()).ok()?;
+        let (used, most) = said.trim().split_once('|')?;
+        // This question is one of them.
+        Some((used.parse::<u32>().ok()?.saturating_sub(1), most.parse().ok()?))
+    };
+    Ok(Some(PostgresLook {
+        version,
+        runs,
+        connections: runs.then(count).flatten(),
+    }))
+}
+
+/// Tries the app's own login, as the app's own user, who may read these values anyway.
+fn login(host: &impl Host, site: &SiteTarget) -> Result<Option<LoginLook>> {
+    let file = format!("{}/shared/.env", site.base_dir);
+    let as_site = ["-u", &*site.user, "--"];
+    let read = ["/usr/bin/head", "-c", "262144", "--", &*file];
+    let environment = host.exec(RUNUSER, &[&as_site[..], &read].concat())?;
+    let Some(address) = DatabaseAddress::from_environment(&environment) else {
+        return Ok(None);
+    };
+    let ask = ["/usr/bin/dash", "-c", TRY_LOGIN];
+    let said = host.run(
+        RUNUSER,
+        &[&as_site[..], &ask].concat(),
+        &address.input(),
+        &[0, 1, 2, 3, 124],
+    );
+    Ok(Some(
+        said.map_or(LoginLook::Unknown, |said| LoginLook::from_psql(&said)),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(rename = "__REALTIME_TIMESTAMP")]
+    micros: String,
+    #[serde(rename = "MESSAGE")]
+    message: serde_json::Value,
+}
+
+fn newest_error(host: &impl Host, site: &SiteTarget, uid: u32, since: i64) -> Result<Option<ErrorLook>> {
+    let source = journal_source(site, uid, "web")?;
+    let (since, most) = (format!("--since=@{since}"), ERRORS.to_string());
+    let grep = format!("--grep={MAYBE_ERROR}");
+    let mut args = vec![
+        "2",
+        JOURNALCTL,
+        "--no-pager",
+        "--quiet",
+        "-o",
+        "json",
+        "--output-fields=MESSAGE",
+        "-n",
+        &most,
+        &since,
+        &grep,
+        "--case-sensitive=yes",
+    ];
+    args.extend(source.filters.iter().map(String::as_str));
+    // 1: no line has any of the words.
+    let output = host.run(TIMEOUT, &args, &[], &[0, 1])?;
+    let mut read = 0;
+    let mut errors: Vec<(i64, String)> = output
+        .lines()
+        .inspect(|_| read += 1)
+        .filter_map(|line| {
+            let entry: Entry = serde_json::from_str(line).ok()?;
+            let message = match entry.message {
+                serde_json::Value::String(text) => text,
+                // journalctl gives a line with colours as bytes.
+                bytes => String::from_utf8_lossy(&serde_json::from_value::<Vec<u8>>(bytes).ok()?).into_owned(),
+            };
+            Some((entry.micros.parse::<i64>().ok()? / 1_000_000, error_in(&message)?))
+        })
+        .collect();
+    // With a pattern, journalctl gives the newest first.
+    errors.sort_by_key(|(at, _)| *at);
+    let Some((last, line)) = errors.last().cloned() else {
+        return Ok(None);
+    };
+    let equal = || errors.iter().filter(|(_, other)| *other == line);
+    Ok(Some(ErrorLook {
+        count: u32::try_from(equal().count())?,
+        more: read >= ERRORS,
+        first: equal().map(|(at, _)| *at).next().unwrap_or(last),
+        last,
+        line: line[..line.floor_char_boundary(LINE)].to_owned(),
+    }))
+}
+
+#[cfg(test)]
+mod tests;

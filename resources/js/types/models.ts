@@ -1343,6 +1343,55 @@ export interface WhatChanged {
     more: number;
 }
 
+export type StopKind = 'visitors' | 'web_server' | 'app' | 'database';
+export type StopState = 'ok' | 'bad' | 'unknown';
+
+/** A part of the way from a visitor to the database, and the line that comes to it. */
+export interface StopPart {
+    kind: StopKind;
+    state: StopState;
+    /** Without the full stop. */
+    fact: string;
+    since: Timestamp | null;
+    line: StopState;
+    /** What stops on the line, in a few words. */
+    cut: string | null;
+}
+
+/** The newest error in the app's own log, without secrets. */
+export interface AppSaid {
+    line: string;
+    count: number;
+    /** There are more than were counted. */
+    more: boolean;
+    /** Null when there can be older ones that were not read. */
+    first: Timestamp | null;
+    last: Timestamp;
+}
+
+/** Where a site that is down stops, as its server and the last check say. */
+export interface WhereItStops {
+    asked_at: Timestamp | null;
+    /** Why the server gave no facts. */
+    silence: 'old_agent' | 'no_answer' | null;
+    web_server: string;
+    parts: StopPart[];
+    reason: { part: StopKind; text: string } | null;
+    server: { id: string; name: string };
+    room: {
+        cpu_percent: number | null;
+        mem_used_percent: number | null;
+        disk_used_percent: number | null;
+        at: Timestamp;
+    } | null;
+    /** Set when the database lives on another server. */
+    database_server: { id: string; name: string } | null;
+    /** Sokmo did not make the database and does not know where it lives. */
+    database_elsewhere: boolean;
+    log_read: boolean;
+    said: AppSaid | null;
+}
+
 /** The panel's own sign of life. The address holds a token, so only its host is sent. */
 export interface Heartbeat {
     host: string | null;
