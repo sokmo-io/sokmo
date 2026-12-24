@@ -703,7 +703,7 @@ fn the_status_never_fails_because_of_one_program() -> Result<()> {
         max_connections: None,
         ..ready.clone()
     };
-    server.broken.set("sql ");
+    server.broken.set("sql SELECT");
     assert_eq!(status(&server), std::slice::from_ref(&silent));
     server.broken.set("");
     server.runs.set(false);

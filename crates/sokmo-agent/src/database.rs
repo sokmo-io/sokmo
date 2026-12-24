@@ -527,7 +527,17 @@ fn other_status(host: &impl Host, installed: &Installed, memory: u64) -> Result<
     let program = Program::of(installed.kind)?;
     let running = is_active(host, program).unwrap_or(false);
     // `/usr/sbin/mysqld  Ver 9.7.4 for Linux on x86_64 (MySQL Community Server - GPL)`
-    let version = host.exec("/usr/bin/timeout", &[PATIENCE, MYSQLD, "--no-defaults", "--version"]);
+    // As its own user: AppArmor writes a refusal to the kernel's log each time that root starts it.
+    let ask = [
+        "/usr/sbin/runuser",
+        "-u",
+        "mysql",
+        "--",
+        MYSQLD,
+        "--no-defaults",
+        "--version",
+    ];
+    let version = host.exec("/usr/bin/timeout", &[&[PATIENCE], &ask[..]].concat());
     let version = version.ok().and_then(|text| {
         let mut words = text.split_whitespace().skip_while(|word| *word != "Ver");
         Some(words.nth(1)?.to_owned())
