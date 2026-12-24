@@ -670,10 +670,11 @@ pub async fn show(
         };
         let mut hosted = here
             .filter(Site::team_id.eq(server.team_id))
-            .with((Site::server, Site::latest_check))
+            .with(Site::server)
             .order_by(Site::name)
             .get()
             .await?;
+        Site::load_latest_check(&mut hosted).await?;
         show_unchecked(&mut hosted).await?;
         for site in hosted {
             let name = site.database_name();

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::models::{
     AccessToken, ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, HealthCheck, Project, Server,
-    ServerMetric, ServerStatus, SetupStatus, Site, SiteStatus, StepStatus, Team, TokenScope, User,
+    ServerMetric, ServerStatus, SetupStatus, Site, SiteDatabase, SiteStatus, StepStatus, Team, TokenScope, User,
 };
 use app::notifications::SiteMonitor;
 use laravel::db;
@@ -31,6 +31,56 @@ fn query_counter() -> Arc<AtomicUsize> {
 
 fn prop(response: &TestResponse, path: &str) -> Value {
     response.assert_inertia().prop(path).cloned().unwrap_or(Value::Null)
+}
+
+/// `latest_of_many` can go through every triple of rows while PostgreSQL believes that a table is empty.
+#[laravel::test]
+async fn the_lists_find_the_last_check_of_each_site_by_the_index(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let mut server = Server::factory().recycle(&team).create().await?;
+    update!(server {
+        host_key: "ssh-ed25519 AAAA"
+    })
+    .await?;
+    let mut sites = add_sites(&team, &server, 2).await?;
+    let (first, second) = (sites[0].id, sites[1].id);
+    create!(SiteDatabase {
+        site: &sites[0],
+        name: "shop",
+        username: "shop",
+    })
+    .await?;
+    // The last check is the one with the latest time, not the one that was saved last.
+    create!(HealthCheck {
+        site_id: first,
+        status_code: 200,
+        response_ms: Some(900),
+        checked_at: "2026-12-19T11:00:00Z".parse::<Timestamp>()?,
+    })
+    .await?;
+    HealthCheck::query()
+        .filter(HealthCheck::site_id.eq(second))
+        .delete()
+        .await?;
+    Site::load_latest_check(&mut sites).await?;
+    let times = sites
+        .iter()
+        .map(|site| site.latest_check.as_ref().and_then(|check| check.response_ms));
+    assert_eq!(times.collect::<Vec<_>>(), [Some(101), None]);
+
+    let old_way = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&old_way);
+    db::listen(move |query| {
+        if query.sql.contains("health_checks") && query.sql.contains("laravel_extreme") {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let databases = format!("/servers/{}/databases", server.public_id);
+    for path in ["/", "/sites", "/servers", "/search", databases.as_str()] {
+        app.get(path).acting_as(&user).await.assert_ok();
+    }
+    assert_eq!(old_way.load(Ordering::SeqCst), 0);
+    Ok(())
 }
 
 /// How many queries `GET path` runs for `user`.

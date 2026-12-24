@@ -1,5 +1,5 @@
 //! The newest row of each parent. `latest_of_many` finds it by reading all rows of every parent, which
-//! gets slower with the years. Here the index gives one row for each, and only those are loaded.
+//! gets slower with the years, and takes minutes while PostgreSQL believes that the table is empty. Here the index gives one row for each, and only those are loaded.
 //!
 //! Ask for the newest by time. With `ORDER BY id DESC LIMIT 1` PostgreSQL may walk back through the whole
 //! table by its primary key, looking for a parent that has no rows yet or only old ones.
@@ -44,6 +44,26 @@ impl Site {
                 Site::latest_deployment
                     .query(move |deployments| deployments.filter(Deployment::id.is_in(newest.clone())))
                     .with(Deployment::release),
+            )
+            .await
+    }
+}
+
+impl Site {
+    pub async fn load_latest_check(sites: &mut [Site]) -> laravel::Result<()> {
+        let parents = db_array(sites.iter().map(|site| site.id));
+        sites
+            .load_where(
+                Site::latest_check,
+                db::raw!(
+                    "health_checks.id IN (
+                        SELECT newest.id FROM unnest({parents}::bigint[]) AS parent(id)
+                        CROSS JOIN LATERAL (
+                            SELECT id FROM health_checks WHERE site_id = parent.id
+                            ORDER BY checked_at DESC, id DESC LIMIT 1
+                        ) AS newest
+                    )"
+                ),
             )
             .await
     }
