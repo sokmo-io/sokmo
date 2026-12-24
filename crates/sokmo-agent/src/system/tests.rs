@@ -1618,6 +1618,31 @@ fn active_database_grants_cannot_be_reassigned_or_revoked_by_another_owner() -> 
     Ok(())
 }
 
+/// A setup that was cut off opened the way under a name that the app server cannot use.
+#[test]
+fn a_site_gets_another_name_once_its_first_database_is_closed() -> Result<()> {
+    use serde_json::json;
+    let host = Machine::default();
+    let first = grant("orders");
+    remote(&host, first.clone())?;
+    let mut second = grant("orders_2");
+    second["site"]["owner"] = first["site"]["owner"].clone();
+    let refused = remote(&host, second.clone()).unwrap_err();
+    assert!(refused.to_string().contains("Revoke the previous database grant first"));
+
+    remote(
+        &host,
+        json!({"operation":"revoke","site":first["site"],"drop_database":false}),
+    )?;
+    remote(&host, second)?;
+    // The first one is still there, and nobody else gets it.
+    let mut foreign = first.clone();
+    foreign["site"]["owner"] = json!("owner-blog");
+    assert!(remote(&host, foreign).is_err());
+    assert!(remote(&host, first).is_err());
+    Ok(())
+}
+
 #[test]
 fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> Result<()> {
     use serde_json::json;

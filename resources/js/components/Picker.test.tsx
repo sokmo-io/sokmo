@@ -32,7 +32,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-function Example({ options, start }: { options: PickOption[]; start: string }) {
+function Example({ options, start, searchable }: { options: PickOption[]; start: string; searchable?: boolean }) {
     const [value, setValue] = useState(start);
     return (
         <form onSubmit={() => chosen('sent')}>
@@ -42,6 +42,7 @@ function Example({ options, start }: { options: PickOption[]; start: string }) {
                 value={value}
                 options={options}
                 placeholder="Choose a site"
+                searchable={searchable}
                 onChange={(next) => {
                     chosen(next);
                     setValue(next);
@@ -101,6 +102,15 @@ it('leaves the search out of a short list, and passes over what cannot be chosen
     expect(active()).toBe('Never');
     pick('Site', 'On weekdays');
     expect(chosen).not.toHaveBeenCalled();
+});
+
+it('searches a short list too when a page asks for it, like the branches', () => {
+    act(() => root.render(<Example options={few} start="a" searchable />));
+    open();
+    type('nev');
+    expect(active()).toBe('Never');
+    press('Enter');
+    expect(chosen.mock.calls).toEqual([['n']]);
 });
 
 it('finds one of 400 by its name, address or group', () => {

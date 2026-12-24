@@ -768,6 +768,7 @@ export interface SiteCreatePageProps {
         name: string;
         private_ip_address?: string | null;
         databases?: DatabaseHost;
+        taken_names?: string[];
     }[];
     /** What Sokmo can add to a server, with its versions. */
     new_program?: NewProgram;

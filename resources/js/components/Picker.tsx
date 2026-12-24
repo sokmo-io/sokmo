@@ -169,7 +169,7 @@ export function Picker({
                     find={(query) =>
                         searchRows(options, query, (option) => [
                             option.label,
-                            `${option.hint ?? ''} ${option.group ?? ''}`,
+                            `${option.hint ?? ''} ${option.group ?? ''} ${option.words ?? ''}`,
                         ]).map((option) => ({ ...option, current: option.value === value }))
                     }
                     onPick={(item) => {

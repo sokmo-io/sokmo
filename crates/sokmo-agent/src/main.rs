@@ -608,7 +608,15 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
             sql = unused_role_sql(&site.database).map_err(anyhow::Error::msg)?;
         }
         sql.push_str(&account_sql(&site, &spec.owner, spec.share_with.is_some()).map_err(anyhow::Error::msg)?);
-        postgres(host, &sql)?;
+        if let Err(error) = postgres(host, &sql) {
+            // The panel would choose another name, and this site cannot change its user any more.
+            let is_user = error.to_string().ends_with(&format!("It is named {user}."));
+            ensure!(
+                !is_user || (old.is_none() && !has_account(host, user, &spec.owner)?),
+                "PostgreSQL has a role {user} that is not of this site. Rename that role, then retry the setup."
+            );
+            return Err(error);
+        }
     }
 
     if site.database != user {
@@ -668,6 +676,14 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
     // A bootstrap interrupted after usermod must already recognize every group member.
     host::grant_access(host, user)?;
     Ok(record)
+}
+
+/// A setup that was cut off made the account before the record of the site.
+fn has_account(host: &impl Host, user: &str, owner: &str) -> Result<bool> {
+    Ok(
+        host.config(&format!("{}/{user}.pending", registry::DIR))?.as_deref() == Some(owner)
+            && !host.run("/usr/bin/getent", &["passwd", user], &[], &[0, 2])?.is_empty(),
+    )
 }
 
 fn enable_site(host: &impl Host, site: &SiteTarget, files: &SiteFiles, legacy: Option<&str>) -> Result<()> {

@@ -241,7 +241,9 @@ impl SiteTarget {
         }
         if self.id == 0
             || !crate::database::is_identifier(&self.database)
-            || !(is_friendly_name(&self.database) || self.database == crate::database::database_name(self.id))
+            || !(is_friendly_name(&self.database)
+                || RESERVED_FOR_NEW.contains(&self.database.as_str())
+                || self.database == crate::database::database_name(self.id))
         {
             return Err(ValidationError::Registration);
         }
@@ -527,7 +529,7 @@ fn validate_binary_name(name: &str) -> Result<(), ValidationError> {
 }
 
 /// Names unavailable to managed users and database roles.
-pub const RESERVED_NAMES: &[&str] = &[
+const RESERVED_NAMES: &[&str] = &[
     "root",
     "sokmo",
     "sokmo-panel",
@@ -577,6 +579,53 @@ pub const RESERVED_NAMES: &[&str] = &[
     "pollinate",
 ];
 
+/// Reserved for new sites only, because an older site may have one of them as its user or its database.
+const RESERVED_FOR_NEW: &[&str] = &[
+    "sokmo-sites",
+    "mysql",
+    "mariadb",
+    "redis",
+    "valkey",
+    "nginx",
+    // Groups that Ubuntu has: a new user cannot have the name of one.
+    "adm",
+    "tty",
+    "disk",
+    "kmem",
+    "dialout",
+    "fax",
+    "voice",
+    "cdrom",
+    "floppy",
+    "tape",
+    "sudo",
+    "audio",
+    "dip",
+    "operator",
+    "src",
+    "shadow",
+    "utmp",
+    "video",
+    "sasl",
+    "plugdev",
+    "staff",
+    "users",
+    "nogroup",
+    "input",
+    "sgx",
+    "kvm",
+    "render",
+    "netdev",
+    "crontab",
+    "docker",
+    "ssl-cert",
+];
+
+/// The names that a new site cannot have, for its user and its database.
+pub fn reserved_names() -> Vec<&'static str> {
+    RESERVED_NAMES.iter().chain(RESERVED_FOR_NEW).copied().collect()
+}
+
 /// A name selectable for a new site.
 pub fn is_friendly_name(name: &str) -> bool {
     name.len() >= 3
@@ -586,6 +635,7 @@ pub fn is_friendly_name(name: &str) -> bool {
         && !name.starts_with("site_")
         && !name.starts_with("systemd-")
         && !RESERVED_NAMES.contains(&name)
+        && !RESERVED_FOR_NEW.contains(&name)
 }
 
 /// Use the ASCII first label, leaving room for the numeric suffix.
@@ -598,14 +648,16 @@ pub fn suggest_name(domain: &str, taken: &[String], separator: &str) -> String {
     let base = if label.len() < 3
         || !label
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
         || !label.starts_with(|c: char| c.is_ascii_lowercase())
-        || label.starts_with("systemd-")
+        || ["systemd-", "site_", "pg_"].iter().any(|own| label.starts_with(own))
     {
         "app"
     } else {
         label
     };
+    // Every name that begins with `site_` belongs to Sokmo.
+    let separator = if base == "site" { "" } else { separator };
     for i in 1u64.. {
         let suffix = if i == 1 {
             String::new()
@@ -623,6 +675,7 @@ pub fn suggest_name(domain: &str, taken: &[String], separator: &str) -> String {
 /// A managed account, including legacy numeric names. Registration checks ownership.
 pub fn is_site_user(user: &str) -> bool {
     is_friendly_name(user)
+        || RESERVED_FOR_NEW.contains(&user)
         || user
             .strip_prefix("site_")
             .is_some_and(|id| id.parse::<u64>().is_ok_and(|n| n > 0 && n.to_string() == id))
@@ -726,8 +779,16 @@ mod tests {
 
     #[test]
     fn friendly_users_and_role_suggestions() {
-        for name in RESERVED_NAMES {
+        for name in reserved_names() {
             assert!(!is_friendly_name(name));
+            // Also with one name gone, there is a next one.
+            for separator in ["", "_"] {
+                let first = suggest_name(name, &[], separator);
+                assert_ne!(suggest_name(name, std::slice::from_ref(&first), separator), first);
+            }
+        }
+        for name in RESERVED_FOR_NEW {
+            assert!(is_site_user(name), "an older site can have {name}");
         }
         for name in [
             "systemd-resolve",
@@ -762,6 +823,12 @@ mod tests {
         assert_eq!(suggest_name("root.test", &[], ""), "root2");
         assert_eq!(suggest_name("shop.test", &["shop".into()], ""), "shop2");
         assert_eq!(suggest_name("shop.test", &["shop".into()], "_"), "shop_2");
+        assert_eq!(suggest_name("shop_api", &["shop_api".into()], ""), "shop_api2");
+        assert_eq!(suggest_name("site_shop", &[], ""), "app");
+        assert_eq!(suggest_name("site", &["site".into()], "_"), "site2");
+        assert_eq!(suggest_name("video", &[], ""), "video2");
+        assert_eq!(suggest_name("sokmo-sites", &[], ""), "sokmo-sites2");
+        assert!(!is_friendly_name("mysql") && is_site_user("mysql"));
         assert_eq!(
             suggest_name(&"a".repeat(50), &["a".repeat(32)], ""),
             format!("{}2", "a".repeat(31))

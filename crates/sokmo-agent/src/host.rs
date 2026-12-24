@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::fastcgi::{self, Page};
 use crate::follow;
@@ -16,6 +16,19 @@ use crate::look;
 use crate::proof;
 use crate::registry::{self, Record};
 use crate::usage;
+
+/// The refusal of PostgreSQL with the name it means, and nothing else of the line. A panel from before this knows
+/// the first sentence.
+fn foreign_role(line: &str) -> String {
+    let name = line
+        .split_once(" named ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .filter(|name| sokmo_engine::database::is_identifier(name));
+    match name {
+        Some(name) => format!("A PostgreSQL role already exists for another site. It is named {name}."),
+        None => "A PostgreSQL role already exists for another site.".into(),
+    }
+}
 
 pub trait Host {
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String>;
@@ -261,10 +274,9 @@ impl Host for System {
         if !out.status.success() && !input.is_empty() {
             // Only relay the fixed ownership errors. psql can quote a failed statement.
             let error = String::from_utf8_lossy(&out.stderr);
-            ensure!(
-                !error.contains("Sokmo did not make it"),
-                "A PostgreSQL role already exists for another site."
-            );
+            if let Some(line) = error.lines().find(|line| line.contains("Sokmo did not make it")) {
+                bail!("{}", foreign_role(line));
+            }
             ensure!(
                 !error.contains("another owner"),
                 "The PostgreSQL database has another owner."
@@ -611,6 +623,20 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
+
+    #[test]
+    fn a_role_of_somebody_else_is_named_and_nothing_else_is_told() {
+        let sql = sokmo_engine::database::unused_role_sql("shop").unwrap();
+        let line = sql.lines().find(|line| line.contains("RAISE EXCEPTION")).unwrap();
+        assert_eq!(
+            foreign_role(line),
+            "A PostgreSQL role already exists for another site. It is named shop."
+        );
+        assert_eq!(
+            foreign_role("ERROR: A role named 'x;secret exists and Sokmo did not make it"),
+            "A PostgreSQL role already exists for another site."
+        );
+    }
 
     #[test]
     fn a_file_that_was_cut_off_goes_with_the_next_write_or_the_removal() {

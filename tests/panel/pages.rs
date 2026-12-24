@@ -358,6 +358,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("php_versions", json!([]))
                 // The demo server still works over root.
                 .has("php_problem")
+                .has("users_refusal")
                 .has("taken_names")
                 .has("taken_slugs")
                 .has("site_users")

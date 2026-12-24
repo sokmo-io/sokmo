@@ -386,7 +386,10 @@ fn a_foreign_role_stops_registration_before_any_account_access() {
             let sql = std::str::from_utf8(input)?;
             assert!(sql.contains("rolname = 'site_1'"));
             assert!(sql.contains("IS DISTINCT FROM 'sokmo:owner-1'"));
-            assert_eq!(sql.contains("A role exists and Sokmo did not make it"), !self.import);
+            assert_eq!(
+                sql.contains(" exists and Sokmo did not make it for this site'"),
+                !self.import
+            );
             assert!(!sql.contains("CREATE ROLE"));
             bail!("A PostgreSQL role already exists for another site.")
         }
@@ -394,6 +397,69 @@ fn a_foreign_role_stops_registration_before_any_account_access() {
     for import in [false, true] {
         let error = register(&Conflict { import }, spec(1), &[], import).err().unwrap();
         assert!(error.to_string().contains("another site"));
+    }
+}
+
+/// The panel would give the site another user, and one that is registered has to keep it.
+#[test]
+fn a_role_with_the_name_of_a_registered_user_asks_for_a_person() {
+    /// Whose account is being made, and whether it is there.
+    struct Taken(Option<&'static str>, bool);
+    impl Host for Taken {
+        fn config(&self, path: &str) -> Result<Option<String>> {
+            let pending = path == "/var/lib/sokmo/sites/site_1.pending";
+            Ok(self.0.filter(|_| pending).map(str::to_owned))
+        }
+        fn run(&self, program: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            if program == "/usr/bin/getent" {
+                return Ok(if self.1 {
+                    "site_1:x:1234:1234::/home/site_1:"
+                } else {
+                    ""
+                }
+                .into());
+            }
+            bail!("A PostgreSQL role already exists for another site. It is named site_1.")
+        }
+    }
+    let asked = SiteSpec {
+        database: Some("orders".into()),
+        ..spec(1)
+    };
+    let record = Record {
+        site: asked.clone(),
+        user: "site_1".into(),
+        uid: 1235,
+        installed: Default::default(),
+    };
+    let told = |records: &[Record]| {
+        let error = register(&Taken(None, false), asked.clone(), records, false)
+            .err()
+            .unwrap();
+        error.to_string()
+    };
+    assert!(told(&[]).contains("already exists for another site"));
+    assert!(told(&[record]).contains("Rename that role"));
+
+    // The database can have the same name.
+    let same = Record {
+        site: spec(1),
+        user: "site_1".into(),
+        uid: 1235,
+        installed: Default::default(),
+    };
+    let error = register(&Taken(None, false), spec(1), &[same], false).err().unwrap();
+    assert!(error.to_string().contains("Rename that role"));
+
+    // A setup that was cut off right after it made the account, and three that did not get so far.
+    for (host, bound) in [
+        (Taken(Some("owner-1"), true), true),
+        (Taken(Some("owner-1"), false), false),
+        (Taken(Some("owner-2"), true), false),
+        (Taken(None, true), false),
+    ] {
+        let error = register(&host, asked.clone(), &[], false).err().unwrap();
+        assert_eq!(error.to_string().contains("Rename that role"), bound);
     }
 }
 

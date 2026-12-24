@@ -16,6 +16,8 @@ export const control =
 
 interface FieldProps {
     label: ReactNode;
+    /** A small button at the right of the label. */
+    action?: ReactNode;
     hint?: ReactNode;
     error?: string;
     children: (ids: { id: string; describedBy: string | undefined; invalid: boolean }) => ReactNode;
@@ -23,17 +25,27 @@ interface FieldProps {
 }
 
 /** A label, its control, a hint and the validation error, wired together for screen readers. */
-export function Field({ label, hint, error, children, className }: FieldProps) {
+export function Field({ label, action, hint, error, children, className }: FieldProps) {
     const id = useId();
     const hintId = hint ? `${id}-hint` : undefined;
     const errorId = error ? `${id}-error` : undefined;
     const describedBy = [hintId, errorId].filter(Boolean).join(' ') || undefined;
+    const name = (
+        <label htmlFor={id} className="text-[12.5px] font-medium text-fg">
+            {label}
+        </label>
+    );
 
     return (
         <div className={cn('flex flex-col gap-1.5', className)}>
-            <label htmlFor={id} className="text-[12.5px] font-medium text-fg">
-                {label}
-            </label>
+            {action ? (
+                <div className="flex min-h-4 items-center justify-between gap-3">
+                    {name}
+                    {action}
+                </div>
+            ) : (
+                name
+            )}
             {children({ id, describedBy, invalid: Boolean(error) })}
             {hint && (
                 <p id={hintId} className="text-[11.5px] leading-normal text-fg-muted">

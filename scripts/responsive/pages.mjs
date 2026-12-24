@@ -639,6 +639,35 @@ const repositories = [
         servers: [{ ...longNamed, role: 'app' }],
         database_servers: [{ id: 'db', name: 'production-frankfurt-shared-database-server-1', project_id: 'p' }],
     }),
+    chosen('shared-user', rust, unsure, {
+        servers: [
+            {
+                ...oldServer,
+                php_problem: null,
+                site_users: Array.from({ length: 3 }, (_, id) => ({
+                    id: String(id),
+                    user: id ? `shop-${id}` : 'customer-support-and-warehouse-s',
+                    sites: Array.from({ length: id === 1 ? 12 : 1 }, () => ({
+                        name: id ? `shop-${id}` : 'customer-support-and-warehouse-synchro',
+                        domain: `${id ? 'shop' : 'customer-support-and-warehouse'}.europe.acme-logistics.example.com`,
+                    })),
+                })),
+            },
+        ],
+        press: ['Use an existing user'],
+    }),
+    chosen('no-user-to-share', rust, unsure, {
+        servers: [
+            {
+                ...oldServer,
+                php_problem: null,
+                site_users: [],
+                users_refusal:
+                    'Sokmo still works over root on production-frankfurt-web-server-1. Switch it on its server page first.',
+            },
+        ],
+        press: ['Use an existing user'],
+    }),
     chosen('php-by-hand', null, { runtime: 'php' }, { press: ['Advanced'] }),
     chosen(
         'other',

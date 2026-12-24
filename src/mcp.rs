@@ -973,6 +973,7 @@ impl PanelApi for Panel {
                     database_kind: site.database_kind.map(|kind| new_sites::kind_key(kind).to_owned()),
                     database_version: site.database_version,
                     user_name: None,
+                    database_user: None,
                     share_with: None,
                     server_id: whole.server.public_id,
                     name: whole.name,

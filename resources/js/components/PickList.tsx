@@ -17,6 +17,8 @@ export interface PickItem {
     tone?: Tone;
     /** A small picture before the name, such as a provider's logo. */
     icon?: ReactNode;
+    /** More words that the search finds it by. */
+    words?: string;
     /** A second line under the name, such as the room on a server. */
     detail?: ReactNode;
     /** After the name, such as a number that needs a look. */

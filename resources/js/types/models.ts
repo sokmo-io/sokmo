@@ -424,6 +424,13 @@ export interface DatabaseHost {
     refusal: string | null;
 }
 
+export interface SharedUser {
+    /** A site that can lend it. */
+    id: PublicId;
+    user: string;
+    sites: { name: string; domain: string }[];
+}
+
 export interface ServerOption {
     databases?: DatabaseHost;
     project_id?: PublicId;
@@ -434,7 +441,10 @@ export interface ServerOption {
     database_server_id?: PublicId;
     taken_names?: string[];
     taken_slugs?: string[];
-    site_users?: { id: PublicId; name: string; domain: string; user: string }[];
+    /** The Linux users that a new site can have too, each with all its sites. */
+    site_users?: SharedUser[];
+    /** Why a new site cannot have one of them. */
+    users_refusal?: string;
     ip_address: string;
     id: PublicId;
     name: string;

@@ -48,8 +48,8 @@ use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, KeptDatabase, PULSE_LENGTH,
-    Project, Release, Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SitePolicy,
-    SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
+    Project, Release, Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDatabaseLogin,
+    SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -150,11 +150,17 @@ struct UnreachableServer {
 }
 
 #[derive(Serialize)]
-struct ShareOption {
+struct SharedUser {
+    /// A site that can lend it.
     id: Uuid,
+    user: String,
+    sites: Vec<SharingSite>,
+}
+
+#[derive(Serialize)]
+struct SharingSite {
     name: String,
     domain: String,
-    user: String,
 }
 
 #[derive(Serialize)]
@@ -167,9 +173,12 @@ struct ServerOption {
     /// The one it is connected to, or else the one that its newest site uses.
     #[serde(skip_serializing_if = "Option::is_none")]
     database_server_id: Option<Uuid>,
-    taken_names: Vec<String>,
+    taken_names: BTreeSet<String>,
     taken_slugs: Vec<String>,
-    site_users: Vec<ShareOption>,
+    site_users: Vec<SharedUser>,
+    /// Why a new site cannot have a user that is there already.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    users_refusal: Option<String>,
     ip_address: std::net::IpAddr,
     id: Uuid,
     name: String,
@@ -497,29 +506,51 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .filter(KeptDatabase::server_id.is_in(public_ids.keys().copied().collect::<Vec<_>>()))
         .get()
         .await?;
+    let mut taken = names_in_use(&team_servers, kept).await?;
     for server in team_servers {
         let databases = databases.remove(&server.id).unwrap_or_default();
+        let taken_names = taken.remove(&server.id).unwrap_or_default();
         if !server.role.can_create_site() {
             has_database_servers |= server.role == crate::models::ServerRole::Database;
             if server.status == ServerStatus::Ready {
                 database_servers.push(
-                    json!({"project_id":server.project.public_id,"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address,"databases":databases}),
+                    json!({"project_id":server.project.public_id,"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address,"databases":databases,"taken_names":taken_names}),
                 );
             }
             continue;
         }
         let sites = &server.sites;
 
-        let site_users = sites
+        let mut site_users: Vec<SharedUser> = Vec::new();
+        for site in sites
             .iter()
             .filter(|site| crate::actions::sites::can_share(&server, site))
-            .map(|site| ShareOption {
-                id: site.public_id,
-                name: site.name.clone(),
-                domain: site.domain.clone(),
-                user: site.unix_user(),
-            })
-            .collect();
+        {
+            let user = site.unix_user();
+            if site_users.iter().all(|known| known.user != user) {
+                site_users.push(SharedUser {
+                    id: site.public_id,
+                    user,
+                    sites: Vec::new(),
+                });
+            }
+        }
+        // Also a site whose last setup failed has its files and SSH keys there.
+        for site in sites {
+            let user = site.unix_user();
+            if let Some(shared) = site_users.iter_mut().find(|known| known.user == user) {
+                shared.sites.push(SharingSite {
+                    name: site.name.clone(),
+                    domain: site.domain.clone(),
+                });
+            }
+        }
+        let users_refusal = (server.ssh_user != sokmo_engine::agent::USER).then(|| {
+            format!(
+                "Sokmo still works over root on {}. Switch it on its server page first.",
+                server.name
+            )
+        });
         let used = || {
             let newest = sites
                 .iter()
@@ -558,16 +589,9 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             private_ip_address: server.private_ip_address,
             database_server_id: database_server.and_then(|id| public_ids.get(&id).copied()),
             site_users,
+            users_refusal,
             taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
-            taken_names: {
-                let mut names = crate::actions::sites::reserved_on_server(sites);
-                names.extend(
-                    kept.iter()
-                        .filter(|kept| kept.server_id == server.id)
-                        .map(|kept| kept.name.clone()),
-                );
-                names
-            },
+            taken_names,
             ip_address: server.ip_address,
             id: server.public_id,
             name: server.name,
@@ -585,9 +609,37 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             php => php_versions::choices(),
             new_program => NewProgram::offered(),
             reserved_slugs => crate::support::site_name::RESERVED,
-            reserved_names => sokmo_engine::target::RESERVED_NAMES
+            reserved_names => sokmo_engine::target::reserved_names()
         },
     ))
+}
+
+/// The names of Linux users, databases and their logins, for each server. The same that `create` refuses.
+async fn names_in_use(servers: &[Server], kept: Vec<KeptDatabase>) -> laravel::Result<HashMap<u64, BTreeSet<String>>> {
+    let sites: Vec<&Site> = servers.iter().flat_map(|server| server.sites.iter()).collect();
+    let mut logins: HashMap<u64, Vec<String>> = HashMap::new();
+    for login in SiteDatabaseLogin::query()
+        .filter(SiteDatabaseLogin::site_id.is_in(sites.iter().map(|site| site.id).collect::<Vec<_>>()))
+        .get()
+        .await?
+    {
+        logins.entry(login.site_id).or_default().push(login.username);
+    }
+    let mut names: HashMap<u64, BTreeSet<String>> = HashMap::new();
+    for site in sites {
+        let mut of_database = logins.remove(&site.id).unwrap_or_default();
+        of_database.push(site.database_name());
+        if let Some(host) = site.database_server_id {
+            names.entry(host).or_default().extend(of_database.iter().cloned());
+        }
+        let here = names.entry(site.server_id).or_default();
+        here.extend(of_database);
+        here.insert(site.unix_user());
+    }
+    for database in kept {
+        names.entry(database.server_id).or_default().insert(database.name);
+    }
+    Ok(names)
 }
 
 /// Records the site and its three units, then queues the setup that puts them, the web server's file,

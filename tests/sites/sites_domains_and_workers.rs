@@ -482,13 +482,13 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
     assert_eq!(
         servers,
         json!([
-            { "site_users": [], "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready", "role": "app_database", "web_server": "caddy", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [], "php_problem": "Laravel PHP sites need the Sokmo agent, and a-ready still works over root. Switch it on its server page first.",
+            { "site_users": [], "users_refusal": "Sokmo still works over root on a-ready. Switch it on its server page first.", "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready", "role": "app_database", "web_server": "caddy", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [], "php_problem": "Laravel PHP sites need the Sokmo agent, and a-ready still works over root. Switch it on its server page first.",
               "databases": {
                 "programs": [{ "kind": "postgresql", "version": "18", "state": "ready", "until": "2030-11-14", "sites": [], "used_by": 0 }],
                 "memory": null,
                 "refusal": "MySQL needs the Sokmo agent, and a-ready still works over root. Switch it on its server page first."
               } },
-            { "site_users": [], "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning", "role": "app_database", "web_server": "caddy", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [],
+            { "site_users": [], "users_refusal": "Sokmo still works over root on b-new. Switch it on its server page first.", "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning", "role": "app_database", "web_server": "caddy", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [],
               "databases": {
                 "programs": [{ "kind": "postgresql", "version": "18", "state": "ready", "until": "2030-11-14", "sites": [], "used_by": 0 }],
                 "memory": null,
@@ -641,7 +641,7 @@ async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: 
     post("shop.test", Some("store-1"), None).await.assert_redirect();
     let mut first = Site::first_where(Site::domain.eq("shop.test")).await?.or_abort(404)?;
     assert_eq!(first.unix_user(), "store-1");
-    assert_eq!(first.database_name(), "shop");
+    assert_eq!(first.database_name(), "shop-test");
     post("shop.example", Some("store-1"), None)
         .await
         .assert_invalid(&["user_name"]);
@@ -659,7 +659,8 @@ async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: 
         .assert_inertia()
         .has_count("servers.0.site_users", 1)
         .equals("servers.0.site_users.0.user", "store-1")
-        .equals("servers.0.site_users.0.domain", "shop.test")
+        .equals("servers.0.site_users.0.sites.0.domain", "shop.test")
+        .missing("servers.0.users_refusal")
         .equals("servers.0.taken_slugs.0", &first.slug)
         .equals("site_names.0", &first.name)
         .has("reserved_slugs")
@@ -679,15 +680,114 @@ async fn site_users_are_scoped_reserved_and_shared_only_by_explicit_choice(app: 
         .or_abort(404)?;
     assert_ne!(second.name, first.name);
     assert_eq!(second.unix_user(), first.unix_user());
-    assert_eq!(second.database_name(), "shop_2");
+    assert_eq!(second.database_name(), "shop-example");
     assert_eq!(second.shared_with, Some(first.public_id));
+    // Its setup did not end well, but its files are in that home.
+    app.get("/sites/create")
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .has_count("servers.0.site_users", 1)
+        .equals("servers.0.site_users.0.id", first.public_id)
+        .has_count("servers.0.site_users.0.sites", 2)
+        .equals("servers.0.site_users.0.sites.0.domain", "shop.example");
     assert_ne!(first.base_dir(), second.base_dir());
     post("shop.example.com", None, None).await.assert_redirect();
     let third = Site::first_where(Site::domain.eq("shop.example.com"))
         .await?
         .or_abort(404)?;
-    assert_eq!(third.unix_user(), "shop2");
-    assert_eq!(third.database_name(), "shop_3");
+    // Without a name, the user gets the one of the site, and a number when that is taken.
+    assert_eq!(third.unix_user(), "shop-example-com");
+    assert_eq!(third.database_name(), "shop-example-com");
+    post("store-1.test", None, None).await.assert_redirect();
+    let fourth = Site::first_where(Site::domain.eq("store-1.test"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(fourth.unix_user(), "store-1-test");
+    post("blog.test", Some("blog-test2"), None).await.assert_redirect();
+    let mut fifth = Site::first_where(Site::domain.eq("blog.test")).await?.or_abort(404)?;
+    update!(fifth { slug: "older" }).await?;
+    update!(fifth {
+        name: "older",
+        user_name: Some("news-test")
+    })
+    .await?;
+    post("news.test", None, None).await.assert_redirect();
+    let sixth = Site::first_where(Site::domain.eq("news.test")).await?.or_abort(404)?;
+    assert_eq!(sixth.unix_user(), "news-test2");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_person_can_name_the_user_of_the_database(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let server = Server::factory().recycle(&team).create().await?;
+    let host = Server::factory()
+        .recycle(&team)
+        .for_(Server::project, &server.project().first_or_fail().await?)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    let post = |name: &str, more: serde_json::Value| {
+        let mut body = json!({"server_id":server.public_id,"name":name,"domain":format!("{name}.example.com"),
+            "repository":"acme/shop","branch":"main","runtime":"rust","binary_name":"shop"});
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        app.post("/sites").acting_as(&owner).json(body)
+    };
+    post("shop", json!({"database_user":"orders_live"}))
+        .await
+        .assert_redirect();
+    let shop = Site::first_where(Site::name.eq("shop")).await?.or_abort(404)?;
+    assert_eq!(
+        (shop.unix_user().as_str(), shop.database_name().as_str()),
+        ("shop", "orders_live")
+    );
+
+    for wrong in [
+        "Orders",
+        "db",
+        "postgres",
+        "pg_orders",
+        "site_4",
+        "1orders",
+        "orders;drop",
+        "shop",
+        "orders_live",
+    ] {
+        post("blog", json!({"database_user":wrong}))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["database_user"]);
+    }
+    for none in ["file", "none"] {
+        post("blog", json!({"database":none,"database_user":"blog_data"}))
+            .await
+            .assert_invalid(&["database_user"]);
+    }
+
+    // Two servers: a name that one of them has is taken. The last site is on a third one.
+    let other = Server::factory()
+        .recycle(&team)
+        .for_(Server::project, &server.project().first_or_fail().await?)
+        .create()
+        .await?;
+    let far = |user: &str| json!({"database":"server","database_server_id":host.public_id,"database_user":user});
+    post("blog", far("blog_data")).await.assert_redirect();
+    post("news", far("blog_data")).await.assert_invalid(&["database_user"]);
+    let mut elsewhere = far("blog_data");
+    elsewhere["server_id"] = json!(other.public_id);
+    post("news", elsewhere).await.assert_invalid(&["database_user"]);
+    app.get("/sites/create")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(
+            "servers.0.taken_names",
+            json!(["blog", "blog_data", "orders_live", "shop"]),
+        )
+        .equals("database_servers.0.taken_names", json!(["blog_data"]));
     Ok(())
 }
 

@@ -59,7 +59,7 @@ import {
 } from '@/lib/databaseChoice';
 import { programNames } from '@/lib/databasePrograms';
 import { roomiest } from '@/lib/serverRoom';
-import { checkUserName, suggestUser, SiteUser } from '@/components/SiteUser';
+import { checkUserName, DatabaseUser, suggestUser, SiteUser } from '@/components/SiteUser';
 import { Alert, ChevronRight, Key } from '@/components/icons';
 import { Icon, type IconSource } from '@/components/Icon';
 import { plural } from '@/lib/format';
@@ -94,6 +94,8 @@ interface SiteForm extends SiteSettingsValue {
     /** Only for a program that its server does not have yet. */
     database_version: string | null;
     user_name: string | null;
+    /** The database has the same name. */
+    database_user: string | null;
     share_with: string | null;
     name: string | null;
     domain: string;
@@ -132,8 +134,8 @@ function check(data: Values, server: ServerOption | undefined, reserved: string[
                 ? checkUserName(data.user_name, server?.taken_names ?? [], reserved)
                 : undefined,
         share_with:
-            data.share_with !== null && !server?.site_users?.some((site) => site.id === data.share_with)
-                ? 'Choose a site already set up on this server.'
+            data.share_with !== null && !server?.site_users?.some((user) => user.id === data.share_with)
+                ? 'Choose a Linux user of this server, or make a new one.'
                 : undefined,
         repository: checkRequired(data.repository, 'a GitHub repository'),
         branch: checkRequired(data.branch, 'the branch to deploy, like main'),
@@ -149,7 +151,13 @@ function check(data: Values, server: ServerOption | undefined, reserved: string[
     });
 }
 
-const databaseFields = ['database', 'database_server_id', 'database_kind', 'database_version'] as const;
+const databaseFields = [
+    'database',
+    'database_server_id',
+    'database_kind',
+    'database_version',
+    'database_user',
+] as const;
 
 /** Servers without a status come from an older backend and are taken as ready. */
 function isReady(server: ServerOption): boolean {
@@ -315,6 +323,7 @@ export default function SitesCreate({
         server_id: preselected,
         project_id: projects.find((project) => project.id === wantedProject)?.id ?? null,
         user_name: null,
+        database_user: null,
         share_with: null,
         name: null,
         domain: typedDomain,
@@ -360,10 +369,6 @@ export default function SitesCreate({
     const ip = server?.ip_address ?? '';
     // Until a person picks one, a site goes where its server is.
     const project_id = form.data.project_id ?? server?.project_id ?? '';
-    const user_name =
-        form.data.share_with === null
-            ? (form.data.user_name ?? suggestUser(domainFrom(domain), server?.taken_names ?? [], reserved_names))
-            : null;
     const project = source.data?.project;
     // Cargo.toml alone does not make a Laravel app: then a person says what it is.
     const read = project && !project.kind.value ? null : (source.data?.runtime ?? null);
@@ -382,6 +387,15 @@ export default function SitesCreate({
     /** Its logo. */
     const app = runtime === 'php' ? 'laravel' : (runtime ?? 'app');
     const nameError = checkSiteName(name, taken);
+    const user_name =
+        form.data.share_with === null
+            ? (form.data.user_name ?? suggestUser(name, server?.taken_names ?? [], reserved_names))
+            : null;
+    // Only for a name that a person typed: the suggestion is always free.
+    const userError =
+        form.data.share_with === null && form.data.user_name
+            ? checkUserName(form.data.user_name, server?.taken_names ?? [], reserved_names)
+            : undefined;
     const temporary = ip && name ? temporaryAddress(name, ip) : null;
     // Back to the server that this was opened from.
     const from = fromServer ?? fromHost;
@@ -409,6 +423,12 @@ export default function SitesCreate({
     /** Its server has to get the program first. */
     const installs = database?.state === 'new' && new_program?.kind === database_kind;
     const database_version = installs ? (form.data.database_version ?? new_program.suggested) : null;
+    const databaseNames = [...(server?.taken_names ?? []), ...((place === 'server' && host?.taken_names) || [])];
+    const hasUser = place !== 'none' && database_kind !== null && database_kind !== 'sqlite';
+    const database_user = hasUser
+        ? (form.data.database_user ?? suggestUser(name, databaseNames, reserved_names, '_'))
+        : null;
+    const databaseUserError = database_user ? checkUserName(database_user, databaseNames, reserved_names) : undefined;
     // A file has no server of its own.
     const memoryOf = place === 'none' || database_kind === 'sqlite' ? server : keeper;
     const memory = memoryOf?.databases?.memory;
@@ -422,7 +442,9 @@ export default function SitesCreate({
         binary_name,
         php_version,
         health_path,
-        user_name,
+        // Null: Sokmo picks the name when it makes the site, because somebody may have taken this one by then.
+        user_name: form.data.share_with === null ? form.data.user_name : null,
+        database_user: hasUser ? form.data.database_user : null,
     };
     const found = source.data ? findings(source.data) : [];
     const ownRuntime = runtimeTouched && runtime !== read;
@@ -574,6 +596,10 @@ export default function SitesCreate({
         const problems = check(values, server, reserved_names);
         if (phpRefused) problems.php_version = `Your app does not accept PHP ${php_version} on this branch.`;
         if (nameError) problems.name = nameError;
+        if (database_user !== null) {
+            const problem = checkUserName(database_user, databaseNames, reserved_names);
+            if (problem) problems.database_user = problem;
+        }
         if (Object.keys(problems).length > 0) {
             form.clearErrors();
             form.setError(problems as Record<SiteField, string>);
@@ -586,7 +612,8 @@ export default function SitesCreate({
             domain: values.domain,
             runtime,
             binary_name: php ? undefined : binary_name,
-            user_name,
+            user_name: values.user_name,
+            database_user: values.database_user,
             health_path,
             database: database_kind === 'sqlite' ? 'file' : place,
             database_server_id: database_kind !== 'sqlite' && place === 'server' ? rest.database_server_id : null,
@@ -798,6 +825,7 @@ export default function SitesCreate({
                                                       : 'No branches'
                                             }
                                             searchPlaceholder="Find a branch"
+                                            searchable={(branches.data?.branches.length ?? 0) > 1}
                                             options={(branches.data?.branches ?? []).map((name) => ({
                                                 value: name,
                                                 label: name,
@@ -1155,7 +1183,11 @@ export default function SitesCreate({
                                                             form.setData((data) => ({ ...data, ...defaults(next) }));
                                                             form.clearErrors(...databaseFields);
                                                             set('server_id', next);
-                                                            set('share_with', null);
+                                                            // The users belong to a server, so only the wish for one stays.
+                                                            set(
+                                                                'share_with',
+                                                                form.data.share_with === null ? null : '',
+                                                            );
                                                             form.clearErrors(
                                                                 'name',
                                                                 'share_with',
@@ -1227,48 +1259,52 @@ export default function SitesCreate({
                                         </Field>
                                     )}
 
-                                    <SiteNameField
-                                        value={draft}
-                                        onChange={(value) => {
-                                            const next = slugify(value);
-                                            if (ip && next && domain === temporary)
-                                                set('domain', temporaryAddress(next, ip));
-                                            set('name', value);
-                                        }}
-                                        normalize={slugify}
-                                        error={form.errors.name ?? nameError}
-                                        hint={
-                                            <span
-                                                aria-live="polite"
-                                                className="inline-block max-w-2xl [overflow-wrap:anywhere]"
-                                            >
-                                                {name && (
-                                                    <>
-                                                        Site name <code className="text-fg">{name}</code> ·{' '}
-                                                    </>
-                                                )}
-                                                {name && !nameError ? (
-                                                    <>
-                                                        permanent folder <code>{name}/</code> · units{' '}
-                                                        <code>{name}-*</code>
-                                                    </>
-                                                ) : (
-                                                    'Use lowercase letters, digits and single hyphens.'
-                                                )}
-                                            </span>
-                                        }
-                                    />
-                                    <SiteUser
-                                        key={server_id}
-                                        name={user_name}
-                                        shareWith={form.data.share_with}
-                                        sites={server?.site_users ?? []}
-                                        error={errors.user_name ?? errors.share_with}
-                                        change={(user_name, share_with) => {
-                                            form.clearErrors('user_name', 'share_with');
-                                            form.setData((data) => ({ ...data, user_name, share_with }));
-                                        }}
-                                    />
+                                    <div className="grid grid-cols-1 items-start gap-x-4 gap-y-5 sm:grid-cols-2">
+                                        <SiteNameField
+                                            value={draft}
+                                            onChange={(value) => {
+                                                const next = slugify(value);
+                                                if (ip && next && domain === temporary)
+                                                    set('domain', temporaryAddress(next, ip));
+                                                set('name', value);
+                                            }}
+                                            normalize={slugify}
+                                            error={form.errors.name ?? nameError}
+                                            hint={
+                                                <span
+                                                    aria-live="polite"
+                                                    className="inline-block max-w-2xl [overflow-wrap:anywhere]"
+                                                >
+                                                    {name && (
+                                                        <>
+                                                            Site name <code className="text-fg">{name}</code> ·{' '}
+                                                        </>
+                                                    )}
+                                                    {name && !nameError ? (
+                                                        <>
+                                                            permanent folder <code>{name}/</code> · units{' '}
+                                                            <code>{name}-*</code>
+                                                        </>
+                                                    ) : (
+                                                        'Use lowercase letters, digits and single hyphens.'
+                                                    )}
+                                                </span>
+                                            }
+                                        />
+                                        <SiteUser
+                                            key={server_id}
+                                            name={user_name}
+                                            shareWith={form.data.share_with}
+                                            users={server?.site_users ?? []}
+                                            refusal={server?.users_refusal}
+                                            hasServer={server !== undefined}
+                                            error={errors.user_name ?? errors.share_with ?? userError}
+                                            change={(user_name, share_with) => {
+                                                form.clearErrors('user_name', 'share_with');
+                                                form.setData((data) => ({ ...data, user_name, share_with }));
+                                            }}
+                                        />
+                                    </div>
                                     <details
                                         open={advancedOpen || advancedError}
                                         onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
@@ -1394,6 +1430,18 @@ export default function SitesCreate({
                                             next === 'server' ? (database_servers[0]?.id ?? null) : null,
                                     }));
                                 }}
+                                user={
+                                    database_user !== null && (
+                                        <DatabaseUser
+                                            name={database_user}
+                                            error={errors.database_user ?? databaseUserError}
+                                            change={(database_user) => {
+                                                form.clearErrors('database_user');
+                                                form.setData('database_user', database_user);
+                                            }}
+                                        />
+                                    )
+                                }
                                 picker={
                                     place === 'server' && database_servers.length > 0 ? (
                                         <Field label="Database server" error={errors.database_server_id}>
