@@ -994,6 +994,20 @@ fn edited_files_and_failed_caddy_reloads_leave_the_previous_site_in_place() -> R
     Ok(())
 }
 
+// On Ubuntu 24.04 the folder comes with the first connection after a start, and an update can be earlier.
+#[test]
+fn sshd_is_asked_only_when_it_has_its_folder() -> Result<()> {
+    let host = Machine::default();
+    ssh(&host)?;
+    let calls = host.calls.borrow();
+    let folder = calls
+        .iter()
+        .position(|call| call.contains("install -d -m 0755 /run/sshd"));
+    let question = calls.iter().position(|call| call.contains("sshd -t"));
+    assert!(folder.is_some() && folder < question, "{calls:?}");
+    Ok(())
+}
+
 #[test]
 fn ssh_pg_and_apt_restore_rejected_changes() -> Result<()> {
     let host = Machine::default();

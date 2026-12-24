@@ -1403,6 +1403,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.15.0 — 2026-12-25
 
+- An update of the agent no longer fails on Ubuntu 24.04 when nobody has connected with SSH since the server started.
 - A change that takes a lasting PHP extension away asks Composer first whether the live release needs it. If so, nothing is
   changed. Xdebug and PCOV still end without a question.
 - A refusal because of a PostgreSQL role that belongs to somebody else names the role.
