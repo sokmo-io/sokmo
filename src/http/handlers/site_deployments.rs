@@ -35,8 +35,11 @@ pub async fn show(
         return Ok(Json(json!({ "error": error.to_string() })));
     }
     site.load((Site::server, Site::current_release)).await?;
-    let release = if let Some(sha) = input.sha {
-        let mut query = site.releases().filter(Release::sha.eq(sha));
+    let release = if input.sha.is_some() || input.release_id.is_some() {
+        let mut query = site.releases();
+        if let Some(sha) = input.sha {
+            query = query.filter(Release::sha.eq(sha));
+        }
         if let Some(id) = input.release_id {
             query = query.filter(Release::id.eq(id));
         }
