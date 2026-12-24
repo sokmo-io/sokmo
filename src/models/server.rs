@@ -346,6 +346,9 @@ pub struct ProvisionStep {
     pub output: String,
     pub started_at: Option<Timestamp>,
     pub duration_ms: Option<i32>,
+    /// Setup restarted the server in this step, or did so in an earlier run.
+    #[default]
+    pub restarts: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

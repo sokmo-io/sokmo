@@ -634,7 +634,11 @@ impl<'a, H: Host> Updates<'a, H> {
                 Err(error) => failed.push(format!("{name}: {error:#}")),
             }
         }
-        ensure!(failed.is_empty(), "Still on the old files: {}", failed.join("; "));
+        ensure!(
+            failed.is_empty(),
+            "These did not restart and still run the version from before the update: {}",
+            failed.join("; ")
+        );
         Ok(())
     }
 

@@ -214,7 +214,7 @@ export function StepChecklist({
                             className={cn(
                                 'grid min-h-7 items-center gap-x-3',
                                 waterfall
-                                    ? 'grid-cols-[14px_minmax(0,1fr)_auto] md:grid-cols-[14px_minmax(0,17rem)_minmax(0,1fr)_4.5rem]'
+                                    ? 'grid-cols-[14px_minmax(0,1fr)_auto] md:grid-cols-[14px_minmax(0,17rem)_minmax(0,1fr)_5.25rem]'
                                     : 'grid-cols-[14px_minmax(0,1fr)_auto]',
                             )}
                         >
@@ -228,12 +228,7 @@ export function StepChecklist({
                                     </span>
                                 </span>
                                 {item.detail && (
-                                    <span
-                                        className={cn(
-                                            'font-mono text-[10.5px] text-fg-subtle',
-                                            item.state !== 'skipped' && 'truncate',
-                                        )}
-                                    >
+                                    <span className="font-mono text-[10.5px] text-fg-subtle [overflow-wrap:anywhere]">
                                         {item.detail}
                                     </span>
                                 )}
@@ -283,7 +278,7 @@ export function StepChecklist({
             {waterfall && total > 0 && (
                 <li
                     aria-hidden="true"
-                    className="grid grid-cols-[14px_minmax(0,17rem)_minmax(0,1fr)_4.5rem] gap-x-3 px-4 pt-1.5 text-meta text-fg-subtle max-md:hidden"
+                    className="grid grid-cols-[14px_minmax(0,17rem)_minmax(0,1fr)_5.25rem] gap-x-3 px-4 pt-1.5 text-meta text-fg-subtle max-md:hidden"
                 >
                     <span />
                     <span>One clock, from the first step</span>

@@ -25,5 +25,6 @@ mod server_security;
 mod server_tabs;
 mod server_updates;
 mod server_visitors;
+mod setup_restart;
 mod ssh_access;
 mod web_server_choice;

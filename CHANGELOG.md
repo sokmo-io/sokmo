@@ -43,6 +43,14 @@ Sokmo's key off it again.
 Sokmo never touches, takes over or upgrades a database that it did not install. A setup beside an old MySQL leaves its
 packages at their version. When PostgreSQL is on a server already, Sokmo says so before it changes anything.
 
+**A new server is ready without a restart to do.** Setup installs the updates of Ubuntu, and some of them ask for a restart.
+A server that nobody has used yet now restarts once by itself, inside step 2 and before anything of Sokmo is on it. The page
+shows it, and setup goes on when the server is back. When it does not come back within 10 minutes, the page says what to do,
+and **Retry** goes on without a second restart. A server that was in use is never restarted by setup.
+
+The words about updates say what they mean. "On old files" is now **programs need a restart**, and the server's overview and
+its page **Updates** say why a restart helps and what to press.
+
 One machine can be in Sokmo only once. A second command on the same machine is refused, and says which name it has there.
 
 Every server has a page **Security**, and **Servers → Security** shows all of them together. Once an hour Sokmo looks at 14 things:

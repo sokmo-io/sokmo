@@ -5,6 +5,8 @@
 # needrestart without prompts, a size cap on the journal, and swap on
 # servers without it. Safe to rerun.
 #
+# Input:  SOKMO_RESTART_NEW_SERVER  optional; 1 when the panel found nothing on this server and waits
+#                              for it. A new server then restarts once when Ubuntu asks for it
 # Run as root: ssh root@<ip> 'bash -s' < 02-packages.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported · 3 check failed
 set -Eeuo pipefail
@@ -50,23 +52,24 @@ apt_get() {
 }
 # A fresh server runs apt-daily and unattended-upgrades soon after boot, and they
 # hold apt's locks. DPkg::Lock::Timeout covers the dpkg lock; this waits out their
-# runs as well, for up to 5 minutes.
+# runs as well, for up to 5 minutes. After that apt_busy names the one that still runs.
+apt_busy=
 wait_for_apt() {
-    local i unit state busy
+    local i unit state
     for ((i = 0; i < 60; i++)); do
-        busy=
+        apt_busy=
         for unit in apt-daily.service apt-daily-upgrade.service; do
             state=$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)
             case $state in
-                activating | deactivating | reloading) busy=$unit ;;
+                activating | deactivating | reloading) apt_busy=$unit ;;
                 *) ;;
             esac
         done
-        [[ -n $busy ]] || return 0
-        ((i > 0)) || info "Waiting for $busy to finish (it holds apt's lock)"
+        [[ -n $apt_busy ]] || return 0
+        ((i > 0)) || info "Waiting for $apt_busy to finish (it holds apt's lock)"
         sleep 5
     done
-    warn "$busy is still running after 5 minutes; continuing (apt waits for its lock a while longer)."
+    warn "$apt_busy is still running after 5 minutes; continuing (apt waits for its lock a while longer)."
 }
 # A run killed while dpkg unpacked leaves a package that `dpkg --configure` cannot finish and apt
 # may refuse to repair. Unpacking it again clears that; apt then fixes what depends on it.
@@ -335,7 +338,68 @@ setup_needrestart
 setup_journald
 setup_swap
 
-if [[ -f /var/run/reboot-required ]]; then
-    warn "Updates need a reboot to take full effect. Reboot the server when convenient."
-fi
+# BEGIN NEW SERVER
+# Holds the boot ID that the restart ended. The panel compares it, and with it here nothing restarts again.
+restart_file=/var/lib/sokmo-setup-restart
+# Whether nobody has used this machine yet, as far as it can tell. Each doubt is a no: a restart that did
+# not happen costs a hint on a page, and one too many stops somebody's work.
+new_server() {
+    local machines installed
+    # Restarted before, or in Sokmo before: its sites can still run.
+    [[ ! -e $restart_file ]] || return 1
+    if id -u sokmo >/dev/null 2>&1; then return 1; fi
+    # cloud-init keeps a folder for each machine that this disk was, so a copy of a used server has two.
+    # The config_ files in sem/ are from the first start, and nothing writes them again. A provider can put
+    # files of its own beside them that carry the date of its image.
+    machines=$(find /var/lib/cloud/instances -mindepth 1 -maxdepth 1 -type d 2>/dev/null) || return 1
+    [[ -n $machines && $machines != *$'\n'* ]] || return 1
+    [[ -n $(find "$machines/sem" -type f -name 'config_*' 2>/dev/null) ]] || return 1
+    [[ -z $(find "$machines/sem" -type f -name 'config_*' -mmin +1440) ]] || return 1
+    # Step 1 sees what runs and listens. These may be off, or have no port.
+    installed=$(dpkg-query -W -f='${db:Status-Status}\n' 'mysql-server*' 'mariadb-server*' 'percona-server*' \
+        'postgresql*' nginx apache2 caddy 'docker*' 'containerd*' podman 2>/dev/null || true)
+    if grep -qx installed <<<"$installed"; then return 1; fi
+    if compgen -G '/var/spool/cron/crontabs/*' >/dev/null; then return 1; fi
+    if other_logins_work; then return 1; fi
+}
+# Whether a program that somebody started by hand still runs, such as an import in tmux. An open shell does not count.
+other_logins_work() {
+    local own group name dir
+    read -r own </proc/self/cgroup || return 0
+    [[ $own == 0::/* ]] || return 0
+    for dir in /proc/[0-9]*; do
+        # A process can end while this looks.
+        { read -r group <"$dir/cgroup" && read -r name <"$dir/comm"; } 2>/dev/null || continue
+        [[ $group == 0::/user.slice/* && $group != "$own" ]] || continue
+        case $name in
+            systemd | '(sd-pam)' | sshd | sshd-session | sshd-auth | sftp-server | login | sudo | su) ;;
+            bash | sh | dash | zsh | fish | dbus-daemon | dbus-broker | dbus-broker-lau | gpg-agent | ssh-agent) ;;
+            *) return 0 ;;
+        esac
+    done
+    return 1
+}
+# Runs in a condition, where bash does not stop at an error by itself.
+restart_once() {
+    local boot
+    wait_for_apt
+    [[ -z $apt_busy ]] || return 1
+    boot=$(</proc/sys/kernel/random/boot_id)
+    [[ -n $boot ]] || return 1
+    # Without the note a second run could restart again.
+    printf '%s\n' "$boot" >"$restart_file" || return 1
+    chmod 644 "$restart_file" || return 1
+    sync
+    # The connection ends first, so that the panel gets the answer.
+    systemd-run --quiet --collect --no-block /bin/sh -c 'sleep 3; systemctl reboot' || return 1
+    info "This server is new, so it restarts once to use the updates."
+    # For the engine, and the last line.
+    printf 'sokmo:restarting %s\n' "$boot"
+}
+# END NEW SERVER
+
 ok "Packages ready"
+if [[ -f /var/run/reboot-required ]]; then
+    if [[ -n ${SOKMO_RESTART_NEW_SERVER:-} ]] && new_server && restart_once; then exit 0; fi
+    warn "The updates work fully after a restart of the server. Restart it when it suits you."
+fi

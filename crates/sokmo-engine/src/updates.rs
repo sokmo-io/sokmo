@@ -246,7 +246,7 @@ pub fn restart() -> RemoteCommand {
     RemoteCommand {
         key: "updates.restart".into(),
         script: format!("{HELPER} updates restart"),
-        display: "Restart what uses old files".into(),
+        display: "Restart what still runs from before the updates".into(),
         stdin: None,
         timeout: Duration::from_secs(300),
     }

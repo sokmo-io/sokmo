@@ -228,6 +228,9 @@ struct ProvisionStepRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<i32>,
     output: String,
+    /// The server restarts in this step, or did.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    restarts: bool,
 }
 
 /// The sites on one server of a long list.
@@ -553,6 +556,7 @@ pub async fn show(
                 started_at: step.started_at.filter(|_| step.status == StepStatus::Running),
                 duration_ms: step.duration_ms,
                 output: step.output,
+                restarts: step.restarts,
             })
             .collect()
     } else {
@@ -855,6 +859,7 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
                 started_at: None,
                 duration_ms: None,
                 output: String::new(),
+                restarts: false,
             }
         })
         .collect()

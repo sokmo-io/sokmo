@@ -193,6 +193,13 @@ impl app::services::remote::Remote for FakeRemote {
         std::sync::Arc::new(self.health.clone())
     }
 
+    fn restart_wait(&self) -> sokmo_engine::RestartWait {
+        sokmo_engine::RestartWait {
+            limit: std::time::Duration::from_secs(1),
+            pause: std::time::Duration::from_millis(5),
+        }
+    }
+
     async fn panel_online(&self) -> bool {
         !self.panel_offline
     }

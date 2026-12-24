@@ -7,10 +7,11 @@ import { afterEach, expect, it, vi } from 'vite-plus/test';
 
 import Show from '@/pages/Servers/Show';
 import { serverParts } from '@/lib/serverParts';
-import type { ServerDetail, SiteUnit } from '@/types/models';
+import type { ServerDetail, ServerSummary, ServerUpdates, SiteUnit } from '@/types/models';
 import type { ServerBackups, ServerShowPageProps, ServerTab } from '@/types/pages';
 import type { SecurityReport } from '@/types/security';
 
+import { ServerFoot } from '../ServerRack';
 import { FixDialog } from './FixDialog';
 import { ServerPlace } from './ServerPlace';
 
@@ -541,4 +542,47 @@ it('names a database program that stopped, who needs it, and starts it', () => {
     expect(said.textContent).toContain('MySQL did not start. Its log says:');
     expect(said.querySelector('pre')!.textContent).toBe('No space left on device');
     act(() => root.unmount());
+});
+
+it('says why a restart helps, and leads to what is still on old files', () => {
+    const about = 'What was running during an update keeps the old version until it restarts.';
+    const answer = (box: Element) => box.querySelector('section[aria-labelledby="answer-title"]')!;
+    const updates: ServerUpdates = {
+        state: 'behind',
+        sources: [],
+        waiting: [],
+        old_files: [{ kind: 'service', name: 'redis-server.service', php: false }],
+        skipped: 0,
+        agent_needed: '0.13.0',
+    };
+    const needed = { at, reboot_required: true };
+    const fine = { at, reboot_required: false };
+
+    expect(answer(page('overview', 0, { reading: needed })).textContent).toContain(
+        'It needs a restart to use its last updates. Until then its programs run the old versions.',
+    );
+    expect(page('updates', 0, { reading: needed }).textContent).toContain(about);
+
+    const old = answer(page('overview', 0, { reading: fine, updates }));
+    expect(old.textContent).toContain('Some programs still run the version from before an update.');
+    expect(old.querySelector('a[href="/servers/one/updates"]')?.textContent).toBe('See what to restart');
+    const list = page('updates', 0, { reading: fine, updates }).textContent;
+    expect(list).toContain(about);
+    expect(list).toContain('Services: redis-server, to use the last updates');
+
+    // New settings of a database are not an update.
+    const settings = { reading: fine, server: { ...server, postgres_restart_pending: true } };
+    expect(page('updates', 0, settings).textContent).toContain('to use its new settings');
+    expect(page('updates', 0, settings).textContent).not.toContain(about);
+    expect(page('updates', 0, { reading: fine }).textContent).not.toContain(about);
+});
+
+it('says once in a list that something waits for a restart', () => {
+    const foot = (reboot_required: boolean) =>
+        renderToStaticMarkup(
+            <ServerFoot server={{ ...server, reboot_required, updates: 'old_files', sites: [] } as ServerSummary} />,
+        );
+    expect(foot(false)).toContain('>programs need a restart<');
+    expect(foot(true)).toContain('>needs a restart<');
+    expect(foot(true)).not.toContain('programs need a restart');
 });

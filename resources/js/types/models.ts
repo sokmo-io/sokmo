@@ -353,6 +353,8 @@ export interface ProvisionStep {
     duration_ms?: number | null;
     /** What the step printed; empty until it runs. */
     output?: string | null;
+    /** The new server restarts in this step, or did. */
+    restarts?: boolean;
 }
 
 export type DiaryMeta = string | Record<string, string | number | boolean | null>;

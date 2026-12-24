@@ -84,6 +84,11 @@ pub enum StepEvent {
         /// Why the step failed, or why it was skipped.
         message: Option<String>,
     },
+    /// The server restarts now, once, as a part of this step.
+    Restarting {
+        /// The step's place, from 1.
+        position: u8,
+    },
     /// The release says what compiled it. Builds that do not say send no event.
     BuiltWith(
         /// Such as `Go 1.27.1`. See [`crate::target::parse_built_with`].
@@ -241,14 +246,13 @@ pub(crate) fn say<O: Observer + ?Sized>(observer: &mut O, step: &PlannedStep, te
     });
 }
 
-/// Runs command steps in order, reporting skipped positions, and stops at the first
-/// failure. Returns the failed step's position, key and reason.
+/// Runs command steps in order and stops at the first failure; the rest are reported as skipped.
+/// Returns the failed step's position, key and reason.
 pub(crate) async fn run_sequence<R, O>(
     runner: &R,
     observer: &mut O,
     steps: &[PlannedStep],
     commands: &[RemoteCommand],
-    skip_reason: impl Fn(&PlannedStep) -> Option<&'static str>,
 ) -> Option<(u8, &'static str, String)>
 where
     R: Runner + ?Sized,
@@ -256,9 +260,7 @@ where
 {
     let mut failed = None;
     for (planned, command) in steps.iter().zip(commands) {
-        if let Some(reason) = skip_reason(planned) {
-            skip(observer, planned, reason);
-        } else if failed.is_some() {
+        if failed.is_some() {
             skip(observer, planned, "An earlier step failed.");
         } else if let Err(reason) = run_command_step(runner, observer, planned, command).await.result {
             failed = Some((planned.position, planned.key, reason));
