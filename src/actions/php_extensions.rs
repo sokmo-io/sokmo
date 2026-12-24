@@ -508,6 +508,8 @@ struct Listed {
     /// The first few that need it, the app itself as `composer.json`.
     needed_by: Vec<String>,
     needed_more: usize,
+    /// How many other sites on the server have it because somebody added it.
+    others: usize,
 }
 
 #[derive(Serialize)]
@@ -526,7 +528,18 @@ impl SiteExtensions {
         let Some(version) = site.php().filter(|_| site.runtime == Runtime::Php) else {
             return Ok(None);
         };
-        let (report, asked) = laravel::task::try_join!(report(site.server_id), Asked::load(site))?;
+        let neighbours = Site::query().filter(
+            Site::server_id.eq(site.server_id)
+                & Site::id.ne(site.id)
+                & Site::runtime.eq(Runtime::Php)
+                & Site::php_extensions.is_not_null(),
+        );
+        let (report, asked, neighbours) = laravel::task::try_join!(
+            report(site.server_id),
+            Asked::load(site),
+            neighbours.pluck(Site::php_extensions)
+        )?;
+        let neighbours: Vec<_> = neighbours.into_iter().flatten().map(|chosen| chosen.now().on).collect();
         let ChosenExtensions { on, until } = site.chosen_extensions();
         let known = report.of(version);
         let says = |list: Option<&Vec<String>>, id: &str| list.is_some_and(|list| list.iter().any(|one| one == id));
@@ -550,6 +563,7 @@ impl SiteExtensions {
                     failing: failing.contains(extension.id),
                     needed_by,
                     needed_more,
+                    others: neighbours.iter().filter(|on| on.contains(extension.id)).count(),
                 }
             })
             .collect();

@@ -752,6 +752,7 @@ async fn the_php_extensions_have_the_fields_of_the_page(app: Application) -> lar
             "needs",
             "note",
             "on",
+            "others",
         ]
     );
     // The other pages of the site do not load the list.

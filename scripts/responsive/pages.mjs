@@ -406,6 +406,14 @@ const repositories = [
     }),
 ];
 
+/** The list of sites, by what somebody chose for their PHP. */
+const phpLists = [
+    { name: 'sites-php-extension', path: '/sites?extension=imagick' },
+    { name: 'sites-php-changed', path: '/sites?php=changed' },
+    { name: 'sites-php-both', path: '/sites?extension=imagick&php=changed&q=app' },
+    { name: 'sites-php-filters', path: '/sites?extension=imagick&php=changed', press: ['Filter'] },
+];
+
 /** The site of the demo data as a Laravel PHP site. */
 const line = (tone, text) => ({ at: before, tone, text });
 const phpLog = [
@@ -1112,6 +1120,8 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         { name: 'sites-project', path: `/sites?project=${longProject}` },
         { name: 'sites-kind', path: '/sites?kind=rust' },
         { name: 'sites-filters', path: '/sites?kind=rust', press: ['Filter'] },
+        ...phpLists,
+        { name: 'sites-php-none', path: '/sites?extension=gmp&php=changed' },
         { name: 'sites-none', path: '/sites?q=nothing-has-this-name' },
         { name: 'site-create', path: '/sites/create' },
         ...repositories,
@@ -1215,6 +1225,15 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
             phpHas([], { app: phpAsks([imagick, { id: 'soap', name: 'soap', by: 'composer.json' }]) }),
         ),
         phpExt(longSite, 'group', phpHas(['gmp', 'soap']), ['Find an extension', 'Databases and search']),
+        phpExt(
+            longSite,
+            'others',
+            phpHas(
+                ['imagick', 'gmp', 'soap'],
+                {},
+                { imagick: { others: 128 }, gmp: { others: 1 }, soap: { others: 0 } },
+            ),
+        ),
         phpExt(longSite, 'none', phpHas()),
         phpExt(longSite, 'many', phpHas(manyExtensions, { until: soon })),
         phpExt(longSite, 'unknown', phpHas([], { app: null })),
@@ -1793,6 +1812,7 @@ export function fleetPages({ server, project, site }) {
         { name: 'sites-search', path: '/sites?q=shop' },
         { name: 'sites-kind', path: '/sites?kind=rust' },
         { name: 'sites-filters', path: '/sites?kind=rust', press: ['Filter'] },
+        ...phpLists,
         { name: 'servers-filters', path: '/servers', press: ['Filter'] },
         { name: 'deployments-filters', path: '/deployments', press: ['Filter'] },
         { name: 'backups-filters', path: '/backups', press: ['Filter'] },

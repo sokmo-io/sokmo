@@ -117,10 +117,11 @@ const glyphs: Record<string, GlyphComponent> = {
     zstd: Release,
 };
 
-export const groupOf = ({ kind, group }: PhpExtension): Group => (kind === 'octane' ? 'octane' : group);
+export const groupOf = ({ kind, group }: Pick<PhpExtension, 'kind' | 'group'>): Group =>
+    kind === 'octane' ? 'octane' : group;
 
 /** The logo of what an extension talks to, or a picture of what it does. Decorative. */
-export function ExtensionMark({ one, size }: { one: PhpExtension; size: number }) {
+export function ExtensionMark({ one, size }: { one: Pick<PhpExtension, 'id' | 'kind' | 'group'>; size: number }) {
     if (one.id === 'pgsql') return <PostgresqlLogo aria-hidden="true" size={size} className="shrink-0" />;
     const logo = logos[one.id];
     if (logo) {

@@ -291,5 +291,6 @@ export const phpExtensions = (on = [], more = {}) =>
         failing: false,
         needed_by: [],
         needed_more: 0,
+        others: 0,
         ...more[id],
     }));

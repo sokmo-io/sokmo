@@ -35,6 +35,7 @@ use crate::http::handlers::site_domains::SiteDomains;
 use crate::http::handlers::site_php::SitePhp;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
+use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
 use crate::http::resources::{METRICS_FRESH_SECONDS, ProjectRef, PulseCheck, SiteDetail};
 use crate::jobs::SetUpSite;
 use crate::models::{
@@ -124,6 +125,9 @@ pub(crate) struct SiteRow {
     /// Left out before the first health check.
     #[serde(skip_serializing_if = "Option::is_none")]
     pulse: Option<PulseStrip>,
+    /// Which PHP values somebody changed. Only in a list of those sites.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    php_changed: Vec<String>,
 }
 
 /// A server that does not answer explains what is wrong with all of its sites.
@@ -324,6 +328,7 @@ pub(crate) async fn site_rows(sites: Vec<Site>, servers: &HashMap<u64, Server>) 
                 domain: site.domain,
                 runtime: site.runtime,
                 status: site.status.with_deploy(details.deploying),
+                php_changed: Vec::new(),
             })
         })
         .collect())
@@ -350,19 +355,24 @@ async fn projects_hint(user: &User) -> laravel::Result<bool> {
 pub async fn index(
     Authenticated(user): Authenticated<User>,
     Query(filter): Query<ProjectFilter>,
+    Query(php): Query<PhpQuery>,
     session: Session,
     request: Request,
 ) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
     let project = Project::chosen(team.id, filter.project).await?;
     let project_id = project.as_ref().map(|project| project.id);
+    let php = PhpFilter::asked_by(&php);
+    let listed = || {
+        let sites = Site::in_project(team.id, project_id);
+        php.map_or(sites.clone(), |php| php.of(sites))
+    };
     let changes = Changes::asked_by(&request);
 
-    let sites = changes
-        .of(Site::in_project(team.id, project_id))
-        .order_by(Site::domain)
-        .get()
-        .await?;
+    let sites = changes.of(listed()).order_by(Site::domain).get().await?;
+    let whole = php.is_none() && !changes.is_partial();
+    let php_choices = whole.then(|| PhpChoices::of(&sites));
+    let mut php_changed = php.map(|php| php.changed(&sites)).unwrap_or_default();
     let servers = Server::in_project(team.id, None).order_by(Server::name).get().await?;
     let unreachable_servers: Vec<_> = servers
         .iter()
@@ -375,7 +385,10 @@ pub async fn index(
         })
         .collect();
     let servers = servers.into_iter().map(|server| (server.id, server)).collect();
-    let sites = site_rows(sites, &servers).await?;
+    let mut sites = site_rows(sites, &servers).await?;
+    for site in &mut sites {
+        site.php_changed = php_changed.remove(&site.id).unwrap_or_default();
+    }
 
     head::merge(Head::new().title("Sites"));
 
@@ -399,9 +412,9 @@ pub async fn index(
     if !removing.is_empty() {
         session.put(&key, removing);
     }
-    let projects_hint = project.is_none() && projects_hint(&user).await?;
+    let projects_hint = project.is_none() && php.is_none() && projects_hint(&user).await?;
     let sites_total = if changes.is_partial() {
-        Site::in_project(team.id, project_id).count().await?
+        listed().count().await?
     } else {
         sites.len() as u64
     };
@@ -410,6 +423,11 @@ pub async fn index(
         props! {
             projects_hint,
             project => project.as_ref().map(ProjectRef::from),
+            php_filter => php,
+            php_choices => inertia::lazy(async move || match php_choices {
+                Some(choices) => Ok(choices),
+                None => PhpChoices::load(team.id, project_id).await,
+            }),
             sites => changes.prop(sites),
             sites_total,
             unreachable_servers,

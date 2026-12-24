@@ -7,6 +7,7 @@ pub mod fleet_map;
 pub mod handlers;
 pub mod middleware;
 pub mod outages;
+pub mod php_sites;
 pub mod resources;
 pub mod server_contents;
 pub mod server_logs;

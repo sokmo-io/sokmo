@@ -155,6 +155,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         .await?;
     let site = Site::query()
         .filter(Site::server_id.eq(server.id))
+        .order_by(Site::id)
         .first_or_fail()
         .await?;
     let project = Project::query().order_by(Project::id.desc()).first_or_fail().await?;
@@ -193,6 +194,9 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         "/settings/ssh-keys",
         "/settings/team",
         "/sites",
+        "/sites?extension=imagick",
+        "/sites?extension=xdebug&php=changed",
+        "/sites?php=standard",
         "/sites/create",
         "/status-pages",
         "/status-pages/create",
@@ -214,6 +218,8 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
     for tab in ["", "/deployments", "/backups", "/deploy", "/domains"] {
         pages.push(format!("/sites/{}{tab}", site.public_id));
     }
+    pages.push(format!("/sites?project={}", project.public_id));
+    pages.push(format!("/sites?project={}&extension=imagick", project.public_id));
     pages.push(format!("/projects/{}", project.public_id));
     pages.push(format!("/status-pages/{}", public.public_id));
     pages.push(format!("/deployments?site={}&result=failed", site.public_id));

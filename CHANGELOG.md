@@ -16,6 +16,11 @@ down names a change of the last 30 minutes, and AI agents get the same list from
 One click copies the address of a server wherever it is shown: in the menu beside every page of a server, on the cards and in
 the table of **Servers**, and while a new droplet starts. The menu of a server also copies the command to sign in over SSH.
 
+The list of sites can be filtered by **PHP extension** and by **PHP values**: the sites that use ImageMagick, or the ones where
+somebody changed the memory or the upload size. There each site says in one word what was changed, and the address
+of the list can be shared. The filters show only when the PHP sites differ. On the **PHP** page of a site, an extension
+says how many other sites on the server use it and links to them.
+
 The question **Confirm it’s you** before a sensitive action says what it is for, such as "Show the database password". It
 offers a passkey, a 2FA code and your password beside each other, whichever your account has. The passkey comes first, and the
 next time it opens with the way that you used last.
