@@ -574,20 +574,17 @@ async fn attaching_writes_every_key_at_once_and_can_restart(app: Application) ->
         "diary.0.text",
         format!("attached the storage connection Backups to {}.", site.domain),
     );
-    support::assert_page_hides(
-        &app,
-        &owner,
-        &format!("/sites/{}", site.public_id),
-        &[ACCESS_KEY, SECRET_KEY],
-    )
-    .await
-    .assert_inertia()
-    .first("storage_connections", |row| {
-        row.equals("name", "Backups")
-            .equals("bucket", BUCKET)
-            .missing("endpoint")
-            .etc()
-    });
+    let page = format!("/sites/{}", site.public_id);
+    support::assert_page_hides(&app, &owner, &page, &[ACCESS_KEY, SECRET_KEY]).await;
+    support::assert_page_hides(&app, &owner, &format!("{page}/environment"), &[ACCESS_KEY, SECRET_KEY])
+        .await
+        .assert_inertia()
+        .first("storage_connections", |row| {
+            row.equals("name", "Backups")
+                .equals("bucket", BUCKET)
+                .missing("endpoint")
+                .etc()
+        });
 
     update!(connection { prefix: None::<String> }).await?;
     app.post(&path)
@@ -626,11 +623,17 @@ async fn attaching_needs_a_manager_and_a_connection_of_the_same_team(app: Applic
         .create()
         .await?;
     attach(&deployer, ours.public_id).await.assert_forbidden();
-    app.get(format!("/sites/{}", site.public_id))
+    let environment = format!("/sites/{}/environment", site.public_id);
+    app.get(&environment)
         .acting_as(&deployer)
         .await
         .assert_inertia()
         .has_count("storage_connections", 0);
+    app.get(&environment)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .has("storage_connections.0");
 
     assert!(Site::find_or_fail(site.id).await?.environment.is_none());
     queue.assert_nothing_pushed();

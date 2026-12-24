@@ -215,7 +215,19 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
     ] {
         pages.push(format!("/servers/{}{tab}", server.public_id));
     }
-    for tab in ["", "/deployments", "/backups", "/deploy", "/domains"] {
+    for tab in [
+        "",
+        "/deployments",
+        "/logs",
+        "/environment",
+        "/database",
+        "/backups",
+        "/queue",
+        "/php",
+        "/settings",
+        "/deploy",
+        "/domains",
+    ] {
         pages.push(format!("/sites/{}{tab}", site.public_id));
     }
     pages.push(format!("/sites?project={}", project.public_id));
@@ -241,7 +253,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         for (page, parts) in [
             (format!("/servers/{}", server.public_id), &["metrics_week"][..]),
             (format!("/sites/{}", site.public_id), &["answers_week", "answers_month"]),
-            (format!("/sites/{}", site.public_id), &["backups"]),
+            (format!("/sites/{}/backups", site.public_id), &["backups"]),
         ] {
             let first = app.get(&page).acting_as(&owner).await;
             watch
