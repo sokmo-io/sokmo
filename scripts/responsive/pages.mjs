@@ -271,16 +271,33 @@ const coverage = ['problem', 'unplanned', 'pending', 'good', 'good', 'good', 'un
             : undefined,
 }));
 
+/** The panel sends it for every server that is ready. */
+const withPrograms = (servers) =>
+    servers.map((server) => ({
+        databases: databaseHost(server.role === 'app' ? [] : [postgres], databaseMemory()),
+        ...server,
+    }));
 /** The create page after a repository was chosen, with what Sokmo read in it. */
-const chosen = (name, project, rest, { press = [], seen, path = '/sites/create', others = {}, ...props } = {}) => ({
+const chosen = (
+    name,
+    project,
+    rest,
+    { press = [], seen, path = '/sites/create', others = {}, repo = repository, ...props } = {},
+) => ({
     name: `site-create-${name}`,
     path,
-    press: [repository, ...press],
+    press: [repo, ...press],
     seen,
-    props: { github_connected: true, ...props },
+    props: {
+        github_connected: true,
+        new_program: newProgram,
+        ...props,
+        ...(props.servers && { servers: withPrograms(props.servers) }),
+        ...(props.database_servers && { database_servers: withPrograms(props.database_servers) }),
+    },
     answers: {
         'create/repositories': {
-            repositories: [{ full_name: repository, private: true, pushed_at: before, default_branch: 'main' }],
+            repositories: [{ full_name: repo, private: true, pushed_at: before, default_branch: 'main' }],
             settings_url: 'https://github.com/settings/installations/1',
         },
         'create/branches': { branches: ['main', 'feature/the-checkout-page-with-every-payment-method-in-it'] },
@@ -367,6 +384,93 @@ const apps = {
     more: 14,
     unread: false,
 };
+/** What a server has for the database of a new site. */
+const databaseHost = (programs, memory, refusal = null) => ({
+    programs: programs.map(({ kind, version, state, until }, index) => ({
+        kind,
+        version,
+        state,
+        until,
+        sites: index ? ['orders'] : ['api', 'blog', 'customer-support-and-warehouse-synchronisation'],
+        used_by: index ? 1 : 14,
+    })),
+    memory,
+    refusal,
+});
+const roomForMysql = databaseMemory({ offered: mysqlMemory });
+const shopServer = {
+    ...longNamed,
+    name: 'app-1',
+    sites: 2,
+    databases: {
+        ...databaseHost([postgres], databaseMemory({ kept: 600, offered: mysqlMemory })),
+        programs: [
+            {
+                kind: 'postgresql',
+                version: '18',
+                state: 'ready',
+                until: '2030-11-14',
+                sites: ['api', 'blog'],
+                used_by: 2,
+            },
+        ],
+    },
+};
+const mysqlApp = {
+    ...phpApp,
+    laravel: found('13.2.0', 'composer.lock'),
+    frontend: found({ pages: 'inertia', library: 'react' }, 'package.json'),
+    database: found('mysql', '.env.example'),
+};
+const keepers = [
+    ['production-frankfurt-shared-database-server-1', [postgres], roomForMysql],
+    ['production-frankfurt-shared-database-server-2', [postgres, mysql], both],
+    ...Array.from({ length: 18 }, (_, n) => [`db-${n + 3}`, [postgres], roomForMysql]),
+].map(([name, programs, memory], n) => ({
+    id: `db-${n}`,
+    name,
+    project_id: 'p',
+    databases: databaseHost(programs, memory && { ...memory, sites: false }),
+}));
+const appOnly = { ...longNamed, role: 'app', databases: databaseHost([], databaseMemory({ programs: [] })) };
+const { refusal: _, ...newProgram } = mysqlOffer;
+const withDatabase = (name, props, project = mysqlApp) =>
+    chosen(
+        `database-${name}`,
+        project,
+        { runtime: 'php', workflow: true, workflow_php: '8.5' },
+        { path: '/sites/create?server=a', ...props },
+    );
+const longServer = (databases) => [{ ...longNamed, databases }];
+/** The database of a new site, in each way it can stand on its server. */
+const databaseChoices = [
+    withDatabase('new', { repo: 'acme/shop', servers: [shopServer] }),
+    withDatabase('other', { repo: 'acme/shop', servers: [shopServer], press: ['PostgreSQL'] }),
+    withDatabase('long', { servers: longServer(databaseHost([postgres], roomForMysql)) }),
+    withDatabase('there', { servers: longServer(databaseHost([postgres, mysql], both)) }),
+    withDatabase('installing', {
+        servers: longServer(databaseHost([postgres, { ...mysql, state: 'installing' }], both)),
+    }),
+    withDatabase('refused', {
+        servers: longServer(
+            databaseHost(
+                [postgres],
+                databaseMemory({ total: 961, kept: 384, programs: [{ kind: 'postgresql', now: 90, most: 448 }] }),
+                `MySQL beside PostgreSQL needs a server with 2 GB of memory, and ${longNamed.name} has less.`,
+            ),
+        ),
+    }),
+    withDatabase('unread', { servers: longServer(databaseHost([postgres], null)) }),
+    withDatabase('sqlite', { servers: longServer(databaseHost([postgres], roomForMysql)), press: ['SQLite'] }),
+    withDatabase('remote', { servers: [appOnly], database_servers: keepers.slice(0, 1) }),
+    withDatabase('remote-many', { servers: [appOnly], database_servers: keepers }),
+    withDatabase('remote-none', { servers: [appOnly], database_servers: [] }),
+    withDatabase('elsewhere', {
+        servers: longServer(databaseHost([postgres], roomForMysql)),
+        database_servers: keepers.slice(0, 2),
+        press: ['A database somewhere else, or none', 'Somewhere else, or none'],
+    }),
+];
 const manyApps = [
     'admin',
     'apps/api',
@@ -1032,6 +1136,47 @@ const passwordChange = (state, change = {}) => ({
 });
 const passwordError = 'With the new password, /up/with/a/long/health/path did not answer with 200.';
 /** The page of a site's database. The example server cannot be asked, so its answers stand here. */
+/** A site whose database is not PostgreSQL, from the installation of its program on. */
+const siteDatabases = (id) => {
+    const waits = (state, more) => ({
+        site: { setup_status: state === 'installing' ? 'pending' : 'failed', database_kind: 'mysql', ...more },
+        database_choice: 'server',
+    });
+    const job = (state, more) => ({
+        ...mysqlJob(state, more),
+        server_id: 'db',
+        server_name: 'production-frankfurt-shared-database-server-1',
+    });
+    const reason = 'The packages of MySQL could not be downloaded.';
+    return [
+        { name: 'site-setup-database', props: { ...waits('installing'), setup_database: job('installing') } },
+        {
+            name: 'site-setup-database-failed',
+            props: {
+                ...waits('failed', {
+                    setup_error: `MySQL 9.7 could not be installed on production-frankfurt-shared-database-server-1. ${reason}`,
+                }),
+                setup_database: job('failed', { error: reason, finished_at: before }),
+            },
+        },
+        {
+            name: 'site-database-mysql',
+            tab: 'database',
+            props: { ...databaseProps, site: { database_kind: 'mysql' } },
+        },
+        {
+            name: 'site-database-file',
+            tab: 'database',
+            props: { site: { database_kind: 'sqlite' }, database_choice: 'file' },
+        },
+        { name: 'site-backups-mysql', tab: 'backups', props: { site: { database_kind: 'mysql' } } },
+        {
+            name: 'site-backups-file',
+            tab: 'backups',
+            props: { site: { database_kind: 'sqlite' }, database_choice: 'file' },
+        },
+    ].map(({ tab, ...page }) => ({ path: `/sites/${id}${tab ? `/${tab}` : ''}`, ...page }));
+};
 const databasePages = [
     { name: 'site-database-full', props: databaseProps },
     { name: 'site-database-remote', props: { ...databaseProps, database_host: remoteHost, can_manage: false } },
@@ -1415,6 +1560,8 @@ export function pages({
         { name: 'sites-none', path: '/sites?q=nothing-has-this-name' },
         { name: 'site-create', path: '/sites/create' },
         ...repositories,
+        ...databaseChoices,
+        ...siteDatabases(longSite),
         ...tabs.map((tab) => ({
             name: `site-${tab}`,
             path: `/sites/${longSite}${tab === 'overview' ? '' : `/${tab}`}`,

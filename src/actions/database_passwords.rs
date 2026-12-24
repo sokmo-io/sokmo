@@ -473,11 +473,12 @@ impl Run {
         }
         let signs_in = Box::pin(self.signs_in(places)).await;
         let Some(database) = &places.database else {
-            let same = commands::agent_database(self.site.id, &self.old).map_err(|_| Look::password())?;
+            let same = commands::agent_database(self.site.id, self.site.database_program(), &self.old)
+                .map_err(|_| Look::password(&self.site))?;
             let set = commands::capture(&*places.app.runner, &same).await;
             return match set {
                 Ok(set) if set.succeeded => Ok(signs_in),
-                _ => Err(Look::password()),
+                _ => Err(Look::password(&self.site)),
             };
         };
         if self.grant(database, places.place, &self.old).await {
@@ -495,9 +496,12 @@ impl Run {
             Err(_) => false,
         };
         Err(if open {
-            Look::password()
+            Look::password(&self.site)
         } else {
-            Look::Closed("PostgreSQL did not take a password, and its access may be closed.".into())
+            Look::Closed(format!(
+                "{} did not take a password, and its access may be closed.",
+                self.site.database_program().name()
+            ))
         })
     }
 
@@ -573,7 +577,7 @@ impl Run {
         Ok(())
     }
 
-    /// PostgreSQL gets the password and the app restarts, with as little as possible in between.
+    /// The database gets the password and the app restarts, with as little as possible in between.
     async fn switch(&self, places: &Places, password: &str) -> Switched {
         let cached = match commands::cache_environment(&places.target) {
             // An app may ask its database meanwhile, which does not have the password yet.
@@ -591,7 +595,8 @@ impl Run {
             }
             None => Some(password),
         };
-        let Ok(command) = commands::use_database_password(&places.target, local, cached) else {
+        let kind = self.site.database_program();
+        let Ok(command) = commands::use_database_password(&places.target, kind, local, cached) else {
             return Switched::Unknown;
         };
         let Ok(out) = commands::capture(&*places.app.runner, &command).await else {
@@ -644,8 +649,9 @@ impl Run {
         }
         End::Kept {
             reason: format!(
-                "{reason} The old password is back in PostgreSQL and in the environment, but the app does not answer. \
-                 Look at its logs."
+                "{reason} The old password is back in {} and in the environment, but the app does not answer. \
+                 Look at its logs.",
+                self.site.database_program().name()
             ),
             alarm: true,
         }
@@ -699,8 +705,11 @@ enum Look {
 }
 
 impl Look {
-    fn password() -> Self {
-        Self::Unchanged("PostgreSQL did not take a password from Sokmo.".into())
+    fn password(site: &Site) -> Self {
+        Self::Unchanged(format!(
+            "{} did not take a password from Sokmo.",
+            site.database_program().name()
+        ))
     }
 }
 

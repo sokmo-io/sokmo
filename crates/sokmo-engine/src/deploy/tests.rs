@@ -1726,7 +1726,12 @@ journalctl() {
     test "$*" = "--since=@12345 --no-pager -q -o cat -n 40 _UID=1234 _SYSTEMD_UNIT=example-com-web.service" && echo 'site log'
 }
 "#;
-    let script = diagnosis::script(&site(Runtime::Rust), None, Some(12345));
+    let script = diagnosis::script(
+        &site(Runtime::Rust),
+        diagnosis::DatabasePlace::Postgresql,
+        None,
+        Some(12345),
+    );
     let out = std::process::Command::new("sh")
         .arg("-c")
         .arg(format!("{stubs}\n{script}"))

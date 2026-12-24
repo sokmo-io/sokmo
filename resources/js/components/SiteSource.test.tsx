@@ -110,7 +110,7 @@ beforeEach(() => {
 it('explains why database servers are missing from the picker', () => {
     state.url += '?server=db';
     const html = render(<Create {...naming} servers={[]} github_connected has_database_servers />);
-    expect(html).toContain('Database only servers run PostgreSQL');
+    expect(html).toContain('Database only servers can’t host sites');
     expect(html).toContain('Add an app server');
     expect(html).not.toContain('Search repositories');
     state.selected = true;
@@ -161,8 +161,8 @@ it('selects the repo default and only ready server, hiding detected fields and a
     expect(html).toMatch(
         /What we found.*?acme\/shop.*?Laravel for Go 0\.5<.*?pnpm.*?MySQL.*?guess.*?>See details<.*?Site details/s,
     );
-    expect(html).toContain('Your app probably uses MySQL. Sokmo sets up PostgreSQL.');
-    expect(html).toContain('To keep MySQL, choose None');
+    expect(html).toMatch(/DB_CONNECTION=<strong[^>]*>mysql/);
+    expect(html).toMatch(/checked="" value="mysql"/);
     // Files and healthy answers wait in the details, and Sokmo's workflow names this program itself.
     for (const quiet of ['go.mod', 'Go 1.27.1', 'No build workflow yet', 'probably called']) {
         expect(html.split('<aside')[0]).not.toContain(quiet);
@@ -224,13 +224,14 @@ it('knows the database server that a new database is for, and offers only server
         render(<Create {...naming} github_connected servers={servers} database_servers={hosts} />);
     state.url += '?database_server=db';
     const html = view([app, { ...second, role: 'app', project_id: 'other' }]);
-    expect(html).toContain('aria-label="db-main. Choose another place for the database"');
+    expect(html).toMatch(/Database server.*db-main/s);
+    expect(html).not.toContain('db-first');
     expect(html).not.toContain('web-2');
     expect(html).toMatch(/href="\/servers\/db"[^>]*>(<[^>]*>)*Cancel</);
     // One that is not in the list is not believed.
     state.url = '/sites/create?database_server=gone&server=gone';
     const plain = view([app]);
-    expect(plain).not.toContain('Choose another');
+    expect(plain).toMatch(/Database server.*db-first/s);
     expect(plain).toMatch(/href="\/sites"[^>]*>(<[^>]*>)*Cancel</);
 });
 it('creates a Laravel PHP site with the suggested version, and asks no port or binary name', () => {
@@ -407,14 +408,12 @@ it('has the name and state of a site once, and its address beside the menu', () 
     expect(html).toContain('title="Open shop.example.com in a new tab"');
 });
 
-it('defaults to local on combined hosts and offers all three database placements', () => {
+it('keeps the other places for a database in one row on a server that has room for both', () => {
     state.selected = true;
     const html = render(<Create {...naming} servers={[server]} github_connected />);
-    expect(html).toMatch(/checked="" value="local"/);
-    expect(html).toContain('This server');
-    expect(html).toContain('A database server');
-    expect(html).toContain('value="none"');
-    expect(html).not.toContain('name="database_server_id"');
+    expect(html).toContain('A database somewhere else, or none');
+    expect(html).not.toContain('Database server');
+    expect(html).not.toContain('name="database_place"');
 });
 
 it('defaults to a database host on app servers and previews the network', () => {
@@ -430,13 +429,12 @@ it('defaults to a database host on app servers and previews the network', () => 
             />,
         );
     const html = view('10.2.4.5');
-    expect(html).not.toContain('This server');
-    expect(html).toMatch(/checked="" value="server"/);
-    expect(html).toContain('db-1');
+    expect(html).toMatch(/Database server.*db-1/s);
+    expect(html).toContain('Memory of db-1');
     expect(html).toContain('Private network if reachable');
     expect(view('10.3.1.1')).toContain('Connects over the internet, encrypted');
-    expect(view()).toContain('No database servers are ready');
-    expect(view()).toContain('value="none"');
+    expect(view()).toContain('This project has no database server that is ready.');
+    expect(view()).toContain('A database somewhere else, or none');
 });
 
 it('shows the remote tunnel only for a developer with a site grant', () => {

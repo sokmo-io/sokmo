@@ -1,4 +1,4 @@
-//! Remote commands the engine has no plan for: the site's PostgreSQL database, reading `APP_KEY`
+//! Remote commands the engine has no plan for: the site's database, reading `APP_KEY`
 //! back, the units' state, their journals and restarts.
 //!
 //! Every value placed in a script is validated first and then quoted with the engine's
@@ -7,7 +7,8 @@
 
 use std::time::Duration;
 
-use sokmo_engine::agent::{HELPER, ServerLog, follow};
+use sokmo_engine::agent::{HELPER, ServerLog, SiteDatabaseRequest, follow};
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::shell::quote;
 use sokmo_engine::{RemoteCommand, Runner, SiteTarget};
 
@@ -108,12 +109,17 @@ awk -v kind="$kind" -v blob="$blob" '$1==kind && $2==blob {print $1, $2}' "$file
     }
 }
 
-pub fn agent_database(id: u64, password: &str) -> laravel::Result<RemoteCommand> {
+fn database_request(kind: DatabaseKind, password: &str) -> laravel::Result<Vec<u8>> {
+    let password = password.to_owned();
+    Ok(serde_json::to_vec(&SiteDatabaseRequest { password, kind })?)
+}
+
+pub fn agent_database(id: u64, kind: DatabaseKind, password: &str) -> laravel::Result<RemoteCommand> {
     Ok(RemoteCommand {
         key: "site.database".into(),
         script: format!("{HELPER} db create {id}"),
         display: format!("create database for site {id}"),
-        stdin: Some(serde_json::to_vec(&serde_json::json!({"password":password}))?),
+        stdin: Some(database_request(kind, password)?),
         timeout: Duration::from_secs(60),
     })
 }
@@ -265,6 +271,7 @@ pub const APP_NOT_RESTARTED: &str = "sokmo:app-not-restarted";
 /// database is on another server and has it already.
 pub fn use_database_password(
     site: &SiteTarget,
+    kind: DatabaseKind,
     password: Option<&str>,
     cached: bool,
 ) -> laravel::Result<RemoteCommand> {
@@ -298,7 +305,7 @@ pub fn use_database_password(
         ),
         display: format!("set the database password of site {id} and restart it"),
         stdin: match password {
-            Some(password) => Some(serde_json::to_vec(&serde_json::json!({ "password": password }))?),
+            Some(password) => Some(database_request(kind, password)?),
             None => None,
         },
         timeout,
@@ -593,7 +600,7 @@ mod agent_tests {
         );
         let helper = dir.path().join("agent");
         std::fs::write(&helper, agent).unwrap();
-        let command = use_database_password(site, password, cached).unwrap();
+        let command = use_database_password(site, DatabaseKind::Postgresql, password, cached).unwrap();
         let script = command.script.replace(HELPER, &format!("sh {}", helper.display()));
         let mut child = Command::new("sh")
             .args(["-c", &script])
@@ -682,7 +689,13 @@ mod agent_tests {
         assert!(restart.script.contains(&format!("{HELPER} unit 42 is-active workers")));
         assert!(!restart.script.contains("systemctl"));
         assert!(restart_unit(&site, DaemonKind::Scheduler, true).is_err());
-        let db = agent_database(42, "secret").unwrap();
+        let mysql = agent_database(42, DatabaseKind::Mysql, "secret").unwrap();
+        assert_eq!(
+            mysql.stdin.unwrap(),
+            br#"{"password":"secret","kind":"mysql"}"#,
+            "an agent that knows only PostgreSQL refuses this"
+        );
+        let db = agent_database(42, DatabaseKind::Postgresql, "secret").unwrap();
         assert_eq!(db.script, format!("{HELPER} db create 42"));
         assert_eq!(db.stdin.unwrap(), br#"{"password":"secret"}"#);
     }

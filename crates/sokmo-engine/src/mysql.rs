@@ -1,0 +1,527 @@
+//! What a site has in MySQL: one database, the account of its app, and one that only reads.
+//!
+//! MySQL has no owner of a database and no rollback for these statements. So the mark that says whose
+//! they are stands on the accounts, which are made first and removed last. Whatever is cut off halfway,
+//! the next run finds the mark and goes on.
+//!
+//! An account belongs to the address that it comes from: `'shop'@'127.0.0.1'` is the app on the same
+//! server, over TCP. `'shop'@'localhost'` is somebody else for MySQL, who comes over the socket without a
+//! password, and can only read: root of the server, and a Unix user of the same name, which is the site
+//! itself. It is what `SET SESSION AUTHORIZATION` is for PostgreSQL: a site can put a view in the place
+//! of a table, and what that does must happen with the rights of the site.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::database::{is_identifier, valid_owner};
+
+/// The connections of one app, as with PostgreSQL.
+const CONNECTIONS: u8 = 31;
+/// Where the account for reading comes from: the socket.
+const SOCKET: &str = "localhost";
+
+/// The first sokmo-agent that makes databases for sites in MySQL.
+pub const MYSQL_SITES_AGENT: (u64, u64, u64) = (0, 15, 0);
+
+fn valid(name: &str, owner: &str) -> Result<(), &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid database name.");
+    }
+    if !valid_owner(owner) {
+        return Err("Invalid database owner mark.");
+    }
+    Ok(())
+}
+
+/// In a grant, `_` stands for any character: `shop_2` would open `shopx2` too.
+fn all_tables(name: &str) -> String {
+    format!("`{}`.*", name.replace('_', "\\_"))
+}
+
+/// Asks what MySQL has under a site's name. [`Found::read`] reads the answer.
+pub fn find_sql(name: &str) -> Result<String, &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid database name.");
+    }
+    Ok(format!(
+        "SELECT 'database', '', '' FROM information_schema.schemata WHERE schema_name = '{name}'
+UNION ALL
+SELECT 'account', host, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(user_attributes, '$.metadata.comment')), '')
+    FROM mysql.user WHERE user = '{name}';
+"
+    ))
+}
+
+/// What MySQL has under a site's name.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Nothing at all.
+    Nothing,
+    /// Accounts with the site's mark, and the addresses that they come from. The database can be missing.
+    Own(Vec<String>),
+    /// A database or an account that Sokmo did not make for this site.
+    Foreign,
+}
+
+impl Found {
+    /// Reads what `mysql --batch --skip-column-names` printed for [`find_sql`].
+    pub fn read(answer: &str, owner: &str) -> Self {
+        let mark = format!("sokmo:{owner}");
+        let (mut database, mut hosts) = (false, Vec::new());
+        for line in answer.lines() {
+            match line.split('\t').collect::<Vec<_>>().as_slice() {
+                ["database", ..] => database = true,
+                ["account", host, comment] if *comment == mark => hosts.push((*host).to_owned()),
+                _ => return Self::Foreign,
+            }
+        }
+        match (hosts.is_empty(), database) {
+            (false, _) => Self::Own(hosts),
+            (true, true) => Self::Foreign,
+            (true, false) => Self::Nothing,
+        }
+    }
+}
+
+/// The addresses go back into statements, so they are checked like any other value.
+fn valid_host(host: &str) -> bool {
+    host == SOCKET || host.parse::<IpAddr>().is_ok()
+}
+
+/// Makes the database and its accounts, or gives the app's account another password and address. `hosts`
+/// are the addresses from [`Found::Own`]. Ask for them first: these statements check nothing.
+///
+/// MySQL replaces the password before it writes such a statement into any log.
+pub fn create_sql(
+    name: &str,
+    password: &str,
+    owner: &str,
+    source: IpAddr,
+    encrypted: bool,
+    hosts: &[String],
+) -> Result<String, &'static str> {
+    valid(name, owner)?;
+    if password.is_empty() || !password.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("The database password must be letters and digits.");
+    }
+    if !hosts.iter().all(|host| valid_host(host)) {
+        return Err("Unexpected database account.");
+    }
+    let app = format!("'{name}'@'{source}'");
+    let reader = format!("'{name}'@'{SOCKET}'");
+    let login = format!("{app} IDENTIFIED WITH caching_sha2_password BY '{password}'");
+    let require = if encrypted { "SSL" } else { "NONE" };
+    let tables = all_tables(name);
+    let source = source.to_string();
+    let old: String = hosts
+        .iter()
+        .filter(|host| *host != SOCKET && **host != source)
+        .map(|host| format!("DROP USER IF EXISTS '{name}'@'{host}';\n"))
+        .collect();
+    Ok(format!(
+        "CREATE USER IF NOT EXISTS {login} REQUIRE {require} ACCOUNT LOCK COMMENT 'sokmo:{owner}';
+CREATE USER IF NOT EXISTS {reader} IDENTIFIED WITH auth_socket AS 'root' ACCOUNT LOCK COMMENT 'sokmo:{owner}';
+{old}CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4;
+GRANT ALL ON {tables} TO {app};
+GRANT SELECT, SHOW VIEW ON {tables} TO {reader};
+ALTER USER {login} REQUIRE {require} WITH MAX_USER_CONNECTIONS {CONNECTIONS} ACCOUNT UNLOCK;
+ALTER USER {reader} ACCOUNT UNLOCK;
+"
+    ))
+}
+
+/// Lets nobody in any more. The data stays.
+pub fn lock_sql(name: &str, hosts: &[String]) -> Result<String, &'static str> {
+    each_account(name, hosts, |account| {
+        format!("ALTER USER IF EXISTS {account} ACCOUNT LOCK;\n")
+    })
+}
+
+/// Asks for the open connections of a site. A locked account keeps those that it has.
+pub fn connections_sql(name: &str) -> Result<String, &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid database name.");
+    }
+    Ok(format!(
+        "SELECT id FROM information_schema.processlist WHERE user = '{name}';\n"
+    ))
+}
+
+/// Removes the data, and then the accounts with their mark. Close the connections first: MySQL waits
+/// for each one that is in the middle of something.
+pub fn drop_sql(name: &str, hosts: &[String]) -> Result<String, &'static str> {
+    let accounts = each_account(name, hosts, |account| format!("DROP USER IF EXISTS {account};\n"))?;
+    Ok(format!("DROP DATABASE IF EXISTS `{name}`;\n{accounts}"))
+}
+
+fn each_account(name: &str, hosts: &[String], statement: impl Fn(String) -> String) -> Result<String, &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid database name.");
+    }
+    if !hosts.iter().all(|host| valid_host(host)) {
+        return Err("Unexpected database account.");
+    }
+    Ok(hosts
+        .iter()
+        .map(|host| statement(format!("'{name}'@'{host}'")))
+        .collect())
+}
+
+/// The size of every database, as `name`, a tab and the bytes.
+pub fn sizes_sql(names: &[&str]) -> Result<String, &'static str> {
+    if names.is_empty() || !names.iter().all(|name| is_identifier(name)) {
+        return Err("Invalid database name.");
+    }
+    let names = names
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!(
+        "SET SESSION information_schema_stats_expiry = 0;
+SELECT schema_name, (SELECT CAST(COALESCE(SUM(data_length + index_length), 0) AS UNSIGNED)
+    FROM information_schema.tables t WHERE t.table_schema = s.schema_name)
+    FROM information_schema.schemata s WHERE schema_name IN ({names});
+"
+    ))
+}
+
+/// Asks for the numbers of the Database page, as root: only root sees the connections of others. It
+/// reads the names and sizes of tables and nothing that is in them, so no view of the site runs.
+pub fn facts_sql(name: &str) -> Result<String, &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid database name.");
+    }
+    let tables = format!("information_schema.tables WHERE table_schema = '{name}' AND table_type = 'BASE TABLE'");
+    Ok(format!(
+        "SET SESSION information_schema_stats_expiry = 0;
+SET SESSION max_execution_time = 10000;
+SELECT JSON_OBJECT(
+    'version', CAST(SUBSTRING_INDEX(VERSION(), '.', 1) AS UNSIGNED),
+    'release', SUBSTRING_INDEX(VERSION(), '.', 2),
+    'bytes', CAST(COALESCE(SUM(data_length + index_length), 0) AS UNSIGNED),
+    'connections', (SELECT COUNT(*) FROM information_schema.processlist
+        WHERE user = '{name}' AND command <> 'Sleep'),
+    'tables', COUNT(*)) FROM {tables};
+SELECT JSON_OBJECT('name', table_name, 'bytes', CAST(COALESCE(data_length + index_length, 0) AS UNSIGNED))
+    FROM {tables} ORDER BY COALESCE(data_length + index_length, 0) DESC, table_name LIMIT 5;
+"
+    ))
+}
+
+/// The same fields as [`crate::database::DATABASE`] gives for PostgreSQL, and the whole version.
+#[derive(Serialize, Deserialize)]
+struct Facts {
+    /// The first number only.
+    version: u32,
+    /// Such as `9.7`.
+    release: String,
+    bytes: u64,
+    connections: u64,
+    tables: u64,
+    #[serde(default)]
+    largest: Vec<Table>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Table {
+    name: String,
+    bytes: u64,
+}
+
+/// Puts the answer to [`facts_sql`] together. It was printed with `--raw`: one JSON object on each line.
+pub fn read_facts(answer: &str) -> Option<String> {
+    let mut lines = answer.lines();
+    let mut facts: Facts = serde_json::from_str(lines.next()?).ok()?;
+    facts.largest = lines
+        .map(|line| serde_json::from_str(line).ok())
+        .collect::<Option<_>>()?;
+    serde_json::to_string(&facts).ok()
+}
+
+/// Asks which columns the tables of a queue have, because each framework has its own.
+pub fn columns_sql(name: &str) -> Result<String, &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid database name.");
+    }
+    Ok(format!(
+        "SELECT LOWER(table_name), LOWER(column_name), LOWER(data_type) FROM information_schema.columns
+    WHERE table_schema = '{name}' AND table_name IN ('jobs', 'failed_jobs');
+"
+    ))
+}
+
+/// What to ask about the queue, from the answer to [`columns_sql`]. `None` when there are no such
+/// tables. Run it as the account that only reads.
+pub fn queue_sql(name: &str, columns: &str) -> Result<Option<String>, &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid database name.");
+    }
+    let kind = |table: &str, column: &str| {
+        columns.lines().find_map(|line| {
+            let mut words = line.split('\t');
+            (words.next() == Some(table) && words.next() == Some(column)).then(|| words.next())?
+        })
+    };
+    let failed = |column: &str| kind("failed_jobs", column).is_some();
+    let Some(created) = kind("jobs", "created_at").filter(|_| failed("payload")) else {
+        return Ok(None);
+    };
+    let waiting = "MIN(IF(reserved_at IS NULL, created_at, NULL))";
+    let oldest = if matches!(created, "timestamp" | "datetime") {
+        format!("TIMESTAMPDIFF(SECOND, {waiting}, UTC_TIMESTAMP())")
+    } else {
+        format!("UNIX_TIMESTAMP() - {waiting}")
+    };
+    let id = if failed("job_id") {
+        "CAST(job_id AS CHAR)"
+    } else if failed("uuid") {
+        "COALESCE(uuid, CAST(id AS CHAR))"
+    } else {
+        "CAST(id AS CHAR)"
+    };
+    let error = if failed("exception") { "exception" } else { "error" };
+    let text = |key: &str| {
+        format!(
+            "IF(JSON_TYPE(JSON_EXTRACT(payload, '$.{key}')) = 'STRING', JSON_UNQUOTE(JSON_EXTRACT(payload, '$.{key}')), NULL)"
+        )
+    };
+    let title = ["displayName", "display_name", "job"].map(text).join(",\n        ");
+    Ok(Some(format!(
+        "SET SESSION time_zone = '+00:00';
+SET SESSION max_execution_time = 10000;
+START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;
+SELECT JSON_OBJECT('queue', queue, 'pending', COUNT(*) - COUNT(reserved_at), 'reserved', COUNT(reserved_at),
+    'oldest_seconds', GREATEST(0, {oldest})) FROM `{name}`.`jobs` GROUP BY queue;
+SELECT JSON_OBJECT('queue', queue, 'failed', COUNT(*)) FROM `{name}`.`failed_jobs` GROUP BY queue;
+SELECT JSON_OBJECT('job_id', {id}, 'queue', queue,
+    'failed_at', DATE_FORMAT(failed_at, '%Y-%m-%dT%H:%i:%s+00:00'), 'error', LEFT({error}, 8192),
+    'name', LEFT(COALESCE(CASE WHEN OCTET_LENGTH(payload) <= 1048576 AND JSON_VALID(payload) THEN COALESCE(
+        {title}) END, 'Unknown job'), 512))
+    FROM `{name}`.`failed_jobs` ORDER BY failed_at DESC, id DESC LIMIT 50;
+COMMIT;
+"
+    )))
+}
+
+#[derive(Default)]
+struct Counts {
+    pending: u64,
+    reserved: u64,
+    failed: u64,
+    oldest_seconds: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FailedJob {
+    job_id: String,
+    queue: String,
+    failed_at: String,
+    error: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Line {
+    Failure(FailedJob),
+    Jobs {
+        queue: String,
+        pending: u64,
+        reserved: u64,
+        oldest_seconds: Option<i64>,
+    },
+    Failures {
+        queue: String,
+        failed: u64,
+    },
+}
+
+/// Puts the answer to [`queue_sql`] together, in the form of [`crate::database::QUEUE`]. `None` as the
+/// answer is a site without these tables.
+pub fn read_queue(answer: Option<&str>) -> Option<String> {
+    let mut queues: BTreeMap<String, Counts> = BTreeMap::new();
+    let mut jobs = Vec::new();
+    for line in answer.unwrap_or_default().lines() {
+        match serde_json::from_str(line).ok()? {
+            Line::Failure(job) => jobs.push(job),
+            Line::Jobs {
+                queue,
+                pending,
+                reserved,
+                oldest_seconds,
+            } => {
+                let counts = queues.entry(queue).or_default();
+                (counts.pending, counts.reserved, counts.oldest_seconds) = (pending, reserved, oldest_seconds);
+            }
+            Line::Failures { queue, failed } => queues.entry(queue).or_default().failed = failed,
+        }
+    }
+    let queues: Vec<_> = queues
+        .into_iter()
+        .map(|(queue, counts)| {
+            serde_json::json!({
+                "queue": queue,
+                "pending": counts.pending,
+                "reserved": counts.reserved,
+                "failed": counts.failed,
+                "oldest_seconds": counts.oldest_seconds,
+            })
+        })
+        .collect();
+    let state = if answer.is_some() { "ready" } else { "missing" };
+    serde_json::to_string(&serde_json::json!({ "state": state, "queues": queues, "failed": jobs })).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWNER: &str = "0193f2a1-7c4d";
+
+    fn local() -> IpAddr {
+        "127.0.0.1".parse().unwrap()
+    }
+
+    #[test]
+    fn a_grant_opens_one_database_and_not_its_neighbours() {
+        let sql = create_sql("shop_2", "Secret1", OWNER, local(), false, &[]).unwrap();
+        assert!(sql.contains(r"GRANT ALL ON `shop\_2`.* TO 'shop_2'@'127.0.0.1';"));
+        assert!(sql.contains(r"GRANT SELECT, SHOW VIEW ON `shop\_2`.* TO 'shop_2'@'localhost';"));
+        // The name itself has no backslash.
+        assert!(sql.contains("CREATE DATABASE IF NOT EXISTS `shop_2` CHARACTER SET utf8mb4;"));
+        assert!(sql.contains("MAX_USER_CONNECTIONS 31"));
+        assert!(!sql.contains("REQUIRE SSL") && !sql.contains("DROP"));
+    }
+
+    #[test]
+    fn the_mark_is_there_before_the_data_and_goes_after_it() {
+        let sql = create_sql("shop", "Secret1", OWNER, local(), false, &[]).unwrap();
+        let at = |sql: &str, text: &str| sql.find(text).unwrap_or_else(|| panic!("no {text}"));
+        assert!(at(&sql, "COMMENT 'sokmo:0193f2a1-7c4d'") < at(&sql, "CREATE DATABASE"));
+        // Nobody gets in before everything is there.
+        assert!(at(&sql, "GRANT ALL") < at(&sql, "ACCOUNT UNLOCK"));
+        let hosts = ["127.0.0.1".to_owned(), "localhost".to_owned()];
+        let sql = drop_sql("shop", &hosts).unwrap();
+        assert!(at(&sql, "DROP DATABASE IF EXISTS `shop`") < at(&sql, "DROP USER IF EXISTS 'shop'@'127.0.0.1'"));
+        assert!(sql.contains("DROP USER IF EXISTS 'shop'@'localhost'"));
+    }
+
+    #[test]
+    fn an_app_on_another_server_comes_from_one_address_and_encrypts_on_the_internet() {
+        let hosts = ["203.0.113.7".to_owned(), "localhost".to_owned()];
+        let source = "2001:db8::5".parse().unwrap();
+        let sql = create_sql("shop", "Secret1", OWNER, source, true, &hosts).unwrap();
+        assert_eq!(sql.matches("REQUIRE SSL").count(), 2);
+        assert!(sql.contains("GRANT ALL ON `shop`.* TO 'shop'@'2001:db8::5';"));
+        assert!(sql.contains("DROP USER IF EXISTS 'shop'@'203.0.113.7';"));
+        assert!(!sql.contains("DROP USER IF EXISTS 'shop'@'localhost'"));
+    }
+
+    #[test]
+    fn no_value_can_become_a_statement() {
+        let host = local();
+        for (name, password, owner) in [
+            ("shop`; DROP", "Secret1", OWNER),
+            ("mysql.user", "Secret1", OWNER),
+            ("shop", "a'b", OWNER),
+            ("shop", "", OWNER),
+            ("shop", "Secret1", "x'; --"),
+            ("shop", "Secret1", ""),
+        ] {
+            assert!(
+                create_sql(name, password, owner, host, false, &[]).is_err(),
+                "{name} {owner}"
+            );
+        }
+        for host in ["%", "10.%", "x' OR", ""] {
+            let hosts = [host.to_owned()];
+            assert!(create_sql("shop", "Secret1", OWNER, local(), false, &hosts).is_err());
+            assert!(lock_sql("shop", &hosts).is_err() && drop_sql("shop", &hosts).is_err());
+        }
+        for name in ["", "a'b", "shop`"] {
+            assert!(find_sql(name).is_err() && facts_sql(name).is_err() && queue_sql(name, "").is_err());
+            assert!(connections_sql(name).is_err() && sizes_sql(&[name]).is_err() && columns_sql(name).is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_mark_of_the_site_makes_it_the_sites_own() {
+        let own = "account\t127.0.0.1\tsokmo:0193f2a1-7c4d\n";
+        let read = |answer: &str| Found::read(answer, OWNER);
+        assert_eq!(read(""), Found::Nothing);
+        assert_eq!(read(own), Found::Own(vec!["127.0.0.1".into()]));
+        assert_eq!(
+            read(&format!("database\t\t\n{own}account\tlocalhost\tsokmo:0193f2a1-7c4d\n")),
+            Found::Own(vec!["127.0.0.1".into(), "localhost".into()])
+        );
+        for foreign in [
+            "database\t\t\n",
+            "account\t%\t\n",
+            "account\t127.0.0.1\tsokmo:0193f2a1-7c4d-2\n",
+            // Somebody added an account of their own beside the site's.
+            &format!("{own}account\t%\tmine\n"),
+            "ERROR",
+        ] {
+            assert_eq!(read(foreign), Found::Foreign, "{foreign}");
+        }
+    }
+
+    #[test]
+    fn the_facts_have_the_form_that_the_panel_reads() {
+        let answer = "{\"version\": 9, \"release\": \"9.7\", \"bytes\": 98304, \"connections\": 1, \"tables\": 2}\n\
+                      {\"name\": \"users\", \"bytes\": 65536}\n{\"name\": \"a\\tb\", \"bytes\": 32768}\n";
+        assert_eq!(
+            read_facts(answer).unwrap(),
+            r#"{"version":9,"release":"9.7","bytes":98304,"connections":1,"tables":2,"largest":[{"name":"users","bytes":65536},{"name":"a\tb","bytes":32768}]}"#
+        );
+        assert_eq!(read_facts(""), None);
+        assert_eq!(read_facts("ERROR 1045"), None);
+    }
+
+    #[test]
+    fn a_queue_is_read_with_the_columns_of_its_framework() {
+        let php = "jobs\tid\tbigint\njobs\tcreated_at\tint\nfailed_jobs\tid\tbigint\nfailed_jobs\tuuid\tvarchar\n\
+                   failed_jobs\tpayload\tlongtext\nfailed_jobs\texception\tlongtext\n";
+        let sql = queue_sql("shop", php).unwrap().unwrap();
+        assert!(sql.contains("UNIX_TIMESTAMP() - MIN(") && sql.contains("COALESCE(uuid, CAST(id AS CHAR))"));
+        assert!(sql.contains("LEFT(exception, 8192)"));
+        let rust = "jobs\tcreated_at\tdatetime\nfailed_jobs\tjob_id\tvarchar\nfailed_jobs\tpayload\tlongtext\n\
+                    failed_jobs\terror\tlongtext\n";
+        let sql = queue_sql("shop", rust).unwrap().unwrap();
+        assert!(sql.contains("TIMESTAMPDIFF(SECOND, MIN(") && sql.contains("CAST(job_id AS CHAR)"));
+        assert!(sql.contains("LEFT(error, 8192)"));
+        assert_eq!(queue_sql("shop", "").unwrap(), None);
+        assert_eq!(queue_sql("shop", "jobs\tcreated_at\tint\n").unwrap(), None);
+    }
+
+    #[test]
+    fn the_queues_come_together_from_both_tables() {
+        let answer = r#"{"queue": "mail", "pending": 2, "reserved": 1, "oldest_seconds": 40}
+{"queue": "default", "failed": 1}
+{"queue": "mail", "failed": 3}
+{"job_id": "7", "queue": "mail", "failed_at": "2026-12-24T05:00:00+00:00", "error": "No\nroute", "name": "SendMail"}
+"#;
+        let report: serde_json::Value = serde_json::from_str(&read_queue(Some(answer)).unwrap()).unwrap();
+        assert_eq!(
+            report,
+            serde_json::json!({
+                "state": "ready",
+                "queues": [
+                    {"queue": "default", "pending": 0, "reserved": 0, "failed": 1, "oldest_seconds": null},
+                    {"queue": "mail", "pending": 2, "reserved": 1, "failed": 3, "oldest_seconds": 40},
+                ],
+                "failed": [{"job_id": "7", "queue": "mail", "failed_at": "2026-12-24T05:00:00+00:00",
+                    "error": "No\nroute", "name": "SendMail"}],
+            })
+        );
+        let missing: serde_json::Value = serde_json::from_str(&read_queue(None).unwrap()).unwrap();
+        assert_eq!(
+            missing,
+            serde_json::json!({"state": "missing", "queues": [], "failed": []})
+        );
+        assert_eq!(read_queue(Some("ERROR 1146")), None);
+    }
+}

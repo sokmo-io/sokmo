@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep};
 use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name};
 
+use super::databases::not_yet;
 use super::{
     agent_updates, backup_plans, backups, database_programs, deployments, php_versions, restore_tests, site_data,
     storage,
@@ -69,6 +70,9 @@ pub async fn request(user: &User, backup: &Backup) -> laravel::Result<(Site, Bac
         };
         if site.setup_status != SetupStatus::Ok || !site.databases().exists().await? {
             invalid!(restore => "Finish the site setup first.");
+        }
+        if let Some(reason) = not_yet(&site, "restores") {
+            invalid!(restore => reason);
         }
         if backup.storage_connection_id.is_none() {
             invalid!(restore => "The storage connection of this backup is gone. Restore it by hand.");
@@ -661,6 +665,9 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
         tracing::error!(restore_id = id, %error, "could not prepare the restore");
         "The panel could not start the restore. Try again.".to_owned()
     };
+    if let Some(reason) = not_yet(site, "restores") {
+        return Err(reason.into());
+    }
     let backup = Backup::query()
         .with(Backup::storage_connection)
         .find(restore.backup_id.unwrap_or_default())

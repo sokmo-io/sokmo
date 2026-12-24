@@ -5,7 +5,8 @@ user=$1
 role=$2
 uid=$3
 since=$4
-shift 4
+database=$5
+shift 5
 web=$1
 if [ -z "$uid" ]; then uid=$(id -u "$user"); fi
 
@@ -21,20 +22,35 @@ for group in "$slice" "$slice/$web"; do
     echo "oom_kill: ${count:-0}"
 done
 
-echo '[postgres]'
-# The umbrella service can stay active when the main cluster has stopped.
-cluster=$(pg_lsclusters --no-header | awk '$2=="main" && $3==5432 && $5=="postgres" {print $1, $6; exit}')
-service=postgresql.service
-data=/var/lib/postgresql
-if [ -n "$cluster" ]; then
-    service="postgresql@${cluster%% *}-main.service"
-    data=${cluster#* }
-fi
-state=$(systemctl is-active "$service" || true)
-echo "$state"
-if [ "$state" = active ]; then
-    printf '%s\n' "SELECT current_setting('max_connections'), count(*), count(*) FILTER (WHERE usename = :'role') FROM pg_stat_activity;" |
-        runuser -u postgres -- /usr/bin/psql -XAtq -v ON_ERROR_STOP=1 -v "role=$role" -p 5432 -d postgres || true
+if [ "$database" = postgresql ]; then
+    echo '[postgres]'
+    # The umbrella service can stay active when the main cluster has stopped.
+    cluster=$(pg_lsclusters --no-header | awk '$2=="main" && $3==5432 && $5=="postgres" {print $1, $6; exit}')
+    service=postgresql.service
+    data=/var/lib/postgresql
+    if [ -n "$cluster" ]; then
+        service="postgresql@${cluster%% *}-main.service"
+        data=${cluster#* }
+    fi
+    state=$(systemctl is-active "$service" || true)
+    echo "$state"
+    if [ "$state" = active ]; then
+        printf '%s\n' "SELECT current_setting('max_connections'), count(*), count(*) FILTER (WHERE usename = :'role') FROM pg_stat_activity;" |
+            runuser -u postgres -- /usr/bin/psql -XAtq -v ON_ERROR_STOP=1 -v "role=$role" -p 5432 -d postgres || true
+    fi
+else
+    echo '[mysql]'
+    data=/
+    state=elsewhere
+    if [ "$database" = mysql ]; then
+        data=/var/lib/mysql
+        state=$(systemctl is-active mysql.service || true)
+    fi
+    echo "$state"
+    if [ "$state" = active ]; then
+        printf '%s\n' "SELECT CONCAT_WS('|', @@max_connections, COUNT(*) - 1, COALESCE(SUM(user = '$role'), 0)) FROM information_schema.processlist WHERE user <> 'event_scheduler';" |
+            timeout 5 /usr/bin/mysql --no-defaults --protocol=socket --user=root --batch --skip-column-names || true
+    fi
 fi
 
 echo '[disks]'

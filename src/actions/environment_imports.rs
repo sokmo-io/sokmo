@@ -44,6 +44,7 @@ const PHP_DATABASE: &[&str] = &[
     "DB_DATABASE",
     "DB_USERNAME",
     "DB_PASSWORD",
+    "MYSQL_ATTR_SSL_CA",
 ];
 
 pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {

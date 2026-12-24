@@ -25,7 +25,7 @@ const OWN_NAME: usize = 24;
 
 /// Whether the site has a database of Sokmo that such a login can open.
 pub fn possible(site: &Site) -> bool {
-    !site.removing() && databases::tunnel_address(site).is_some()
+    !site.removing() && databases::not_yet(site, "logins").is_none() && databases::tunnel_address(site).is_some()
 }
 
 /// Makes the login and returns it with its password, for the only time.
@@ -161,6 +161,9 @@ impl From<laravel::Error> for Failure {
 /// The site as it is now, when a login can be changed.
 async fn locked(site: &Site) -> laravel::Result<Site> {
     let site = databases::lock_placement(site).await?;
+    if let Some(reason) = databases::not_yet(&site, "logins for people") {
+        invalid!(login => reason);
+    }
     if !possible(&site) {
         invalid!(login => "This site has no database that Sokmo looks after.");
     }

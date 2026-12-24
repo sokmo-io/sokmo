@@ -238,7 +238,7 @@ impl Host for Machine {
             ("/usr/bin/dash", "-c") if args.get(2) == Some(&"pg-check") => "",
             ("/usr/bin/dash", "-c") => {
                 assert!(args[1].contains(
-                    "set -- 'site_1' 'site_1' '1234' '123' 'app-1-web.service' 'app-1-worker@1.service' 'app-1-worker@2.service'"
+                    "set -- 'site_1' 'site_1' '1234' '123' postgresql 'app-1-web.service' 'app-1-worker@1.service' 'app-1-worker@2.service'"
                 ));
                 let mut report = String::new();
                 for name in ["web", "worker@1", "worker@2"] {
@@ -354,6 +354,7 @@ impl Host for Machine {
                     "f"
                 }
             }
+            ("/usr/sbin/runuser", _) if args.contains(&"/usr/bin/head") => "",
             ("/usr/sbin/runuser", _) => {
                 let sql = std::str::from_utf8(input)?;
                 self.calls.borrow_mut().push(sql.into());
@@ -991,6 +992,7 @@ fn database_tunnels_are_per_key_even_on_a_shared_account() -> Result<()> {
             SiteKeys {
                 version,
                 database_address: Some("10.9.2.5".parse().unwrap()),
+                database_kind: Default::default(),
                 keys: keys.into_iter().map(str::to_owned).collect(),
             },
         )
@@ -1016,6 +1018,17 @@ fn database_tunnels_are_per_key_even_on_a_shared_account() -> Result<()> {
     sync(4, vec![])?;
     assert!(!host.exists(rule)?);
     assert_eq!(host.config(path)?.unwrap(), format!("{}{a}\n", crate::SITE_OPTIONS));
+
+    // One in MySQL beside it: its key gets to that program and not to PostgreSQL.
+    let mysql = serde_json::json!({"version":5,"keys":[b],"database_address":"127.0.0.1","database_kind":"mysql"});
+    site_keys(&host, &both, &remote, 1234, serde_json::from_value(mysql)?)?;
+    assert_eq!(
+        host.config(rule)?.unwrap(),
+        "Match User site_1\n    PermitOpen 127.0.0.1:3306 127.0.0.1:5432\nMatch all\n"
+    );
+    assert!(host.config(path)?.unwrap().contains(&format!(
+        "restrict,pty,port-forwarding,permitopen=\"127.0.0.1:3306\" {b}\n"
+    )));
     Ok(())
 }
 
@@ -1037,6 +1050,7 @@ fn moving_a_database_checks_sshd_rolls_back_and_retires_the_old_tunnel() -> Resu
                 version,
                 keys: vec![key.into()],
                 database_address: address.map(|ip| ip.parse().unwrap()),
+                database_kind: Default::default(),
             },
         )
     };
@@ -1206,6 +1220,7 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
             1236,
             SiteKeys {
                 database_address: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+                database_kind: Default::default(),
                 version,
                 keys: keys.into_iter().map(str::to_owned).collect(),
             },
@@ -1824,7 +1839,7 @@ fn public_access_waits_for_a_listener_and_requires_tls() -> Result<()> {
         host.calls
             .borrow()
             .iter()
-            .any(|s| s.ends_with("pg-tls /var/lib/sokmo 2001:db8::9 10.8.2.8"))
+            .any(|s| s.ends_with("pg-tls /var/lib/sokmo pg-server 2001:db8::9 10.8.2.8"))
     );
     assert!(host.calls.borrow().iter().any(
         |s| s.contains("ssl_cert_file = '/etc/postgresql/18/main/pg-server.pem'")

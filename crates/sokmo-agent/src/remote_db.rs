@@ -4,13 +4,18 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::{
     agent::{DatabaseIdentity, NewDatabaseLogin, RemoteDatabase, private_pair},
-    database::{DATABASE, QUEUE, database_sql, is_identifier, is_login, ownership_sql, unused_role_sql, valid_owner},
+    database::{
+        DATABASE, DatabaseKind, QUEUE, database_sql, is_identifier, is_login, ownership_sql, unused_role_sql,
+        valid_owner,
+    },
 };
 
 use crate::{
+    database::{listen, sites},
     host::Host,
-    logins, postgres,
+    logins, openings, postgres,
     system::postgres_config::{file, version},
+    updates::now,
 };
 
 /// Keeps even slow or failed statements with a password out of the server's log.
@@ -59,20 +64,30 @@ fn valid_endpoint(ip: IpAddr) -> bool {
         }
 }
 
+/// Whether an app server can come from one address to the other.
+pub fn check_endpoints(source: IpAddr, address: IpAddr, public: bool) -> Result<()> {
+    for ip in [address, source] {
+        ensure!(valid_endpoint(ip), "Invalid database endpoint");
+    }
+    ensure!(
+        source != address && source.is_ipv4() == address.is_ipv4(),
+        "Incompatible database endpoints"
+    );
+    ensure!(public || private_pair(source, address), "Expected private network");
+    Ok(())
+}
+
+pub fn check_firewall(host: &impl Host) -> Result<()> {
+    ensure!(
+        host.exec(UFW, &["status"])?.starts_with("Status: active"),
+        "Enable ufw first"
+    );
+    Ok(())
+}
+
 impl Grant {
     fn validate(&self) -> Result<()> {
-        for ip in [self.address, self.source] {
-            ensure!(valid_endpoint(ip), "Invalid database endpoint");
-        }
-        ensure!(
-            self.source != self.address && self.source.is_ipv4() == self.address.is_ipv4(),
-            "Incompatible database endpoints"
-        );
-        ensure!(
-            self.public || private_pair(self.source, self.address),
-            "Expected private network"
-        );
-        Ok(())
+        check_endpoints(self.source, self.address, self.public)
     }
 
     fn rule(&self) -> String {
@@ -96,7 +111,11 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
                 .map(|i| &grants[i])
                 .filter(|g| g.public && g.access == Access::Active)
                 .context("No active public grant")?;
-            print!("{}", public_listener(host, grant.address)?);
+            let ca = match site.kind {
+                DatabaseKind::Postgresql => public_listener(host, grant.address)?,
+                _ => listen::authority(host, grant.address)?,
+            };
+            print!("{ca}");
             Ok(())
         }
         RemoteDatabase::Sizes {} => sizes(host, &grants),
@@ -118,6 +137,15 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
             grant(host, grants, request, &password)
         }
         RemoteDatabase::Revoke { site, drop_database } => revoke(host, grants, &site, drop_database),
+        RemoteDatabase::Open {
+            kind,
+            source,
+            address,
+            public,
+        } => openings::open(host, kind, source, address, public, now()?),
+        RemoteDatabase::Close {
+            kind, source, address, ..
+        } => openings::close(host, kind, source, address),
         RemoteDatabase::AddLogin { site, login } => add_login(host, grants, &site, &login),
         RemoteDatabase::RemoveLogin { site, login } => remove_login(host, grants, &site, &login.name),
         RemoteDatabase::Status { site, queue } => {
@@ -125,6 +153,10 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
                 lookup(&grants, &site)?.is_some_and(|i| grants[i].access == Access::Active),
                 "Unknown database"
             );
+            if site.kind != DatabaseKind::Postgresql {
+                print!("{}", sites::report(host, &site, queue)?);
+                return Ok(());
+            }
             let report = if queue { QUEUE } else { DATABASE };
             let sql = format!("SET SESSION AUTHORIZATION \"{}\";\n{report}", site.name);
             print!("{}", query(host, &site.name, &sql)?);
@@ -149,10 +181,33 @@ fn registry(host: &impl Host) -> Result<Vec<Grant>> {
 
 pub fn configure(host: &impl Host) -> Result<()> {
     let grants = registry(host)?;
-    if let Some(grant) = grants.iter().find(|g| g.public && g.access == Access::Active) {
+    if let Some(grant) = grants
+        .iter()
+        .find(|g| g.site.kind == DatabaseKind::Postgresql && g.public && g.access == Access::Active)
+    {
         public_listener(host, grant.address)?;
     }
     Ok(())
+}
+
+/// Where the sites on other servers reach a program.
+pub fn addresses(host: &impl Host, kind: DatabaseKind) -> Result<Vec<IpAddr>> {
+    let grants = registry(host)?;
+    let active = grants
+        .iter()
+        .filter(|g| g.site.kind == kind && g.access == Access::Active);
+    Ok(active.map(|g| g.address).collect())
+}
+
+/// Whether a site on the server with this address has its database in a program here.
+pub fn comes_from(host: &impl Host, kind: DatabaseKind, source: IpAddr) -> Result<bool> {
+    Ok(anyone_from(&registry(host)?, kind, source))
+}
+
+fn anyone_from(grants: &[Grant], kind: DatabaseKind, source: IpAddr) -> bool {
+    grants
+        .iter()
+        .any(|g| g.access == Access::Active && g.source == source && g.site.kind == kind)
 }
 
 fn lookup(grants: &[Grant], site: &DatabaseIdentity) -> Result<Option<usize>> {
@@ -164,20 +219,29 @@ fn lookup(grants: &[Grant], site: &DatabaseIdentity) -> Result<Option<usize>> {
 }
 
 fn sizes(host: &impl Host, grants: &[Grant]) -> Result<()> {
-    let names = grants
-        .iter()
-        .filter(|g| g.access == Access::Active)
-        .map(|g| format!("'{}'", g.site.name))
-        .collect::<Vec<_>>();
-    if !names.is_empty() {
+    let names = |of: fn(DatabaseKind) -> bool| -> Vec<&str> {
+        let active = grants.iter().filter(|g| g.access == Access::Active && of(g.site.kind));
+        active.map(|g| g.site.name.as_str()).collect()
+    };
+    let postgres = names(|kind| kind == DatabaseKind::Postgresql);
+    let others = names(|kind| kind != DatabaseKind::Postgresql);
+    // A program that is down does not hide the sizes of the other one.
+    let mut result = Ok(());
+    if !others.is_empty() {
+        match sites::sizes(host, &others) {
+            Ok(sizes) => print!("{sizes}"),
+            Err(error) => result = Err(error),
+        }
+    }
+    if !postgres.is_empty() {
+        let names: Vec<_> = postgres.iter().map(|name| format!("'{name}'")).collect();
         let sql = format!(
             "SELECT datname,pg_database_size(oid) FROM pg_database WHERE datname IN ({});",
             names.join(",")
         );
         print!("{}", query(host, "postgres", &sql)?);
     }
-
-    Ok(())
+    result
 }
 
 fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str) -> Result<()> {
@@ -198,11 +262,10 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
                 || (g.access == Access::Active && (g.address != address || g.source != source || g.public != public)))),
         "Revoke the previous database grant first"
     );
+    let site = grant.site.clone();
+    let postgresql = site.kind == DatabaseKind::Postgresql;
     let sql = database_sql(name, password, owner).map_err(anyhow::Error::msg)?;
-    ensure!(
-        host.exec(UFW, &["status"])?.starts_with("Status: active"),
-        "Enable ufw first"
-    );
+    check_firewall(host)?;
     let index = if let Some(i) = current {
         ensure!(
             grants[i].access != Access::Revoking,
@@ -216,23 +279,35 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
         i
     } else {
         // A matching comment alone cannot claim a pre-existing role.
-        let mut preflight = unused_role_sql(name).map_err(anyhow::Error::msg)?;
-        preflight.push_str(&ownership_sql(name, owner, false).map_err(anyhow::Error::msg)?);
-        postgres(host, &preflight)?;
+        if postgresql {
+            let mut preflight = unused_role_sql(name).map_err(anyhow::Error::msg)?;
+            preflight.push_str(&ownership_sql(name, owner, false).map_err(anyhow::Error::msg)?);
+            postgres(host, &preflight)?;
+        } else {
+            sites::unused(host, &site)?;
+        }
         grants.push(grant);
         grants.len() - 1
     };
     host.save(STATE, &serde_json::to_vec(&grants)?)?;
-    let ca = public.then(|| public_listener(host, address)).transpose()?;
-    postgres(host, &sql)?;
+    let ca = if postgresql {
+        let ca = public.then(|| public_listener(host, address)).transpose()?;
+        postgres(host, &sql)?;
+        ca
+    } else {
+        let ca = listen::open(host, address, public)?;
+        sites::create(host, &site, password, source, public)?;
+        ca
+    };
     // Persist before opening access so a retry can always finish cleanup.
     grants[index].access = Access::Active;
     host.save(STATE, &serde_json::to_vec(&grants)?)?;
-    let result = hba(host, &grants).and_then(|()| firewall(host, source, true));
+    let opened = if postgresql { hba(host, &grants) } else { Ok(()) };
+    let result = opened.and_then(|()| firewall(host, site.kind, source, true));
     if result.is_err() {
         grants[index].access = Access::Revoking;
         host.save(STATE, &serde_json::to_vec(&grants)?)?;
-        close(host, &grants, source)?;
+        close(host, &grants, &site, source)?;
         grants[index].access = Access::Pending;
         host.save(STATE, &serde_json::to_vec(&grants)?)?;
     }
@@ -253,18 +328,26 @@ fn revoke(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, dro
         // Another site's reconciliation must not restore a partially revoked entry.
         grants[index].access = Access::Revoking;
         host.save(STATE, &serde_json::to_vec(&grants)?)?;
-        close(host, &grants, grants[index].source)?;
+        close(host, &grants, site, grants[index].source)?;
     }
     let mut grant = grants.remove(index);
-    if grant.access != Access::Revoked
-        && grant.public
-        && !grants
-            .iter()
-            .any(|other| other.access != Access::Revoked && other.public && other.address == grant.address)
-    {
-        remove_listener(host, grant.address)?;
+    let mut others = grants
+        .iter()
+        .filter(|other| other.access != Access::Revoked && other.site.kind == site.kind);
+    if site.kind == DatabaseKind::Postgresql {
+        let used = others.any(|other| other.public && other.address == grant.address);
+        if grant.access != Access::Revoked && grant.public && !used {
+            remove_listener(host, grant.address)?;
+        }
+        crate::revoke_database(host, name, owner, drop_database)?;
+    } else {
+        let used = others.any(|other| other.address == grant.address);
+        sites::revoke(host, site, drop_database)?;
+        // After the database: once nobody has one here, MySQL can restart by itself.
+        if !used {
+            listen::close(host, grant.address, grant.public)?;
+        }
     }
-    crate::revoke_database(host, name, owner, drop_database)?;
     if !drop_database {
         grant.access = Access::Revoked;
         grant.logins.clear();
@@ -279,6 +362,7 @@ fn add_login(
     site: &DatabaseIdentity,
     login: &NewDatabaseLogin,
 ) -> Result<()> {
+    logins::supported(site)?;
     let index = lookup(&grants, site)?
         .filter(|i| grants[*i].access == Access::Active)
         .context("Unknown database")?;
@@ -295,6 +379,7 @@ fn add_login(
 }
 
 fn remove_login(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, login: &str) -> Result<()> {
+    logins::supported(site)?;
     let index = lookup(&grants, site)?.context("Unknown database")?;
     logins::remove(host, site, Some(login))?;
     if !grants[index].logins.iter().any(|known| known == login) {
@@ -328,7 +413,7 @@ pub(crate) fn query(host: &impl Host, db: &str, sql: &str) -> Result<String> {
 
 const ISSUE: &str = include_str!("postgres-tls.sh");
 
-fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
+pub(crate) fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
     let listen = query(host, "postgres", "SHOW listen_addresses;")?;
     let mut addresses = Vec::new();
     let mut names = vec![address.to_string()];
@@ -361,7 +446,7 @@ fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
         host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "reload"])?;
         ensure!(
             bound,
-            "Restart PostgreSQL on the database server to bind its public address, then retry site setup."
+            "Restart PostgreSQL on the database server to bind its public address, then try again."
         );
     }
     // A reload can succeed while PostgreSQL keeps serving its previous certificate.
@@ -381,10 +466,16 @@ fn public_listener(host: &impl Host, address: IpAddr) -> Result<String> {
     Ok(ca)
 }
 
-fn install_tls(host: &impl Host, v: &str, names: &[String]) -> Result<(String, bool)> {
-    let mut args = vec!["-c", ISSUE, "pg-tls", "/var/lib/sokmo"];
+/// Makes `<server>.pem` and its key in Sokmo's own directory, or renews them.
+pub(crate) fn issue(host: &impl Host, server: &str, names: &[String]) -> Result<()> {
+    let mut args = vec!["-c", ISSUE, "pg-tls", "/var/lib/sokmo", server];
     args.extend(names.iter().map(String::as_str));
     host.exec("/usr/bin/dash", &args)?;
+    Ok(())
+}
+
+fn install_tls(host: &impl Host, v: &str, names: &[String]) -> Result<(String, bool)> {
+    issue(host, "pg-server", names)?;
     let ca = host
         .config("/var/lib/sokmo/pg-ca.pem")?
         .context("Missing PostgreSQL CA")?;
@@ -436,37 +527,29 @@ fn remove_listener(host: &impl Host, address: IpAddr) -> Result<()> {
     host.save(LISTENER, format!("retiring {address}").as_bytes())
 }
 
-fn close(host: &impl Host, remaining: &[Grant], source: IpAddr) -> Result<()> {
-    let removal = if remaining
-        .iter()
-        .any(|g| g.access == Access::Active && g.source == source)
-    {
+fn close(host: &impl Host, remaining: &[Grant], site: &DatabaseIdentity, source: IpAddr) -> Result<()> {
+    let removal = if anyone_from(remaining, site.kind, source) {
         Ok(())
     } else {
-        firewall(host, source, false)
+        firewall(host, site.kind, source, false)
     };
-    hba(host, remaining)?;
+    match site.kind {
+        DatabaseKind::Postgresql => hba(host, remaining)?,
+        _ => sites::revoke(host, site, false)?,
+    }
     removal
 }
 
-fn firewall(host: &impl Host, source: IpAddr, allow: bool) -> Result<()> {
+pub(crate) fn firewall(host: &impl Host, kind: DatabaseKind, source: IpAddr, allow: bool) -> Result<()> {
     let ip = source.to_string();
+    let port = kind.port().to_string();
+    let comment = format!("{} (Sokmo)", kind.name());
     let mut args = Vec::new();
     if !allow {
         args.extend(["--force", "delete"]);
     }
     args.extend([
-        "allow",
-        "from",
-        &ip,
-        "to",
-        "any",
-        "port",
-        "5432",
-        "proto",
-        "tcp",
-        "comment",
-        "PostgreSQL (Sokmo)",
+        "allow", "from", &ip, "to", "any", "port", &port, "proto", "tcp", "comment", &comment,
     ]);
     host.exec(UFW, &args)?;
     Ok(())
@@ -488,12 +571,13 @@ fn hba(host: &impl Host, grants: &[Grant]) -> Result<()> {
         }
     }
     ensure!(!inside, "Unclosed managed pg_hba block");
-    if grants.iter().any(|g| g.access == Access::Active) {
+    let of_postgres = |g: &&Grant| g.access == Access::Active && g.site.kind == DatabaseKind::Postgresql;
+    if grants.iter().any(|g| of_postgres(&g)) {
         if !next.ends_with('\n') {
             next.push('\n');
         }
         next.push_str(&format!("{BEGIN}\n"));
-        for grant in grants.iter().filter(|g| g.access == Access::Active) {
+        for grant in grants.iter().filter(of_postgres) {
             next.push_str(&grant.rule());
         }
         next.push_str(&format!("{END}\n"));
@@ -526,13 +610,14 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
-    /// The certificate script targets OpenSSL 3 on Ubuntu (servers and CI). Other builds, such as
-    /// LibreSSL on macOS, cannot run it, so these tests are skipped there with a note.
+    /// The certificate script targets OpenSSL 3 on Ubuntu (servers and CI), and works with 4 too. Other
+    /// builds, such as LibreSSL on macOS, cannot run it, so these tests are skipped there with a note.
     fn openssl_3() -> bool {
-        let found = Command::new("openssl")
-            .arg("version")
-            .output()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).starts_with("OpenSSL 3"));
+        let found = Command::new("openssl").arg("version").output().is_ok_and(|out| {
+            ["OpenSSL 3", "OpenSSL 4"]
+                .iter()
+                .any(|v| out.stdout.starts_with(v.as_bytes()))
+        });
         if !found {
             eprintln!("skipped: needs OpenSSL 3 on PATH, as on Ubuntu");
         }
@@ -549,7 +634,7 @@ mod tests {
         let status = Command::new("/bin/sh")
             .args(["-c", ISSUE, "pg-tls"])
             .arg(path)
-            .arg("203.0.113.9")
+            .args(["pg-server", "203.0.113.9"])
             .status()?;
         ensure!(status.success());
         let ca = fs::read_to_string(path.join("pg-ca.pem"))?;
@@ -562,8 +647,9 @@ mod tests {
         }
         for (input, success) in [("pg-ca.pem", true), ("pg-server.pem", false)] {
             let result = Command::new("/bin/sh")
-                .args(["-c", sokmo_engine::agent::INSTALL_POSTGRES_CA, "pg-ca"])
+                .args(["-c", sokmo_engine::agent::INSTALL_DATABASE_CA, "pg-ca"])
                 .arg(path)
+                .arg("pg-ca.pem")
                 .stdin(fs::File::open(path.join(input))?)
                 .status()?;
             assert_eq!(result.success(), success);
@@ -585,7 +671,7 @@ mod tests {
             let status = Command::new("/bin/sh")
                 .args(["-c", script, "pg-tls"])
                 .arg(path)
-                .args(["2001:db8::9", "10.8.2.8"])
+                .args(["pg-server", "2001:db8::9", "10.8.2.8"])
                 .status()?;
             ensure!(status.success());
             Ok(())

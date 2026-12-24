@@ -148,14 +148,19 @@ pub struct SiteSpec {
     /// The server's web server. Absent for Caddy, because agents before 0.15 refuse this field.
     #[serde(default, skip_serializing_if = "WebServer::is_default")]
     pub web_server: WebServer,
+    /// The program that keeps its data on this server. Only the agent writes this, before it makes a
+    /// database in another program than PostgreSQL. A database on another server is not in here.
+    #[serde(default, skip_serializing_if = "DatabaseKind::is_default")]
+    pub database_kind: DatabaseKind,
 }
 
 impl SiteSpec {
-    /// What marks the site's role in PostgreSQL.
+    /// What marks the site's database as its own.
     pub fn database_identity(&self) -> DatabaseIdentity {
         DatabaseIdentity {
             name: self.database_name(),
             owner: self.owner.clone(),
+            kind: self.database_kind,
         }
     }
 
@@ -252,6 +257,7 @@ pub fn apply(
         php_extensions_held: PhpExtensions::none(),
         redirects: site.redirects.clone(),
         web_server,
+        database_kind: DatabaseKind::default(),
     };
     let target = spec.target()?;
     if target.user != site.user || target.base_dir != site.base_dir {
@@ -619,6 +625,9 @@ pub struct SiteKeys {
     /// Missing in legacy local grants. Explicit null means no managed database.
     #[serde(default = "local_database", skip_serializing_if = "is_local_database")]
     pub database_address: Option<IpAddr>,
+    /// The program at that address, which says the port. Agents before 0.15 refuse this field.
+    #[serde(default, skip_serializing_if = "DatabaseKind::is_default")]
+    pub database_kind: DatabaseKind,
 }
 
 fn local_database() -> Option<IpAddr> {
@@ -685,6 +694,7 @@ mod key_tests {
         }
         let many = SiteKeys {
             database_address: local_database(),
+            database_kind: DatabaseKind::default(),
             version: 1,
             keys: vec![format!("ssh-ed25519 {blob}"); MAX_SITE_KEYS + 1],
         };
@@ -769,6 +779,9 @@ pub struct DatabaseIdentity {
     pub name: String,
     /// Site public ID.
     pub owner: String,
+    /// The program that has it. Agents before [`crate::mysql::MYSQL_SITES_AGENT`] refuse this field.
+    #[serde(default, skip_serializing_if = "DatabaseKind::is_default")]
+    pub kind: DatabaseKind,
 }
 
 /// Agents from 0.15.0 on make and remove logins for people and tools.
@@ -817,6 +830,34 @@ fn database_login(key: &str, verb: &str, id: u64, stdin: Vec<u8>) -> RemoteComma
     }
 }
 
+/// The request that makes the database of a site on its own server, or gives its app another password.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteDatabaseRequest {
+    /// Letters and digits.
+    pub password: String,
+    /// Agents before [`crate::mysql::MYSQL_SITES_AGENT`] refuse this field.
+    #[serde(default, skip_serializing_if = "DatabaseKind::is_default")]
+    pub kind: DatabaseKind,
+}
+
+/// Reads the numbers of a site's MySQL database on its own server, or its queue. For PostgreSQL the
+/// site's own user asks.
+pub fn site_database_report(id: u64, queue: bool) -> RemoteCommand {
+    let (key, report) = if queue {
+        ("site.queue.status", "queue")
+    } else {
+        ("site.database.status", "status")
+    };
+    RemoteCommand {
+        key: key.into(),
+        display: "Read site statistics".into(),
+        script: format!("{HELPER} db {report} {id}"),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(20),
+    }
+}
+
 /// A request to a database-only host. All fields travel on stdin.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -847,6 +888,29 @@ pub enum RemoteDatabase {
         site: DatabaseIdentity,
         /// Explicitly confirmed by an administrator.
         drop_database: bool,
+    },
+    /// Lets one address reach the port of a program, without a login or a database. Ends by itself after
+    /// 10 minutes.
+    Open {
+        /// The program.
+        kind: DatabaseKind,
+        /// The address of the app server.
+        source: std::net::IpAddr,
+        /// The address of the database server where it listens.
+        address: std::net::IpAddr,
+        /// Not a private network.
+        public: bool,
+    },
+    /// Ends that, unless a site comes the same way.
+    Close {
+        /// The program.
+        kind: DatabaseKind,
+        /// The address of the app server.
+        source: std::net::IpAddr,
+        /// The address of the database server.
+        address: std::net::IpAddr,
+        /// Not a private network.
+        public: bool,
     },
     /// Read fixed statistics as the site's role.
     Status {
@@ -879,6 +943,8 @@ impl RemoteDatabase {
             Self::Grant { .. } => "database.grant",
             Self::Certificate { .. } => "database.certificate",
             Self::Revoke { .. } => "database.revoke",
+            Self::Open { .. } => "database.open",
+            Self::Close { .. } => "database.close",
             Self::Status { queue: false, .. } => "site.database.status",
             Self::Status { queue: true, .. } => "site.queue.status",
             Self::AddLogin { .. } => ADD_LOGIN,
@@ -917,38 +983,55 @@ pub fn valid_postgres_ca(pem: &str) -> bool {
             })
 }
 
-/// Run only as the site's account, with its validated base directory as $1.
-pub const INSTALL_POSTGRES_CA: &str = r#"set -eu
+/// The file in a site's `shared` folder with the authority that its database server answers to. One
+/// server has one authority for all its programs.
+pub fn database_ca_file(kind: DatabaseKind) -> &'static str {
+    match kind {
+        DatabaseKind::Postgresql => "pg-ca.pem",
+        DatabaseKind::Mysql | DatabaseKind::Mariadb => "database-ca.pem",
+    }
+}
+
+/// Run only as the site's account, with its validated base directory as $1 and [`database_ca_file`]
+/// as $2.
+pub const INSTALL_DATABASE_CA: &str = r#"set -eu
 umask 027
 mkdir -p "$1/shared"
 cd "$1/shared"
-tmp=$(mktemp .pg-ca.XXXXXXXX)
+tmp=$(mktemp ".$2.XXXXXXXX")
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 openssl x509 -in "$tmp" -noout -ext basicConstraints | grep -q 'CA:TRUE'
 openssl verify -check_ss_sig -CAfile "$tmp" "$tmp" >/dev/null
 chmod 0644 "$tmp"
-test ! -d pg-ca.pem
-mv -f "$tmp" pg-ca.pem
+test ! -d "$2"
+mv -f "$tmp" "$2"
 "#;
 
 /// Install trust material after registration. Legacy root connections drop privileges first.
-pub fn postgres_ca(site: &SiteTarget, agent: bool, pem: &str) -> Result<RemoteCommand, ValidationError> {
+pub fn database_ca(
+    site: &SiteTarget,
+    kind: DatabaseKind,
+    agent: bool,
+    pem: &str,
+) -> Result<RemoteCommand, ValidationError> {
     site.validate()?;
     if !valid_postgres_ca(pem) {
         return Err(ValidationError::Registration);
     }
     Ok(RemoteCommand {
         key: "site.pg-ca".into(),
-        display: "Install PostgreSQL CA".into(),
+        display: format!("Install {} CA", kind.name()),
         script: if agent {
-            format!("{HELPER} site pg-ca {}", site.id)
+            let operation = if kind.is_default() { "pg-ca" } else { "database-ca" };
+            format!("{HELPER} site {operation} {}", site.id)
         } else {
             format!(
-                "exec runuser -u {} -- /usr/bin/dash -c {} pg-ca {}",
+                "exec runuser -u {} -- /usr/bin/dash -c {} pg-ca {} {}",
                 site.user,
-                crate::shell::quote(INSTALL_POSTGRES_CA),
-                crate::shell::quote(&site.base_dir)
+                crate::shell::quote(INSTALL_DATABASE_CA),
+                crate::shell::quote(&site.base_dir),
+                database_ca_file(kind)
             )
         },
         stdin: Some(pem.as_bytes().to_vec()),

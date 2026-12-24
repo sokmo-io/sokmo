@@ -163,3 +163,13 @@ it('says what is missing: a key, the numbers, the tables, the disk', () => {
     expect(text()).toContain('No tables yet');
     expect(text()).not.toContain('Everything else');
 });
+
+it('a site with MySQL shows the whole version and can get a new password, but no logins for people', () => {
+    show({
+        site: { ...site, database_kind: 'mysql' },
+        database: { name: 'shop_2', role: 'shop_2', facts: { ...facts, version: 9, release: '9.7' } },
+    });
+    expect(text()).toContain('MySQL 9.7 answers.');
+    expect(button('New password')).toBeTruthy();
+    expect(text()).toContain('Sokmo cannot make logins for people in MySQL yet.');
+});

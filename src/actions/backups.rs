@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload};
 
+use super::databases::not_yet;
 use super::{agent_updates, backup_plans, database_programs, php_versions, restores, site_data, storage};
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
@@ -139,6 +140,9 @@ pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Res
         };
         if site.removing() || !site.databases().exists().await? {
             invalid!(backup => "This site has no database to back up.");
+        }
+        if let Some(reason) = not_yet(&site, "backups") {
+            invalid!(backup => reason);
         }
         let server = Box::pin(Server::find_or_fail(database_server(&site))).await?;
         if !server.on_agent() {
@@ -333,6 +337,9 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
     ) else {
         return Err("The site, its server or the storage connection was removed.".to_owned());
     };
+    if let Some(reason) = not_yet(&site, "backups") {
+        return Err(reason);
+    }
     let mut server = server;
 
     let ssh = remote.connect(&server).await.map_err(|error| {

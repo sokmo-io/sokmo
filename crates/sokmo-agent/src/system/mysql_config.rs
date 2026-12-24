@@ -1,3 +1,5 @@
+use std::net::{IpAddr, Ipv4Addr};
+
 use anyhow::{Context, Result};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::room::{MEASURES_ITSELF, PhpRoom, database_beside_cache, database_cache};
@@ -9,10 +11,12 @@ use crate::host::Host;
 /// Every kind of `my.cnf` reads this folder, also the one of Ubuntu's `mysql-common`.
 pub const LISTEN_FOLDER: &str = "/etc/mysql/conf.d";
 /// Where MySQL listens and how it encrypts, and nothing else.
-pub(super) const LISTEN: &str = "/etc/mysql/conf.d/sokmo-listen.cnf";
+pub const LISTEN: &str = "/etc/mysql/conf.d/sokmo-listen.cnf";
 pub const FOLDER: &str = "/etc/mysql/mysql.conf.d";
 /// After the package's own `mysqld.cnf`, which sends the log to a file. The last value counts.
 pub(super) const SETTINGS: &str = "/etc/mysql/mysql.conf.d/sokmo.cnf";
+/// The certificate for sites on other servers. The profile of MySQL lets it read below `/etc/mysql`.
+pub const TLS: &str = "/etc/mysql/sokmo-tls";
 /// On the disk, on every Ubuntu.
 const TEMPORARY: &str = "/var/tmp";
 const MYSQLD: &str = "/usr/sbin/mysqld";
@@ -102,17 +106,55 @@ impl Settings {
     }
 }
 
-/// Only the server itself reaches it. The X protocol, on a port of its own, is off.
-fn listen() -> String {
-    "# Managed by Sokmo. Edits are overwritten by the next agent.\n[mysqld]\nbind_address = 127.0.0.1\nmysqlx = OFF\n"
-        .into()
+/// The settings that name the certificate, all of which MySQL also takes while it runs.
+pub fn tls_files() -> [(&'static str, String); 3] {
+    [
+        ("ssl_ca", "ca.pem"),
+        ("ssl_cert", "server.pem"),
+        ("ssl_key", "server.key"),
+    ]
+    .map(|(name, file)| (name, format!("{TLS}/{file}")))
+}
+
+/// The server itself first, and then where sites on other servers come in. The X protocol, on a port of
+/// its own, is off. Accounts have addresses and no names, so MySQL never asks a name server who comes: a
+/// slow one would hold up every new connection.
+fn listen(host: &impl Host, addresses: &[IpAddr]) -> Result<String> {
+    let addresses = addresses.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
+    let mut text = format!(
+        "# Managed by Sokmo. Edits are overwritten by the next agent.\n[mysqld]\nbind_address = {addresses}\nmysqlx = OFF\nskip_name_resolve = ON\n"
+    );
+    if host.exists(&format!("{TLS}/server.pem"))? {
+        for (name, path) in tls_files() {
+            text += &format!("{name} = {path}\n");
+        }
+    }
+    Ok(text)
+}
+
+/// Where MySQL listens from its next start on.
+pub fn addresses(host: &impl Host) -> Result<Vec<IpAddr>> {
+    let text = host.config(LISTEN)?.unwrap_or_default();
+    let line = text.lines().find_map(|line| line.strip_prefix("bind_address = "));
+    line.map_or(Ok(vec![Ipv4Addr::LOCALHOST.into()]), |line| {
+        line.split(',')
+            .map(|address| address.trim().parse().context("Unexpected MySQL address"))
+            .collect()
+    })
 }
 
 /// Puts the old files back if MySQL refuses the new ones.
-pub fn write(host: &impl Host, settings: &Settings) -> Result<()> {
-    let (listen, settings) = (listen(), settings.text());
-    let files = [(LISTEN, Some(listen.as_str())), (SETTINGS, Some(settings.as_str()))];
-    install_files(host, files, |changed| {
+pub fn write(host: &impl Host, settings: &Settings, addresses: &[IpAddr]) -> Result<()> {
+    let (listen, settings) = (listen(host, addresses)?, settings.text());
+    put(host, &[(LISTEN, Some(&listen)), (SETTINGS, Some(&settings))])
+}
+
+pub fn write_listen(host: &impl Host, addresses: &[IpAddr]) -> Result<()> {
+    put(host, &[(LISTEN, Some(&listen(host, addresses)?))])
+}
+
+fn put(host: &impl Host, files: &[(&str, Option<&str>)]) -> Result<()> {
+    install_files(host, files.iter().copied(), |changed| {
         if changed && host.exists(MYSQLD)? {
             check(host)?;
         }
@@ -140,17 +182,21 @@ pub fn pending(host: &impl Host) -> Result<bool> {
     let now = look(
         host,
         "SELECT @@performance_schema, @@log_bin, @@log_error, @@tmpdir, @@bind_address,
-            (SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_name = 'mysqlx' AND plugin_status = 'ACTIVE');",
+            (SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_name = 'mysqlx' AND plugin_status = 'ACTIVE'),
+            @@skip_name_resolve;",
     )?;
-    Ok(now.trim_end() != format!("{measures}\t0\tstderr\t{TEMPORARY}\t{address}\t0"))
+    Ok(now.trim_end() != format!("{measures}\t0\tstderr\t{TEMPORARY}\t{address}\t0\t1"))
 }
 
-/// Whether no app has a database here.
+/// Whether no app has data here and none is connected. The database of a site that is being set up is
+/// still empty.
 pub fn unused(host: &impl Host) -> Result<bool> {
     let count = look(
         host,
-        "SELECT COUNT(*) FROM information_schema.schemata
-            WHERE schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys');",
+        "SELECT (SELECT COUNT(*) FROM information_schema.tables
+            WHERE table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys'))
+            + (SELECT COUNT(*) FROM information_schema.processlist
+            WHERE user NOT IN ('root', 'event_scheduler', 'system user'));",
     )?;
     Ok(count.trim() == "0")
 }

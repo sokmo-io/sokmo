@@ -7,7 +7,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use crate::actions::site_keys;
+use crate::actions::{database_logins, databases, site_keys};
 use crate::http::handlers::sites;
 use crate::models::{AuditLog, Site, SiteSshKey, SshKey, SshKeyPolicy, Team, User};
 use crate::services::remote::Remote;
@@ -243,13 +243,15 @@ impl SshAccess {
         };
         let can_connect = peers.iter().any(has_key);
         let database_tunnel = if has_key(site) {
-            crate::actions::databases::tunnel_address(site).map(|address| {
-                let destination = std::net::SocketAddr::new(address, 5432);
+            databases::tunnel_address(site).map(|address| {
+                let kind = site.database_program();
+                let destination = std::net::SocketAddr::new(address, kind.port());
+                let near = database_logins::tunnel_port(kind);
                 // Quote IPv6 brackets so shells such as zsh don't expand them as a glob.
                 let forward = if address.is_ipv6() {
-                    format!("'5433:{destination}'")
+                    format!("'{near}:{destination}'")
                 } else {
-                    format!("5433:{destination}")
+                    format!("{near}:{destination}")
                 };
                 let port = if server.ssh_port == 22 {
                     String::new()

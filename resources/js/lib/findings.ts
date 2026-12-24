@@ -401,25 +401,6 @@ export function keysToAdd(project: Project): number {
     return project.environment ? project.environment.asked.length + project.environment.more : 0;
 }
 
-/**
- * When the app expects another database than the one Sokmo sets up: what to know at once, and what to
- * do at the Database field. SQLite in `.env.example` is only what every new Laravel app starts with.
- */
-export function databaseNotes(project: Project | null | undefined): { now?: string; field?: string } {
-    const { value, certainty } = project?.database ?? {};
-    if (!value || value === 'postgresql') return {};
-    const name = databaseNames[value];
-    const expects = certainty === 'found' ? `Your app is built for ${name}` : `Your app probably uses ${name}`;
-    if (value === 'sqlite') {
-        const text = `${expects}. Sokmo sets up PostgreSQL, which your app has to support.`;
-        return certainty === 'found' ? { now: text } : { field: text };
-    }
-    return {
-        now: `${expects}. Sokmo sets up PostgreSQL.`,
-        field: `To keep ${name}, choose None and enter your own server later.`,
-    };
-}
-
 /** Why a repository has no picture of its app. `lookedFor` shows the files. */
 export function notLaravel(project: Project): string {
     const files = lookedFor(project);

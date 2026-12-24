@@ -18,6 +18,11 @@ if [ "${1:-}" = purge ]; then
         rm -f /etc/systemd/system/sokmo-changes.timer /etc/systemd/system/sokmo-changes.service
         systemctl daemon-reload
     fi
+    if [ -f /etc/systemd/system/sokmo-openings.timer ]; then
+        systemctl disable --now sokmo-openings.timer
+        rm -f /etc/systemd/system/sokmo-openings.timer /etc/systemd/system/sokmo-openings.service
+        systemctl daemon-reload
+    fi
     if [ -f /etc/systemd/system/sokmo-php-repair.service ]; then
         systemctl disable sokmo-php-repair.service
         rm -f /etc/systemd/system/sokmo-php-repair.service

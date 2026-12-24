@@ -60,6 +60,7 @@ pub mod job;
 pub mod known;
 pub mod laravel_php;
 pub mod look;
+pub mod mysql;
 pub mod php;
 pub mod provision;
 pub mod restore;

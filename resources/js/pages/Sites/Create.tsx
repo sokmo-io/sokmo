@@ -1,5 +1,5 @@
 import { partName, runtimeName } from '@/components/icons/Chips';
-import { FormLayout, Context } from '@/layouts/FormLayout';
+import { Context, FormLayout } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -29,13 +29,14 @@ import {
 } from '@/components/RepositoryFindings';
 import { ServerRoom } from '@/components/ServerRoom';
 import { SitePlan } from '@/components/SitePlan';
+import { DatabaseChoice, type DatabasePlace } from '@/components/database/DatabaseChoice';
+import { MemoryCard } from '@/components/database/Memory';
 import { WorkflowHelp } from '@/components/WorkflowHelp';
 import {
     anyPhp,
     atAGlance,
     cannotRun,
     changedWithBranch,
-    databaseNotes,
     findings,
     healthPath,
     keysToAdd,
@@ -48,6 +49,15 @@ import {
     type Detection,
     type FilledIn,
 } from '@/lib/findings';
+import {
+    databaseCard,
+    databaseWarning,
+    newDatabaseNames,
+    offeredDatabases,
+    suggestedDatabase,
+    type NewDatabase,
+} from '@/lib/databaseChoice';
+import { programNames } from '@/lib/databasePrograms';
 import { roomiest } from '@/lib/serverRoom';
 import { checkUserName, suggestUser, SiteUser } from '@/components/SiteUser';
 import { Alert, ChevronRight, Key } from '@/components/icons';
@@ -76,8 +86,13 @@ import { named, Picker } from '@/components/Picker';
 interface SiteForm extends SiteSettingsValue {
     server_id: PublicId;
     project_id?: PublicId | null;
-    database: 'local' | 'server' | 'none';
+    /** Where the database is. A file is always with the site, and then it stays what it was. */
+    database: DatabasePlace;
     database_server_id: string | null;
+    /** Empty: the one that Sokmo suggests for the app. */
+    database_kind: NewDatabase | null;
+    /** Only for a program that its server does not have yet. */
+    database_version: string | null;
     user_name: string | null;
     share_with: string | null;
     name: string | null;
@@ -107,9 +122,9 @@ function check(data: Values, server: ServerOption | undefined, reserved: string[
                 : data.runtime === 'php'
                   ? server?.php_problem
                   : undefined,
-        database_server_id:
-            data.database === 'server' && !data.database_server_id
-                ? 'Choose a ready database server or select None.'
+        database_kind:
+            data.database !== 'none' && !data.database_kind
+                ? 'Choose a database, or open “A database somewhere else, or none”.'
                 : undefined,
         domain: checkDomain(data.domain),
         user_name:
@@ -133,6 +148,8 @@ function check(data: Values, server: ServerOption | undefined, reserved: string[
         health_path: checkPath(data.health_path),
     });
 }
+
+const databaseFields = ['database', 'database_server_id', 'database_kind', 'database_version'] as const;
 
 /** Servers without a status come from an older backend and are taken as ready. */
 function isReady(server: ServerOption): boolean {
@@ -191,7 +208,7 @@ function PhpOnServer({ server, version }: { server: ServerOption; version: strin
         );
     if (!version || server.php_versions?.includes(version)) return null;
     return (
-        <p className="text-xs leading-relaxed text-fg-muted [overflow-wrap:anywhere]">
+        <p className="max-w-2xl text-xs leading-relaxed text-fg-muted [overflow-wrap:anywhere]">
             The setup installs PHP {version} on {server.name} first, unless it is there. That takes about a minute.
         </p>
     );
@@ -245,6 +262,7 @@ export default function SitesCreate({
     database_servers: hosts = [],
     github_connected,
     php: phpDefaults,
+    new_program,
     reserved_names,
     site_names,
     reserved_slugs,
@@ -266,7 +284,6 @@ export default function SitesCreate({
     const preselected: PublicId = fromServer?.id ?? (near.length === 1 ? near[0].id : '');
     /** Asks for a server that the page before this one had named. */
     const [otherServer, setOtherServer] = useState(false);
-    const [otherDatabase, setOtherDatabase] = useState(false);
     const [changing, setChanging] = useState<{ app?: boolean; program?: boolean }>({});
     const [detailsOpen, setDetailsOpen] = useState(false);
     /** The place in the repository that a person describes without Sokmo. */
@@ -291,6 +308,8 @@ export default function SitesCreate({
     }
     const form = useForm<SiteForm>({
         ...defaults(preselected),
+        database_kind: null,
+        database_version: null,
         server_id: preselected,
         project_id: projects.find((project) => project.id === wantedProject)?.id ?? null,
         user_name: null,
@@ -326,8 +345,8 @@ export default function SitesCreate({
         folder ? 'source?' + new URLSearchParams({ repository, branch, folder }) : null,
     );
     const source = folder ? inside : top;
-    const place = [repository, branch, folder].join('\n');
-    const byHand = byHandAt === place;
+    const source_place = [repository, branch, folder].join('\n');
+    const byHand = byHandAt === source_place;
     const server = ready.find((server) => server.id === server_id);
     const database_servers = hostsFor(server_id);
     const host = database_servers.find((db) => db.id === form.data.database_server_id);
@@ -358,6 +377,8 @@ export default function SitesCreate({
     for (const name of reserved_slugs) taken.set(name, 'This site name is reserved.');
     const draft = form.data.name ?? suggestSiteName((folder ?? repository).split('/').at(-1) ?? '', taken);
     const name = slugify(draft);
+    /** Its logo. */
+    const app = runtime === 'php' ? 'laravel' : (runtime ?? 'app');
     const nameError = checkSiteName(name, taken);
     const temporary = ip && name ? temporaryAddress(name, ip) : null;
     // Back to the server that this was opened from.
@@ -368,8 +389,31 @@ export default function SitesCreate({
     const health_path = form.data.health_path ?? healthPath(project);
     const phpRefused =
         php?.suggested && php.choices.some((choice) => choice.version === php_version && !choice.allowed);
+    const wish = suggestedDatabase(project);
+    const own = server?.role !== 'app';
+    const places: DatabasePlace[] = own
+        ? ['local', ...(database_servers.length ? ['server' as const] : []), 'none']
+        : ['server', 'none'];
+    const place = form.data.database;
+    // Without a database the cards still show its usual place, and choosing one goes back to it.
+    const keeper = place === 'local' || (place === 'none' && own) ? server : (host ?? database_servers[0]);
+    const cards = offeredDatabases(project, runtime).map((kind) =>
+        databaseCard(kind, keeper && (keeper.databases ?? { programs: [], memory: null, refusal: null })),
+    );
+    const possible = (kind: NewDatabase | null) => cards.some((card) => card.kind === kind && !card.refusal);
+    const database_kind =
+        place === 'none' ? null : ([form.data.database_kind, wish.kind, 'postgresql' as const].find(possible) ?? null);
+    const database = cards.find((card) => card.kind === database_kind);
+    /** Its server has to get the program first. */
+    const installs = database?.state === 'new' && new_program?.kind === database_kind;
+    const database_version = installs ? (form.data.database_version ?? new_program.suggested) : null;
+    // A file has no server of its own.
+    const memoryOf = place === 'none' || database_kind === 'sqlite' ? server : keeper;
+    const memory = memoryOf?.databases?.memory;
     const values = {
         ...form.data,
+        database_kind,
+        database_version,
         name,
         domain: domainFrom(domain),
         runtime,
@@ -389,7 +433,6 @@ export default function SitesCreate({
         (!source.data?.binary || source.data.program?.certainty === 'guessed') &&
         !(runtime === 'go' && source.data?.workflow === false);
     const keys = project ? keysToAdd(project) : 0;
-    const database = databaseNotes(project);
     // A chosen project keeps the suggestion inside it.
     const suitable = ready.filter((one) => !(php && (one.php_problem ?? one.php_full)));
     const suggested = roomiest(
@@ -400,10 +443,6 @@ export default function SitesCreate({
     const listedServers =
         suggested && offered.includes(suggested) ? [suggested, ...offered.filter((one) => one !== suggested)] : offered;
     const knownServer = !otherServer && server?.id === fromServer?.id && !form.errors.server_id ? server : undefined;
-    const knownHost =
-        !otherDatabase && host?.id === fromHost?.id && form.data.database === 'server' && !database.field
-            ? host
-            : undefined;
     const waiting = source.loading && !source.data && !byHand;
     /** Nothing here can become a site, so the rest of the form waits. */
     const stopped =
@@ -431,12 +470,12 @@ export default function SitesCreate({
                   health: healthPath(project),
               }
             : null;
-    if (filled && lastRead?.place !== place) {
+    if (filled && lastRead?.place !== source_place) {
         const same = lastRead && lastRead.branch !== branch && lastRead.folder === folder;
-        setLastRead({ place, branch, folder, now: filled, before: same ? lastRead.now : undefined });
+        setLastRead({ place: source_place, branch, folder, now: filled, before: same ? lastRead.now : undefined });
     }
     const changes =
-        lastRead?.place === place && lastRead.before
+        lastRead?.place === source_place && lastRead.before
             ? changedWithBranch(lastRead.before, lastRead.now, {
                   app: runtimeTouched,
                   program: binaryTouched,
@@ -547,6 +586,10 @@ export default function SitesCreate({
             binary_name: php ? undefined : binary_name,
             user_name,
             health_path,
+            database: database_kind === 'sqlite' ? 'file' : place,
+            database_server_id: database_kind !== 'sqlite' && place === 'server' ? rest.database_server_id : null,
+            database_kind: database_kind ?? undefined,
+            database_version: database_version ?? undefined,
             project_id: showProject && project_id ? project_id : undefined,
             ...(port === '' || php ? {} : { port }),
             php_version: php_version ?? undefined,
@@ -619,7 +662,7 @@ export default function SitesCreate({
                     title={has_database_servers ? 'Add an app server' : 'Add a server first'}
                     action={<EmptyStateAction href="/servers/create">Add a server</EmptyStateAction>}
                 >
-                    {has_database_servers && 'Database only servers run PostgreSQL and can’t host sites. '}
+                    {has_database_servers && 'Database only servers can’t host sites. '}
                     Choose App or App + database to host a site.
                 </EmptyState>
             </>
@@ -693,50 +736,15 @@ export default function SitesCreate({
     return (
         <>
             {header}
-            <FormLayout
-                aside={
-                    stopped && !laravelApps.length ? (
-                        <Context icon="site" title="What Sokmo runs">
-                            <WhatSokmoRuns />
-                        </Context>
-                    ) : (
-                        <>
-                            {/* On a narrow screen it would stand under the form and only repeat it. */}
-                            <div className="max-xl:hidden">
-                                <SitePlan
-                                    repository={repository}
-                                    branch={hasBranch ? branch : ''}
-                                    known={!!runtime}
-                                    build={source.data?.workflow ?? null}
-                                    server={server?.name}
-                                    domain={values.domain}
-                                    database={
-                                        form.data.database === 'none'
-                                            ? null
-                                            : { on: form.data.database === 'server' ? host?.name : undefined }
-                                    }
-                                    php={php_version}
-                                    workers={form.data.workers}
-                                />
-                            </div>
-                            {source.data?.workflow === false && runtime && !folder && (
-                                <WorkflowHelp
-                                    repository={repository}
-                                    branch={branch}
-                                    binary_name={binary_name}
-                                    runtime={runtime}
-                                    php_version={php_version}
-                                    packages={project?.package_manager.value}
-                                    files={source.data.build_files}
-                                    again={source.retry}
-                                    busy={source.loading}
-                                />
-                            )}
-                        </>
-                    )
-                }
+            {/* Below its second column the cards of the side stand beside each other under the database, and the
+                buttons come last. */}
+            <form
+                ref={formRef}
+                onSubmit={submit}
+                noValidate
+                className="grid min-w-0 grid-cols-1 gap-3.5 *:min-w-0 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_340px] xl:grid-rows-[auto_1fr] xl:items-start"
             >
-                <form ref={formRef} onSubmit={submit} className="flex min-w-0 flex-col gap-3.5" noValidate>
+                <div className="contents flex-col gap-3.5 *:min-w-0 max-xl:*:col-span-full xl:flex">
                     <Card as="section" aria-labelledby="found-title">
                         <CardHeader
                             title={
@@ -824,7 +832,7 @@ export default function SitesCreate({
                                             <Button variant="default" onClick={() => set('repository', '')}>
                                                 Choose another repository
                                             </Button>
-                                            <Button variant="invisible" onClick={() => setByHandAt(place)}>
+                                            <Button variant="invisible" onClick={() => setByHandAt(source_place)}>
                                                 Use my own workflow
                                             </Button>
                                         </>
@@ -847,7 +855,7 @@ export default function SitesCreate({
                                                 Choose another repository
                                             </Button>
                                             {apps?.unread && <TryAgain onClick={top.retry} />}
-                                            <Button variant="invisible" onClick={() => setByHandAt(place)}>
+                                            <Button variant="invisible" onClick={() => setByHandAt(source_place)}>
                                                 Fill it in yourself
                                             </Button>
                                         </>
@@ -859,7 +867,7 @@ export default function SitesCreate({
                             {stopped && !laravelApps.length && !project?.other && (apps?.list.length ?? 0) > 1 && (
                                 <OtherAppList apps={apps!.list} />
                             )}
-                            {waiting && <FindingsLoading key={branch} byHand={() => setByHandAt(place)} />}
+                            {waiting && <FindingsLoading key={branch} byHand={() => setByHandAt(source_place)} />}
                             {!stopped && found.length > 0 && project?.kind.value && runtime && (
                                 <>
                                     <AppPicture
@@ -918,7 +926,6 @@ export default function SitesCreate({
                                                 has to make a file with that name.
                                             </Need>
                                         )}
-                                        {database.now && <Need>{database.now}</Need>}
                                         {cannotRun(project) && <Need>{cannotRun(project)}</Need>}
                                         {php &&
                                             phpNeeds(php, php_version, source.data).map((need) => (
@@ -1064,7 +1071,7 @@ export default function SitesCreate({
                         </div>
                     </Card>
                     {!stopped && (
-                        <Card as="section" aria-labelledby="site-details-title">
+                        <Card as="section" aria-labelledby="site-details-title" className="max-xl:order-2">
                             <CardHeader id="site-details-title" title="Site details" icon="site" />
                             <div className="flex flex-col">
                                 <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
@@ -1144,7 +1151,7 @@ export default function SitesCreate({
                                                             if (address && domain === temporary)
                                                                 set('domain', temporaryAddress(name, address));
                                                             form.setData((data) => ({ ...data, ...defaults(next) }));
-                                                            form.clearErrors('database', 'database_server_id');
+                                                            form.clearErrors(...databaseFields);
                                                             set('server_id', next);
                                                             set('share_with', null);
                                                             form.clearErrors(
@@ -1229,7 +1236,10 @@ export default function SitesCreate({
                                         normalize={slugify}
                                         error={form.errors.name ?? nameError}
                                         hint={
-                                            <span aria-live="polite" className="[overflow-wrap:anywhere]">
+                                            <span
+                                                aria-live="polite"
+                                                className="inline-block max-w-2xl [overflow-wrap:anywhere]"
+                                            >
                                                 {name && (
                                                     <>
                                                         Site name <code className="text-fg">{name}</code> ·{' '}
@@ -1246,97 +1256,6 @@ export default function SitesCreate({
                                             </span>
                                         }
                                     />
-                                    {server && (
-                                        <fieldset
-                                            className="grid min-w-0 gap-2"
-                                            aria-describedby={
-                                                errors.database || errors.database_server_id
-                                                    ? 'database-error'
-                                                    : undefined
-                                            }
-                                        >
-                                            <legend className="mb-2 text-[12.5px] font-medium text-fg">Database</legend>
-                                            {database.field && (
-                                                <p className="prose-width text-xs leading-relaxed text-fg-muted">
-                                                    {database.field}
-                                                </p>
-                                            )}
-                                            {knownHost ? (
-                                                <Known
-                                                    name={knownHost.name}
-                                                    icon="database"
-                                                    change="Choose another place for the database"
-                                                    onChange={() => setOtherDatabase(true)}
-                                                />
-                                            ) : (
-                                                <div className="flex flex-col gap-2 sm:flex-row">
-                                                    {(
-                                                        [
-                                                            ['local', 'This server'],
-                                                            ['server', 'A database server'],
-                                                            ['none', 'None'],
-                                                        ] as const
-                                                    ).map(([value, label]) =>
-                                                        value === 'local' && server.role === 'app' ? null : (
-                                                            <label
-                                                                key={value}
-                                                                className="flex flex-1 cursor-pointer items-center gap-2 rounded-lg border border-line bg-subtle px-3 py-2.5 text-ui text-fg-2 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg"
-                                                            >
-                                                                <input
-                                                                    type="radio"
-                                                                    className="size-3.5 accent-accent-fg"
-                                                                    name="database"
-                                                                    value={value}
-                                                                    checked={form.data.database === value}
-                                                                    onChange={() => {
-                                                                        form.clearErrors(
-                                                                            'database',
-                                                                            'database_server_id',
-                                                                        );
-                                                                        form.setData((data) => ({
-                                                                            ...data,
-                                                                            database: value,
-                                                                            database_server_id:
-                                                                                value === 'server'
-                                                                                    ? (database_servers[0]?.id ?? null)
-                                                                                    : null,
-                                                                        }));
-                                                                    }}
-                                                                />
-                                                                {label}
-                                                            </label>
-                                                        ),
-                                                    )}
-                                                </div>
-                                            )}
-                                            {form.data.database === 'server' && (
-                                                <>
-                                                    {!knownHost && database_servers.length ? (
-                                                        <Picker
-                                                            label="Database server"
-                                                            name="database_server_id"
-                                                            value={form.data.database_server_id ?? ''}
-                                                            searchPlaceholder="Find a server"
-                                                            options={named(database_servers)}
-                                                            onChange={(server) => set('database_server_id', server)}
-                                                        />
-                                                    ) : null}
-                                                    <p className="text-ui text-fg-muted">
-                                                        {!host
-                                                            ? 'No database servers are ready. Select None to continue without a database.'
-                                                            : privateNetwork
-                                                              ? 'Private network if reachable. Otherwise over the internet, encrypted.'
-                                                              : 'Connects over the internet, encrypted.'}
-                                                    </p>
-                                                </>
-                                            )}
-                                            {(errors.database || errors.database_server_id) && (
-                                                <p id="database-error" role="alert" className="text-ui text-danger-fg">
-                                                    {errors.database ?? errors.database_server_id}
-                                                </p>
-                                            )}
-                                        </fieldset>
-                                    )}
                                     <SiteUser
                                         key={server_id}
                                         name={user_name}
@@ -1442,23 +1361,175 @@ export default function SitesCreate({
                                         </div>
                                     </details>
                                 </div>
-                                <ActionBar sticky cancel={cancel} busy={form.processing}>
-                                    <Button
-                                        type="submit"
-                                        icon="site"
-                                        variant="primary"
-                                        disabled={!hasBranch || waiting || !ready.length}
-                                        loading={form.processing}
-                                        loadingText="Creating"
-                                    >
-                                        Create site
-                                    </Button>
-                                </ActionBar>
                             </div>
                         </Card>
                     )}
-                </form>
-            </FormLayout>
+                    {!stopped && server && (
+                        <div className="max-xl:order-3">
+                            <DatabaseChoice
+                                site={name}
+                                app={app}
+                                wish={wish}
+                                cards={cards}
+                                value={database_kind}
+                                onChange={(kind) => {
+                                    form.clearErrors(...databaseFields);
+                                    form.setData((data) => ({
+                                        ...data,
+                                        ...(place === 'none' && defaults(server_id)),
+                                        database_kind: kind,
+                                    }));
+                                }}
+                                host={keeper}
+                                place={place}
+                                places={places}
+                                onPlace={(next) => {
+                                    form.clearErrors(...databaseFields);
+                                    form.setData((data) => ({
+                                        ...data,
+                                        database: next,
+                                        database_server_id:
+                                            next === 'server' ? (database_servers[0]?.id ?? null) : null,
+                                    }));
+                                }}
+                                picker={
+                                    place === 'server' && database_servers.length > 0 ? (
+                                        <Field label="Database server" error={errors.database_server_id}>
+                                            {({ id, describedBy, invalid }) => (
+                                                <>
+                                                    <Picker
+                                                        label="Database server"
+                                                        id={id}
+                                                        describedBy={describedBy}
+                                                        invalid={invalid}
+                                                        value={form.data.database_server_id ?? ''}
+                                                        searchPlaceholder="Find a server"
+                                                        options={database_servers.map(({ id, name, databases }) => ({
+                                                            value: id,
+                                                            label: name,
+                                                            hint:
+                                                                programNames(databases?.programs).join(', ') ||
+                                                                undefined,
+                                                        }))}
+                                                        onChange={(next) => {
+                                                            form.clearErrors(...databaseFields);
+                                                            form.setData('database_server_id', next);
+                                                        }}
+                                                    />
+                                                    {database_kind !== 'sqlite' && (
+                                                        <p className="text-xs leading-relaxed text-fg-muted">
+                                                            {privateNetwork
+                                                                ? 'Private network if reachable. Otherwise over the internet, encrypted.'
+                                                                : 'Connects over the internet, encrypted.'}
+                                                        </p>
+                                                    )}
+                                                </>
+                                            )}
+                                        </Field>
+                                    ) : undefined
+                                }
+                                program={new_program}
+                                version={database_version}
+                                onVersion={(version) => {
+                                    form.clearErrors('database_version');
+                                    form.setData('database_version', version);
+                                }}
+                                warning={databaseWarning(project, runtime, database_kind)}
+                                error={
+                                    errors.database ??
+                                    errors.database_kind ??
+                                    (place === 'server' && database_servers.length
+                                        ? undefined
+                                        : errors.database_server_id)
+                                }
+                                versionError={errors.database_version}
+                            />
+                        </div>
+                    )}
+                </div>
+                <aside
+                    className={
+                        stopped && !laravelApps.length
+                            ? 'text-ui text-fg-muted max-xl:col-span-full'
+                            : 'contents flex-col gap-3.5 *:min-w-0 xl:sticky xl:top-17 xl:row-span-2 xl:flex'
+                    }
+                >
+                    {stopped && !laravelApps.length ? (
+                        <Context icon="site" title="What Sokmo runs">
+                            <WhatSokmoRuns />
+                        </Context>
+                    ) : (
+                        <>
+                            {source.data?.workflow === false && runtime && !folder && (
+                                <div className="text-ui text-fg-muted max-xl:order-3 max-xl:col-span-full xl:order-last">
+                                    <WorkflowHelp
+                                        repository={repository}
+                                        branch={branch}
+                                        binary_name={binary_name}
+                                        runtime={runtime}
+                                        php_version={php_version}
+                                        packages={project?.package_manager.value}
+                                        files={source.data.build_files}
+                                        again={source.retry}
+                                        busy={source.loading}
+                                    />
+                                </div>
+                            )}
+                            {/* A phone has no room to say the same again. */}
+                            <SitePlan
+                                className={memoryOf && !stopped ? 'max-xl:order-4 max-sm:hidden' : 'max-xl:hidden'}
+                                repository={repository}
+                                build={runtime ? (source.data?.workflow ?? null) : null}
+                                server={server?.name}
+                                site={name}
+                                app={runtime && app}
+                                domain={values.domain}
+                                database={
+                                    database && database_kind
+                                        ? {
+                                              kind: database_kind,
+                                              name: [
+                                                  newDatabaseNames[database_kind],
+                                                  database.program?.version ?? database_version,
+                                              ]
+                                                  .filter(Boolean)
+                                                  .join(' '),
+                                              on:
+                                                  place === 'server' && database_kind !== 'sqlite'
+                                                      ? keeper?.name
+                                                      : undefined,
+                                          }
+                                        : null
+                                }
+                            />
+                            {memoryOf && !stopped && (
+                                <MemoryCard
+                                    className="max-xl:order-5"
+                                    server={memoryOf.name}
+                                    chosen={database_kind}
+                                    memory={memory ? { ...memory, offered: installs ? memory.offered : null } : null}
+                                />
+                            )}
+                        </>
+                    )}
+                </aside>
+                {!stopped && (
+                    <div className="max-xl:order-6 max-xl:col-span-full max-sm:[&_.action-bar>*]:flex-1!">
+                        <ActionBar cancel={cancel} busy={form.processing}>
+                            <Button
+                                type="submit"
+                                icon="site"
+                                variant="primary"
+                                disabled={!hasBranch || waiting || !ready.length}
+                                loading={form.processing}
+                                loadingText="Creating"
+                            >
+                                Create site
+                            </Button>
+                        </ActionBar>
+                    </div>
+                )}
+            </form>
         </>
     );
 }

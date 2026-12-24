@@ -90,6 +90,7 @@ async fn send_keys(connection: &Connection, site: &Site) -> laravel::Result<usiz
         version: version_sent,
         keys: lines,
         database_address: super::databases::tunnel_address(&site),
+        database_kind: site.database_program(),
     };
     require(connection, &agent::site_keys(site.id, request)?).await?;
     Site::query()

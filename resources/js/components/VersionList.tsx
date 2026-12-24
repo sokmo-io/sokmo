@@ -53,8 +53,8 @@ export function VersionList({
     onChange: (value: string) => void;
     error?: string;
     autoFocus?: boolean;
-    /** Inside a frame that has the name of the program already. */
-    plain?: boolean;
+    /** Without its legend and frame, or only without the legend, where both are there already. */
+    plain?: boolean | 'framed';
 }) {
     const id = useId();
     const now = useNow(60 * 60_000);
@@ -71,7 +71,7 @@ export function VersionList({
             aria-describedby={error ? `${id}-error` : undefined}
         >
             <legend className={plain ? 'sr-only' : 'mb-1.5 text-[12.5px] font-medium text-fg'}>{legend}</legend>
-            <div className={cn('grid gap-0.5', !plain && 'rounded-lg border border-line p-1')}>
+            <div className={cn('grid gap-0.5', plain !== true && 'rounded-lg border border-line p-1')}>
                 <div
                     aria-hidden="true"
                     className={cn(row, 'hidden h-6 items-center text-[11px] leading-4 text-fg-muted @md:grid')}

@@ -27,7 +27,7 @@ use crate::http::handlers::backups::{Coverage, Of, SiteCoverage};
 use crate::models::{
     AccessToken, ActorType, AuditLog, BackupEvery, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
     DeploymentStep, HealthCheck, OAuthGrant, ProgramState, Project, Release, Runtime, Server, ServerMetric, ServerRole,
-    ServerStatus, Site, SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User, WebServer,
+    ServerStatus, SetupStatus, Site, SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User, WebServer,
 };
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction};
@@ -179,6 +179,24 @@ async fn project_names(team_id: u64) -> Result<HashMap<u64, String>> {
     Ok(projects.into_iter().map(|project| (project.id, project.name)).collect())
 }
 
+/// Nothing once the site is on its server.
+async fn site_setup(site: &Site) -> Result<Option<sokmo_mcp::SiteSetup>> {
+    use crate::actions::database_programs::{Standing, standing};
+    let state = match site.setup_status {
+        SetupStatus::Ok => return Ok(None),
+        SetupStatus::Failed => "failed",
+        SetupStatus::Running => "running",
+        SetupStatus::Pending => match standing(site).await.map_err(internal)? {
+            Standing::Installing => "installing_database",
+            _ => "waiting",
+        },
+    };
+    Ok(Some(sokmo_mcp::SiteSetup {
+        state: state.into(),
+        error: site.setup_error.clone(),
+    }))
+}
+
 fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site {
     sokmo_mcp::Site {
         project: projects.get(&site.project_id).cloned().unwrap_or_default(),
@@ -191,7 +209,7 @@ fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site
         branch: site.branch.clone(),
         runtime: new_sites::runtime(site.runtime),
         php_version: site.php_version.clone(),
-        database_kind: (site.database != "none").then(|| site.database_program().key().to_owned()),
+        database_kind: (site.database != "none").then(|| site.database_kind.clone()),
         status: match site.status {
             SiteStatus::Up => sokmo_mcp::SiteState::Up,
             SiteStatus::Down => sokmo_mcp::SiteState::Down,
@@ -892,6 +910,8 @@ impl PanelApi for Panel {
                         Some(id) => Some(team_server(caller, id).await?.public_id),
                         None => None,
                     },
+                    database_kind: site.database_kind.map(|kind| new_sites::kind_key(kind).to_owned()),
+                    database_version: site.database_version,
                     user_name: None,
                     share_with: None,
                     server_id: whole.server.public_id,
@@ -929,7 +949,7 @@ impl PanelApi for Panel {
                     }
                 };
                 input.validate().await.map_err(|e| invalid(e.into()))?;
-                let (site, _) = Box::pin(actions::sites::create(team(caller), input))
+                let (site, _) = Box::pin(actions::sites::create(&user, team(caller), input))
                     .await
                     .map_err(invalid)?;
                 Ok(sokmo_mcp::SiteCreated {
@@ -1123,6 +1143,7 @@ impl PanelApi for Panel {
                     } else {
                         site.database_network.clone()
                     },
+                    setup: site_setup(&site).await?,
                     site: site_summary(&site, &project_names(site.team_id).await?),
                     current_release: site.current_release.as_ref().map(release),
                     last_deployment: last.as_ref().map(|last| deployment(last, Some(&last.release))),

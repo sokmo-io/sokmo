@@ -1,5 +1,6 @@
 //! Read-only deployment diagnosis shared by the agent and root connections.
 
+use crate::database::DatabaseKind;
 use crate::{SiteTarget, shell::quote};
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +12,9 @@ pub struct Diagnosis {
     oom_kills: OomKills,
     memory: Memory,
     disks: Vec<Disk>,
+    /// The program that keeps the site's data, which `postgres` is about.
+    #[serde(default, skip_serializing_if = "DatabaseKind::is_default")]
+    database: DatabaseKind,
     postgres: Postgres,
     app_log: Vec<String>,
 }
@@ -68,16 +72,29 @@ struct Disk {
     used_percent: u64,
 }
 
+/// The name is from before there was MySQL.
 #[derive(Serialize, Deserialize)]
 struct Postgres {
+    /// Also true for MySQL on another server, which this server knows nothing about.
     active: bool,
     max_connections: Option<u64>,
     backends: Option<u64>,
     site_connections: Option<u64>,
 }
 
+/// Where a site has its data, seen from its own server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatabasePlace {
+    /// In PostgreSQL, or in nothing.
+    Postgresql,
+    /// In MySQL on the same server.
+    Mysql,
+    /// In MySQL on another server.
+    MysqlElsewhere,
+}
+
 /// The same fixed probes run on both paths. The agent supplies the verified UID.
-pub fn script(site: &SiteTarget, uid: Option<u32>, since: Option<u64>) -> String {
+pub fn script(site: &SiteTarget, database: DatabasePlace, uid: Option<u32>, since: Option<u64>) -> String {
     let units = site
         .app_units()
         .iter()
@@ -85,11 +102,16 @@ pub fn script(site: &SiteTarget, uid: Option<u32>, since: Option<u64>) -> String
         .collect::<Vec<_>>()
         .join(" ");
     format!(
-        "set -- {} {} '{}' '{}' {units}\n{}",
+        "set -- {} {} '{}' '{}' {} {units}\n{}",
         quote(&site.user),
         quote(&site.database),
         uid.map(|id| id.to_string()).unwrap_or_default(),
         since.map(|time| time.to_string()).unwrap_or_default(),
+        match database {
+            DatabasePlace::Postgresql => "postgresql",
+            DatabasePlace::Mysql => "mysql",
+            DatabasePlace::MysqlElsewhere => "elsewhere",
+        },
         include_str!("diagnose.sh")
     )
 }
@@ -103,7 +125,10 @@ impl Diagnosis {
     /// Decode the fixed probe output before presenting it as JSON.
     pub fn from_report(report: &str) -> Option<Self> {
         let (units, rest) = report.split_once("\n[memory]\n")?;
-        let (memory, rest) = rest.split_once("\n[postgres]\n")?;
+        let (database, (memory, rest)) = match rest.split_once("\n[postgres]\n") {
+            Some(parts) => (DatabaseKind::Postgresql, parts),
+            None => (DatabaseKind::Mysql, rest.split_once("\n[mysql]\n")?),
+        };
         let (postgres, rest) = rest.split_once("\n[disks]\n")?;
         let (disks, journal) = rest.split_once("\n[journal]\n")?;
 
@@ -142,7 +167,7 @@ impl Diagnosis {
 
         let mut lines = postgres.lines();
         let active = match lines.next()? {
-            "active" => true,
+            "active" | "elsewhere" => true,
             "inactive" | "failed" | "deactivating" | "activating" => false,
             _ => return None,
         };
@@ -185,6 +210,7 @@ impl Diagnosis {
             oom_kills,
             memory,
             disks: mounts,
+            database,
             postgres,
             app_log,
         })
@@ -265,29 +291,10 @@ pub fn classify(d: &Diagnosis) -> Cause {
             "Free disk space or expand the volume.",
         ));
     }
-    if !d.postgres.active
-        || mentions("could not connect to server")
-        || lines.iter().any(|line| {
-            line.split_once("connection refused")
-                .is_some_and(|(_, tail)| tail.contains("5432"))
-        })
-    {
-        findings.push(Finding::new(
-            "PostgreSQL is not running",
-            "Start PostgreSQL or restart it from the server page.",
-        ));
-    }
-    if d.postgres
-        .backends
-        .zip(d.postgres.max_connections)
-        .is_some_and(|(used, max)| used >= max.saturating_sub(3))
-        || mentions("too many connections")
-        || mentions("remaining connection slots")
-    {
-        findings.push(Finding::new(
-            "PostgreSQL has no free connection slots",
-            "Reduce queue workers or lower the database connection pool size.",
-        ));
+    if d.database == DatabaseKind::Postgresql {
+        postgres_findings(d, &lines, &mut findings);
+    } else {
+        mysql_findings(d, &lines, &mut findings);
     }
     let units = std::iter::once(&d.web).chain(&d.workers);
     let own_oom = d.oom_kills.web > 0 || units.clone().any(|unit| unit.result == "oom-kill");
@@ -326,6 +333,76 @@ pub fn classify(d: &Diagnosis) -> Cause {
     }
 }
 
+fn postgres_findings(d: &Diagnosis, lines: &[String], findings: &mut Vec<Finding>) {
+    let mentions = |pattern: &str| lines.iter().any(|line| line.contains(pattern));
+    if !d.postgres.active
+        || mentions("could not connect to server")
+        || lines.iter().any(|line| {
+            line.split_once("connection refused")
+                .is_some_and(|(_, tail)| tail.contains("5432"))
+        })
+    {
+        findings.push(Finding::new(
+            "PostgreSQL is not running",
+            "Start PostgreSQL or restart it from the server page.",
+        ));
+    }
+    if d.postgres
+        .backends
+        .zip(d.postgres.max_connections)
+        .is_some_and(|(used, max)| used >= max.saturating_sub(3))
+        || mentions("too many connections")
+        || mentions("remaining connection slots")
+    {
+        findings.push(Finding::new(
+            "PostgreSQL has no free connection slots",
+            "Reduce queue workers or lower the database connection pool size.",
+        ));
+    }
+}
+
+/// The words are those of MySQL itself, which PHP, Rust and Go all repeat.
+fn mysql_findings(d: &Diagnosis, lines: &[String], findings: &mut Vec<Finding>) {
+    let mentions = |pattern: &str| lines.iter().any(|line| line.contains(pattern));
+    if !d.postgres.active
+        || mentions("sqlstate[hy000] [2002]")
+        || mentions("can't connect to mysql server")
+        || lines.iter().any(|line| {
+            line.split_once("connection refused")
+                .is_some_and(|(before, after)| before.contains(":3306") || after.contains("3306"))
+        })
+    {
+        findings.push(Finding::new(
+            "MySQL is not running",
+            "Start MySQL or restart it from the server page.",
+        ));
+    }
+    if d.postgres
+        .backends
+        .zip(d.postgres.max_connections)
+        .is_some_and(|(used, max)| used >= max)
+        || mentions("too many connections")
+        || mentions("max_user_connections")
+    {
+        findings.push(Finding::new(
+            "MySQL has no free connection for the app",
+            "Reduce queue workers or lower the database connection pool size.",
+        ));
+    }
+    if mentions("access denied for user") {
+        findings.push(Finding::new(
+            "MySQL refuses the login of the app",
+            "Check the user and the password in DATABASE_URL.",
+        ));
+    }
+    if mentions("unknown database") {
+        findings.push(Finding::new(
+            "MySQL does not have the database of the app",
+            "Check the name of the database in DATABASE_URL.",
+        ));
+    }
+}
+
 pub(crate) async fn inspect(
     runner: &(impl crate::Runner + ?Sized),
     site: &SiteTarget,
@@ -335,7 +412,8 @@ pub(crate) async fn inspect(
 ) -> Option<Cause> {
     let mut command = crate::agent::site_diagnose(site.id, since);
     if root {
-        command.script = script(site, None, Some(since));
+        // Only the agent puts a site into MySQL.
+        command.script = script(site, DatabasePlace::Postgresql, None, Some(since));
     } else if !agent {
         return None;
     }
@@ -409,6 +487,73 @@ mod tests {
         d.postgres.backends = None;
         d.postgres.active = false;
         server(&d, "PostgreSQL is not running");
+    }
+
+    #[test]
+    fn a_site_in_mysql_is_never_told_about_postgresql() {
+        let mut d = healthy();
+        d.database = DatabaseKind::Mysql;
+        assert_eq!(classify(&d), Cause::Unknown);
+        for (line, expected) in [
+            ("SQLSTATE[HY000] [2002] Connection refused", "MySQL is not running"),
+            (
+                "dial tcp 127.0.0.1:3306: connect: connection refused",
+                "MySQL is not running",
+            ),
+            (
+                "SQLSTATE[HY000] [1040] Too many connections",
+                "MySQL has no free connection for the app",
+            ),
+            (
+                "1226 (42000): User 'shop' has exceeded the 'max_user_connections' resource",
+                "MySQL has no free connection for the app",
+            ),
+            (
+                "SQLSTATE[HY000] [1045] Access denied for user 'shop'@'127.0.0.1' (using password: YES)",
+                "MySQL refuses the login of the app",
+            ),
+            (
+                "SQLSTATE[HY000] [1049] Unknown database 'shop'",
+                "MySQL does not have the database of the app",
+            ),
+        ] {
+            d.app_log = vec![line.into()];
+            server(&d, expected);
+        }
+        d.app_log = vec!["Connection refused at localhost:5432".into()];
+        assert_eq!(classify(&d), Cause::Unknown);
+        // MySQL keeps one more for root, so all of them are for apps.
+        d.postgres.backends = Some(99);
+        assert_eq!(classify(&d), Cause::Unknown);
+        d.postgres.backends = Some(100);
+        server(&d, "MySQL has no free connection for the app");
+        d.postgres.backends = None;
+        d.postgres.active = false;
+        server(&d, "MySQL is not running");
+    }
+
+    #[test]
+    fn the_report_says_which_program_it_is_about() {
+        let report = |database: &str| {
+            format!(
+                "Id=a\nActiveState=active\nSubState=running\nResult=success\nNRestarts=0\nExecMainStatus=0\n\n\n\
+                 [memory]\nMemTotal: 100\nMemAvailable: 90\nSwapTotal: 0\nSwapFree: 0\noom_kill: 0\noom_kill: 0\n\
+                 {database}\n[disks]\nAvail Use% Mounted on\n9000000000 10% /\n[journal]\n"
+            )
+        };
+        let read = |database: &str| Diagnosis::from_report(&report(database)).unwrap();
+        let mysql = read("[mysql]\nactive\n100|7|3");
+        assert_eq!(mysql.database, DatabaseKind::Mysql);
+        assert_eq!(
+            (mysql.postgres.backends, mysql.postgres.site_connections),
+            (Some(7), Some(3))
+        );
+        assert!(serde_json::to_string(&mysql).unwrap().contains(r#""database":"mysql""#));
+        assert!(!read("[mysql]\nfailed").postgres.active);
+        // Nobody asked the other server, so this says nothing against it.
+        assert_eq!(classify(&read("[mysql]\nelsewhere")), Cause::Unknown);
+        let postgres = read("[postgres]\nactive\n100|7|3");
+        assert!(!serde_json::to_string(&postgres).unwrap().contains(r#""database""#));
     }
 
     #[test]

@@ -8,9 +8,13 @@ use laravel::validation::invalid;
 use sokmo_engine::{
     RemoteCommand,
     agent::{self, RemoteDatabase},
+    database::DatabaseKind,
+    mysql::MYSQL_SITES_AGENT,
 };
 
-use crate::models::{Server, ServerRole, ServerStatus, SetupStatus, Site, SiteDatabase, SiteDatabaseLogin};
+use crate::models::{
+    Runtime, Server, ServerDatabase, ServerRole, ServerStatus, SetupStatus, Site, SiteDatabase, SiteDatabaseLogin,
+};
 use crate::services::{
     commands,
     remote::{Connection, Remote},
@@ -24,20 +28,75 @@ pub fn tunnel_address(site: &Site) -> Option<IpAddr> {
     match site.database.as_str() {
         "local" => Some(std::net::Ipv4Addr::LOCALHOST.into()),
         "server" if site.database_server_id.is_some() && site.database_network.is_some() => {
-            remote_url(site.environment.as_deref()?).map(|(ip, _)| ip)
+            remote_url(site.environment.as_deref()?, site.database_program()).map(|(ip, _)| ip)
         }
         _ => None,
     }
 }
 
-fn remote_url(environment: &str) -> Option<(IpAddr, String)> {
+/// The words of an address for this program, as Laravel, Laravel for Rust and Go read them.
+fn scheme(kind: DatabaseKind) -> &'static str {
+    match kind {
+        DatabaseKind::Postgresql => "postgres",
+        DatabaseKind::Mysql => "mysql",
+        DatabaseKind::Mariadb => "mariadb",
+    }
+}
+
+/// What the app gets as `DATABASE_URL`.
+pub fn url(kind: DatabaseKind, name: &str, password: &str, address: IpAddr) -> String {
+    let address = SocketAddr::new(address, kind.port());
+    format!("{}://{name}:{password}@{address}/{name}", scheme(kind))
+}
+
+/// Why this has to wait, for a site whose database is not in PostgreSQL. `what` is what Sokmo cannot
+/// make for it.
+pub fn not_yet(site: &Site, what: &str) -> Option<String> {
+    let kind = site.database_program();
+    (site.database != "none" && kind != DatabaseKind::Postgresql)
+        .then(|| format!("Sokmo cannot make {what} for {} yet.", kind.name()))
+}
+
+/// A site in MySQL needs a newer agent on each server that has a part in it. The older ones refuse the
+/// whole request.
+pub async fn ready_for(connection: &Connection, server: &mut Server, kind: DatabaseKind) -> laravel::Result<()> {
+    if kind == DatabaseKind::Postgresql {
+        return Ok(());
+    }
+    if kind == DatabaseKind::Mariadb {
+        return Err(laravel::Error::msg("Sokmo cannot make a database in MariaDB yet."));
+    }
+    let known = server.agent_version.as_deref();
+    let known = known.and_then(|version| agent::parse_version(&format!("sokmo-agent {version}")));
+    let enough = |version: Option<_>| version.is_some_and(|version| version >= MYSQL_SITES_AGENT);
+    if enough(known)
+        || enough(
+            Box::pin(super::agent_updates::keep_current_now(
+                connection,
+                server,
+                MYSQL_SITES_AGENT,
+            ))
+            .await?,
+        )
+    {
+        return Ok(());
+    }
+    let (major, minor, patch) = MYSQL_SITES_AGENT;
+    Err(laravel::Error::msg(format!(
+        "{} needs sokmo-agent {major}.{minor}.{patch} or later for a site with {}. Check the server page and retry.",
+        server.name,
+        kind.name()
+    )))
+}
+
+fn remote_url(environment: &str, kind: DatabaseKind) -> Option<(IpAddr, String)> {
     let raw = environment
         .lines()
         .find_map(|line| line.strip_prefix("DATABASE_URL="))?;
     let url = super::environments::unquote(raw);
-    let (_, authority) = url.strip_prefix("postgres://")?.split_once('@')?;
+    let (_, authority) = url.strip_prefix(scheme(kind))?.strip_prefix("://")?.split_once('@')?;
     let endpoint = authority.split_once('/')?.0.parse::<SocketAddr>().ok()?;
-    (endpoint.port() == 5432 && !endpoint.ip().is_loopback()).then_some((endpoint.ip(), url))
+    (endpoint.port() == kind.port() && !endpoint.ip().is_loopback()).then_some((endpoint.ip(), url))
 }
 
 pub async fn host(site: &Site) -> laravel::Result<Server> {
@@ -51,19 +110,28 @@ pub async fn host(site: &Site) -> laravel::Result<Server> {
         .await
 }
 
-fn restart_message(server: &Server) -> String {
-    format!(
-        "Restart PostgreSQL on {} to bind its public address, then retry setup.",
-        server.name
-    )
+fn restart_message(server: &Server, kind: DatabaseKind) -> String {
+    match kind {
+        DatabaseKind::Postgresql => format!(
+            "Restart PostgreSQL on {} to bind its public address, then retry setup.",
+            server.name
+        ),
+        // It reads every address only at its start, a private one too.
+        _ => format!(
+            "Restart {} on {} so that it listens for this site, then retry setup. Its page has the button.",
+            kind.name(),
+            server.name
+        ),
+    }
 }
 
+/// The restart of PostgreSQL that this site waits for.
 pub fn needs_restart(site: &Site, server: &Server) -> bool {
     server.postgres_restart_pending
         && server.role == ServerRole::Database
         && site.database_server_id == Some(server.id)
         && site.setup_status == SetupStatus::Failed
-        && site.setup_error.as_deref() == Some(restart_message(server).as_str())
+        && site.setup_error.as_deref() == Some(restart_message(server, DatabaseKind::Postgresql).as_str())
 }
 
 async fn tls_agent(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
@@ -105,10 +173,10 @@ async fn install_ca(
     let pem = format!("{}\n", output.lines.join("\n").trim_end());
     if !agent::valid_postgres_ca(&pem) || server.postgres_ca_pem.as_ref().is_some_and(|saved| saved != &pem) {
         return Err(laravel::Error::msg(
-            "The PostgreSQL CA is missing, invalid or has changed. Check the database server.",
+            "The CA of the database server is missing, invalid or has changed. Check the database server.",
         ));
     }
-    let install = agent::postgres_ca(&site.target()?, connection.agent(), &pem)?;
+    let install = agent::database_ca(&site.target()?, site.database_program(), connection.agent(), &pem)?;
     commands::require(connection, &install).await?;
     if server.postgres_ca_pem.is_none() {
         update!(server {
@@ -119,9 +187,13 @@ async fn install_ca(
     Ok(())
 }
 
-fn verified_url(url: &str, base_dir: &str) -> String {
+fn verified_url(kind: DatabaseKind, url: &str, base_dir: &str) -> String {
     let base = url.split_once('?').map_or(url, |(base, _)| base);
-    format!("{base}?sslmode=verify-full&sslrootcert={base_dir}/shared/pg-ca.pem")
+    let file = format!("{base_dir}/shared/{}", agent::database_ca_file(kind));
+    match kind {
+        DatabaseKind::Postgresql => format!("{base}?sslmode=verify-full&sslrootcert={file}"),
+        DatabaseKind::Mysql | DatabaseKind::Mariadb => format!("{base}?ssl-mode=verify_identity&ssl-ca={file}"),
+    }
 }
 
 /// Refresh an existing public placement without rotating its password or re-opening access.
@@ -135,12 +207,15 @@ pub async fn refresh_public(
     if server.status != ServerStatus::Ready || server.switching_agent {
         return Err(laravel::Error::msg("Database server is not ready."));
     }
+    let kind = site.database_program();
     let environment = site.environment.as_deref().map(String::as_str).unwrap_or_default();
-    let (_, url) = remote_url(environment)
+    let (_, url) = remote_url(environment, kind)
         .filter(|(address, _)| *address == server.ip_address)
-        .ok_or_else(|| laravel::Error::msg("Missing or unexpected managed PostgreSQL address."))?;
-    let verified = verified_url(&url, &site.base_dir());
+        .ok_or_else(|| laravel::Error::msg(format!("Missing or unexpected managed {} address.", kind.name())))?;
+    let verified = verified_url(kind, &url, &site.base_dir());
     let db = remote.connect(&server).await?;
+    Box::pin(ready_for(&db, &mut server, kind)).await?;
+    Box::pin(ready_for(connection, app, kind)).await?;
     tls_agent(&db, &mut server).await?;
     tls_agent(connection, app).await?;
     let command = RemoteDatabase::Certificate {
@@ -149,9 +224,10 @@ pub async fn refresh_public(
     .command()?;
     let output = commands::capture_data(&*db.runner, &command).await?;
     if !output.succeeded {
-        return Err(laravel::Error::msg(
-            "Could not verify the existing public PostgreSQL grant.",
-        ));
+        return Err(laravel::Error::msg(format!(
+            "Could not verify the existing public {} grant.",
+            kind.name()
+        )));
     }
     install_ca(connection, &mut server, site, output).await?;
     if url != verified {
@@ -190,6 +266,10 @@ pub async fn create(
             )));
         }
     }
+    let kind = site.database_program();
+    // Before a request that an older agent cannot read, and before the first change.
+    Box::pin(ready_for(&db, &mut server, kind)).await?;
+    Box::pin(ready_for(connection, app, kind)).await?;
     let password = laravel::str::random(32);
     let private = app
         .private_ip_address
@@ -202,10 +282,21 @@ pub async fn create(
             .chain([(app.ip_address, server.ip_address, true)]);
     let (address, public) = loop {
         let Some((source, address, public)) = candidates.next() else {
-            return Err(laravel::Error::msg(
-                "The app server cannot reach PostgreSQL on port 5432.",
-            ));
+            return Err(laravel::Error::msg(format!(
+                "The app server cannot reach {} on port {}.",
+                kind.name(),
+                kind.port()
+            )));
         };
+        // Its driver takes the authority of MySQL only from the code of the app, not from an address.
+        if public && kind != DatabaseKind::Postgresql && site.runtime == Runtime::Go {
+            return Err(laravel::Error::msg(format!(
+                "Laravel for Go reaches {} on another server only over a private network. Put {} and {} in one, then retry setup.",
+                kind.name(),
+                app.name,
+                server.name
+            )));
+        }
         if public {
             Box::pin(tls_agent(&db, &mut server)).await?;
             Box::pin(tls_agent(connection, app)).await?;
@@ -222,13 +313,22 @@ pub async fn create(
         let output = match result {
             Ok(output) if output.succeeded => output,
             failure => {
-                let pending = failure.is_ok_and(|out| out.last_line().contains("Restart PostgreSQL"));
+                let wanted = format!("Restart {}", kind.name());
+                let pending = failure.is_ok_and(|out| out.last_line().contains(&wanted));
                 if pending {
-                    update!(server {
-                        postgres_restart_pending: true
-                    })
-                    .await?;
-                    return Err(laravel::Error::msg(restart_message(&server)));
+                    if kind == DatabaseKind::Postgresql {
+                        update!(server {
+                            postgres_restart_pending: true
+                        })
+                        .await?;
+                    } else {
+                        ServerDatabase::query()
+                            .filter(ServerDatabase::server_id.eq(server.id))
+                            .update()
+                            .restart_pending(true)
+                            .await?;
+                    }
+                    return Err(laravel::Error::msg(restart_message(&server, kind)));
                 }
                 revoke(&db, site.database_identity(), false).await?;
                 return Err(laravel::Error::msg(
@@ -236,7 +336,7 @@ pub async fn create(
                 ));
             }
         };
-        let probe = commands::capture(&*connection.runner, &probe(address)).await;
+        let probe = commands::capture(&*connection.runner, &probe(kind, address)).await;
         if probe.is_ok_and(|out| out.succeeded) {
             if public && let Err(error) = Box::pin(install_ca(connection, &mut server, site, output)).await {
                 revoke(&db, site.database_identity(), false).await?;
@@ -248,9 +348,9 @@ pub async fn create(
     };
     let name = site.database_name();
     let network = if public { "public" } else { "private" };
-    let base = format!("postgres://{name}:{password}@{}/{name}", SocketAddr::new(address, 5432));
+    let base = url(kind, &name, &password, address);
     let url = if public {
-        verified_url(&base, &site.base_dir())
+        verified_url(kind, &base, &site.base_dir())
     } else {
         base
     };
@@ -275,12 +375,13 @@ pub async fn create(
     saved
 }
 
-fn probe(address: IpAddr) -> RemoteCommand {
+pub(super) fn probe(kind: DatabaseKind, address: IpAddr) -> RemoteCommand {
+    let port = kind.port();
     RemoteCommand {
         key: "database.probe".into(),
-        display: "Check PostgreSQL reachability".into(),
+        display: format!("Check {} reachability", kind.name()),
         script: format!(
-            "exec /usr/bin/timeout 5 /usr/bin/python3 -c 'import socket; socket.create_connection((\"{address}\",5432), 3).close()'"
+            "exec /usr/bin/timeout 5 /usr/bin/python3 -c 'import socket; socket.create_connection((\"{address}\",{port}), 3).close()'"
         ),
         stdin: None,
         timeout: Duration::from_secs(12),
@@ -388,7 +489,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_managed_url_selects_only_the_postgres_ip() {
+    fn the_managed_url_selects_only_the_ip_of_its_program() {
+        const PG: DatabaseKind = DatabaseKind::Postgresql;
         for (host, ip) in [
             ("10.2.4.5", "10.2.4.5"),
             ("203.0.113.9", "203.0.113.9"),
@@ -397,18 +499,30 @@ mod tests {
             let env = format!(
                 "OTHER_URL=postgres://other@10.0.0.1:5432/db\nDATABASE_URL=postgres://shop:secret@{host}:5432/shop?sslmode=require\n"
             );
-            let (address, url) = remote_url(&env).unwrap();
+            let (address, url) = remote_url(&env, PG).unwrap();
+            assert_eq!(remote_url(&env, DatabaseKind::Mysql), None);
             assert_eq!(address, ip.parse::<IpAddr>().unwrap());
             let expected = format!(
                 "postgres://shop:secret@{host}:5432/shop?sslmode=verify-full&sslrootcert=/home/shop/api/shared/pg-ca.pem"
             );
-            assert_eq!(verified_url(&url, "/home/shop/api"), expected);
-            assert_eq!(verified_url(&expected, "/home/shop/api"), expected);
-            assert_eq!(remote_url(&format!("DATABASE_URL={expected}")).unwrap().0, address);
+            assert_eq!(verified_url(PG, &url, "/home/shop/api"), expected);
+            assert_eq!(verified_url(PG, &expected, "/home/shop/api"), expected);
+            assert_eq!(remote_url(&format!("DATABASE_URL={expected}"), PG).unwrap().0, address);
+
+            let mysql = super::url(DatabaseKind::Mysql, "shop", "secret", address);
+            assert_eq!(mysql, format!("mysql://shop:secret@{host}:3306/shop"));
+            let verified = verified_url(DatabaseKind::Mysql, &mysql, "/home/shop/api");
+            assert_eq!(
+                verified,
+                format!("{mysql}?ssl-mode=verify_identity&ssl-ca=/home/shop/api/shared/database-ca.pem")
+            );
+            let env = format!("DATABASE_URL=\"{verified}\"");
+            assert_eq!(remote_url(&env, DatabaseKind::Mysql).unwrap(), (address, verified));
+            assert_eq!(remote_url(&env, PG), None);
         }
         for host in ["example.org:5432", "10.2.4.5:22", "127.0.0.1:5432", "10.2.4.5"] {
             assert_eq!(
-                remote_url(&format!("DATABASE_URL=postgres://shop:secret@{host}/shop")),
+                remote_url(&format!("DATABASE_URL=postgres://shop:secret@{host}/shop"), PG),
                 None
             );
         }

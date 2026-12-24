@@ -3,6 +3,7 @@
 use laravel::rate_limit::{self, Limit};
 use serde::Serialize;
 use serde_json::json;
+use sokmo_engine::database::DatabaseKind;
 use url::Url;
 
 use crate::models::{AuditLog, Site, User};
@@ -10,6 +11,14 @@ use crate::support::redact::urlencoding_decode;
 
 /// The port on a person's own computer that the SSH tunnel opens.
 pub const TUNNEL_PORT: u16 = 5433;
+
+/// One beside the port of the program, which may run on that computer too.
+pub const fn tunnel_port(kind: DatabaseKind) -> u16 {
+    match kind {
+        DatabaseKind::Postgresql => TUNNEL_PORT,
+        DatabaseKind::Mysql | DatabaseKind::Mariadb => 3307,
+    }
+}
 
 /// What somebody does with the login. The Diary says which.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, laravel::Enum, Serialize, serde::Deserialize)]
@@ -51,7 +60,7 @@ pub async fn app_login(user: &User, site: &Site, purpose: LoginUse) -> laravel::
 }
 
 pub(super) fn read(site: &Site) -> Option<AppLogin> {
-    if site.database == "none" {
+    if !site.uses_program() {
         return None;
     }
     let raw = super::environments::contents(site)
@@ -68,25 +77,31 @@ pub(super) fn read(site: &Site) -> Option<AppLogin> {
 /// environment, and the tunnel does not lead there.
 fn parse(raw: &str, managed: Option<std::net::IpAddr>, encrypted: bool) -> Option<AppLogin> {
     let mut url = Url::parse(raw).ok()?;
-    if !matches!(url.scheme(), "postgres" | "postgresql") {
-        return None;
-    }
+    let kind = match url.scheme() {
+        "postgres" | "postgresql" => DatabaseKind::Postgresql,
+        "mysql" => DatabaseKind::Mysql,
+        _ => return None,
+    };
     let decoded = |text: &str| urlencoding_decode(text).ok();
     let host = url.host_str()?.trim_matches(['[', ']']).to_owned();
-    let port = url.port().unwrap_or(5432);
+    let port = url.port().unwrap_or(kind.port());
     let tunnel = managed.is_some_and(|address| {
-        port == 5432
+        port == kind.port()
             && (host.parse() == Ok(address) || (address.is_loopback() && matches!(host.as_str(), "localhost" | "::1")))
     });
     if tunnel {
         url.set_host(Some("127.0.0.1")).ok()?;
-        url.set_port(Some(TUNNEL_PORT)).ok()?;
+        url.set_port(Some(tunnel_port(kind))).ok()?;
         // The certificate the app checks is on the server, not on this person's computer.
-        url.set_query(encrypted.then_some("sslmode=require"));
+        let require = match kind {
+            DatabaseKind::Postgresql => "sslmode=require",
+            DatabaseKind::Mysql | DatabaseKind::Mariadb => "ssl-mode=REQUIRED",
+        };
+        url.set_query(encrypted.then_some(require));
     }
     Some(AppLogin {
         host: if tunnel { "127.0.0.1".to_owned() } else { host },
-        port: if tunnel { TUNNEL_PORT } else { port },
+        port: if tunnel { tunnel_port(kind) } else { port },
         database: decoded(url.path().trim_start_matches('/'))?,
         user: decoded(url.username())?,
         password: decoded(url.password()?)?,
@@ -129,10 +144,21 @@ mod tests {
     }
 
     #[test]
-    fn what_is_not_a_postgresql_login_is_not_shown() {
+    fn a_mysql_login_has_its_own_ports() {
+        let raw = "mysql://shop:secret@127.0.0.1:3306/shop";
+        let login = parse(raw, Some("127.0.0.1".parse().unwrap()), false).unwrap();
+        assert!(login.tunnel);
+        assert_eq!(login.url, "mysql://shop:secret@127.0.0.1:3307/shop");
+        let raw = "mysql://shop:secret@203.0.113.9/shop?ssl-ca=/etc/ca.pem";
+        let login = parse(raw, Some("203.0.113.9".parse().unwrap()), true).unwrap();
+        assert_eq!(login.url, "mysql://shop:secret@127.0.0.1:3307/shop?ssl-mode=REQUIRED");
+    }
+
+    #[test]
+    fn what_is_not_a_login_is_not_shown() {
         for raw in [
             "",
-            "mysql://shop:secret@127.0.0.1/shop",
+            "sqlite:///home/shop/shop/shared/database.sqlite",
             "postgres://shop@127.0.0.1/shop",
             "shop",
         ] {

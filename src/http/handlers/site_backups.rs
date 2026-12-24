@@ -92,7 +92,7 @@ pub struct SiteBackups {
 impl SiteBackups {
     /// `None` for a site without a database.
     pub async fn load(site: &Site, role: TeamRole) -> laravel::Result<Option<Self>> {
-        if site.database == "none" {
+        if !site.uses_program() {
             return Ok(None);
         }
         let of_site = || {

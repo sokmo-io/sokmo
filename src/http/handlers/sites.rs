@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::OnceCell;
 
+use crate::actions::database_programs::NewProgram;
 use crate::actions::environments::PlainSettings;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
@@ -38,6 +39,7 @@ use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
 use crate::http::resources::{METRICS_FRESH_SECONDS, ProjectRef, PulseCheck, SiteDetail};
+use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
@@ -149,6 +151,7 @@ struct ShareOption {
 
 #[derive(Serialize)]
 struct ServerOption {
+    databases: DatabaseHost,
     project_id: Uuid,
     role: crate::models::ServerRole,
     web_server: crate::models::WebServer,
@@ -462,12 +465,14 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .await?;
     Server::load_latest_metric(&mut team_servers).await?;
     let programs = Server::programs_of(&team_servers).await?;
+    let mut databases = DatabaseHost::of_all(&team_servers, &programs).await?;
     for server in team_servers {
+        let databases = databases.remove(&server.id).unwrap_or_default();
         if !server.role.can_create_site() {
             has_database_servers |= server.role == crate::models::ServerRole::Database;
             if server.status == ServerStatus::Ready {
                 database_servers.push(
-                    json!({"project_id":server.project.public_id,"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address}),
+                    json!({"project_id":server.project.public_id,"id": server.public_id, "name":server.name,"private_ip_address":server.private_ip_address,"databases":databases}),
                 );
             }
             continue;
@@ -489,6 +494,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         let fresh =
             reading.filter(|metric| !unreachable && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
         servers.push(ServerOption {
+            databases,
             sites: sites.len(),
             unreachable,
             read_at: reading.map(|metric| metric.captured_at),
@@ -529,6 +535,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         props! {
             servers, has_database_servers, database_servers, github_connected, site_names,
             php => php_versions::choices(),
+            new_program => NewProgram::offered(),
             reserved_slugs => crate::support::site_name::RESERVED,
             reserved_names => sokmo_engine::target::RESERVED_NAMES
         },
@@ -541,7 +548,7 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<NewSite>,
 ) -> laravel::Result<Redirect> {
-    let (site, server) = Box::pin(crate::actions::sites::create(user.current_team_id, input)).await?;
+    let (site, server) = Box::pin(crate::actions::sites::create(&user, user.current_team_id, input)).await?;
 
     AuditLog::user(
         &user,
@@ -749,6 +756,7 @@ pub async fn show(
                 status_pages::public_page_of_site(page.site.id).await
             })),
             setup_stage => inertia::lazy(page.callback(async |page| SetUpSite::stage(&page.site).await)),
+            setup_database => inertia::lazy(page.callback(async |page| SetupDatabase::load(&page.site).await)),
             setup_php => inertia::lazy(page.callback(async |page| php_versions::install_output(&page.site).await)),
             php => inertia::lazy(page.callback(async |page| SitePhp::load(page.with_server().await?).await)),
             php_values => inertia::lazy(page.callback(async move |page| {

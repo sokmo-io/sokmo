@@ -41,6 +41,13 @@ struct Server {
     root_has_a_password: Cell<bool>,
     component: Cell<bool>,
     apps: Cell<u32>,
+    /// Databases by name, and the accounts of sites: user, address, mark, and whether it is locked.
+    databases: RefCell<BTreeSet<String>>,
+    accounts: RefCell<BTreeMap<(String, String), (String, bool)>>,
+    /// Open connections of the site.
+    open: RefCell<BTreeSet<u32>>,
+    addresses: Cell<&'static str>,
+    restarts: Cell<u32>,
     /// What MySQL uses now, from its last start.
     live: RefCell<BTreeMap<String, String>>,
     calls: RefCell<Vec<String>>,
@@ -69,6 +76,11 @@ impl Server {
             root_has_a_password: Cell::new(false),
             component: Cell::new(false),
             apps: Cell::new(0),
+            databases: RefCell::default(),
+            accounts: RefCell::default(),
+            open: RefCell::default(),
+            addresses: Cell::new("127.0.0.1 10.8.2.8 203.0.113.9"),
+            restarts: Cell::new(0),
             live: RefCell::default(),
             calls: RefCell::default(),
             locks: tempfile::tempdir().unwrap(),
@@ -138,12 +150,15 @@ impl Server {
         if sql.starts_with("SELECT @@performance_schema") {
             let measures = u8::from(value("performance_schema") == "ON");
             return format!(
-                "{measures}\t0\tstderr\t{}\t{}\t0\n",
+                "{measures}\t0\tstderr\t{}\t{}\t0\t1\n",
                 value("tmpdir"),
                 value("bind_address")
             );
         }
-        if sql.contains("information_schema.schemata") {
+        if let Some(answer) = self.sites(sql) {
+            return answer;
+        }
+        if sql.contains("information_schema.tables") {
             return format!("{}\n", self.apps.get());
         }
         if sql.contains("Threads_connected") {
@@ -158,12 +173,84 @@ impl Server {
             return names.collect::<Vec<_>>().join("\t") + "\n";
         }
         drop(live);
-        for line in sql.lines() {
+        for line in sql.lines().filter(|line| *line != "ALTER INSTANCE RELOAD TLS;") {
             let set = line.strip_prefix("SET GLOBAL ").and_then(|line| line.strip_suffix(';'));
             let (name, value) = set.and_then(|set| set.split_once(" = ")).expect(sql);
-            self.live.borrow_mut().insert(name.into(), value.into());
+            self.live
+                .borrow_mut()
+                .insert(name.into(), value.trim_matches('\'').into());
         }
         String::new()
+    }
+
+    /// What MySQL does with the statements for a site, as far as these tests look at it.
+    fn sites(&self, sql: &str) -> Option<String> {
+        if let Some((_, rest)) = sql.split_once("mysql.user WHERE user = '") {
+            let name = rest.split('\'').next().unwrap();
+            let database = self
+                .databases
+                .borrow()
+                .contains(name)
+                .then(|| "database\t\t\n".to_owned());
+            let accounts = self.accounts.borrow();
+            let accounts = accounts
+                .iter()
+                .filter(|((user, _), _)| user == name)
+                .map(|((_, host), (mark, _))| format!("account\t{host}\t{mark}\n"));
+            return Some(database.into_iter().chain(accounts).collect());
+        }
+        if sql.starts_with("SELECT id FROM information_schema.processlist") {
+            return Some(self.open.borrow().iter().map(|id| format!("{id}\n")).collect());
+        }
+        if let Some(id) = sql.strip_prefix("KILL ") {
+            self.open
+                .borrow_mut()
+                .remove(&id.trim_end_matches(';').parse().unwrap());
+            return Some(String::new());
+        }
+        if sql.starts_with("SET SESSION information_schema_stats_expiry") {
+            let names = self.databases.borrow();
+            return Some(names.iter().map(|name| format!("{name}\t4096\n")).collect());
+        }
+        if !["CREATE USER", "ALTER USER", "DROP "]
+            .iter()
+            .any(|start| sql.starts_with(start))
+        {
+            return None;
+        }
+        for line in sql.lines() {
+            let words: Vec<_> = line.split(['\'', '`']).collect();
+            if line.starts_with("CREATE DATABASE") {
+                self.databases.borrow_mut().insert(words[1].into());
+            } else if line.starts_with("DROP DATABASE") {
+                assert!(self.open.borrow().is_empty(), "MySQL would wait for them");
+                self.databases.borrow_mut().remove(words[1]);
+            } else if !line.starts_with("GRANT") {
+                let account = (words[1].to_owned(), words[3].to_owned());
+                let mut accounts = self.accounts.borrow_mut();
+                if line.starts_with("CREATE USER") {
+                    let mark = words[words.len() - 2].to_owned();
+                    accounts.entry(account).or_insert((mark, true));
+                } else if line.starts_with("DROP USER") {
+                    accounts.remove(&account);
+                } else {
+                    accounts.get_mut(&account).unwrap().1 = line.contains("ACCOUNT LOCK");
+                }
+            }
+        }
+        Some(String::new())
+    }
+
+    fn accounts(&self) -> Vec<String> {
+        let accounts = self.accounts.borrow();
+        let text = |((user, host), (_, locked)): (&(String, String), &(String, bool))| {
+            format!("{user}@{host}{}", if *locked { " locked" } else { "" })
+        };
+        accounts.iter().map(text).collect()
+    }
+
+    fn called(&self, text: &str) -> usize {
+        self.calls.borrow().iter().filter(|call| call.contains(text)).count()
     }
 }
 
@@ -216,7 +303,8 @@ impl Host for Server {
                 assert!(args.contains(&"--no-defaults") && args.contains(&"--protocol=socket"));
                 format!("sql {}", std::str::from_utf8(input)?)
             }
-            "/usr/bin/dash" => "first data".into(),
+            "/usr/bin/dash" if args[0] == "-ec" => "first data".into(),
+            "/usr/bin/dash" => args[2..].join(" "),
             _ => format!("{program} {}", args.join(" ")),
         };
         self.calls.borrow_mut().push(call.clone());
@@ -266,6 +354,37 @@ impl Host for Server {
                 self.root_has_a_password.set(true);
                 String::new()
             }
+            ("/usr/bin/dash", _) => match args[2] {
+                "pg-tls" => {
+                    let text = format!("certificate for {}", args[5..].join(" "));
+                    self.files
+                        .borrow_mut()
+                        .insert("/var/lib/sokmo/pg-ca.pem".into(), "the authority".into());
+                    self.files
+                        .borrow_mut()
+                        .insert(format!("/var/lib/sokmo/{}.pem", args[4]), text);
+                    String::new()
+                }
+                "mysql-tls" => {
+                    let new = self.file("/var/lib/sokmo/mysql-server.pem");
+                    let path = format!("{}/server.pem", args[4]);
+                    let old = self.files.borrow_mut().insert(path, new.clone().unwrap());
+                    if old == new { "\n" } else { "new\n" }.into()
+                }
+                "mysql-check" => {
+                    assert_eq!(self.live.borrow()["ssl_key"], "/etc/mysql/sokmo-tls/server.key");
+                    assert!(self.file("/var/lib/sokmo/mysql-server.pem").unwrap().contains(args[3]));
+                    String::new()
+                }
+                other => bail!("unexpected {other}"),
+            },
+            ("/usr/sbin/ip", "-json") => {
+                let addresses = self.addresses.get().split(' ');
+                let addresses: Vec<_> = addresses.map(|ip| serde_json::json!({ "local": ip })).collect();
+                serde_json::json!([{ "ifname": "eth0", "addr_info": addresses }]).to_string()
+            }
+            ("/usr/sbin/ufw", "status") => "Status: active\n".into(),
+            ("/usr/sbin/ufw", _) => String::new(),
             (MYSQLD, "--validate-config") => String::new(),
             ("/usr/sbin/nft", _) | (SYSTEMCTL, "daemon-reload" | "disable") => String::new(),
             (SYSTEMCTL, "is-active") => if self.runs.get() { "active\n" } else { self.down.get() }.into(),
@@ -274,8 +393,10 @@ impl Host for Server {
                 self.start();
                 String::new()
             }
+            (SYSTEMCTL, "enable") if args[1..] == ["--now", "sokmo-openings.timer"] => String::new(),
             (SYSTEMCTL, "restart" | "start") => {
                 assert_eq!(args[1], MYSQL_UNIT);
+                self.restarts.set(self.restarts.get() + 1);
                 self.start();
                 String::new()
             }
@@ -368,7 +489,11 @@ fn a_new_installation_never_starts_without_its_settings() -> Result<()> {
             .file("/etc/systemd/system/mysql.service.d/50-sokmo.conf")
             .unwrap();
         assert!(unit.ends_with("[Service]\nOOMScoreAdjust=-900\nEnvironment=MALLOC_ARENA_MAX=2\n"));
-        assert!(!Program::drop_in_text(7937).contains("ARENA"));
+        assert!(!Program::drop_in_text(7937, false).contains("ARENA"));
+        assert!(
+            !unit.contains("network-online")
+                && Program::drop_in_text(7937, true).contains("\nAfter=network-online.target\n")
+        );
     }
     Ok(())
 }
@@ -723,5 +848,359 @@ fn the_status_never_fails_because_of_one_program() -> Result<()> {
     assert_eq!(status(&server), []);
     let answer = serde_json::to_string(&[ready])?;
     assert_eq!(serde_json::from_str::<Known<DatabaseProgram>>(&answer)?.len(), 1);
+    Ok(())
+}
+
+fn database_server() -> Server {
+    let server = Server::installed();
+    server
+        .files
+        .borrow_mut()
+        .insert("/var/lib/sokmo/role.json".into(), "\"database\"".into());
+    server
+}
+
+const PASSWORD: &str = "OnlyAnExample0123456789abcdefghi";
+
+fn site(name: &str) -> serde_json::Value {
+    serde_json::json!({ "name": name, "owner": format!("owner-{name}"), "kind": "mysql" })
+}
+
+fn grant(name: &str, source: &str, address: &str, public: bool) -> serde_json::Value {
+    serde_json::json!({ "operation": "grant", "site": site(name), "password": PASSWORD,
+        "source": source, "address": address, "public": public })
+}
+
+fn remote(server: &Server, body: &serde_json::Value) -> Result<()> {
+    crate::remote_db::execute(server, body.to_string().as_bytes())
+}
+
+fn revoke(name: &str, drop_database: bool) -> serde_json::Value {
+    serde_json::json!({ "operation": "revoke", "site": site(name), "drop_database": drop_database })
+}
+
+const NEAR: &str = "10.8.1.4";
+const HERE: &str = "10.8.2.8";
+
+#[test]
+fn a_database_server_opens_mysql_for_one_address_and_closes_it_again() -> Result<()> {
+    let server = database_server();
+    remote(&server, &grant("shop", NEAR, HERE, false))?;
+    // Nobody had a database yet, so it restarts by itself.
+    assert_eq!(server.restarts.get(), 1);
+    assert_eq!(server.live.borrow()["bind_address"], "127.0.0.1,10.8.2.8");
+    assert_eq!(server.accounts(), ["shop@10.8.1.4", "shop@localhost"]);
+    server.position("ufw allow from 10.8.1.4 to any port 3306 proto tcp comment MySQL (Sokmo)");
+    let unit = server
+        .file("/etc/systemd/system/mysql.service.d/50-sokmo.conf")
+        .unwrap();
+    assert!(unit.contains("After=network-online.target"));
+
+    // Again, and another site from the same server: no restart and no second rule for the end.
+    remote(&server, &grant("shop", NEAR, HERE, false))?;
+    remote(&server, &grant("blog", NEAR, HERE, false))?;
+    assert_eq!(server.restarts.get(), 1);
+    remote(&server, &serde_json::json!({ "operation": "sizes" }))?;
+    let state = server.file("/var/lib/sokmo/databases.json").unwrap();
+    assert!(state.contains("\"kind\":\"mysql\"") && !state.contains(PASSWORD));
+    let calls = server.calls.borrow().clone();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| !call.starts_with("sql ") && call.contains(PASSWORD))
+    );
+    assert!(!calls.iter().any(|call| call.contains("psql") || call.contains("pg_")));
+
+    server.open.borrow_mut().extend([7, 8]);
+    for _ in 0..2 {
+        remote(&server, &revoke("shop", false))?;
+    }
+    assert_eq!(server.called("delete allow"), 0, "the other site still comes this way");
+    assert!(server.open.borrow().is_empty());
+    assert_eq!(
+        server.accounts()[2..],
+        ["shop@10.8.1.4 locked", "shop@localhost locked"]
+    );
+    assert!(server.databases.borrow().contains("shop"));
+    let status = serde_json::json!({ "operation": "status", "site": site("shop"), "queue": false });
+    assert!(remote(&server, &status).is_err());
+
+    // It comes back from another server: the account for the old address goes.
+    remote(&server, &grant("shop", "10.8.1.5", HERE, false))?;
+    assert_eq!(server.accounts()[2..], ["shop@10.8.1.5", "shop@localhost"]);
+
+    for name in ["shop", "blog"] {
+        remote(&server, &revoke(name, true))?;
+    }
+    assert!(server.databases.borrow().is_empty() && server.accounts().is_empty());
+    assert_eq!(server.called("--force delete allow from 10.8.1.4 to any port 3306"), 1);
+    assert_eq!(server.called("--force delete allow from 10.8.1.5 to any port 3306"), 1);
+    assert_eq!(server.file("/var/lib/sokmo/databases.json").unwrap(), "[]");
+    assert_eq!(server.live.borrow()["bind_address"], "127.0.0.1");
+
+    // The panel tries the private network first. What is left of that does not stop the next address.
+    remote(&server, &grant("shop", NEAR, HERE, false))?;
+    remote(&server, &revoke("shop", false))?;
+    remote(&server, &grant("shop", "203.0.113.4", "203.0.113.9", true))?;
+    assert_eq!(server.live.borrow()["bind_address"], "127.0.0.1,203.0.113.9");
+    Ok(())
+}
+
+fn opening(operation: &str, kind: &str, source: &str, address: &str, public: bool) -> serde_json::Value {
+    serde_json::json!({ "operation": operation, "kind": kind, "source": source, "address": address, "public": public })
+}
+
+#[test]
+fn a_port_opens_for_one_address_and_nobody_can_sign_in() -> Result<()> {
+    const STATE: &str = "/var/lib/sokmo/openings.json";
+    for (kind, port) in [
+        ("mysql", "3306 proto tcp comment MySQL"),
+        ("postgresql", "5432 proto tcp comment PostgreSQL"),
+    ] {
+        let server = database_server();
+        remote(&server, &opening("open", kind, NEAR, HERE, false))?;
+        let rule = format!("allow from {NEAR} to any port {port} (Sokmo)");
+        let saved = server.position("write /var/lib/sokmo/openings.json");
+        let timer = server.position("enable --now sokmo-openings.timer");
+        assert!(saved < timer && timer < server.position(&format!("ufw {rule}")));
+        assert!(server.accounts().is_empty() && server.databases.borrow().is_empty());
+        assert_eq!(server.restarts.get(), u32::from(kind == "mysql"));
+
+        // Again, and twice the end. The program keeps its address for the site that comes next.
+        remote(&server, &opening("open", kind, NEAR, HERE, false))?;
+        for _ in 0..2 {
+            remote(&server, &opening("close", kind, NEAR, HERE, false))?;
+        }
+        assert_eq!(server.called(&format!("--force delete {rule}")), 1);
+        assert_eq!(server.file(STATE).unwrap(), "[]");
+        assert!(server.called("disable --now sokmo-openings.timer") > 0);
+        assert_eq!(server.restarts.get(), u32::from(kind == "mysql"));
+    }
+    let server = database_server();
+    remote(&server, &opening("close", "mysql", NEAR, HERE, false))?;
+    assert_eq!(server.called("ufw"), 0, "nothing was open");
+    for (kind, source, address, public) in [
+        ("mysql", "127.0.0.1", HERE, true),
+        ("mysql", NEAR, "127.0.0.1", true),
+        ("mysql", "0.0.0.0", HERE, true),
+        ("mysql", HERE, HERE, true),
+        ("mysql", NEAR, "10.8.2.9", false),
+        ("postgresql", NEAR, "10.8.2.9", false),
+        ("mysql", "203.0.113.4", HERE, false),
+        ("mysql", "10.8.1.0/24", HERE, false),
+        ("mariadb", NEAR, HERE, false),
+        ("sqlite", NEAR, HERE, false),
+    ] {
+        assert!(
+            remote(&server, &opening("open", kind, source, address, public)).is_err(),
+            "{kind} {source} {address}"
+        );
+    }
+    assert!(server.called("ufw allow") == 0 && server.file(STATE).is_none());
+    server.apps.set(1);
+    let error = remote(&server, &opening("open", "mysql", NEAR, HERE, false)).unwrap_err();
+    assert!(
+        error.to_string().starts_with("Restart MySQL on the database server"),
+        "{error}"
+    );
+    assert!(server.called("ufw allow") == 0 && server.file(STATE).is_none());
+    Ok(())
+}
+
+#[test]
+fn an_open_port_ends_by_itself_but_never_under_a_site() -> Result<()> {
+    use crate::openings;
+    let kind = DatabaseKind::Mysql;
+    let (near, here) = (NEAR.parse()?, HERE.parse()?);
+    let server = database_server();
+    let deleted = || server.called("ufw --force delete");
+    openings::open(&server, kind, near, here, false, 1000)?;
+    openings::expire(&server, 1599)?;
+    assert_eq!((deleted(), server.called("disable --now")), (0, 0));
+    // A rule that does not go is tried again.
+    server.broken.set("ufw --force delete");
+    assert!(openings::expire(&server, 1600).is_err());
+    server.broken.set("");
+    let before = deleted();
+    openings::expire(&server, 1660)?;
+    assert_eq!((deleted() - before, server.called("disable --now")), (1, 1));
+
+    // The clock was set back.
+    openings::open(&server, kind, near, here, false, 9000)?;
+    openings::expire(&server, 1000)?;
+    assert_eq!(deleted() - before, 2);
+
+    // A site that comes the same way keeps it, and the other program has a rule of its own.
+    openings::open(&server, kind, near, here, false, 1000)?;
+    openings::open(&server, DatabaseKind::Postgresql, near, here, false, 1000)?;
+    remote(&server, &grant("shop", NEAR, HERE, false))?;
+    openings::expire(&server, 1600)?;
+    assert_eq!(server.called("delete allow from 10.8.1.4 to any port 5432"), 1);
+    assert_eq!(deleted() - before, 3);
+    remote(&server, &revoke("shop", true))?;
+    assert_eq!(deleted() - before, 4);
+    Ok(())
+}
+
+#[test]
+fn mysql_never_restarts_under_other_apps() -> Result<()> {
+    let server = database_server();
+    server.apps.set(1);
+    let body = grant("shop", NEAR, HERE, false);
+    for _ in 0..2 {
+        let error = remote(&server, &body).unwrap_err().to_string();
+        assert!(
+            error.starts_with("Restart MySQL on the database server to bind its private address"),
+            "{error}"
+        );
+    }
+    assert_eq!((server.restarts.get(), pending(&server)?), (0, Some(true)));
+    assert!(server.accounts().is_empty() && server.called("ufw allow") == 0);
+    restart(&server, DatabaseKind::Mysql)?;
+    remote(&server, &body)?;
+    assert_eq!((server.restarts.get(), server.accounts().len()), (1, 2));
+
+    // Another setting that waits for a restart does not stop a new password.
+    server.live.borrow_mut().insert("tmpdir".into(), "/tmp".into());
+    assert_eq!(pending(&server)?, Some(true));
+    remote(&server, &body)?;
+    server.live.borrow_mut().insert("tmpdir".into(), "/var/tmp".into());
+
+    // A new agent keeps the address, and forgets one that the server no longer has.
+    configure(&server)?;
+    assert_eq!((server.restarts.get(), pending(&server)?), (1, Some(false)));
+    server.addresses.set("127.0.0.1");
+    configure(&server)?;
+    assert!(server.file(LISTEN).unwrap().contains("bind_address = 127.0.0.1\n"));
+    server.addresses.set("127.0.0.1 10.8.2.8");
+    configure(&server)?;
+    assert_eq!(pending(&server)?, Some(false));
+
+    // The same before each start, so MySQL starts without an address that is gone, and has it again later.
+    let unit = || {
+        server
+            .file("/etc/systemd/system/mysql.service.d/50-sokmo.conf")
+            .unwrap()
+    };
+    assert!(unit().contains("ExecStartPre=-+/usr/sbin/sokmo-agent database listen\n"));
+    for (there, listens) in [("127.0.0.1", "127.0.0.1"), ("127.0.0.1 10.8.2.8", "127.0.0.1,10.8.2.8")] {
+        server.addresses.set(there);
+        listen::refresh(&server)?;
+        assert!(
+            server
+                .file(LISTEN)
+                .unwrap()
+                .contains(&format!("bind_address = {listens}\n"))
+        );
+        configure(&server)?;
+        assert!(unit().contains("database listen"));
+    }
+    Ok(())
+}
+
+#[test]
+fn public_access_to_mysql_needs_tls_with_our_authority() -> Result<()> {
+    let server = database_server();
+    let body = grant("shop", "203.0.113.4", "203.0.113.9", true);
+    remote(&server, &body)?;
+    assert_eq!(
+        server.called("REQUIRE SSL WITH MAX_USER_CONNECTIONS 31 ACCOUNT UNLOCK"),
+        1
+    );
+    let listen = server.file(LISTEN).unwrap();
+    assert!(listen.ends_with("ssl_ca = /etc/mysql/sokmo-tls/ca.pem\nssl_cert = /etc/mysql/sokmo-tls/server.pem\nssl_key = /etc/mysql/sokmo-tls/server.key\n"));
+    assert!(server.position("mysql-check 203.0.113.9") < server.position("ufw allow from 203.0.113.4"));
+    let certificate = serde_json::json!({ "operation": "certificate", "site": site("shop") });
+    remote(&server, &certificate)?;
+
+    // A new certificate comes without a restart.
+    let before = server.restarts.get();
+    server.addresses.set("127.0.0.1 10.8.2.8 203.0.113.9");
+    server.files.borrow_mut().remove("/etc/mysql/sokmo-tls/server.pem");
+    remote(&server, &certificate)?;
+    assert!(server.called("ALTER INSTANCE RELOAD TLS") > 0);
+    assert_eq!(server.restarts.get(), before);
+
+    server.apps.set(1);
+    remote(&server, &revoke("shop", true))?;
+    assert!(server.file(LISTEN).unwrap().contains("bind_address = 127.0.0.1\n"));
+    assert_eq!((server.restarts.get(), pending(&server)?), (before, Some(true)));
+    assert!(remote(&server, &certificate).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_grant_that_cannot_work_leaves_nothing_open() -> Result<()> {
+    let server = database_server();
+    // Behind the translation of a cloud, the server does not know its public address.
+    let error = remote(&server, &grant("shop", "203.0.113.4", "203.0.113.20", true)).unwrap_err();
+    assert!(error.to_string().contains("does not have this address"));
+    assert!(server.accounts().is_empty() && server.called("ufw allow") == 0);
+    assert!(server.file(LISTEN).unwrap().contains("bind_address = 127.0.0.1\n"));
+    remote(&server, &revoke("shop", true))?;
+
+    server.databases.borrow_mut().insert("shop".into());
+    let body = grant("shop", NEAR, HERE, false);
+    assert!(
+        remote(&server, &body)
+            .unwrap_err()
+            .to_string()
+            .contains("not of this site")
+    );
+    assert!(server.databases.borrow().contains("shop"));
+    server.databases.borrow_mut().clear();
+
+    server.broken.set("ufw allow");
+    assert!(remote(&server, &body).is_err());
+    assert_eq!(server.accounts(), ["shop@10.8.1.4 locked", "shop@localhost locked"]);
+    assert_eq!(server.called("delete allow from 10.8.1.4"), 1);
+    server.broken.set("");
+    remote(&server, &body)?;
+    assert_eq!(server.accounts(), ["shop@10.8.1.4", "shop@localhost"]);
+
+    let login = serde_json::json!({ "operation": "add_login", "site": site("shop"),
+        "login": { "name": "shop_report", "access": "read", "password": PASSWORD } });
+    let error = remote(&server, &login).unwrap_err().to_string();
+    assert_eq!(error, "Sokmo cannot make logins for people in MySQL yet.");
+    Ok(())
+}
+
+#[test]
+fn a_site_gets_its_database_on_its_own_server_and_takes_it_along() -> Result<()> {
+    let server = Server::installed();
+    let record = |server: &Server| {
+        let text = server.file(&crate::registry::path(1)).unwrap();
+        crate::registry::Record::decode(&text).unwrap()
+    };
+    let new = crate::registry::Record {
+        site: crate::tests::spec(1),
+        user: "site_1".into(),
+        uid: 1234,
+        installed: Default::default(),
+    };
+    let request = serde_json::json!({ "password": PASSWORD, "kind": "mysql" }).to_string();
+
+    // It is not ours, so not even the record changes.
+    server.databases.borrow_mut().insert("site_1".into());
+    assert!(crate::create_database(&server, &new, request.as_bytes()).is_err());
+    assert_eq!(server.file(&crate::registry::path(1)), None);
+    server.databases.borrow_mut().clear();
+
+    // Cut off before MySQL did anything: the record knows it already.
+    server.broken.set("CREATE USER");
+    assert!(crate::create_database(&server, &new, request.as_bytes()).is_err());
+    assert_eq!(record(&server).site.database_kind, DatabaseKind::Mysql);
+    server.broken.set("");
+    for _ in 0..2 {
+        crate::create_database(&server, &record(&server), request.as_bytes())?;
+    }
+    assert_eq!(server.accounts(), ["site_1@127.0.0.1", "site_1@localhost"]);
+    assert_eq!(server.restarts.get(), 0);
+
+    let postgres = serde_json::json!({ "password": PASSWORD }).to_string();
+    let error = crate::create_database(&server, &record(&server), postgres.as_bytes()).unwrap_err();
+    assert_eq!(error.to_string(), "The site has its database in MySQL");
+    sites::revoke(&server, &record(&server).site.database_identity(), true)?;
+    assert!(server.accounts().is_empty() && server.databases.borrow().is_empty());
     Ok(())
 }

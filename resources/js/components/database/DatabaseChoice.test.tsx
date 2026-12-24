@@ -1,0 +1,240 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import type { AppDatabase, Detection } from '@/lib/findings';
+import Create from '@/pages/Sites/Create';
+import type { DatabaseHost, ServerOption } from '@/types/models';
+
+const mock = vi.hoisted(() => ({
+    sent: undefined as Record<string, unknown> | undefined,
+    detection: {} as unknown,
+}));
+vi.mock('@inertiajs/react', async () => {
+    const { useState } = await import('react');
+    return {
+        Link: 'a',
+        usePage: () => ({ url: '/sites/create?server=web', props: {} }),
+        useForm: (first: object) => {
+            const [data, setData] = useState<object>({
+                ...first,
+                repository: 'acme/shop',
+                branch: 'main',
+                domain: 'shop.example.com',
+            });
+            const [errors, setErrors] = useState<Record<string, string>>({});
+            let change = (now: object) => now;
+            return {
+                data,
+                errors,
+                setData: (key: string | ((now: object) => object), value?: unknown) =>
+                    setData((now) => (typeof key === 'function' ? key(now) : { ...now, [key]: value })),
+                setError: (all: Record<string, string>) => setErrors(all),
+                clearErrors: () => setErrors({}),
+                transform: (next: typeof change) => (change = next),
+                post: () => (mock.sent = change(data) as Record<string, unknown>),
+            };
+        },
+    };
+});
+vi.mock('../SiteSource', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../SiteSource')>()),
+    DnsHelp: () => null,
+    useLookup: (path: string | null) => ({
+        data: !path ? undefined : path.startsWith('branches') ? { branches: ['main'] } : mock.detection,
+        loading: false,
+        retry: vi.fn(),
+    }),
+}));
+
+const missing = { value: null, certainty: 'not_found' as const, file: null };
+const versions = [{ version: '8.5', state: 'suggested' as const, all_until: '2027-12-31', until: '2029-12-31' }];
+const laravel = (database: AppDatabase): Detection => ({
+    runtime: 'php',
+    binary: null,
+    go_command: null,
+    workflow: true,
+    build_files: [],
+    project: {
+        kind: { value: 'laravel_php', certainty: 'found', file: 'composer.json' },
+        lacking: [],
+        looks_like: null,
+        laravel: missing,
+        language: missing,
+        php: {
+            asked: missing,
+            choices: versions.map((one) => ({ ...one, allowed: true })),
+            suggested: '8.5',
+            reason: 'newest',
+            package: null,
+            addable_extensions: [],
+            missing_extensions: [],
+        },
+        frontend: missing,
+        package_manager: missing,
+        node: missing,
+        database: { value: database, certainty: 'found', file: '.env.example' },
+        running: [],
+        environment: null,
+        unread: [],
+    },
+});
+const program = (kind: 'postgresql' | 'mysql', version: string, state: 'ready' | 'installing' = 'ready') => ({
+    kind,
+    version,
+    state,
+    until: '2030-11-14',
+    sites: ['api', 'blog'],
+    used_by: 2,
+});
+const host = (more: Partial<DatabaseHost> = {}): DatabaseHost => ({
+    programs: [program('postgresql', '18')],
+    memory: {
+        total: 3900,
+        kept: 600,
+        sites: true,
+        programs: [{ kind: 'postgresql', now: 212, most: 896 }],
+        offered: { kind: 'mysql', now: 224, most: 736 },
+    },
+    refusal: null,
+    ...more,
+});
+const web: ServerOption = {
+    id: 'web',
+    name: 'app-1',
+    ip_address: '203.0.113.8',
+    status: 'ready',
+    role: 'app_database',
+    project_id: 'p',
+    databases: host(),
+};
+const keeper = { id: 'db', name: 'db-1', project_id: 'p', databases: host() };
+
+let root: Root;
+let box: HTMLElement;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('scrollTo', vi.fn());
+    mock.sent = undefined;
+    mock.detection = laravel('mysql');
+    box = document.body.appendChild(document.createElement('div'));
+    root = createRoot(box);
+});
+afterEach(() => {
+    act(() => root.unmount());
+    box.remove();
+    vi.unstubAllGlobals();
+});
+
+function open(server: Partial<ServerOption> = {}, hosts = [keeper]) {
+    act(() =>
+        root.render(
+            <Create
+                servers={[{ ...web, ...server }]}
+                database_servers={hosts}
+                github_connected
+                site_names={[]}
+                reserved_slugs={[]}
+                reserved_names={[]}
+                php={{ suggested: '8.5', choices: versions }}
+                new_program={{
+                    kind: 'mysql',
+                    suggested: '9.7',
+                    versions: [
+                        { version: '9.7', until: '2034-04-30' },
+                        { version: '8.4', until: '2032-04-30' },
+                    ],
+                }}
+            />,
+        ),
+    );
+}
+const input = (name: string, value: string) =>
+    box.querySelector<HTMLInputElement>(`input[name=${name}][value="${value}"]`);
+const press = (element: HTMLElement | null | undefined) => act(() => element!.click());
+const button = (text: string) => [...box.querySelectorAll('button')].find((one) => one.textContent?.includes(text));
+function create() {
+    act(() => box.querySelector('form')!.requestSubmit());
+    const { database, database_server_id, database_kind, database_version } = mock.sent ?? {};
+    return { database, database_server_id, database_kind, database_version };
+}
+
+it('chooses MySQL for an app that uses it, with a version when the server lacks it', () => {
+    open();
+    expect(input('database_kind', 'mysql')!.checked).toBe(true);
+    expect(box.textContent).toContain('DB_CONNECTION=mysql');
+    expect(box.textContent).toContain('0.2 to 0.7');
+    expect(box.textContent).toContain('One for all sites on this server');
+    expect(box.textContent).toContain('Sokmo does not back up MySQL yet.');
+    press(input('database_version', '8.4'));
+    expect(create()).toEqual({
+        database: 'local',
+        database_server_id: null,
+        database_kind: 'mysql',
+        database_version: '8.4',
+    });
+});
+
+it('asks for no version of a program that is there, and warns an app that is not made for it', () => {
+    open();
+    press(input('database_kind', 'postgresql'));
+    expect(input('database_version', '9.7')).toBeNull();
+    expect(box.textContent).toContain('Runs here for api and blog.');
+    expect(box.textContent).toContain('Your app is made for MySQL. Run its tests on PostgreSQL first.');
+    expect(box.textContent).not.toContain('Sokmo does not back up MySQL yet.');
+    expect(create()).toMatchObject({ database_kind: 'postgresql', database_version: undefined });
+});
+
+it('says at the card why MySQL cannot come, and takes PostgreSQL', () => {
+    open({ databases: host({ refusal: 'MySQL needs a server with 2 GB of memory, and app-1 has less.' }) });
+    expect(input('database_kind', 'mysql')!.disabled).toBe(true);
+    expect(box.textContent).toContain('app-1 has less.');
+    expect(create()).toMatchObject({ database: 'local', database_kind: 'postgresql' });
+});
+
+it('puts a SQLite database with the site, wherever the others would be', () => {
+    open({ role: 'app' });
+    press(input('database_kind', 'sqlite'));
+    expect(box.textContent).toContain('Sokmo does not back up SQLite yet.');
+    expect(create()).toEqual({
+        database: 'file',
+        database_server_id: null,
+        database_kind: 'sqlite',
+        database_version: undefined,
+    });
+});
+
+it('installs MySQL on the database server of an app server', () => {
+    open({ role: 'app', databases: host({ programs: [] }) });
+    expect(box.textContent).toContain('One for all sites on db-1');
+    expect(create()).toEqual({
+        database: 'server',
+        database_server_id: 'db',
+        database_kind: 'mysql',
+        database_version: '9.7',
+    });
+});
+
+it('can do without a database of Sokmo, and comes back with a press on a card', () => {
+    open();
+    press(button('A database somewhere else, or none'));
+    press(input('database_place', 'none'));
+    expect(box.textContent).toContain('No database from Sokmo');
+    expect(create()).toEqual({
+        database: 'none',
+        database_server_id: null,
+        database_kind: undefined,
+        database_version: undefined,
+    });
+    press(input('database_kind', 'postgresql'));
+    expect(create()).toMatchObject({ database: 'local', database_kind: 'postgresql' });
+});
+
+it('needs a database server or another choice when an app server has none', () => {
+    mock.detection = laravel('postgresql');
+    open({ role: 'app' }, []);
+    create();
+    expect(mock.sent).toBeUndefined();
+    expect(box.querySelector('[role=radiogroup][aria-invalid=true]')?.textContent).toContain('Choose a database, or');
+});

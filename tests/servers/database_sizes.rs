@@ -110,18 +110,20 @@ async fn a_server_that_does_both_says_all_sizes_in_one_answer(app: Application) 
         site(&team, "shop", &both, None).await?,
         site(&team, "blog", &both, None).await?,
     );
-    // The panel cannot ask MySQL yet.
     let mut mail = site(&team, "mail", &both, None).await?;
     update!(mail { database_kind: "mysql" }).await?;
 
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "site.database.sizes",
-        FakeResponse::ok().stdout("shop|2048").stdout("blog|1024"),
+        FakeResponse::ok()
+            .stdout("shop|2048")
+            .stdout("blog|1024")
+            .stdout("mail|512"),
     );
     app.job(ServerUpkeep { server_id: both.id }).await.assert_succeeded();
     assert_eq!((size_of(&shop).await?, size_of(&blog).await?), (Some(2048), Some(1024)));
-    assert_eq!(size_of(&mail).await?, None);
+    assert_eq!(size_of(&mail).await?, Some(512));
     let history = runner.history();
     let asked = history
         .iter()
@@ -129,7 +131,8 @@ async fn a_server_that_does_both_says_all_sizes_in_one_answer(app: Application) 
         .unwrap();
     // Each as the user of its own site, and one that fails does not stop the others.
     assert_eq!(asked.script.matches("pg_database_size").count(), 2);
-    assert_eq!(asked.script.matches("|| :").count(), 2);
+    assert_eq!(asked.script.matches("|| :").count(), 3);
+    assert_eq!(asked.script.matches("sokmo-agent db sizes").count(), 1);
     assert!(asked.script.contains("sudo -n -u") && !asked.script.contains("runuser"));
     Ok(())
 }

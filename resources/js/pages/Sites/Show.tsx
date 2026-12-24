@@ -65,9 +65,11 @@ import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { siteParts, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
 import { siteStory } from '@/lib/siteStory';
 import { isHostKeyMismatch } from '@/lib/hostKey';
-import { BackupsPanel } from '@/pages/Sites/Backups';
+import { BackupsPanel, NoBackups } from '@/pages/Sites/Backups';
 import { passwordMoves } from '@/components/database/NewPassword';
-import { DatabasePanel } from '@/pages/Sites/Database';
+import { DatabaseFile, DatabasePanel } from '@/pages/Sites/Database';
+import { withoutBackups } from '@/lib/databaseChoice';
+import { partName } from '@/components/icons/Chips';
 import { LogsPanel } from '@/pages/Sites/Logs';
 import { PhpPanel } from '@/pages/Sites/Php';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
@@ -267,6 +269,7 @@ export default function SitesShow({
     latest_steps,
     setup_stage,
     setup_php = [],
+    setup_database,
     php,
     php_values,
     php_extensions,
@@ -340,6 +343,7 @@ export default function SitesShow({
         'latest_steps',
         'setup_stage',
         'setup_php',
+        'setup_database',
         'php',
         'php_values',
         'php_extensions',
@@ -874,7 +878,8 @@ export default function SitesShow({
                     stage={setup_stage}
                     php={site.php_version}
                     output={setup_php}
-                    hasDatabase={database_choice !== 'none'}
+                    installation={setup_database}
+                    hasDatabase={database_choice === 'local' || database_choice === 'server'}
                     status={setupStatus}
                     error={site.setup_error}
                     serverName={site.server_name}
@@ -948,6 +953,8 @@ export default function SitesShow({
                         <Card>
                             <CardHeader title="No database" description="This site has no managed database." />
                         </Card>
+                    ) : database_choice === 'file' ? (
+                        <DatabaseFile baseDir={site.base_dir} />
                     ) : (
                         <DatabasePanel
                             site={site}
@@ -959,6 +966,8 @@ export default function SitesShow({
                             canManage={can_manage}
                         />
                     )
+                ) : tab === 'backups' && database_choice !== 'none' && withoutBackups(site.database_kind) ? (
+                    <NoBackups kind={site.database_kind} />
                 ) : tab === 'backups' ? (
                     <BackupsPanel
                         key={site.id}
@@ -1062,7 +1071,7 @@ export default function SitesShow({
                             <WhereItStopsCard
                                 stops={where_it_stops}
                                 site={site}
-                                hasDatabase={database_choice !== 'none'}
+                                hasDatabase={database_choice === 'local' || database_choice === 'server'}
                                 checkedAt={pulse.at(-1)?.checked_at}
                             />
                         )}
@@ -1715,6 +1724,8 @@ interface SetupBannerProps {
     /** The version of a Laravel PHP site, and what its installation says. */
     php?: string;
     output: OutputLine[];
+    /** The database program that the site waits for, or that could not be installed. */
+    installation?: SiteShowPageProps['setup_database'];
     stage?: string | null;
     status: 'pending' | 'running' | 'failed';
     error?: string | null;
@@ -1735,6 +1746,7 @@ function SetupBanner({
     hasDatabase,
     php,
     output,
+    installation,
     stage,
     status,
     error,
@@ -1749,7 +1761,10 @@ function SetupBanner({
     canManage,
 }: SetupBannerProps) {
     const failed = status === 'failed';
+    const program = installation && `${partName(installation.kind)} ${installation.version}`;
+    const installing = installation?.state === 'installing';
     const stages = [
+        ...(program ? [['program', `Install ${program} on ${installation.server_name}`]] : []),
         ['connect', 'Connect to the server'],
         ...(php ? [['php', `Install PHP ${php}`]] : []),
         ['account', 'Prepare the site account'],
@@ -1757,41 +1772,55 @@ function SetupBanner({
         ['files', 'Configure site files and services'],
         ['environment', 'Sync environment variables'],
     ];
-    const active = stages.findIndex(([key]) => key === stage);
+    // The setup itself has not begun while its database program is not there.
+    const active = program ? 0 : stages.findIndex(([key]) => key === stage);
     const items: ChecklistItem[] =
         active < 0 && status !== 'pending'
             ? [{ key: 'setup', label: 'Set up the site', state: status }]
             : stages.map(([key, label], i) => ({
                   key,
                   label,
-                  state: i < active ? 'ok' : i === active ? status : failed ? 'skipped' : 'pending',
+                  state:
+                      i < active
+                          ? 'ok'
+                          : i === active
+                            ? installing
+                                ? 'running'
+                                : status
+                            : failed
+                              ? 'skipped'
+                              : 'pending',
               }));
     const hostKey = failed && isHostKeyMismatch(error);
     const on = serverName ? ` on ${serverName}` : '';
     const server = serverName ?? 'the server';
-    const waiting =
-        serverStatus === 'ready' || serverStatus === undefined
+    const waiting = installing
+        ? {
+              title: `Installing ${program} first`,
+              text: 'Then the setup of this site goes on by itself. You can close this page.',
+          }
+        : serverStatus === 'ready' || serverStatus === undefined
+          ? {
+                title: 'The site setup is in the queue',
+                text: 'It normally starts within seconds. If it stays here, the panel’s own worker (sokmo-worker) may not be running.',
+            }
+          : serverStatus === 'failed'
             ? {
-                  title: 'The site setup is in the queue',
-                  text: 'It normally starts within seconds. If it stays here, the panel’s own worker (sokmo-worker) may not be running.',
+                  title: `The setup of ${server} failed`,
+                  text: 'Fix the server first. The site setup then starts by itself.',
+                  link: true,
               }
-            : serverStatus === 'failed'
+            : serverStatus === 'waiting'
               ? {
-                    title: `The setup of ${server} failed`,
-                    text: 'Fix the server first. The site setup then starts by itself.',
+                    title: `${server} is not connected yet`,
+                    text: 'Connect the server first. The site setup then starts by itself.',
                     link: true,
                 }
-              : serverStatus === 'waiting'
-                ? {
-                      title: `${server} is not connected yet`,
-                      text: 'Connect the server first. The site setup then starts by itself.',
-                      link: true,
-                  }
-                : {
-                      title: `Waiting for ${server}`,
-                      text: 'The server is still being set up. The site setup then starts by itself.',
-                      link: true,
-                  };
+              : {
+                    title: `Waiting for ${server}`,
+                    text: 'The server is still being set up. The site setup then starts by itself.',
+                    link: true,
+                };
     return (
         <Card
             as="section"
@@ -1817,7 +1846,11 @@ function SetupBanner({
                         Open {server}
                     </Button>
                 )}
-                {status !== 'pending' && <StepChecklist className="-mx-4" items={items} />}
+                {(status !== 'pending' || installing) && <StepChecklist className="-mx-4" items={items} />}
+                {installation && installation.log.length > 0 && (
+                    <OutputLines lines={installation.log} live={installing} open />
+                )}
+                {installing && installation.error && <p className="text-ui text-fg-muted">{installation.error}</p>}
                 {status !== 'pending' && output.length > 0 && (
                     <OutputLines lines={output} live={stage === 'php' && !failed} open={stage === 'php'} />
                 )}

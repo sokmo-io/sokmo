@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::database::DatabaseKind;
+
 /// The answer of `site look`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteLook {
@@ -13,9 +15,13 @@ pub struct SiteLook {
     /// The HTTP status that the app gives on its own socket or port, without the web server. `0` when it
     /// gives none in time.
     pub answer: Option<u16>,
-    /// PostgreSQL on this server.
+    /// PostgreSQL on this server. `None` for a site that has its data here in another program.
     pub postgres: Option<PostgresLook>,
-    /// What the database says to the app's own login. `None` without a PostgreSQL database.
+    /// That other program on this server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<DatabaseLook>,
+    /// What the database says to the app's own login. `None` when the app names no database that this
+    /// agent knows.
     pub login: Option<LoginLook>,
     /// Whether the app's log could be read.
     pub log_read: bool,
@@ -70,13 +76,26 @@ pub struct PostgresLook {
     pub connections: Option<(u32, u32)>,
 }
 
+/// MySQL on the site's own server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseLook {
+    /// Which program.
+    pub kind: DatabaseKind,
+    /// Such as `9.7`.
+    pub version: String,
+    /// Whether it runs.
+    pub runs: bool,
+    /// Connections in use, and how many there can be.
+    pub connections: Option<(u32, u32)>,
+}
+
 /// What the database said to the login in the site's environment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoginLook {
     /// It let the app in.
     Ok,
-    /// PostgreSQL says the same for a login that does not exist.
+    /// PostgreSQL and MySQL say the same for a login that does not exist.
     RefusedPassword,
     /// The database or its login is not there.
     DoesNotExist,
@@ -120,6 +139,26 @@ impl LoginLook {
             Self::Unknown
         }
     }
+
+    /// Reads what `mysql` printed.
+    pub fn from_mysql(output: &str) -> Self {
+        // `ERROR 1045 (28000): Access denied for user 'shop'@'127.0.0.1' (using password: YES)`
+        let number = output.lines().find_map(|line| {
+            let (number, _) = line.strip_prefix("ERROR ")?.split_once([' ', ':'])?;
+            number.parse::<u16>().ok()
+        });
+        match number {
+            None if output.lines().any(|line| line.trim() == "1") => Self::Ok,
+            Some(1045 | 1698) => Self::RefusedPassword,
+            // No such database, no right to it, and no login for the address of this server.
+            Some(1044 | 1049 | 1130) => Self::DoesNotExist,
+            Some(1040 | 1203 | 1226) => Self::TooManyConnections,
+            Some(2002 | 2003 | 2005 | 2013) => Self::NotReachable,
+            // Without the client it only tries the address, as with PostgreSQL.
+            None => Self::from_psql(output),
+            Some(_) => Self::Unknown,
+        }
+    }
 }
 
 /// An error that the app wrote down.
@@ -137,9 +176,10 @@ pub struct ErrorLook {
     pub last: i64,
 }
 
-/// How the app signs in to PostgreSQL. It has no `Debug`, so that no log can print the password.
+/// How the app signs in to its database. It has no `Debug`, so that no log can print the password.
 #[derive(Default, PartialEq, Eq)]
 pub struct DatabaseAddress {
+    kind: DatabaseKind,
     host: String,
     port: String,
     database: String,
@@ -150,22 +190,34 @@ pub struct DatabaseAddress {
 }
 
 impl DatabaseAddress {
-    /// From the site's `.env`. `None` when it names no PostgreSQL database.
+    /// From the site's `.env`. `None` when it names no database of [`DatabaseKind`].
     pub fn from_environment(environment: &str) -> Option<Self> {
         let get = |key| value(environment, key, 0).filter(|value| !value.is_empty());
-        let address = match get("DB_URL").or_else(|| get("DATABASE_URL")) {
+        let mut address = match get("DB_URL").or_else(|| get("DATABASE_URL")) {
             Some(url) => Self::from_url(&url)?,
-            None if get("DB_CONNECTION").as_deref() == Some("pgsql") => Self {
-                host: get("DB_HOST").unwrap_or_else(|| "127.0.0.1".into()),
-                port: get("DB_PORT").unwrap_or_else(|| "5432".into()),
-                database: get("DB_DATABASE")?,
-                user: get("DB_USERNAME")?,
-                password: get("DB_PASSWORD").unwrap_or_default(),
-                ssl_mode: get("DB_SSLMODE").unwrap_or_default(),
-                root_certificate: String::new(),
-            },
-            None => return None,
+            None => {
+                let connection = get("DB_CONNECTION")?;
+                let kind = DatabaseKind::ALL
+                    .into_iter()
+                    .find(|kind| kind.connection() == connection)?;
+                Self {
+                    kind,
+                    host: get("DB_HOST").unwrap_or_else(|| "127.0.0.1".into()),
+                    port: get("DB_PORT").unwrap_or_else(|| kind.port().to_string()),
+                    database: get("DB_DATABASE")?,
+                    user: get("DB_USERNAME")?,
+                    password: get("DB_PASSWORD").unwrap_or_default(),
+                    ssl_mode: get("DB_SSLMODE").unwrap_or_default(),
+                    root_certificate: String::new(),
+                }
+            }
         };
+        if address.kind != DatabaseKind::Postgresql {
+            if address.root_certificate.is_empty() {
+                address.root_certificate = get("MYSQL_ATTR_SSL_CA").unwrap_or_default();
+            }
+            address.ssl_mode = mysql_ssl_mode(&address.ssl_mode, !address.root_certificate.is_empty()).into();
+        }
         // Each goes to the client on a line of its own.
         let safe = address.fields().iter().all(|text| !text.contains(['\n', '\r', '\0']));
         safe.then_some(address)
@@ -174,17 +226,25 @@ impl DatabaseAddress {
     /// By hand: a crate for every kind of URL would make the agent a tenth larger.
     fn from_url(url: &str) -> Option<Self> {
         let (scheme, rest) = url.split_once("://")?;
-        if !matches!(scheme, "postgres" | "postgresql" | "pgsql") {
-            return None;
-        }
+        let kind = match scheme {
+            "postgres" | "postgresql" | "pgsql" => DatabaseKind::Postgresql,
+            "mysql" => DatabaseKind::Mysql,
+            "mariadb" => DatabaseKind::Mariadb,
+            _ => return None,
+        };
         let (rest, options) = rest.split_once('?').unwrap_or((rest, ""));
         let (login, place) = rest.rsplit_once('@')?;
         let (user, password) = login.split_once(':').unwrap_or((login, ""));
         let (address, database) = place.split_once('/')?;
+        let usual = kind.port().to_string();
         let (host, port) = match address.rsplit_once(':') {
             // The colons of an IPv6 address stand in brackets.
             Some((host, port)) if !port.contains(']') => (host, port),
-            _ => (address, "5432"),
+            _ => (address, usual.as_str()),
+        };
+        let (mode, authority) = match kind {
+            DatabaseKind::Postgresql => ("sslmode", "sslrootcert"),
+            DatabaseKind::Mysql | DatabaseKind::Mariadb => ("ssl-mode", "ssl-ca"),
         };
         let option = |name: &str| {
             let found = options.split('&').find_map(|option| {
@@ -194,14 +254,36 @@ impl DatabaseAddress {
             decoded(found.unwrap_or_default())
         };
         Some(Self {
+            kind,
             host: host.trim_matches(['[', ']']).to_owned(),
             port: port.to_owned(),
             database: decoded(database)?,
             user: decoded(user)?,
             password: decoded(password)?,
-            ssl_mode: option("sslmode")?,
-            root_certificate: option("sslrootcert")?,
+            ssl_mode: option(mode)?,
+            root_certificate: option(authority)?,
         })
+    }
+
+    /// The program that the app talks to.
+    pub fn kind(&self) -> DatabaseKind {
+        self.kind
+    }
+
+    /// The script that takes [`Self::input`].
+    pub fn script(&self) -> &'static str {
+        match self.kind {
+            DatabaseKind::Postgresql => TRY_LOGIN,
+            DatabaseKind::Mysql | DatabaseKind::Mariadb => TRY_MYSQL_LOGIN,
+        }
+    }
+
+    /// Reads what [`Self::script`] printed. The text itself has names and addresses, so it goes no further.
+    pub fn read(&self, output: &str) -> LoginLook {
+        match self.kind {
+            DatabaseKind::Postgresql => LoginLook::from_psql(output),
+            DatabaseKind::Mysql | DatabaseKind::Mariadb => LoginLook::from_mysql(output),
+        }
     }
 
     fn fields(&self) -> [&str; 7] {
@@ -216,7 +298,7 @@ impl DatabaseAddress {
         ]
     }
 
-    /// The standard input of [`TRY_LOGIN`].
+    /// The standard input of [`Self::script`].
     pub fn input(&self) -> Vec<u8> {
         let mut input = self.fields().join("\n");
         input.push('\n');
@@ -238,6 +320,38 @@ fi
 /usr/bin/timeout 2 /usr/bin/bash -c ': 3<>"/dev/tcp/$PGHOST/$PGPORT"'
 if [ $? = 124 ]; then echo 'Connection timed out'; fi
 "#;
+
+/// The same for MySQL. The password is in the environment of the client, which only the site's user can
+/// read. `--get-server-public-key` is what PHP does by itself on a connection without TLS.
+pub const TRY_MYSQL_LOGIN: &str = r#"for name in host port database user password mode authority; do
+    IFS= read -r value || exit 0
+    export "$name=$value"
+done
+export LC_ALL=C MYSQL_PWD="$password"
+exec </dev/null 2>&1
+if [ -x /usr/bin/mysql ]; then
+    set -- --no-defaults --protocol=tcp --connect-timeout=2 --get-server-public-key --batch --skip-column-names \
+        "--host=$host" "--port=$port" "--user=$user" "--database=$database"
+    if [ -n "$mode" ]; then set -- "$@" "--ssl-mode=$mode"; fi
+    if [ -n "$authority" ]; then set -- "$@" "--ssl-ca=$authority"; fi
+    exec /usr/bin/timeout 3 /usr/bin/mysql "$@" --execute='SELECT 1'
+fi
+/usr/bin/timeout 2 /usr/bin/bash -c ': 3<>"/dev/tcp/$host/$port"'
+if [ $? = 124 ]; then echo 'Connection timed out'; fi
+"#;
+
+/// The client's own word for a mode in any of its spellings.
+fn mysql_ssl_mode(mode: &str, authority: bool) -> &'static str {
+    match mode.to_ascii_lowercase().replace('-', "_").as_str() {
+        "disabled" | "disable" => "DISABLED",
+        "required" | "require" => "REQUIRED",
+        "verify_ca" => "VERIFY_CA",
+        "verify_identity" | "verify_full" => "VERIFY_IDENTITY",
+        // An app that knows the authority checks it.
+        _ if authority => "VERIFY_IDENTITY",
+        _ => "",
+    }
+}
 
 fn decoded(text: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(text.len());
@@ -411,6 +525,18 @@ mod tests {
                 "DB_CONNECTION=pgsql\nDB_DATABASE=shop\nDB_USERNAME=web\nDB_PASSWORD=\"a\\\"b\\$c\"",
                 "127.0.0.1\n5432\nshop\nweb\na\"b$c\n\n\n",
             ),
+            (
+                "DATABASE_URL=mysql://shop:one@127.0.0.1/shop\nDB_URL=\"${DATABASE_URL}\"",
+                "127.0.0.1\n3306\nshop\nshop\none\n\n\n",
+            ),
+            (
+                "DATABASE_URL=\"mysql://shop:one@203.0.113.9:3306/shop?ssl-mode=verify_identity&ssl-ca=/home/a/ca.pem\"",
+                "203.0.113.9\n3306\nshop\nshop\none\nVERIFY_IDENTITY\n/home/a/ca.pem\n",
+            ),
+            (
+                "DB_CONNECTION=mysql\nDB_DATABASE=shop\nDB_USERNAME=web\nMYSQL_ATTR_SSL_CA=/home/a/ca.pem",
+                "127.0.0.1\n3306\nshop\nweb\n\nVERIFY_IDENTITY\n/home/a/ca.pem\n",
+            ),
         ] {
             assert_eq!(input(environment).as_deref(), Some(expected), "{environment}");
         }
@@ -418,7 +544,7 @@ mod tests {
             "",
             "APP_NAME=Shop",
             "DB_CONNECTION=sqlite\nDB_DATABASE=/home/a/x.sqlite",
-            "DATABASE_URL=mysql://shop:one@127.0.0.1/shop",
+            "DATABASE_URL=redis://shop:one@127.0.0.1/shop",
             // It would become a second setting of the client.
             "DB_CONNECTION=pgsql\nDB_DATABASE=shop\nDB_USERNAME=web\nDB_PASSWORD=\"a\\nb\"",
             "DB_URL=\"${DB_URL}\"",
@@ -464,6 +590,44 @@ mod tests {
             LoginLook::from_psql("bash: connect: Connection refused\nbash: /dev/tcp/10.0.0.4/5432: Connection refused"),
             LoginLook::NotReachable
         );
+    }
+
+    #[test]
+    fn what_mysql_said_becomes_one_of_the_same_answers() {
+        for (said, expected) in [
+            ("1\n", LoginLook::Ok),
+            ("mysql: [Warning] Something is old.\n1\n", LoginLook::Ok),
+            (
+                "ERROR 1045 (28000): Access denied for user 'shop'@'127.0.0.1' (using password: YES)",
+                LoginLook::RefusedPassword,
+            ),
+            ("ERROR 1049 (42000): Unknown database 'shop'", LoginLook::DoesNotExist),
+            (
+                "ERROR 1130 (HY000): Host '10.0.0.7' is not allowed to connect to this MySQL server",
+                LoginLook::DoesNotExist,
+            ),
+            (
+                "ERROR 1040 (08004): Too many connections",
+                LoginLook::TooManyConnections,
+            ),
+            (
+                "ERROR 1226 (42000): User 'shop' has exceeded the 'max_user_connections' resource (current value: 31)",
+                LoginLook::TooManyConnections,
+            ),
+            (
+                "ERROR 2003 (HY000): Can't connect to MySQL server on '127.0.0.1:3306' (111)",
+                LoginLook::NotReachable,
+            ),
+            (
+                "ERROR 2026 (HY000): SSL connection error: error:0A000086:SSL routines::certificate verify failed",
+                LoginLook::Unknown,
+            ),
+            ("bash: connect: Connection refused", LoginLook::NotReachable),
+            ("Connection timed out", LoginLook::NotReachable),
+            ("", LoginLook::Unknown),
+        ] {
+            assert_eq!(LoginLook::from_mysql(said), expected, "{said}");
+        }
     }
 
     #[test]

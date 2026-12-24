@@ -160,6 +160,7 @@ fn database() -> DatabaseIdentity {
     DatabaseIdentity {
         name: "planted_name".into(),
         owner: "planted-owner".into(),
+        kind: Default::default(),
     }
 }
 

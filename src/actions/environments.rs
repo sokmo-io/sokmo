@@ -193,7 +193,8 @@ pub(crate) fn contents(site: &Site) -> &str {
 }
 
 pub fn database_queue(site: &Site) -> bool {
-    if site.database == "none" {
+    // Nor can Sokmo look into the file of a SQLite database.
+    if !site.uses_program() {
         return false;
     }
     contents(site)
@@ -495,6 +496,11 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
             };
             let mut config = latest.environment_config_keys.0.clone();
             config.retain(|key| key != "DATABASE_URL");
+            // The other database has another authority, or none.
+            if config.iter().any(|key| key == MYSQL_AUTHORITY) {
+                environment = without_key(&environment, MYSQL_AUTHORITY);
+                config.retain(|key| key != MYSQL_AUTHORITY);
+            }
             // It would refer to nothing.
             let reference = format!("DB_URL={PHP_DATABASE_URL}");
             if value.is_empty() && environment.lines().any(|line| line == reference) {
@@ -538,11 +544,28 @@ pub async fn add_baseline(site: &mut Site) -> laravel::Result<String> {
 /// both. The app's loader only knows the lines above, so it comes after `DATABASE_URL`.
 const PHP_DATABASE_URL: &str = r#""${DATABASE_URL}""#;
 
+/// `config/database.php` of Laravel gives it to PHP as the authority that a server must have.
+const MYSQL_AUTHORITY: &str = "MYSQL_ATTR_SSL_CA";
+
 pub async fn set_database_url(site: &mut Site, url: &str) -> laravel::Result<()> {
     let php = site.runtime == Runtime::Php;
     modify(site, |current, config| {
         config.retain(|name| name != "DATABASE_URL");
-        let environment = with_key(current, "DATABASE_URL", url);
+        let mut environment = with_key(current, "DATABASE_URL", url);
+        if php {
+            // PHP reads the authority of MySQL from a line of its own and not from the address.
+            let authority = url
+                .strip_prefix("mysql://")
+                .and_then(|url| url.split(['?', '&']).find_map(|option| option.strip_prefix("ssl-ca=")));
+            let known = config.iter().any(|name| name == MYSQL_AUTHORITY);
+            config.retain(|name| name != MYSQL_AUTHORITY);
+            if let Some(file) = authority {
+                environment = with_key(&environment, MYSQL_AUTHORITY, file);
+                config.push(MYSQL_AUTHORITY.to_owned());
+            } else if known {
+                environment = without_key(&environment, MYSQL_AUTHORITY);
+            }
+        }
         if !php || environment.lines().any(|line| environment_key(line) == Some("DB_URL")) {
             return Ok(environment);
         }
@@ -577,8 +600,17 @@ pub fn baseline(site: &Site, database_url: Option<&str>) -> Vec<(&'static str, S
         }
         return values;
     }
+    if let Some(file) = site.database_file() {
+        // The whole path: every release has a folder of its own, and the file is in none of them.
+        match site.runtime {
+            Runtime::Php => values.extend([("DB_CONNECTION", "sqlite".to_owned()), ("DB_DATABASE", file)]),
+            Runtime::Rust => values.push(("DATABASE_URL", format!("sqlite://{file}?mode=rwc"))),
+            Runtime::Go => values.push(("DATABASE_URL", format!("sqlite://{file}"))),
+        }
+        return values;
+    }
     if php {
-        values.push(("DB_CONNECTION", "pgsql".to_owned()));
+        values.push(("DB_CONNECTION", site.database_program().connection().to_owned()));
     }
     if let Some(url) = database_url {
         values.push(("DATABASE_URL", url.to_owned()));

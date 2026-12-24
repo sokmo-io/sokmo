@@ -166,7 +166,7 @@ function WhatGoes({
                 ) : (
                     <Side title="Deleted for good" icon="site" going>
                         <Line icon="folder">
-                            All its files, also uploads and .env
+                            All its files, also uploads{database === 'file' && ', its SQLite database'} and .env
                             <Path>{site.base_dir}</Path>
                         </Line>
                         <Line icon="worker">The app, its workers and scheduler</Line>

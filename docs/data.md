@@ -34,6 +34,8 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 The clean-up runs once a day, in small steps, so it never blocks the panel for long. Backups are cleaned up every hour.
 The files on your servers are not touched by it.
 
+Sokmo does not back up databases in MySQL and SQLite yet. Make your own copies of them.
+
 Log lines of your apps are not in the panel. It reads them from the server when you look. A server keeps at most 500 MB
 of them and deletes the oldest first.
 
@@ -45,7 +47,7 @@ and its place on status pages. Gone from the server: its files, its workers, and
 What stays:
 
 - **The database**, unless you choose to delete it too. It stays on its server with its login switched off. The logins that
-  you made for people and tools are deleted in any case.
+  you made for people and tools are deleted in any case. A SQLite database is a file of the site, so it goes with the site.
 - **Backups and restores.** Backups stay in your storage until you delete them under **Backups**.
 - **The diary**, for a year: lines with the domain and who did it.
 - **Alerts that were sent**, until newer ones push them out. Copies in Slack, email and other services are theirs.

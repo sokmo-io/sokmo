@@ -87,6 +87,8 @@ impl RemoveSite {
 
             let database = match site.database.as_str() {
                 "none" => "none",
+                // It stood in the folder of the site.
+                "file" => "dropped",
                 _ if left => "left",
                 _ if site.drop_database => "dropped",
                 _ => "kept",
