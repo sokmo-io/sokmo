@@ -209,7 +209,9 @@ it('has the most memory a request may ask for only where PHP has it', () => {
     expect(text()).toContain('1.3 GB too much for web-1.');
     press('Use 10');
     press('Review and save');
-    expect(text()).toContain('No page gets more than 256 MB. Laravel can show an error when the app asks for more.');
+    expect(text()).toContain(
+        'No page gets more than 256 MB. One that asks for more keeps 128 MB, and can get an error.',
+    );
     press('Try and save');
     expect(put.mock.calls[0]![1]).toEqual({ max_memory: 256, processes: 10 });
 });
@@ -268,13 +270,20 @@ it('suggests a limit when the app gives its pages more memory by itself', () => 
     expect(text()).toContain('Save the new value to try it');
     press('Review and save');
     press('Try and save');
-    expect(put.mock.calls[0]![1]).toEqual({ max_memory: 512, processes: 5 });
+    expect(put.mock.calls[0]![1]).toEqual({ memory: 512, max_memory: 512, processes: 5 });
 
     // Older PHP has no such limit, and one that is there needs no suggestion.
     show({ used: raised, max_memory_since: '8.5' });
     expect(text()).not.toContain('The app gave a page');
     show({ used: raised, chosen: { max_memory: 512 } });
     expect(text()).not.toContain('The app gave a page');
+});
+
+it('names the largest page when the new values are too small for it', () => {
+    show({ used: { ...used, memory: { most: 400 * 1024 ** 2, at: ago(90) } } });
+    press('More: Most memory');
+    press('Review and save');
+    expect(text()).toContain('The largest page of the last days took 400 MB. It would get an error.');
 });
 
 it('says in one sentence that all is well, and only then', () => {

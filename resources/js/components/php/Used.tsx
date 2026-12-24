@@ -86,7 +86,7 @@ const seconds = (ms: number) => `${amount(ms / 1000)}\u00A0s`;
 
 const words = ({ memory, max_memory, processes, ...others }: PhpSettings) =>
     [
-        max_memory && sayPhp('memory', max_memory),
+        max_memory && max_memory !== memory && sayPhp('memory', max_memory),
         memory && sayPhp('memory', memory),
         processes && plural(processes, 'process', 'processes'),
         others.seconds && sayPhp('seconds', others.seconds),
@@ -184,6 +184,7 @@ function Raised({
     if (!raised || values.max_memory_since || values.chosen.max_memory) return null;
     const cap = phpCap(values, draft);
     const waits = Boolean(draft.max_memory);
+    const busy = values.used?.processes?.most;
     return (
         <Banner
             tone="info"
@@ -203,10 +204,8 @@ function Raised({
             {waits
                 ? ' Save the new value to try it.'
                 : !cap
-                  ? ' A limit with room for that page does not fit this server.'
-                  : cap.processes
-                    ? ` A limit protects the server. At most ${values.used?.processes?.most} processes were ever busy at once.`
-                    : ' A limit with room for that page protects the server.'}
+                  ? ` A limit with room for that page does not fit this server${busy ? ` while ${plural(busy, 'process is', 'processes are')} busy at once` : ''}.`
+                  : ' A limit protects the server. A page that asks for more than the limit can get an error.'}
         </Banner>
     );
 }

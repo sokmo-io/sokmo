@@ -592,6 +592,7 @@ const phpUsed = {
     hit: { ...phpQuiet, hits: { memory: phpHit, seconds: phpHit, fields: phpHit, processes: phpHit } },
     full: { ...phpQuiet, processes: phpMost(16), hits: { processes: phpHit } },
     raised: { ...phpQuiet, processes: phpMost(3), memory: phpMost(1412 * 1024 ** 2) },
+    'raised-review': { ...phpQuiet, memory: phpMost(1412 * 1024 ** 2) },
     'raised-little': { ...phpQuiet, memory: phpMost(143 * 1024 ** 2) },
 };
 const phpPage = (...given) => ({ ...phpSite(...given), ...phpValues() });
@@ -1146,7 +1147,7 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
         ...Object.entries(phpUsed).map(([name, used]) => ({
             name: `site-php-${name}`,
             path: `/sites/${longSite}/settings`,
-            press: name === 'hit' ? ['Set to 192'] : undefined,
+            press: { hit: ['Set to 192'], 'raised-review': ['More: Most memory', 'Review and save'] }[name],
             props: { ...phpSite({}, '8.5'), ...phpValues({ used }) },
         })),
         {

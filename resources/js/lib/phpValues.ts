@@ -215,15 +215,28 @@ export function phpRaised({ used, chosen, usual, changed_at }: PhpValues): { val
     return !changed_at || Date.parse(most.at) > Date.parse(changed_at) ? most : null;
 }
 
-/** A limit above what the app gave its largest page, with room to grow. Null when that does not fit this server. */
+/** What apps ask for when they raise their own limit. */
+const ASKED = [256, 512, 1024, 2048, 4096];
+
+/**
+ * A limit with room for the largest page, or null when none fits this server. It is also the normal limit: PHP gives
+ * nothing at all to an app that asks for more than the most, so only the normal limit is sure to be there.
+ */
 export function phpCap(values: PhpValues, draft: PhpSettings): PhpSettings | null {
     const raised = phpRaised(values);
-    const cap = raised && [...better.memory, 3072, 4096].find((next) => next >= raised.value * 1.1);
-    if (!cap || cap > values.limits.max_memory[1]) return null;
-    const use = phpUse(values, { ...draft, max_memory: cap });
-    if (!use?.tooMuch) return { max_memory: cap };
+    const cap = raised && ASKED.find((next) => next >= raised.value * 1.1);
+    if (!cap || cap > values.limits.memory[1]) return null;
+    const both = { memory: cap, max_memory: cap };
+    const use = phpUse(values, { ...draft, ...both });
+    if (!use?.tooMuch) return both;
     const fit = Math.floor(use.room / use.memory);
-    return fit >= Math.max(2, values.used?.processes?.most ?? use.processes)
-        ? { max_memory: cap, processes: fit }
-        : null;
+    return fit >= Math.max(2, values.used?.processes?.most ?? use.processes) ? { ...both, processes: fit } : null;
+}
+
+/** The largest page, when a choice has no room for it. An app without a hard limit raises its own as before. */
+export function phpTooSmall(values: PhpValues, draft: PhpSettings): number | null {
+    const most = values.used && phpMost(values.used, 'memory');
+    const hard = values.max_memory_since ? undefined : draft.max_memory;
+    if (!most || (!hard && phpRaised(values))) return null;
+    return most.value > (hard ?? draft.memory ?? values.usual.memory) ? most.value : null;
 }
