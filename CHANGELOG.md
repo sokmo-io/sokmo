@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A command of Sokmo no longer gets lost while somebody guesses SSH passwords on the server. The SSH server then hangs up on
+new connections at random. Sokmo tries again, up to three times, when the server hung up before the sign-in. A command that
+may have started never runs twice.
+
 **Connect two servers that you have.** **App and database on two servers** now works for servers that you own already, from
 any provider. You get one command for each. Run them in any order: each server has its own command, checks and setup on
 one page, and a new command for one leaves the other alone. One of the two, or both, can be in Sokmo already. What runs on
@@ -993,6 +997,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.15.0 — not published yet
 
+- One address can have at most 10 open sign-ins over SSH, and the server takes 30 before it turns new ones away. So one
+  machine that guesses passwords can no longer keep Sokmo out.
 - `security look` answers with facts about the security of the server, for the panel to judge. It only reads, and sends no
   key, no password hash, no line of `.env` and no command line.
 - `database answers` says for each database program whether it takes connections, without a password and without a line in a
