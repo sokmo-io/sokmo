@@ -1,6 +1,6 @@
 # Roadmap
 
-> Updated 2026-12-23. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
+> Updated 2026-12-24. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
 
 ## v0.1: own use (done)
 
@@ -21,22 +21,32 @@
 - Deploys without a gap: the new release starts beside the old one ([#173](https://github.com/sokmo-io/sokmo/issues/173))
 - Work that keeps running on the server when the panel is away ([#172](https://github.com/sokmo-io/sokmo/issues/172))
 - Monitoring: CPU, memory and disk, plus `/up` alerts
+- A check of all sites after an automatic update, with what changed ([#453](https://github.com/sokmo-io/sokmo/issues/453))
 - Site logs as one live stream, instead of asking the server every few seconds ([#294](https://github.com/sokmo-io/sokmo/issues/294))
 - Public status pages for sites ([#87](https://github.com/sokmo-io/sokmo/issues/87))
 - Create droplets through the DigitalOcean API
 - A one-line installer and self-update for the panel
 - The rest of the MCP tools
 
-## v0.3: any repository, more control
+## v0.3: move your app in, and sleep
 
-- Code from any Git provider: GitLab, Bitbucket, Gitea and Forgejo, or any Git address with a deploy key and a Webhook URL ([#40](https://github.com/sokmo-io/sokmo/issues/40))
-- Builds on your own server or a build server, without a workflow file ([#39](https://github.com/sokmo-io/sokmo/issues/39))
-- MySQL and MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
-- Move a site to another server ([#455](https://github.com/sokmo-io/sokmo/issues/455)), and bring an existing app in step by step ([#454](https://github.com/sokmo-io/sokmo/issues/454))
+- MySQL and MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50)), and Valkey for apps that need Redis ([#49](https://github.com/sokmo-io/sokmo/issues/49))
+- Uploaded files in the backups, not only the database ([#265](https://github.com/sokmo-io/sokmo/issues/265))
+- Bring an existing app in step by step ([#454](https://github.com/sokmo-io/sokmo/issues/454)), from any Git address with a deploy key and a Webhook URL ([#287](https://github.com/sokmo-io/sokmo/issues/287))
+- Builds on the server itself, without a workflow file (the first part of [#39](https://github.com/sokmo-io/sokmo/issues/39))
+- An address with HTTPS for each site before its real domain points at the server ([#41](https://github.com/sokmo-io/sokmo/issues/41))
+- Move a site to another server ([#455](https://github.com/sokmo-io/sokmo/issues/455))
+- A plain answer when something breaks: what changed before it ([#457](https://github.com/sokmo-io/sokmo/issues/457)), what is in a deploy ([#458](https://github.com/sokmo-io/sokmo/issues/458)), which service stopped ([#253](https://github.com/sokmo-io/sokmo/issues/253)), and what uses the memory and the disk ([#211](https://github.com/sokmo-io/sokmo/issues/211))
+- Waiting and failed queue jobs ([#299](https://github.com/sokmo-io/sokmo/issues/299)), and one command from the site page ([#210](https://github.com/sokmo-io/sokmo/issues/210))
+
+## v0.3.5: any repository, more control
+
+- More Git providers: GitLab, Bitbucket, Gitea and Forgejo ([#40](https://github.com/sokmo-io/sokmo/issues/40))
+- A separate build server ([#39](https://github.com/sokmo-io/sokmo/issues/39))
 - Point a domain at a site through Cloudflare in one press ([#240](https://github.com/sokmo-io/sokmo/issues/240))
-- More control over each site: web server settings ([#326](https://github.com/sokmo-io/sokmo/issues/326)), your own steps in a deploy ([#325](https://github.com/sokmo-io/sokmo/issues/325)), background processes, limits, a password, a pause
+- More control over each site: web server settings ([#326](https://github.com/sokmo-io/sokmo/issues/326)), your own steps in a deploy ([#325](https://github.com/sokmo-io/sokmo/issues/325)), background processes ([#215](https://github.com/sokmo-io/sokmo/issues/215)), limits ([#216](https://github.com/sokmo-io/sokmo/issues/216)), a password ([#209](https://github.com/sokmo-io/sokmo/issues/209)), a pause ([#266](https://github.com/sokmo-io/sokmo/issues/266))
+- Choose what visitors see at the IP address of a server ([#459](https://github.com/sokmo-io/sokmo/issues/459))
 - Pages that update at once and cost nothing when nobody looks ([#46](https://github.com/sokmo-io/sokmo/issues/46)), over one shared connection to each server ([#47](https://github.com/sokmo-io/sokmo/issues/47))
-- Run one command from the site page ([#210](https://github.com/sokmo-io/sokmo/issues/210))
 
 ## v0.4: more servers and providers
 
