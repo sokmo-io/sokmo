@@ -16,17 +16,6 @@ import type { ServerDetail } from '@/types/models';
 
 import { ReadOnlyNote } from './bits';
 
-/** Moves to the re-trust button in the host key card. */
-export function focusRetrust() {
-    const button = document.querySelector<HTMLButtonElement>('[data-retrust] button');
-    if (!button) {
-        return;
-    }
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    button.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
-    button.focus({ preventScroll: true });
-}
-
 function VerifyHostKey({ server }: { server: ServerDetail }) {
     const form = useForm({ fingerprint: '' });
     return (
@@ -172,10 +161,7 @@ export function HostKeyCard({ server, mismatch }: { server: ServerDetail; mismat
     );
 }
 
-/**
- * Forgets the pinned host key, after a dialog that says why that is dangerous.
- * Marked `data-retrust` so the header menu can bring focus to it.
- */
+/** Forgets the pinned host key, after a dialog that says why that is dangerous. */
 function RetrustButton({ server, mismatch }: { server: ServerDetail; mismatch: boolean }) {
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [busy, setBusy] = useState(false);
@@ -194,7 +180,7 @@ function RetrustButton({ server, mismatch }: { server: ServerDetail; mismatch: b
     }
 
     return (
-        <div data-retrust className="ml-auto flex flex-col items-end gap-2.5">
+        <div className="ml-auto flex flex-col items-end gap-2.5">
             <FormAlert title="Couldn’t re-trust it" messages={[error, pageErrors?.server]} />
             <ConfirmButton
                 icon="firewall"

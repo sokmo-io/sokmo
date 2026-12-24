@@ -351,6 +351,18 @@ it('has the same parts in the menu beside the page, with settings last', () => {
     expect(page('access', 8).querySelector('h1 .max-lg\\:hidden')?.textContent).toBe('Access');
 });
 
+it('has a menu only where it has something to do with the page', () => {
+    const others = (tab: ServerTab) =>
+        page(tab, 2, {
+            lists: { sites: true, databases: true, backups: true },
+            backups,
+            databases: [database],
+        }).querySelector('header [aria-label="More actions for web"]');
+    expect(others('overview')).not.toBeNull();
+    for (const tab of ['sites', 'databases', 'backups', 'access', 'updates', 'logs', 'settings'] as const)
+        expect(others(tab), tab).toBeNull();
+});
+
 it('keeps what only managers do away from the others', () => {
     member.role = 'viewer';
     expect(parts('overview', 1, { can_manage: false }).map((part) => part.tab)).not.toContain('logs');
