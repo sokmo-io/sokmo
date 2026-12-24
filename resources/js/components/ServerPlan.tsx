@@ -115,7 +115,7 @@ function Picture({ two = false }: { two?: boolean }) {
     return (
         <span
             aria-hidden="true"
-            className="flex items-center justify-center border-r border-line bg-[radial-gradient(75%_120%_at_50%_0,rgb(43_204_180/.16),rgb(43_204_180/.02)_75%)] py-3 group-has-checked/plan:border-accent-line sm:h-[132px] sm:border-r-0 sm:border-b sm:py-0"
+            className="flex items-center justify-center border-r border-line bg-sunken py-3 group-has-checked/plan:border-accent-line sm:h-[132px] sm:border-r-0 sm:border-b sm:py-0"
         >
             {two ? (
                 <>
