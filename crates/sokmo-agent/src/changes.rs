@@ -227,6 +227,15 @@ impl<'a, H: Host> Changes<'a, H> {
             .records
             .pop_if(|last| !restarted && !last.restarted && time < last.checked_at + SAME_CHANGE);
         let outcome = self.settle(&calm, earlier.as_ref(), &sites, restarted)?;
+        // All was well after the earlier steps, so what stopped now has nothing to do with their packages.
+        let breaks = !outcome.stopped.is_empty() || !outcome.services.is_empty();
+        let earlier = match earlier {
+            Some(earlier) if breaks && !earlier.lost_something() => {
+                state.records.push(earlier);
+                None
+            }
+            earlier => earlier,
+        };
         let at = if restarted {
             boot.trim_start_matches('@').parse().ok()
         } else {

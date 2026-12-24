@@ -311,6 +311,40 @@ fn many_steps_of_one_run_are_one_record() {
 }
 
 #[test]
+fn only_the_step_that_breaks_something_is_blamed() {
+    let fixture = Fixture::calm();
+    fixture.install("bash", "5.3");
+    fixture.check();
+    fixture.install("php8.4-cli", "8.4.29-1+deb");
+    fixture.check();
+    assert_eq!(fixture.only().programs.len(), 2);
+
+    fixture.install("caddy", "2.10.1");
+    fixture.stop("caddy.service", false);
+    fixture.check();
+    let names = |record: &ServerChange| -> Vec<String> {
+        let programs = record.programs.iter();
+        programs.map(|program| program.source.clone()).collect()
+    };
+    let records = fixture.records();
+    assert_eq!(records.len(), 2);
+    assert_eq!((records[0].sites, records[0].stopped_sites()), (3, 0));
+    assert_eq!(names(&records[0]), ["php8.4", "bash"]);
+    assert_eq!(
+        (names(&records[1]), records[1].stopped_sites()),
+        (vec!["caddy".into()], 3)
+    );
+    assert!(records[1].id > records[0].id);
+
+    // What comes after it can repair it, so it joins.
+    fixture.install("bash", "5.4");
+    fixture.check();
+    let records = fixture.records();
+    assert_eq!(records.len(), 2);
+    assert_eq!(names(&records[1]), ["caddy", "bash"]);
+}
+
+#[test]
 fn a_program_that_goes_back_at_once_leaves_no_record() {
     let fixture = Fixture::calm();
     fixture.install("caddy", "2.10.1");

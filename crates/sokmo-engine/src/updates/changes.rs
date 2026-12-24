@@ -9,7 +9,8 @@ use crate::known::Known;
 pub const CHANGES_AGENT: (u64, u64, u64) = (0, 15, 0);
 
 /// Packages that arrive this soon after others belong to the same change, in seconds:
-/// unattended-upgrades installs them in many small steps.
+/// unattended-upgrades installs them in many small steps. The first step after which something stopped
+/// begins a change of its own.
 pub const SAME_CHANGE: u64 = 10 * 60;
 
 /// The part of `updates status` about changes.
@@ -155,6 +156,11 @@ impl ServerChange {
     /// How many sites do not answer any more.
     pub fn stopped_sites(&self) -> usize {
         self.stopped.len() + usize::try_from(self.more_stopped).unwrap_or(0)
+    }
+
+    /// Whether a site or a service stopped.
+    pub fn lost_something(&self) -> bool {
+        self.stopped_sites() > 0 || !self.services.is_empty()
     }
 
     /// Whether nothing can join it any more, `now` by the server's clock.

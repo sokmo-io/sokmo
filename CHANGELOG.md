@@ -873,7 +873,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 - After packages changed or the server started again, it asks each site once on its own socket or port, and notes which ones
   answered before and no longer do, which packages came from which version to which, and which services did not come back.
-  When the web server does not run, no site counts as answering. `updates status` gives the last 20 of these records.
+  When the web server does not run, no site counts as answering. Updates that come in many steps are one record, but the
+  step after which something stopped is a record of its own. `updates status` gives the last 20 of these records.
 - `sokmo-changes.timer` does this 2 minutes after a start of the server, and every 15 minutes notes which sites answer. A
   site that was down, is being deployed or is being changed does not count.
 - A new question tells where a site that is down stops: whether the web server and the app run, what the app answers on its own
