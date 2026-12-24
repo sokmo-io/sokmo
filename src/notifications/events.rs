@@ -14,11 +14,16 @@ use crate::models::{
     DatabaseMonitor, Deployment, DeploymentStatus, LostService, PROVISION_STEPS, Release, Server, ServerChange, Site,
     SiteStatus, Trigger,
 };
-use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify_quietly, panel_url, truncate};
+use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate};
 use crate::support::redact::Redactor;
 
 pub async fn environment_failed(site: &Site, reason: &str) {
-    notify_quietly(Notice {
+    notify_quietly(environment_failure(site, reason)).await;
+}
+
+/// The same alert, for code that saves it together with its cause.
+pub fn environment_failure(site: &Site, reason: &str) -> Notice {
+    Notice {
         team_id: site.team_id,
         event: EventType::EnvironmentFailed,
         also: None,
@@ -29,13 +34,12 @@ pub async fn environment_failed(site: &Site, reason: &str) {
             url: Some(panel_url(&format!("/sites/{}/environment", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain)],
         },
-    })
-    .await;
+    }
 }
 
 /// The app may be without its database, which its health page does not always say.
-pub async fn database_password_stuck(site: &Site, reason: &str) {
-    notify_quietly(Notice {
+pub fn database_password_stuck(site: &Site, reason: &str) -> Notice {
+    Notice {
         team_id: site.team_id,
         event: EventType::EnvironmentFailed,
         also: None,
@@ -46,8 +50,7 @@ pub async fn database_password_stuck(site: &Site, reason: &str) {
             url: Some(panel_url(&format!("/sites/{}/database", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain)],
         },
-    })
-    .await;
+    }
 }
 
 pub async fn site_removal_failed(site: &Site, reason: &str) {
@@ -82,7 +85,8 @@ pub async fn deploy_start_failed(site: &Site, sha: &str, reason: &str) {
     .await;
 }
 
-/// Tells the team how a deploy or rollback ended. `site` is the site as the run left it.
+/// Tells the team how a deploy or rollback ended. `site` is the site as the run left it, unless a newer
+/// deploy has run since: then the message says nothing about how the site stands.
 pub async fn deploy_finished(
     deployment: &Deployment,
     site: &Site,
@@ -90,7 +94,7 @@ pub async fn deploy_finished(
     is_rollback: bool,
     failed_step: Option<&str>,
     reason: Option<&str>,
-) {
+) -> laravel::Result<()> {
     let name = &site.name;
     let sha = release.short_sha();
     let by = started_by(deployment);
@@ -99,6 +103,11 @@ pub async fn deploy_finished(
         .map(|reason| truncate(Redactor::for_site(site).redact(reason).trim(), 300))
         .unwrap_or_else(|| "no reason was given".to_owned());
     let site_up = site.status == SiteStatus::Up;
+    let overtaken = Deployment::query()
+        .filter(Deployment::site_id.eq(site.id) & Deployment::id.gt(deployment.id))
+        .filter(Deployment::started_at.is_not_null())
+        .exists()
+        .await?;
 
     let (event, title, mut text, severity) = match (deployment.status, is_rollback) {
         (DeploymentStatus::Succeeded, false) => (
@@ -148,7 +157,9 @@ pub async fn deploy_finished(
             } else {
                 format!("Deploy of {sha} to {name} failed")
             },
-            if site.release_unknown() {
+            if overtaken {
+                format!("It stopped at {step}: {reason}. {by}.")
+            } else if site.release_unknown() {
                 format!("It stopped at {step}. The live release is unknown. Check current on the server. {by}.")
             } else if site_up {
                 format!("It stopped at {step}: {reason}. The release that was live still is. {by}.")
@@ -159,6 +170,9 @@ pub async fn deploy_finished(
         ),
     };
 
+    if overtaken {
+        text.push_str(" A newer deploy has run since.");
+    }
     if let Some(findings) = &deployment.findings {
         for finding in findings.iter() {
             text.push_str(&format!(" {}. {}", finding.message, finding.action));
@@ -169,7 +183,7 @@ pub async fn deploy_finished(
         facts.push(Fact::new("Step", step_label(step)));
     }
 
-    notify_quietly(Notice {
+    notify(Notice {
         team_id: deployment.team_id,
         event,
         also: (deployment.trigger == Trigger::Mcp).then_some(EventType::AgentDeploy),
@@ -181,7 +195,8 @@ pub async fn deploy_finished(
             facts,
         },
     })
-    .await;
+    .await?;
+    Ok(())
 }
 
 /// Tells the team a server finished provisioning, or where it stopped.

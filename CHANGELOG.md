@@ -22,6 +22,26 @@ pauses. A web server goes on once a minute until it runs. A database stops after
 repair data. What a person stopped or turned off stays off. Servers that you have get this with agent 0.15.0, and nothing
 restarts for it.
 
+A backup is now as old as its data: Sokmo counts from when it began, not from when storage had it. A backup that is late
+does not make the next run disappear. The run waits for it, and a new backup starts when the late one is too old to count
+for it. When several runs waited, the newest of them decides. The server gets a rest only after as much work as there is time
+between two runs, and a first try that failed at once is no work.
+
+Trouble with one bucket no longer stops the other backups of a server. Once the server has sent its part, it is free for the
+next one. A bucket that refuses the key ends the backup after about 5 minutes instead of a day, and **Stop** ends one that
+only waits for storage. If the backup was done first, the page says that. The test of a storage connection now also tries an
+upload in parts and looks for unfinished ones, and names the right that is missing.
+
+The alert that Sokmo cannot put an old database password back can no longer get lost. If it cannot be saved, Sokmo tries
+again within a minute. It does not touch the app again for that, and a deploy can start meanwhile.
+
+Every deploy that ends gets its line in the Diary, also when the panel restarts in that moment, and its message unless a day
+has passed. The minute's check catches up on what is missing, once. When a newer deploy has run since, the message says so.
+Trouble with the message about one deploy no longer keeps the check from the other sites.
+
+A message to a channel that was lost on its way is marked as failed after 30 days. Before, it stayed in the list as waiting
+for good.
+
 A site no longer stays away after a setup that was cut off. When the agent was ended right after it wrote the web server's
 file, **Retry** ended well and the web server had still never loaded the site, or still had its old domain. The next run now
 sees that and loads the file. The same goes for the PHP settings of a site. This needs sokmo-agent 0.15.0.

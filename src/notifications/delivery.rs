@@ -18,6 +18,10 @@ const KEPT_PER_CHANNEL: u64 = 100;
 /// A message that waits longer than this for its first attempt is queued again.
 const UNQUEUED_AFTER_MINUTES: i64 = 10;
 
+/// A message on which nothing happened for so long has lost its job. The last wait for a retry is 30
+/// minutes, so only a queue that stood still for weeks could still bring it.
+const LOST_AFTER_DAYS: i64 = 30;
+
 /// One message on its way to one channel, with how its latest attempt went.
 #[model(table = "notification_deliveries")]
 pub struct Delivery {
@@ -174,8 +178,16 @@ impl DeliverNotification {
 }
 
 /// Queues the messages that never reached the queue: the push failed, or the answer to the commit was
-/// lost and with it the push that waits for it.
+/// lost and with it the push that waits for it. One that is lost for good ends here too.
 pub(crate) async fn retry_unqueued() -> laravel::Result<()> {
+    // Failed, so that the page says it and it goes like every finished message.
+    update!(Delivery::query()
+        .filter(Delivery::status.is_in([DeliveryStatus::Pending, DeliveryStatus::Retrying]))
+        .filter(Delivery::updated_at.lt(laravel::now().minus(LOST_AFTER_DAYS.days()).timestamp())) {
+        status: DeliveryStatus::Failed,
+        error: Some("This message was lost on its way, and it is too old to send now."),
+    })
+    .await?;
     // Once a channel has been tried, the job owns its retries.
     let forgotten = Delivery::status.eq(DeliveryStatus::Pending)
         & Delivery::updated_at.lt(laravel::now().minus(UNQUEUED_AFTER_MINUTES.minutes()).timestamp())

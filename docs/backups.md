@@ -20,6 +20,8 @@ The storage key needs these rights:
 | `ListMultipartUploadParts` | Checking that every part arrived |
 | `AbortMultipartUpload`, `ListBucketMultipartUploads` | Removing what a failed backup left |
 
+The test of a connection opens a small upload in parts and throws it away. When a right is missing, it names the right.
+
 If your service supports it, also add a rule to the bucket that removes unfinished uploads after a few days. Sokmo removes its own, but it cannot do that when the panel is gone.
 
 ## Turn on a schedule
@@ -38,6 +40,7 @@ Sites have no schedule until you turn it on.
 
 - **When.** Each site gets its own fixed minute between 01:00 and 05:00, in the time zone of the person who turned it on. "Every 6 hours" goes on from there. Summer time is taken care of.
 - **The panel was off?** A missed backup starts when the panel is back. Several missed ones become one.
+- **It is late?** A backup is as old as its beginning. If it was on its way for long, such as while the bucket had trouble, the next one starts as soon as it is done. After a backup that kept the server at work until the next run, the server gets a rest until the run after that.
 - **It failed?** Sokmo tries once more after 10 minutes. Then you get an alert, and the next one runs at its usual time.
 - **Off** stops new backups and automatic deletion. The backups you have stay.
 
@@ -131,6 +134,7 @@ Open a site, choose **Backups** and then **Back up now**. The site stays online.
 - **A deploy goes first.** It stops a running backup of the same site, and the backup runs again after it. If deploys stop it twice, it waits until the site had no deploy for 30 minutes.
 - **One at a time.** A server makes one backup at a time. The next one waits.
 - **The panel may restart** while a backup runs. The server goes on, and the panel looks for the result when it is back. It must be back within 24 hours.
+- **The bucket has trouble?** Once the server has sent every part, it is free for the next backup. Sokmo tries to finish this one for up to 24 hours, and **Stop** ends it. If the bucket refuses the key, it fails after about 5 minutes and names the missing right.
 - **Only whole backups count.** The panel completes the upload after `pg_dump` or `mysqldump` ended well, every part arrived and the size is right. A failed or stopped backup leaves no file in the bucket.
 
 ## MySQL

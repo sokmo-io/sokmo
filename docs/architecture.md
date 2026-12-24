@@ -8,7 +8,7 @@
  you / agent ──HTTPS──▶ Sokmo panel (own droplet)
                          ├─ Laravel for Rust + Inertia React
                          ├─ PostgreSQL (panel data)
-                         ├─ Workflows: provision, deploy, rollback
+                         ├─ Queued jobs: provision, deploy, rollback
                          └─ MCP endpoint (rmcp)
                                │ SSH (pinned host key, per-server identity)
                                ▼
@@ -19,7 +19,7 @@
                          └─ PostgreSQL (app data)
 
  GitHub push ─▶ Actions builds binary + public/ ─▶ artifact
-            └─▶ webhook to Sokmo ─▶ deploy workflow
+            └─▶ webhook to Sokmo ─▶ deploy job
 ```
 
 ## Server access
@@ -230,8 +230,8 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 
 ## Panel internals
 
-- **Long operations** are Workflows. Provisioning a server and deploying a site are made of steps, and each step is an SSH command. A restart of the panel resumes at the step that had not finished.
-- **Live output:** the Processes API reads output as it arrives. Each line is stored in the deployment log and broadcast to the page.
+- **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 45 minutes after its start a deploy is marked as failed, and a person starts it again. A server setup is marked as failed after about three hours, and then offers **Retry**.
+- **Live output:** the job reads output as it arrives and saves it in the log of the step. The page asks for it every 2 seconds while the deploy runs.
 - **Logs of sites and servers:** see [Live logs](#live-logs).
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.
 

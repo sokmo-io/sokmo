@@ -68,8 +68,19 @@ async fn a_new_connection_is_encrypted_tested_and_left_clean(app: Application) -
         "{path}"
     );
     assert_eq!(
-        seen,
+        seen[..3],
         [format!("PUT {path}"), format!("GET {path}"), format!("DELETE {path}")]
+    );
+    // Then an upload in parts, as a backup needs it.
+    let of_upload: Vec<_> = seen[3..].iter().map(|line| line.split('?').next().unwrap()).collect();
+    assert_eq!(
+        of_upload,
+        [
+            format!("POST {path}"),
+            "GET /acme-files".to_owned(),
+            format!("GET {path}"),
+            format!("DELETE {path}")
+        ]
     );
     assert!(s3.is_empty());
 
@@ -142,6 +153,18 @@ async fn a_failed_test_says_what_to_fix_without_the_services_own_text(app: Appli
         (Mode::Refuses("PUT", 503, "SlowDown"), "Try again in a few minutes"),
         (Mode::Refuses("PUT", 400, "SomethingNew"), "HTTP 400 (SomethingNew)"),
         (Mode::Floods, "not the one it wrote"),
+        (
+            Mode::Refuses("POST", 403, "AccessDenied"),
+            "Give it the right PutObject",
+        ),
+        (
+            Mode::RefusesParts(403, "AccessDenied"),
+            "Give it the right ListMultipartUploadParts",
+        ),
+        (
+            Mode::RefusesUploads(403, "AccessDenied"),
+            "Give it the right ListBucketMultipartUploads",
+        ),
     ] {
         s3.set(mode);
         app.travel(1.minute());

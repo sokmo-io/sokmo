@@ -75,16 +75,16 @@ async fn mark() -> laravel::Result<u64> {
             FOR SHARE OF plans
          ), good AS (
             SELECT backups.id, live.keep_days,
-                row_number() OVER (PARTITION BY backups.site_id ORDER BY finished_at DESC, id DESC) AS place,
+                row_number() OVER (PARTITION BY backups.site_id ORDER BY started_at DESC, id DESC) AS place,
                 row_number() OVER (PARTITION BY backups.site_id ORDER BY restore_tested_at DESC NULLS LAST, id DESC)
                     AS tested_place,
-                max(finished_at) OVER (PARTITION BY backups.site_id) AS newest
+                max(started_at) OVER (PARTITION BY backups.site_id) AS newest
             FROM backups JOIN live ON live.site_id = backups.site_id
             WHERE backups.status = 'succeeded'
          )
          SELECT backups.id FROM backups JOIN good ON good.id = backups.id
          WHERE backups.trigger = 'schedule'
-            AND backups.finished_at < {now}::timestamptz - good.keep_days * interval '1 day'
+            AND backups.started_at < {now}::timestamptz - good.keep_days * interval '1 day'
             AND good.place > {kept}
             AND NOT (backups.restore_tested_at IS NOT NULL AND good.tested_place = 1)
             AND good.newest > {recent}

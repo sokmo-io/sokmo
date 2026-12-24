@@ -235,6 +235,7 @@ SELECT team, d.site_id, coalesce(new.id, d.rel), CASE WHEN new.id IS NULL THEN (
   CASE WHEN x.status <> 'queued' THEN x.at END, CASE WHEN x.status NOT IN ('queued','running') THEN x.at + (20 + d.r || ' seconds')::interval END, x.at, n, CASE WHEN x.status = 'rolled_back' THEN true END
 FROM recent d LEFT JOIN my_releases new ON new.site_id = d.site_id AND new.kept_position IS NULL, t0, LATERAL (SELECT CASE WHEN d.r BETWEEN 7 AND 9 THEN 'running' WHEN d.r BETWEEN 10 AND 11 THEN 'queued' WHEN d.r <= 5 THEN 'failed' WHEN d.r BETWEEN 12 AND 16 THEN 'rolled_back' ELSE 'succeeded' END AS status,
    CASE WHEN d.r BETWEEN 7 AND 11 THEN n - (d.r || ' seconds')::interval ELSE n - (d.r * 45 || ' minutes')::interval END AS at) x ORDER BY x.at;
+UPDATE deployments SET told_at = finished_at WHERE team_id = (SELECT team FROM t0);
 UPDATE sites SET status = 'deploying' WHERE id IN (SELECT site_id FROM recent WHERE r BETWEEN 7 AND 9);
 INSERT INTO deployment_steps(deployment_id, position, key, label, command, status, output, duration_ms, created_at, updated_at, started_at, finished_at)
 SELECT d.id, p.i, p.k, p.l, p.k, CASE WHEN d.status = 'queued' THEN 'pending' WHEN d.status = 'running' THEN CASE WHEN p.i < 3 THEN 'ok' WHEN p.i = 3 THEN 'running' ELSE 'pending' END

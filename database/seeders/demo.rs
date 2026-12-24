@@ -332,6 +332,7 @@ async fn deployment(
         },
         started_at: &started_at,
         finished_at: started_at.plus(total.milliseconds()),
+        told_at: started_at.plus(total.milliseconds()),
         created_at: &started_at,
     })
     .await?;

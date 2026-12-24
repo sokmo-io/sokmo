@@ -72,6 +72,7 @@ pub struct SiteCoverage {
     pub keep_days: Option<i16>,
     pub storage: Option<Uuid>,
     pub next_run_at: Option<Timestamp>,
+    /// When the last good one began, which is how old its data is.
     pub last_good_at: Option<Timestamp>,
     /// The size of the last good one.
     pub bytes: Option<i64>,
@@ -171,7 +172,7 @@ impl SiteCoverage {
             "SELECT sites.public_id AS id, sites.name, sites.domain, servers.public_id AS server_id,
                 servers.name AS server,
                 projects.public_id AS project_id, projects.name AS project, plans.every, plans.keep_days, storage.public_id AS storage, plans.next_run_at,
-                plans.time_zone, plans.turned_on_at, plans.failing_since, good.finished_at AS last_good_at, good.bytes,
+                plans.time_zone, plans.turned_on_at, plans.failing_since, good.started_at AS last_good_at, good.bytes,
                 active.status AS active, old.public_id AS old_server_id, old.name AS old_server,
                 COALESCE(old.switching_agent, false) AS old_server_switching,
                 CASE WHEN plans.failing_since IS NOT NULL THEN (
@@ -194,8 +195,8 @@ impl SiteCoverage {
              LEFT JOIN storage_connections storage ON storage.id = plans.storage_connection_id
              LEFT JOIN backups active ON active.site_id = sites.id AND active.status IN ('queued', 'running')
              LEFT JOIN LATERAL (
-                SELECT finished_at, bytes FROM backups WHERE site_id = sites.id AND status = 'succeeded'
-                ORDER BY finished_at DESC, id DESC LIMIT 1
+                SELECT started_at, bytes FROM backups WHERE site_id = sites.id AND status = 'succeeded'
+                ORDER BY started_at DESC, id DESC LIMIT 1
              ) good ON true
              WHERE sites.removing_at IS NULL AND (sites.team_id = {team} OR sites.project_id = {project} OR sites.id = {site}
                     OR sites.server_id = {server} OR (sites.database_server_id = {keeper} AND sites.database_network IS NOT NULL))

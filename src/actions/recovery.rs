@@ -60,6 +60,7 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     Box::pin(interrupted_revocations()).await?;
     Box::pin(super::database_passwords::move_along()).await?;
     Box::pin(crate::jobs::CheckLiveRelease::retry_unknown()).await?;
+    Box::pin(super::deploy_news::tell_late()).await?;
     let (provisions, agent_switches) = Box::pin(lost_server_operations()).await?;
     Ok(Recovered {
         deployments: Box::pin(lost_deployments()).await?,
@@ -134,90 +135,101 @@ async fn lost_deployments() -> laravel::Result<usize> {
         .collect();
     let missing = missing_messages(queued).await?;
     let mut recovered = 0;
-    for mut deployment in lost {
+    for deployment in lost {
         if deployment.status == DeploymentStatus::Queued
             && !missing.contains(&(RunDeployment::NAME, deployment.id, None))
         {
             continue;
         }
-        let check_release = deployment.status == DeploymentStatus::Running;
-        let ended = db::transaction(async |_| {
-            let mut site = Site::query().lock_for_update().find_or_fail(deployment.site_id).await?;
-            // A worker may have claimed a queued deploy or finished a running one since the scan.
-            let changed = update!(Deployment::query()
-                .filter(Deployment::id.eq(deployment.id) & Deployment::status.eq(deployment.status)) {
-                status: DeploymentStatus::Failed,
-                finished_at: laravel::now(),
-            })
-            .await?;
-            if changed == 0 {
-                return Ok(None);
-            }
-            let steps = deployment.steps().get().await?;
-            let is_rollback = !steps
-                .iter()
-                .any(|step| step.key == super::deployments::DEPLOY_STEPS[0].0);
-            let mut failed_step = None;
-            for mut step in steps {
-                match step.status {
-                    StepStatus::Running => {
-                        let output = format!("{}{LOST}\n", step.output);
-                        update!(step {
-                            status: StepStatus::Failed,
-                            output: output.as_str(),
-                            finished_at: laravel::now(),
-                        })
-                        .await?;
-                        failed_step = Some(step.key);
-                    }
-                    StepStatus::Pending => {
-                        update!(step {
-                            status: StepStatus::Skipped
-                        })
-                        .await?;
-                    }
-                    _ => {}
-                }
-            }
-            // Step events are buffered. Even a pending switch may have changed current.
-            if check_release {
-                update!(site {
-                    status: SiteStatus::Down,
-                    current_release_id: None::<u64>,
-                })
-                .await?;
-            }
-            create!(AuditLog {
-                team_id: deployment.team_id,
-                actor_type: ActorType::Sokmo,
-                actor_name: "Sokmo",
-                action: if is_rollback { "rollback" } else { "deploy" },
-                target: &site.domain,
-                result: "failed",
-                meta: Some(json!({ "deployment_id": deployment.id, "reason": "lost" })),
-            })
-            .await?;
-            Ok(Some((site, is_rollback, failed_step)))
-        })
-        .await?;
-        if let Some((site, is_rollback, failed_step)) = ended {
+        // One team's trouble must not keep the others waiting.
+        let ended = Box::pin(end_lost(&deployment)).await.unwrap_or_else(|error| {
+            tracing::error!(deployment_id = deployment.id, %error, "could not end a lost deploy");
+            false
+        });
+        if ended {
             recovered += 1;
-            if check_release {
+            if deployment.status == DeploymentStatus::Running {
                 crate::jobs::CheckLiveRelease::queue_for(deployment.id).await;
             }
-            deployment.status = DeploymentStatus::Failed;
-            crate::notifications::deploy_finished(
-                &deployment,
-                &site,
-                &deployment.release,
-                is_rollback,
-                failed_step.as_deref(),
-                Some(LOST),
-            )
-            .await;
         }
     }
     Ok(recovered)
+}
+
+/// The end of a lost deploy, its line in the Diary and its message are saved together.
+async fn end_lost(deployment: &Deployment) -> laravel::Result<bool> {
+    let check_release = deployment.status == DeploymentStatus::Running;
+    db::transaction(async |_| {
+        let mut site = Site::query().lock_for_update().find_or_fail(deployment.site_id).await?;
+        // A worker may have claimed a queued deploy or finished a running one since the scan.
+        let changed = update!(Deployment::query()
+            .filter(Deployment::id.eq(deployment.id) & Deployment::status.eq(deployment.status)) {
+            status: DeploymentStatus::Failed,
+            finished_at: laravel::now(),
+            told_at: laravel::now(),
+        })
+        .await?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        let steps = deployment.steps().get().await?;
+        let is_rollback = !steps
+            .iter()
+            .any(|step| step.key == super::deployments::DEPLOY_STEPS[0].0);
+        let mut failed_step = None;
+        for mut step in steps {
+            match step.status {
+                StepStatus::Running => {
+                    let output = format!("{}{LOST}\n", step.output);
+                    update!(step {
+                        status: StepStatus::Failed,
+                        output: output.as_str(),
+                        finished_at: laravel::now(),
+                    })
+                    .await?;
+                    failed_step = Some(step.key);
+                }
+                StepStatus::Pending => {
+                    update!(step {
+                        status: StepStatus::Skipped
+                    })
+                    .await?;
+                }
+                _ => {}
+            }
+        }
+        // Step events are buffered. Even a pending switch may have changed current.
+        if check_release {
+            update!(site {
+                status: SiteStatus::Down,
+                current_release_id: None::<u64>,
+            })
+            .await?;
+        }
+        create!(AuditLog {
+            team_id: deployment.team_id,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Sokmo",
+            action: if is_rollback { "rollback" } else { "deploy" },
+            target: &site.domain,
+            result: "failed",
+            meta: Some(json!({ "deployment_id": deployment.id, "reason": "lost" })),
+        })
+        .await?;
+        let mut ended = deployment.clone();
+        ended.status = DeploymentStatus::Failed;
+        Box::pin(crate::notifications::deploy_finished(
+            &ended,
+            &site,
+            &deployment.release,
+            is_rollback,
+            failed_step.as_deref(),
+            Some(LOST),
+        ))
+        .await?;
+        Ok(true)
+    })
+    .await
 }
 
 async fn lost_setups() -> laravel::Result<usize> {

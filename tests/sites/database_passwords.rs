@@ -12,7 +12,9 @@ use app::models::{
     AuditLog, Deployment, DeploymentStatus, PasswordChangeState, Runtime, Server, ServerRole, SetupStatus, Site,
     SitePasswordChange, Team, TeamRole, Trigger, User,
 };
-use laravel::model::update;
+use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
+use laravel::db;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use sokmo_engine::{FakeHealth, FakeHealthChecker, FakeResponse, FakeRunner, RemoteCommand};
@@ -381,6 +383,82 @@ async fn a_server_that_goes_away_gets_the_old_password_later(app: Application) -
     app.travel(1.hour());
     recovery::recover_lost_runs().await?;
     queue.assert_pushed_times::<ChangeDatabasePassword>(2);
+    Ok(())
+}
+
+async fn statement(sql: &'static str) -> laravel::Result<()> {
+    db::default_connection()?.query(sql).statement().await?;
+    Ok(())
+}
+
+async fn hears_of_trouble(team_id: u64) -> laravel::Result<()> {
+    let url = "https://hooks.slack.com/services/T0/B0/alerts".to_owned();
+    create!(Channel {
+        team_id,
+        kind: ChannelKind::Slack,
+        name: "Alerts",
+        target: "hooks.slack.com/…",
+        secrets: (ChannelSecrets::Slack { url }),
+        events: vec![EventType::EnvironmentFailed],
+    })
+    .await?;
+    Ok(())
+}
+
+#[laravel::test(app = support::single_health_attempt)]
+async fn an_alert_that_could_not_be_written_is_written_later_without_touching_the_app(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, site) = live().await?;
+    hears_of_trouble(site.team_id).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    agent(&runner, "0.15.0");
+    runner.on_key(SWITCH, FakeResponse::exit(255));
+    let (first, _) = asked(&app, &owner, &site).await?;
+    let refused = async |change: &SitePasswordChange| {
+        statement("ALTER TABLE notification_deliveries ADD CONSTRAINT refused CHECK (false) NOT VALID").await?;
+        run(&app, change).await;
+        recovery::recover_lost_runs().await?;
+        assert_eq!(Delivery::query().count().await?, 0);
+        statement("ALTER TABLE notification_deliveries DROP CONSTRAINT refused").await
+    };
+    let free = async || Ok::<_, laravel::Error>(Site::find_or_fail(site.id).await?.environment_pending_at.is_none());
+
+    refused(&first).await?;
+    let open = change(&site).await?;
+    assert!(open.finished_at.is_none() && open.told_at.is_none());
+    assert!(!open.holds_site && free().await?, "a deploy can start");
+    for _ in 0..2 {
+        recovery::recover_lost_runs().await?;
+        assert_eq!(Delivery::query().count().await?, 1);
+    }
+    assert!(change(&site).await?.told_at.is_some());
+    Delivery::query().delete().await?;
+
+    // The app does not answer with its old password either: that alert goes the same way.
+    let runner = support::FakeRemote::new()
+        .with_health(FakeHealthChecker::always(500))
+        .install(&app);
+    agent(&runner, "0.15.0");
+    runner.on_key(SWITCH, switched());
+    app.travel(1.minute());
+    refused(&first).await?;
+    assert!(change(&site).await?.finished_at.is_some() && free().await?);
+    let commands = runner.keys().len();
+    app.travel(1.minute());
+    for _ in 0..2 {
+        run(&app, &first).await;
+        recovery::recover_lost_runs().await?;
+        assert_eq!(Delivery::query().count().await?, 1);
+    }
+    let sent = Delivery::query().first_or_fail().await?;
+    assert!(
+        sent.message.text.contains("the app does not answer"),
+        "{}",
+        sent.message.text
+    );
+    assert_eq!(runner.keys().len(), commands, "the app is not restarted again");
     Ok(())
 }
 

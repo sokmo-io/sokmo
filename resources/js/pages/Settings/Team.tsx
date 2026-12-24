@@ -404,8 +404,8 @@ function Removal({ member }: { member: TeamMember }) {
     return (
         <div className="flex flex-col gap-2">
             <p>
-                They lose access at once. Their access tokens, connected apps, SSH keys on this team’s sites and the
-                invitations they sent go too.
+                They lose access to the panel at once, with their access tokens, connected apps and the invitations they
+                sent. Their SSH keys on this team’s sites go as soon as each server answers.
             </p>
             <p>
                 {servers.length > 0

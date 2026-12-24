@@ -3,16 +3,18 @@ use crate::support;
 use app::actions;
 use app::actions::deployments::{Actor, SiteBusy};
 use app::actions::recovery::{self, Recovered};
-use app::jobs::{CheckLiveRelease, CollectServerMetrics, ProvisionServer, SwitchServerAgent};
+use app::jobs::{CheckLiveRelease, CollectServerMetrics, ProvisionServer, RunDeployment, SwitchServerAgent};
 use app::models::{
-    AuditLog, Deployment, DeploymentStatus, DeploymentStep, ProvisionStep, Server, ServerStatus, SetupStatus, Site,
-    SiteStatus, StepStatus, Trigger,
+    ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, ProvisionStep, Release, Server, ServerStatus,
+    SetupStatus, Site, SiteStatus, StepStatus, Team, Trigger,
 };
+use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use sokmo_engine::FakeResponse;
+use sokmo_engine::{FakeHealthChecker, FakeResponse};
 
 /// A deploy whose job started `minutes` ago and is still marked running, with its first step running.
 async fn running_deploy(site: &Site, minutes: i64) -> laravel::Result<Deployment> {
@@ -1016,5 +1018,200 @@ async fn recovery_distinguishes_legacy_and_rebuilt_folders_for_the_same_commit(
         };
         assert_eq!(Site::find_or_fail(site.id).await?.current_release_id, expected);
     }
+    Ok(())
+}
+
+async fn statement(sql: &'static str) -> laravel::Result<()> {
+    db::default_connection()?.query(sql).statement().await?;
+    Ok(())
+}
+
+async fn hears_about_deploys(team: &Team, name: &str) -> laravel::Result<Channel> {
+    let url = "https://hooks.slack.com/services/T0/B0/deploys".to_owned();
+    create!(Channel {
+        team_id: team.id,
+        kind: ChannelKind::Slack,
+        name,
+        target: "hooks.slack.com/…",
+        secrets: (ChannelSecrets::Slack { url }),
+        events: vec![EventType::DeployRolledBack, EventType::DeployFailed],
+    })
+    .await
+}
+
+async fn told() -> laravel::Result<(Vec<AuditLog>, Vec<Delivery>)> {
+    let diary = AuditLog::query()
+        .filter(AuditLog::action.is_in(["deploy", "rollback"]) & AuditLog::actor_name.eq("Sokmo"))
+        .get()
+        .await?;
+    Ok((diary, Delivery::query().order_by(Delivery::id).get().await?))
+}
+
+#[laravel::test(app = support::single_health_attempt)]
+async fn a_deploy_that_could_not_be_told_is_told_later_and_once(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new()
+        .with_health(FakeHealthChecker::always(500))
+        .install(&app);
+    let (site, releases, deployment, _) = support::queued_deploy(&app).await?;
+    let _queue = queue::fake();
+    support::switch_from(&runner, &releases[0].folder());
+    let team = Team::find_or_fail(site.team_id).await?;
+    hears_about_deploys(&team, "Alerts").await?;
+    hears_about_deploys(&team, "Pager").await?;
+
+    statement("ALTER TABLE audit_logs RENAME TO audit_logs_away").await?;
+    app.job(RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await;
+    statement("ALTER TABLE audit_logs_away RENAME TO audit_logs").await?;
+    // What the server did is saved, whatever happens to the news about it.
+    let ended = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(ended.status, DeploymentStatus::RolledBack);
+    let (diary, messages) = told().await?;
+    assert!(diary.is_empty() && messages.is_empty());
+
+    // The job itself may still be about to say it.
+    app.travel(1.minute());
+    recovery::recover_lost_runs().await?;
+    assert!(told().await?.0.is_empty());
+
+    app.travel(2.minutes());
+    for _ in 0..2 {
+        recovery::recover_lost_runs().await?;
+        let (diary, messages) = told().await?;
+        assert_eq!(diary.len(), 1);
+        assert_eq!(diary[0].result, "rolled_back");
+        let meta = json!(diary[0].meta);
+        assert_eq!(meta["deployment_id"], json!(deployment.id));
+        assert_eq!(meta["step"], "health_check");
+        assert!(
+            meta["reason"].as_str().is_some_and(|reason| !reason.is_empty()),
+            "{meta}"
+        );
+        assert_eq!(messages.len(), 2);
+        assert!(messages.iter().all(|sent| sent.event == EventType::DeployRolledBack));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_lost_deploy_is_ended_only_together_with_its_message(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    hears_about_deploys(&team, "Alerts").await?;
+    let lost = running_deploy(&site, 50).await?;
+
+    // Another team waits for the same pass.
+    let (_, others) = support::owner().await?;
+    let (theirs, _) = support::site_with_releases(&others, 1).await?;
+    let their_deploy = running_deploy(&theirs, 50).await?;
+    let (mut setting_up, _) = support::site_with_releases(&others, 0).await?;
+    update!(setting_up {
+        setup_status: SetupStatus::Running,
+        setup_started_at: laravel::now().minus((recovery::SETUP_LOST_AFTER_MINUTES + 1).minutes()),
+    })
+    .await?;
+
+    statement("ALTER TABLE notification_deliveries ADD CONSTRAINT refused CHECK (false) NOT VALID").await?;
+    let recovered = recovery::recover_lost_runs().await?;
+    statement("ALTER TABLE notification_deliveries DROP CONSTRAINT refused").await?;
+    assert_eq!((recovered.deployments, recovered.setups), (1, 1));
+    let status = async |run: &Deployment| Ok::<_, laravel::Error>(Deployment::find_or_fail(run.id).await?.status);
+    assert_eq!(status(&lost).await?, DeploymentStatus::Running);
+    assert_eq!(status(&their_deploy).await?, DeploymentStatus::Failed);
+
+    for _ in 0..2 {
+        recovery::recover_lost_runs().await?;
+        let (diary, messages) = told().await?;
+        assert_eq!((diary.len(), messages.len()), (2, 1));
+        assert_eq!(messages[0].event, EventType::DeployFailed);
+    }
+    Ok(())
+}
+
+/// A deploy that failed this long ago, without a line in the Diary and without a message.
+async fn untold(site: &Site, release: &Release, minutes: i64) -> laravel::Result<Deployment> {
+    let mut deployment = support::deployed(site, release, DeploymentStatus::Failed).await?;
+    update!(deployment {
+        started_at: laravel::now().minus((minutes + 1).minutes()),
+        finished_at: laravel::now().minus(minutes.minutes()),
+    })
+    .await?;
+    Ok(deployment)
+}
+
+#[laravel::test]
+async fn after_a_day_only_the_diary_hears_of_a_deploy(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    hears_about_deploys(&team, "Alerts").await?;
+    let old = untold(&site, &releases[0], 3 * 24 * 60).await?;
+    for _ in 0..2 {
+        recovery::recover_lost_runs().await?;
+        let (diary, messages) = told().await?;
+        assert_eq!((diary.len(), messages.len()), (1, 0));
+        assert_eq!(json!(diary[0].meta)["deployment_id"], json!(old.id));
+    }
+    assert!(Deployment::find_or_fail(old.id).await?.told_at.is_some());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deploy_that_the_worker_of_before_told_about_is_not_told_twice(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    hears_about_deploys(&team, "Alerts").await?;
+    // It ended during an update, by a worker that does not know `told_at`.
+    let ended = untold(&site, &releases[0], 5).await?;
+    create!(AuditLog {
+        team_id: team.id,
+        actor_type: ActorType::Sokmo,
+        actor_name: "Sokmo",
+        action: "deploy",
+        target: &site.domain,
+        result: "failed",
+        meta: json!({ "deployment_id": ended.id }),
+    })
+    .await?;
+    recovery::recover_lost_runs().await?;
+    let (diary, messages) = told().await?;
+    assert_eq!((diary.len(), messages.len()), (1, 0));
+    assert!(Deployment::find_or_fail(ended.id).await?.told_at.is_some());
+    Ok(())
+}
+
+#[laravel::test]
+async fn late_news_does_not_describe_the_site_of_now(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    hears_about_deploys(&team, "Alerts").await?;
+    update!(site { status: SiteStatus::Up }).await?;
+    untold(&site, &releases[1], 10).await?;
+    let text = async || {
+        recovery::recover_lost_runs().await?;
+        let sent = Delivery::query().order_by(Delivery::id.desc()).first_or_fail().await?;
+        Ok::<_, laravel::Error>(sent.message.text.clone())
+    };
+    assert!(text().await?.contains("The release that was live still is."));
+
+    // The same, but the next deploy has put another release live by now.
+    untold(&site, &releases[1], 10).await?;
+    let mut next = support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+    update!(next {
+        started_at: laravel::now().minus(9.minutes()),
+        finished_at: laravel::now().minus(8.minutes()),
+        told_at: laravel::now(),
+    })
+    .await?;
+    let late = text().await?;
+    assert!(
+        !late.contains("still is") && late.contains("A newer deploy has run since."),
+        "{late}"
+    );
     Ok(())
 }

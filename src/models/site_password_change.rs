@@ -39,7 +39,10 @@ pub struct SitePasswordChange {
     /// The run that works on it, and when that last said so.
     pub claim_id: Option<Uuid>,
     pub seen_at: Option<Timestamp>,
-    /// When the team heard that the old password is not back yet.
+    /// The team has to hear how it stands, and did not yet.
+    #[default]
+    pub to_tell: bool,
+    /// When the team last heard about it.
     pub told_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,

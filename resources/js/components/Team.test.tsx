@@ -146,6 +146,8 @@ it('says what removing someone does, then asks the server', () => {
     teamAs('owner');
     act(() => button('Remove Anna').click());
     expect(dialog().textContent).toContain('Remove Anna from Acme?');
+    expect(dialog().textContent).toContain('They lose access to the panel at once');
+    expect(dialog().textContent).toContain('SSH keys on this team’s sites go as soon as each server answers');
     expect(dialog().textContent).toContain('stays on web-1');
     expect(remove).not.toHaveBeenCalled();
     act(() => button('Remove', dialog()).click());

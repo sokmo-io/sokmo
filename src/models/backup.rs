@@ -103,6 +103,15 @@ pub struct Backup {
     /// A worker is starting it since then.
     pub claimed_at: Option<Timestamp>,
     pub started_at: Option<Timestamp>,
+    /// When its job on the server ended well. From then on it only waits for storage.
+    pub job_ended_at: Option<Timestamp>,
+    /// How many seconds the server worked on the tries before this one.
+    #[default]
+    #[serde(skip)]
+    pub worked_before: i32,
+    /// Since when storage says no to the key, each time.
+    #[serde(skip)]
+    pub refused_since: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -178,6 +187,12 @@ impl Backup {
             .filter(BackupRestore::status.is_in([RestoreStatus::Queued, RestoreStatus::Restoring]))
             .exists()
             .await
+    }
+
+    /// How many seconds the server worked on it and on the tries before it. Waiting for storage is no work.
+    pub fn worked(&self) -> i64 {
+        let own = self.started_at.zip(self.job_ended_at.or(self.finished_at));
+        i64::from(self.worked_before) + own.map_or(0, |(from, to)| from.diff_in_seconds(&to))
     }
 
     pub fn program(&self) -> DatabaseKind {

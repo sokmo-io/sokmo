@@ -63,6 +63,12 @@
 - A site on a server without the Sokmo agent gets no plan. The panel says so before, instead of failing at night.
 - "Works again" is not an event of its own. It goes to the channels that hear the problem.
 
+**Settled later:**
+
+- **A backup is as old as its beginning** ([#529](https://github.com/sokmo-io/sokmo/issues/529)). Its end can be a day later when storage has trouble. The page, the alert, retention and the schedule all use `started_at` of the last good one.
+- **A run waits for a backup that is on its way.** A good one that began at most an hour before the run counts for it. If not, one new backup starts, unless the server itself was at work for as long as the time between two runs. Both tries count with the time they really took (`worked_before`). When several runs waited, the last one is the one that counts.
+- **The server is free when its job has ended well** ([#525](https://github.com/sokmo-io/sokmo/issues/525)). What is left is between the panel and storage: tried for 24 hours, but only for 5 minutes when storage refuses the key.
+
 ## 5. Restore
 
 - **Beside, then switch (first).** The person sees the restored database's tables and row counts, types the site's name and confirms who they are. Sokmo closes the app's connections and renames both databases in one transaction. The app sees errors for a moment and reconnects with the same `DATABASE_URL`. Data written after the backup stays in the old database.
