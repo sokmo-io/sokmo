@@ -831,6 +831,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - A switch to a restored database that is cut off closes no more connections to the site's database afterwards.
 - Deleting a site with its database also deletes its copies.
 - PostgreSQL 15 and 16 are supported.
+- A queue worker that ended on purpose starts again after a second: after its hour, after `queue:restart`, or when it held
+  too much memory after a job. Before, systemd counted each end like a crash, and a healthy worker was soon away for a minute
+  each time. One that crashes, or cannot reach its database, still waits longer each time.
 - A new database server uses the settings of Sokmo at once: PostgreSQL restarts at the end of the set-up when it has no
   database yet and nobody is connected. Before, it kept small default values until somebody pressed "Restart PostgreSQL".
 - When `db create` sets the password of a site's database, the statement never gets into the log of PostgreSQL, also when it is

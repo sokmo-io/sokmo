@@ -656,7 +656,7 @@ fn sites_without_php_keep_their_exact_files() {
         sum(spec(1)),
         [
             "160ef69a46c7051c5c86f0c8045e0819",
-            "7053d199075cebe8c12fb44dcf44b274",
+            "d40c41c3de7afd4d5a9aea83314e7260",
             "7832ce8bb64d3358aeb889e8308b5831",
             "8c358c4d24b5d7e7952f3323acfb341c",
             "c9da9a03cb124d23427b5b2a838b5a2e",
@@ -666,7 +666,7 @@ fn sites_without_php_keep_their_exact_files() {
         sum(plain),
         [
             "974e820dfaeeb0e05a8b0ff101256209",
-            "b25807f02fe237d27f0c09720f73068a",
+            "62f8cbc6556af2184cdc7ff6ca1987d6",
             "22ad6c6549951d763dfb234135b8ab17",
             "8efe5aeb3f7c0d99e63eb08dfc1aead9",
             "76a1d9ed9d493f9c0b194b9cf4c96db9",
