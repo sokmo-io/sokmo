@@ -173,6 +173,16 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         scope: TokenScope::Admin,
         description: "Say how visitors arrive at a site: straight, through Cloudflare or through your own proxies",
     },
+    Tool {
+        name: "get_protection",
+        scope: TokenScope::Read,
+        description: "What the web server of a site refuses, and how much it refused",
+    },
+    Tool {
+        name: "set_protection",
+        scope: TokenScope::Admin,
+        description: "Turn the protection of a site off, to Watch or on, and change its limits",
+    },
 ];
 
 #[derive(Serialize)]

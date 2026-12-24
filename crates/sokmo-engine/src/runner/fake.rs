@@ -88,6 +88,12 @@ impl FakeRunner {
         self.on(move |command| command.key == key, response)
     }
 
+    /// Forgets the answers so far, so that a test can give others later. The history stays.
+    pub fn forget_answers(&self) -> &Self {
+        self.lock().rules.clear();
+        self
+    }
+
     /// Answers commands whose script contains `text`.
     pub fn on_script(&self, text: &str, response: FakeResponse) -> &Self {
         let text = text.to_owned();

@@ -51,7 +51,7 @@ pub use note_deploy_changes::NoteDeployChanges;
 pub use note_failed_build::NoteFailedBuild;
 pub use provision_server::ProvisionServer;
 pub use push_environment::PushEnvironment;
-pub use read_release::ReadRelease;
+pub use read_release::{ReadLiveCode, ReadRelease};
 pub use remove_site::RemoveSite;
 pub use revoke_database_access::RevokeDatabaseAccess;
 pub use run_deployment::RunDeployment;

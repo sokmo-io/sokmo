@@ -134,8 +134,8 @@ pub async fn read(repository: &impl Repository) -> laravel::Result<Files> {
     Ok(files)
 }
 
-/// The same app at a later commit, with one request: only what says which PHP it asks for and
-/// whether it has jobs.
+/// The same app at a later commit, with one request: only what says which PHP it asks for, whether it has
+/// jobs, and which pages it has.
 pub async fn read_again(repository: &impl Repository) -> laravel::Result<Files> {
     let paths = [
         "composer.json",
@@ -145,6 +145,11 @@ pub async fn read_again(repository: &impl Repository) -> laravel::Result<Files> 
         "src/jobs",
         "go.mod",
         "jobs",
+        "public",
+        "routes/web.php",
+        "routes/auth.php",
+        "src/routes/web.rs",
+        "routes/web.go",
     ]
     .map(str::to_owned);
     let slow = |_| laravel::Error::msg("The repository took too long to answer.");

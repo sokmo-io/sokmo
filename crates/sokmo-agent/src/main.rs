@@ -13,6 +13,7 @@ mod look;
 mod openings;
 mod php;
 mod proof;
+mod protection;
 mod registry;
 mod release;
 mod remote_db;
@@ -190,6 +191,17 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
+        // These only count and answer. They have a lock of their own.
+        ["protection", "sums", since] => {
+            ensure!(data.is_empty(), "Unexpected input");
+            System.check_directory("/var/lib/sokmo")?;
+            return say(&protection::sums(&System, since.parse()?)?);
+        }
+        ["protection", "seen", id] => {
+            ensure!(data.is_empty(), "Unexpected input");
+            System.check_directory("/var/lib/sokmo")?;
+            return say(&protection::seen(&System, id.parse()?)?);
+        }
         ["security", "look", since, more @ ..] => {
             ensure!(data.is_empty(), "Unexpected input");
             let certificates = match more {
@@ -255,7 +267,13 @@ fn main() -> Result<()> {
         );
     }
     if args == ["cloudflare", "apply"] {
-        return cloudflare::apply(&System, &serde_json::from_slice(&data)?);
+        cloudflare::apply(&System, &serde_json::from_slice(&data)?)?;
+        // Its addresses never count for a limit.
+        return protection::refresh(&System, &records);
+    }
+    if let ["protection", "apply", id] = args.as_slice() {
+        let next = serde_json::from_slice(&data)?;
+        return protection::apply(&System, id.parse()?, &next, &records, registry::panel_port()?);
     }
     let id: u64 = match args.as_slice() {
         ["unit", id, _, _]
@@ -538,6 +556,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         change::settle(host, record)?;
     }
     let import = old.is_none() && registry::import_allowed(&spec)?;
+    protection::check(host, &site)?;
     let files = render(host, &site)?;
     let previous = old.map(|r| r.site.target()).transpose()?;
     let before = previous.as_ref().unwrap_or(&site);
@@ -1139,6 +1158,7 @@ fn site_file(host: &impl Host, web_server: WebServer, file: &SiteFile, install: 
 }
 
 fn check_web_server(host: &impl Host, web_server: WebServer) -> Result<()> {
+    protection::before_check(host, web_server)?;
     let (program, args) = web_server.check();
     host.exec(program, args)?;
     Ok(())
@@ -1160,7 +1180,9 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
         recovered = record;
         &recovered
     } else {
+        protection::forget(host, id)?;
         if pending.is_some() {
+            protection::refresh(host, records)?;
             host.install(&marker, None)?;
         }
         return Ok(());
@@ -1274,7 +1296,10 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
     if site.php.is_some() {
         change::will_share(host)?;
     }
+    protection::forget(host, id)?;
     host.install(&registry::path(id), None)?;
+    let left: Vec<_> = records.iter().filter(|r| r.site.id != id).cloned().collect();
+    protection::refresh(host, &left)?;
     host.install(&marker, None)?;
     if site.php.is_some() {
         share_memory(host, None);

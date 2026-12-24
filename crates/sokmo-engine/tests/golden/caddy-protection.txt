@@ -1,0 +1,413 @@
+=== /etc/caddy/sites/on-example-org.caddy
+# Managed by Sokmo: on.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/on-example-org.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+on.example.org {
+	# Protection: pages that only scanners ask for. The log has only these, without query and headers.
+	log {
+		output file /var/log/caddy/sokmo-refused.log {
+			roll_size 1MiB
+			roll_keep 1
+			roll_uncompressed
+		}
+		format filter {
+			request>headers delete
+			request>tls delete
+			resp_headers delete
+			request>uri regexp \?.* ""
+		}
+	}
+	@sokmo_other not path_regexp `(?i)^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)|/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+	log_skip @sokmo_other
+	route {
+		@sokmo_gone path_regexp `(?i)^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)|/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+		route @sokmo_gone {
+			header Cache-Control no-store
+			header Content-Type "text/html; charset=utf-8"
+			@sokmo_json header_regexp Accept (?i)[/+]json
+			header @sokmo_json Content-Type application/json
+			respond @sokmo_json `{"message":"This page does not exist."}` 404
+			respond `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>` 404
+		}
+	}
+
+	encode zstd gzip
+	root /home/site_51/on-example-org/current/public
+
+	request_body {
+		max_size 64MB
+	}
+
+	# `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	route {
+		# Never served and never run, also when an app lets visitors upload them.
+		@dotfile {
+			path_regexp /\.
+			not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+		}
+		respond @dotfile 404
+		@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+		respond @php 404
+
+		@asset {
+			file {path}
+			not path */
+		}
+		file_server @asset
+
+		# The app's one entry answers everything else.
+		rewrite * /index.php
+		reverse_proxy unix//run/on-example-org-web.sock {
+			transport fastcgi {
+				split .php
+				# PHP sees the release and not `current`, so a request never mixes two.
+				resolve_root_symlink
+			}
+			# systemd holds the socket during a restart, so this helps only while
+			# the site starts for the first time.
+			lb_try_duration 10s
+			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
+		}
+	}
+}
+
+=== /etc/caddy/sites/watch-example-org.caddy
+# Managed by Sokmo: watch.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/watch-example-org.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+watch.example.org {
+	# Protection: pages that only scanners ask for. The log has only these, without query and headers.
+	log {
+		output file /var/log/caddy/sokmo-refused.log {
+			roll_size 1MiB
+			roll_keep 1
+			roll_uncompressed
+		}
+		format filter {
+			request>headers delete
+			request>tls delete
+			resp_headers delete
+			request>uri regexp \?.* ""
+		}
+	}
+	@sokmo_other not path_regexp `(?i)/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)`
+	log_skip @sokmo_other
+
+	encode zstd gzip
+	root /home/site_52/watch-example-org/current/public
+
+	request_body {
+		max_size 64MB
+	}
+
+	# `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	route {
+		# Never served and never run, also when an app lets visitors upload them.
+		@dotfile {
+			path_regexp /\.
+			not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+		}
+		respond @dotfile 404
+		@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+		respond @php 404
+
+		@asset {
+			file {path}
+			not path */
+		}
+		file_server @asset
+
+		# The app's one entry answers everything else.
+		rewrite * /index.php
+		reverse_proxy unix//run/watch-example-org-web.sock {
+			transport fastcgi {
+				split .php
+				# PHP sees the release and not `current`, so a request never mixes two.
+				resolve_root_symlink
+			}
+			# systemd holds the socket during a restart, so this helps only while
+			# the site starts for the first time.
+			lb_try_duration 10s
+			lb_try_interval 250ms
+			# Only while it cannot connect. PHP ends a request that takes too long or
+			# too much memory, and the same one again would do the same.
+			lb_retry_match expression false
+		}
+	}
+}
+
+=== /etc/caddy/sites/app-example-com.caddy
+# Managed by Sokmo: app.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/app-example-com.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+app.example.com {
+	# Protection: pages that only scanners ask for. The log has only these, without query and headers.
+	log {
+		output file /var/log/caddy/sokmo-refused.log {
+			roll_size 1MiB
+			roll_keep 1
+			roll_uncompressed
+		}
+		format filter {
+			request>headers delete
+			request>tls delete
+			resp_headers delete
+			request>uri regexp \?.* ""
+		}
+	}
+	@sokmo_other not path_regexp `(?i)^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)|/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+	log_skip @sokmo_other
+	route {
+		@sokmo_gone path_regexp `(?i)^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)|/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+		route @sokmo_gone {
+			header Cache-Control no-store
+			header Content-Type "text/html; charset=utf-8"
+			@sokmo_json header_regexp Accept (?i)[/+]json
+			header @sokmo_json Content-Type application/json
+			respond @sokmo_json `{"message":"This page does not exist."}` 404
+			respond `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>` 404
+		}
+	}
+
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8053 {
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+		lb_retry_match expression false
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+=== /etc/caddy/sites/pages-example-net.caddy
+# Managed by Sokmo: pages.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/caddy/sites/pages-example-net.caddy (imported by /etc/caddy/Caddyfile).
+# Caddy gets and renews the HTTPS certificate for each name once its DNS points
+# here, and redirects HTTP to HTTPS. The first name is the site's domain; the
+# others are its aliases, which serve the same app.
+pages.example.net {
+	# Visitors come through Cloudflare. Its header counts only from Cloudflare's own networks.
+	@sokmo_front {
+		import /etc/caddy/cloudflare.caddy
+		header_regexp visitor CF-Connecting-IP ^[0-9A-Fa-f:.]+$
+	}
+	route {
+		vars client_ip {remote_host}
+		vars @sokmo_front client_ip {re.visitor.0}
+	}
+
+	# Protection: pages that only scanners ask for. The log has only these, without query and headers.
+	log {
+		output file /var/log/caddy/sokmo-refused.log {
+			roll_size 1MiB
+			roll_keep 1
+			roll_uncompressed
+		}
+		format filter {
+			request>headers delete
+			request>tls delete
+			resp_headers delete
+			request>uri regexp \?.* ""
+		}
+	}
+	@sokmo_other not path_regexp `(?i)/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+	log_skip @sokmo_other
+	route {
+		@sokmo_gone path_regexp `(?i)/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+		route @sokmo_gone {
+			header Cache-Control no-store
+			header Content-Type "text/html; charset=utf-8"
+			@sokmo_json header_regexp Accept (?i)[/+]json
+			header @sokmo_json Content-Type application/json
+			respond @sokmo_json `{"message":"This page does not exist."}` 404
+			respond `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>` 404
+		}
+	}
+
+	encode zstd gzip
+
+	# Caddy sets X-Forwarded-For, -Proto and -Host. The app must trust
+	# 127.0.0.1 as a proxy to see the visitor's IP and the https scheme.
+	reverse_proxy 127.0.0.1:8054 {
+		header_up X-Forwarded-For {client_ip}
+		header_up CF-Connecting-IP {client_ip}
+		transport http {
+			# Below the app's idle timeout (75 s for Laravel for Rust, 2 minutes
+			# for Laravel for Go), so Caddy never reuses a connection the app is
+			# closing. Caddy's own default is 2 minutes.
+			keepalive 60s
+		}
+
+		# A deploy restarts the app with `systemctl restart`: the old process
+		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
+		# port. While nothing listens, Caddy cannot connect and would answer 502.
+		# Instead it holds each request and tries again every 250 ms for up to
+		# 10 s. A request whose connection failed never reached the app, so it
+		# is always retried. One that reached the app is not: Caddy would send a
+		# GET that the app cuts off again and again, for all of the 10 s. A
+		# request still waiting after 10 s gets the 502.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+		lb_retry_match expression false
+	}
+
+	# The app already sends X-Frame-Options and X-Content-Type-Options, so
+	# they are not repeated here. `?` keeps any value the app sets itself.
+	header {
+		?Strict-Transport-Security "max-age=31536000"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+=== /etc/caddy/sites/_visitors.caddy
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# Caddy answers the names of the sites, and the questions of certificate authorities, before this.
+http:// {
+	@sokmo_address not header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_address {
+		request_header Host on.example.org
+		@sokmo_other not path_regexp `(?i)^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)|/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+		log_skip @sokmo_other
+		route {
+			@sokmo_gone path_regexp `(?i)^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)|/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+			route @sokmo_gone {
+				header Cache-Control no-store
+				header Content-Type "text/html; charset=utf-8"
+				@sokmo_json header_regexp Accept (?i)[/+]json
+				header @sokmo_json Content-Type application/json
+				respond @sokmo_json `{"message":"This page does not exist."}` 404
+				respond `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>` 404
+			}
+		}
+
+		encode zstd gzip
+		root /home/site_51/on-example-org/current/public
+
+		request_body {
+			max_size 64MB
+		}
+
+		header {
+			?Referrer-Policy "strict-origin-when-cross-origin"
+			?X-Content-Type-Options "nosniff"
+			?X-Frame-Options "SAMEORIGIN"
+			-Server
+		}
+
+		route {
+			@dotfile {
+				path_regexp /\.
+				not path_regexp ^/\.well-known(/[^./][^/]*)*/?$
+			}
+			respond @dotfile 404
+			@php path_regexp (?i)\.(php\d?|phps|pht|phtml|phar)(/|$)
+			respond @php 404
+
+			@asset {
+				file {path}
+				not path */
+			}
+			file_server @asset
+
+			rewrite * /index.php
+			reverse_proxy unix//run/on-example-org-web.sock {
+				transport fastcgi {
+					split .php
+					resolve_root_symlink
+				}
+				lb_try_duration 10s
+				lb_try_interval 250ms
+				lb_retry_match expression false
+			}
+		}
+	}
+	@sokmo_domain header_regexp Host ^[^\[]*[^0-9.:\[]
+	handle @sokmo_domain {
+		request_header Host app.example.com
+		@sokmo_other not path_regexp `(?i)^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)|/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+		log_skip @sokmo_other
+		route {
+			@sokmo_gone path_regexp `(?i)^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)|/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)|^/(phpmyadmin|adminer|adminer\.php)(/|$)`
+			route @sokmo_gone {
+				header Cache-Control no-store
+				header Content-Type "text/html; charset=utf-8"
+				@sokmo_json header_regexp Accept (?i)[/+]json
+				header @sokmo_json Content-Type application/json
+				respond @sokmo_json `{"message":"This page does not exist."}` 404
+				respond `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>` 404
+			}
+		}
+
+		encode zstd gzip
+
+		reverse_proxy 127.0.0.1:8053 {
+			transport http {
+				keepalive 60s
+			}
+
+			lb_try_duration 10s
+			lb_try_interval 250ms
+			lb_retry_match expression false
+		}
+
+		header {
+			?Referrer-Policy "strict-origin-when-cross-origin"
+			-Server
+		}
+	}
+	handle {
+		redir https://{host}{uri} 308
+	}
+	header -Server
+}
+

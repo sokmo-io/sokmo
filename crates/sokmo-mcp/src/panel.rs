@@ -6,6 +6,7 @@
 //!
 //! Keep credentials out of tool results except the requested one-time install command.
 
+use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::future::Future;
 
@@ -447,6 +448,18 @@ pub trait PanelApi: Send + Sync + 'static {
         caller: &Caller,
         input: SetArrival,
     ) -> impl Future<Output = Result<Arrival, PanelError>> + Send;
+    /// What the web server of a site refuses.
+    fn get_protection(
+        &self,
+        caller: &Caller,
+        site_id: i64,
+    ) -> impl Future<Output = Result<Protection, PanelError>> + Send;
+    /// Change what the web server of a site refuses.
+    fn set_protection(
+        &self,
+        caller: &Caller,
+        input: SetProtection,
+    ) -> impl Future<Output = Result<Protection, PanelError>> + Send;
     /// Queue a site's setup.
     fn create_site(
         &self,
@@ -894,6 +907,95 @@ pub struct Arrival {
     /// What to tell the person about these proxies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// What the web server does with scanners and with visitors who send too many requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtectionMode {
+    /// Nothing.
+    Off,
+    /// It counts whom it would refuse, for 7 days, and refuses nobody.
+    Watch,
+    /// It refuses them.
+    On,
+}
+
+/// Change the protection of a site. What is left out stays as it is.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetProtection {
+    /// Site from list_sites.
+    pub site_id: i64,
+    /// Start with `watch`, unless the person asks for `on`.
+    pub mode: Option<ProtectionMode>,
+    /// Refuse pages that only scanners ask for: WordPress pages, secret files and database tools. Pages that
+    /// the app has itself are left out.
+    pub scanners: Option<bool>,
+    /// The switch over both limits. They need Nginx.
+    pub limits: Option<bool>,
+    /// Sign-ins of one visitor a minute: 3, 5, 10, 15, 20, 30, 45 or 60. A limit of 5 lets 5 through at once,
+    /// then one every 12 seconds.
+    pub sign_ins_per_minute: Option<u32>,
+    /// Where the sign-in form is sent to, such as `/login`.
+    pub sign_in_path: Option<String>,
+    /// Requests of one visitor to the app a minute, without files: 60, 120, 300, 600, 1200, 2000, 3000 or 6000.
+    pub requests_per_minute: Option<u32>,
+}
+
+/// One limit of a site, for one visitor.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ProtectionLimit {
+    /// Whether it is on.
+    pub on: bool,
+    /// The number a minute.
+    pub per_minute: u32,
+    /// What it means, such as `5 at once, then one every 12 seconds`.
+    pub means: String,
+}
+
+/// The protection of a site.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Protection {
+    /// The setting. The server has it once the setup of the site is done.
+    pub mode: ProtectionMode,
+    /// `off` was set, and the server has not taken it yet, so the protection can still work there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off_waits: bool,
+    /// Since when, in RFC 3339 format. Absent while nobody ever chose one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// When Watch ends, in RFC 3339 format. After it Sokmo goes on counting until somebody decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub watch_ends_at: Option<String>,
+    /// Whether pages that only scanners ask for are refused.
+    pub scanners: bool,
+    /// Kinds of such pages that the app has itself, so they are not refused.
+    pub pages_of_the_app: Vec<String>,
+    /// The switch over both limits.
+    pub limits: bool,
+    /// Why the limits cannot work on this site, to tell the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits_need: Option<String>,
+    /// Where the sign-in form is sent to.
+    pub sign_in_path: String,
+    /// The limit for sign-ins.
+    pub sign_in: ProtectionLimit,
+    /// The sign-in limit only counts until a person has answered a question in the panel.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sign_in_only_watches: bool,
+    /// The limit for the whole site.
+    pub site: ProtectionLimit,
+    /// Requests that were refused in the last 24 hours, or would have been with `watch`, by reason.
+    pub refused_in_24_hours: BTreeMap<String, u64>,
+    /// Some of these may only have been counted: `watch` came first, and the server took `on` later that day.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub some_only_counted: bool,
+    /// What the site's server lacks, to tell the person. Until it has that, only `off` can be set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_agent: Option<String>,
+    /// A person has to look at it in the panel.
+    pub needs_a_look: bool,
 }
 
 /// A database program on a server.

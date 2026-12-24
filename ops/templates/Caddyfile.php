@@ -4,7 +4,7 @@
 # here, and redirects HTTP to HTTPS. The first name is the site's domain; the
 # others are its aliases, which serve the same app.
 {{addresses}} {
-{{arrival}}	encode zstd gzip
+{{arrival}}{{protection}}	encode zstd gzip
 	root {{base_dir}}/current/{{public}}
 
 	request_body {

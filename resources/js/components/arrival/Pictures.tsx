@@ -41,7 +41,16 @@ function Fan({ out = false, className }: { out?: boolean; className: string }) {
 }
 
 /** Three visitors go in, one address comes out. For the card, so it is as wide as the card. */
-export function OneForAll({ seen, site }: { seen: InFront; site: SiteDetail }) {
+export function OneForAll({
+    seen,
+    site,
+    end,
+}: {
+    seen: InFront;
+    site: SiteDetail;
+    /** Where the one address arrives, when that is not the site. */
+    end?: { mark: ReactNode; name: string; className: string };
+}) {
     const box =
         'flex h-(--h) min-w-0 flex-col items-center justify-center gap-2 rounded-xl border border-line-strong bg-raised px-1.5 @max-[351px]:px-0.5';
     const name =
@@ -85,10 +94,10 @@ export function OneForAll({ seen, site }: { seen: InFront; site: SiteDetail }) {
                     </span>
                     <span className="absolute inset-x-0 top-[calc(50%-1px)] h-0.5 bg-fg-subtle" />
                 </div>
-                <div className={box}>
-                    <SiteMark site={site} size={26} />
-                    <span className={name} title={site.name}>
-                        {site.name}
+                <div className={cn(box, end?.className)}>
+                    {end?.mark ?? <SiteMark site={site} size={26} />}
+                    <span className={name} title={end?.name ?? site.name}>
+                        {end?.name ?? site.name}
                     </span>
                 </div>
             </div>

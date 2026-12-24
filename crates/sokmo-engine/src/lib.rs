@@ -32,6 +32,7 @@
 //!     www_redirect: false,
 //!     redirects: Vec::new(),
 //!     arrival: Default::default(),
+//!     protection: Default::default(),
 //!     workers: Workers { count: 2, queues: vec!["high".into(), "default".into()] },
 //! };
 //! let release = Release { sha: "4f2a9c1e".into(), artifact_url: Some("https://example.net/artifact.zip".into()), build_id: None, artifact_sha256: None };
@@ -64,6 +65,7 @@ pub mod laravel_php;
 pub mod look;
 pub mod mysql;
 pub mod php;
+pub mod protection;
 pub mod provision;
 pub mod restore;
 pub mod runner;

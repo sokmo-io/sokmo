@@ -1,0 +1,971 @@
+=== /etc/nginx/sites/-protection.conf
+# Managed by Sokmo: what the protected sites share. Edits are overwritten.
+# It is here only while a site needs it, and comes before the files of the sites.
+
+# Each site sets these for itself.
+map "" $sokmo_site { default ""; }
+map "" $sokmo_part { default ""; }
+map "" $sokmo_here { default ""; }
+map "" $sokmo_files { default ""; }
+map "" $sokmo_stop { default ""; }
+map "" $sokmo_free_sign_in { default ""; }
+map "" $sokmo_free_site { default ""; }
+map "" $sokmo_wait_sign_in { default ""; }
+map "" $sokmo_wait_site { default ""; }
+
+# One visitor. With IPv6 that is a /64, because everybody at home has a whole one.
+map $binary_remote_addr $sokmo_visitor {
+    default $binary_remote_addr;
+    "~^(?s)(?<sokmo_net>.{8}).{8}$" $sokmo_net;
+}
+# An address of Cloudflare stands for thousands of visitors. It never counts, so a site that moves behind
+# Cloudflare locks nobody out before Sokmo knows.
+geo $sokmo_cloudflare {
+    default "";
+    173.245.48.0/20 1;
+    103.21.244.0/22 1;
+    103.22.200.0/22 1;
+    103.31.4.0/22 1;
+    141.101.64.0/18 1;
+    108.162.192.0/18 1;
+    190.93.240.0/20 1;
+    188.114.96.0/20 1;
+    197.234.240.0/22 1;
+    198.41.128.0/17 1;
+    162.158.0.0/15 1;
+    104.16.0.0/13 1;
+    104.24.0.0/14 1;
+    172.64.0.0/13 1;
+    131.0.72.0/22 1;
+    2400:cb00::/32 1;
+    2606:4700::/32 1;
+    2803:f800::/32 1;
+    2405:b500::/32 1;
+    2405:8100::/32 1;
+    2a06:98c0::/29 1;
+    2c0f:f248::/32 1;
+}
+
+# Pages that only scanners ask for.
+map $uri $sokmo_page {
+    default "";
+    "~*^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)" wordpress;
+    "~*/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)" secret_files;
+    "~*^/(phpmyadmin|adminer|adminer\.php)(/|$)" database_tools;
+}
+# A page loads many of these at once, and an app on a port answers them itself.
+map $uri $sokmo_asset {
+    default "";
+    "~^/(build|storage)/" 1;
+    "~*\.(css|js|mjs|map|json|webmanifest|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf)$" 1;
+}
+
+# What is empty has no limit.
+map "$sokmo_free_sign_in:$sokmo_cloudflare:$sokmo_here:$request_method" $sokmo_sign_in {
+    default "";
+    "::1:POST" "$sokmo_site:$sokmo_visitor";
+}
+map "$sokmo_free_site:$sokmo_cloudflare:$sokmo_files" $sokmo_requests {
+    default "";
+    "::" "$sokmo_site:$sokmo_part:$sokmo_visitor";
+}
+limit_req_zone $sokmo_sign_in zone=sokmo_sign_in_5:1m rate=5r/m;
+limit_req_zone $sokmo_sign_in zone=sokmo_sign_in_30:256k rate=30r/m;
+limit_req_zone $sokmo_requests zone=sokmo_site_300:4m rate=300r/m;
+limit_req_zone $sokmo_requests zone=sokmo_site_1200:448k rate=1200r/m;
+
+# The log has only what was refused, or would be: no query, no header and no body. Nginx's own log of errors
+# would have the address and the whole line of each request.
+limit_req_log_level info;
+map $limit_req_status $sokmo_over { default ""; ~^REJECTED 1; }
+map "$sokmo_stop$sokmo_over" $sokmo_log { default 1; "" ""; }
+map $sokmo_sign_in $sokmo_limit { default sign_in; "" site; }
+map $sokmo_stop $sokmo_check { default $sokmo_stop; "" $sokmo_limit; }
+map $request_uri $sokmo_path { default ""; "~^(?<sokmo_start>[^?]{1,500})" $sokmo_start; }
+log_format sokmo_refused escape=json '{"at":$msec,"site":"$sokmo_site","check":"$sokmo_check","path":"$sokmo_path","address":"$remote_addr"}';
+
+# The answers.
+map $sokmo_sign_in $sokmo_wait { default $sokmo_wait_sign_in; "" $sokmo_wait_site; }
+map $http_accept $sokmo_json { default ""; "~*[/+]json" .json; }
+
+=== /etc/nginx/sites/on-example-org.conf
+# Managed by Sokmo: on.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/on-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+# Who has no limit here.
+geo $sokmo_free_sign_in_51 {
+    default "";
+    203.0.113.80/32 1;
+    2001:db8:4f::/64 1;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name on.example.org;
+    root /home/site_51/on-example-org/current/public;
+    # In bytes. PHP allows a little more.
+    client_max_body_size 64000000;
+
+    # Protection. What all sites share is in /etc/nginx/sites/-protection.conf.
+    set $sokmo_site 51;
+    set $sokmo_part "";
+    set $sokmo_here "";
+    set $sokmo_stop "";
+    set $sokmo_files "";
+    set $sokmo_free_sign_in $sokmo_free_sign_in_51;
+    set $sokmo_free_site "";
+    set $sokmo_wait_sign_in 12;
+    set $sokmo_wait_site 2;
+    if ($uri ~ "^(/invoices(/|$)|/hooks/v1\.2$)") {
+        set $sokmo_free_site 1;
+    }
+    # Whoever checks the site's health has a count of its own.
+    if ($uri = "/up") {
+        set $sokmo_part up;
+    }
+    if ($sokmo_page ~ "^(wordpress|secret_files|database_tools)$") {
+        set $sokmo_stop $sokmo_page;
+    }
+    if ($sokmo_stop) {
+        rewrite ^ /.sokmo-gone$sokmo_json last;
+    }
+    limit_req_status 429;
+    error_page 429 /.sokmo-busy$sokmo_json;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-error;
+    access_log /var/lib/sokmo/refused/requests.log sokmo_refused buffer=64k flush=5s if=$sokmo_log;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # Only a POST here is a sign-in. Everything else goes on to the limit of the whole site.
+    location = "/login" {
+        set $sokmo_here 1;
+        limit_req zone=sokmo_sign_in_5 burst=4 nodelay;
+        try_files /.none @app;
+    }
+
+    location = /.sokmo-gone {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>';
+    }
+    location = /.sokmo-gone.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '{"message":"This page does not exist."}';
+    }
+    location = /.sokmo-busy {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Too many requests. Try again in $sokmo_wait seconds.</title><p>Too many requests. Try again in $sokmo_wait seconds.</p></html>';
+    }
+    location = /.sokmo-busy.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '{"message":"Too many requests. Try again in $sokmo_wait seconds."}';
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        limit_req zone=sokmo_site_300 burst=299 nodelay;
+        fastcgi_pass unix:/run/on-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name on.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/watch-example-org.conf
+# Managed by Sokmo: watch.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/watch-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name watch.example.org;
+    root /home/site_52/watch-example-org/current/public;
+    # In bytes. PHP allows a little more.
+    client_max_body_size 64000000;
+
+    # Protection. What all sites share is in /etc/nginx/sites/-protection.conf.
+    set $sokmo_site 52;
+    set $sokmo_part "";
+    set $sokmo_here "";
+    set $sokmo_stop "";
+    set $sokmo_files "";
+    set $sokmo_free_sign_in "";
+    set $sokmo_free_site "";
+    set $sokmo_wait_sign_in 12;
+    set $sokmo_wait_site 2;
+    # Whoever checks the site's health has a count of its own.
+    if ($uri = "/up") {
+        set $sokmo_part up;
+    }
+    if ($sokmo_page ~ "^(secret_files)$") {
+        set $sokmo_stop $sokmo_page;
+    }
+    # It only counts.
+    limit_req_dry_run on;
+    access_log /var/lib/sokmo/refused/requests.log sokmo_refused buffer=64k flush=5s if=$sokmo_log;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    # Only a POST here is a sign-in. Everything else goes on to the limit of the whole site.
+    location = "/login" {
+        set $sokmo_here 1;
+        limit_req zone=sokmo_sign_in_5 burst=4 nodelay;
+        try_files /.none @app;
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        limit_req zone=sokmo_site_300 burst=299 nodelay;
+        fastcgi_pass unix:/run/watch-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name watch.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/app-example-com.conf
+# Managed by Sokmo: app.example.com. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/app-example-com.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-app-example-com {
+    server 127.0.0.1:8053 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/app-example-com-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name app.example.com;
+
+    # Protection. What all sites share is in /etc/nginx/sites/-protection.conf.
+    set $sokmo_site 53;
+    set $sokmo_part "";
+    set $sokmo_here "";
+    set $sokmo_stop "";
+    set $sokmo_files $sokmo_asset;
+    set $sokmo_free_sign_in "";
+    set $sokmo_free_site "";
+    set $sokmo_wait_sign_in 2;
+    set $sokmo_wait_site 2;
+    # Whoever checks the site's health has a count of its own.
+    if ($uri = "/healthz") {
+        set $sokmo_part up;
+    }
+    if ($sokmo_page ~ "^(wordpress|secret_files|database_tools)$") {
+        set $sokmo_stop $sokmo_page;
+    }
+    if ($sokmo_stop) {
+        rewrite ^ /.sokmo-gone$sokmo_json last;
+    }
+    limit_req_status 429;
+    error_page 429 /.sokmo-busy$sokmo_json;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-error;
+    access_log /var/lib/sokmo/refused/requests.log sokmo_refused buffer=64k flush=5s if=$sokmo_log;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        limit_req zone=sokmo_site_1200 burst=1199 nodelay;
+        proxy_pass http://sokmo-app-example-com;
+    }
+
+    # Only a POST here is a sign-in. Everything else goes on to the limit of the whole site.
+    location = "/login" {
+        set $sokmo_here 1;
+        limit_req zone=sokmo_sign_in_30 burst=29 nodelay;
+        limit_req_dry_run on;
+        try_files /.none @sokmo_app;
+    }
+
+    location = /.sokmo-gone {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>';
+    }
+    location = /.sokmo-gone.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '{"message":"This page does not exist."}';
+    }
+    location = /.sokmo-busy {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Too many requests. Try again in $sokmo_wait seconds.</title><p>Too many requests. Try again in $sokmo_wait seconds.</p></html>';
+    }
+    location = /.sokmo-busy.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '{"message":"Too many requests. Try again in $sokmo_wait seconds."}';
+    }
+
+    location @sokmo_app {
+        js_header_filter sokmo.quiet;
+        limit_req zone=sokmo_site_1200 burst=1199 nodelay;
+        proxy_pass http://sokmo-app-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name app.example.com;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/pages-example-net.conf
+# Managed by Sokmo: pages.example.net. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/pages-example-net.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-pages-example-net {
+    server 127.0.0.1:8054 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/pages-example-net-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name pages.example.net;
+
+    # Visitors come through Cloudflare. Its header counts only from Cloudflare's own networks.
+    include /etc/nginx/cloudflare.conf;
+    real_ip_header CF-Connecting-IP;
+
+    # Protection. What all sites share is in /etc/nginx/sites/-protection.conf.
+    set $sokmo_site 54;
+    set $sokmo_part "";
+    set $sokmo_here "";
+    set $sokmo_stop "";
+    set $sokmo_files $sokmo_asset;
+    set $sokmo_free_sign_in "";
+    set $sokmo_free_site "";
+    set $sokmo_wait_sign_in 2;
+    set $sokmo_wait_site 2;
+    # Whoever checks the site's health has a count of its own.
+    if ($uri = "/up") {
+        set $sokmo_part up;
+    }
+    if ($sokmo_page ~ "^(secret_files|database_tools)$") {
+        set $sokmo_stop $sokmo_page;
+    }
+    if ($sokmo_stop) {
+        rewrite ^ /.sokmo-gone$sokmo_json last;
+    }
+    limit_req_status 429;
+    error_page 429 /.sokmo-busy$sokmo_json;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-error;
+    access_log /var/lib/sokmo/refused/requests.log sokmo_refused buffer=64k flush=5s if=$sokmo_log;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Upgrade $sokmo_upgrade;
+        proxy_set_header Connection $sokmo_connection;
+        proxy_set_header CF-Connecting-IP $remote_addr;
+        proxy_pass http://sokmo-pages-example-net;
+    }
+
+    location = /.sokmo-gone {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>';
+    }
+    location = /.sokmo-gone.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '{"message":"This page does not exist."}';
+    }
+    location = /.sokmo-busy {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Too many requests. Try again in $sokmo_wait seconds.</title><p>Too many requests. Try again in $sokmo_wait seconds.</p></html>';
+    }
+    location = /.sokmo-busy.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '{"message":"Too many requests. Try again in $sokmo_wait seconds."}';
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name pages.example.net;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/nginx/sites/_visitors.conf
+# Managed by Sokmo: visitors who come to this server but not to a site. Edits are overwritten.
+# The names of the sites stand in their own files, and those come first.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[0-9.]+$ ~^\[;
+    root /home/site_51/on-example-org/current/public;
+    client_max_body_size 64000000;
+
+    set $sokmo_site 51;
+    set $sokmo_part "";
+    set $sokmo_here "";
+    set $sokmo_stop "";
+    set $sokmo_files "";
+    set $sokmo_free_sign_in "";
+    set $sokmo_free_site "";
+    set $sokmo_wait_sign_in 12;
+    set $sokmo_wait_site 2;
+    if ($uri ~ "^(/invoices(/|$)|/hooks/v1\.2$)") {
+        set $sokmo_free_site 1;
+    }
+    if ($uri = "/up") {
+        set $sokmo_part up;
+    }
+    if ($sokmo_page ~ "^(wordpress|secret_files|database_tools)$") {
+        set $sokmo_stop $sokmo_page;
+    }
+    if ($sokmo_stop) {
+        rewrite ^ /.sokmo-gone$sokmo_json last;
+    }
+    limit_req_status 429;
+    error_page 429 /.sokmo-busy$sokmo_json;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-error;
+    access_log /var/lib/sokmo/refused/requests.log sokmo_refused buffer=64k flush=5s if=$sokmo_log;
+
+    disable_symlinks if_not_owner;
+
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        gzip_static on;
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    location = "/login" {
+        set $sokmo_here 1;
+        limit_req zone=sokmo_sign_in_5 burst=4 nodelay;
+        try_files /.none @app;
+    }
+
+    location = /.sokmo-gone {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>';
+    }
+    location = /.sokmo-gone.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '{"message":"This page does not exist."}';
+    }
+    location = /.sokmo-busy {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Too many requests. Try again in $sokmo_wait seconds.</title><p>Too many requests. Try again in $sokmo_wait seconds.</p></html>';
+    }
+    location = /.sokmo-busy.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '{"message":"Too many requests. Try again in $sokmo_wait seconds."}';
+    }
+
+    location @app {
+        js_header_filter sokmo.quiet;
+        limit_req zone=sokmo_site_300 burst=299 nodelay;
+        fastcgi_pass unix:/run/on-example-org-web.sock;
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME on.example.org;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTP_HOST on.example.org;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST on.example.org;
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^[^\[]*[^0-9.\[];
+    set $sokmo_site 53;
+    set $sokmo_part "";
+    set $sokmo_here "";
+    set $sokmo_stop "";
+    set $sokmo_files $sokmo_asset;
+    set $sokmo_free_sign_in "";
+    set $sokmo_free_site "";
+    set $sokmo_wait_sign_in 2;
+    set $sokmo_wait_site 2;
+    if ($uri = "/healthz") {
+        set $sokmo_part up;
+    }
+    if ($sokmo_page ~ "^(wordpress|secret_files|database_tools)$") {
+        set $sokmo_stop $sokmo_page;
+    }
+    if ($sokmo_stop) {
+        rewrite ^ /.sokmo-gone$sokmo_json last;
+    }
+    limit_req_status 429;
+    error_page 429 /.sokmo-busy$sokmo_json;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-error;
+    access_log /var/lib/sokmo/refused/requests.log sokmo_refused buffer=64k flush=5s if=$sokmo_log;
+
+    add_header Referrer-Policy $sokmo_referrer always;
+    proxy_set_header Host app.example.com;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host app.example.com;
+    proxy_set_header Upgrade $sokmo_upgrade;
+    proxy_set_header Connection $sokmo_connection;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        limit_req zone=sokmo_site_1200 burst=1199 nodelay;
+        proxy_pass http://sokmo-app-example-com;
+    }
+
+    location = "/login" {
+        set $sokmo_here 1;
+        limit_req zone=sokmo_sign_in_30 burst=29 nodelay;
+        limit_req_dry_run on;
+        try_files /.none @sokmo_app;
+    }
+
+    location = /.sokmo-gone {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>';
+    }
+    location = /.sokmo-gone.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '{"message":"This page does not exist."}';
+    }
+    location = /.sokmo-busy {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Too many requests. Try again in $sokmo_wait seconds.</title><p>Too many requests. Try again in $sokmo_wait seconds.</p></html>';
+    }
+    location = /.sokmo-busy.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '{"message":"Too many requests. Try again in $sokmo_wait seconds."}';
+    }
+
+    location @sokmo_app {
+        js_header_filter sokmo.quiet;
+        limit_req zone=sokmo_site_1200 burst=1199 nodelay;
+        proxy_pass http://sokmo-app-example-com;
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+

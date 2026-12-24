@@ -487,8 +487,21 @@ export function calendarDay(date: string, now: Date = new Date()): string {
 
 /** "Wed 17 Dec", of a date without a time. */
 export function calendarNight(date: string): string {
-    const weekday = new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
-    return `${weekday} ${calendarDay(date)}`;
+    return `${calendarWeekday(date)} ${calendarDay(date)}`;
+}
+
+/** "Fri" of a calendar day such as 2026-12-18. */
+export function calendarWeekday(date: string): string {
+    return new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
+}
+
+/** The calendar day of a moment in a time zone, such as 2026-12-18. A zone that nobody knows counts as UTC. */
+export function calendarDayIn(zone: string, value: string): string {
+    try {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(value));
+    } catch {
+        return new Date(value).toISOString().slice(0, 10);
+    }
 }
 
 /** The local calendar day of a timestamp, as a stable key ("2026-12-19"). */

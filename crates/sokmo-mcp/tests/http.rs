@@ -288,6 +288,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
             "deploy_site",
             "dns_status",
             "get_env",
+            "get_protection",
             "inspect_repository",
             "list_branches",
             "list_env",
@@ -304,6 +305,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
             "server_security",
             "set_arrival",
             "set_env",
+            "set_protection",
             "set_visitors",
             "site_status",
         ]

@@ -761,6 +761,11 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
                 });
                 report.step("Cloudflare", ready);
             }
+            // Without a known web server, the step above says it.
+            let protects = role.has_sites() && web_server(host).is_ok();
+            if protects {
+                report.step("protection", crate::protection::configure(host, &records));
+            }
             for record in &records {
                 report.step(
                     &format!("site {}", record.site.id),
@@ -769,6 +774,9 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
             }
             if role.has_sites() {
                 report.step("visitors", crate::visitors::refresh(host, &records, port, None));
+            }
+            if protects {
+                report.step("shared protection", crate::protection::refresh(host, &records));
             }
         }
         Err(error) => report.step("registry", Err(error)),
@@ -831,7 +839,7 @@ fn tune_web_server(host: &impl Host, web_server: WebServer) -> Result<()> {
     next.warning.map_or(Ok(()), |warning| bail!(warning))
 }
 
-fn reconcile(
+pub(crate) fn reconcile(
     host: &impl Host,
     record: &registry::Record,
     records: &[registry::Record],

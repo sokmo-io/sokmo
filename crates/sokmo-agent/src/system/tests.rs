@@ -212,6 +212,14 @@ struct Machine {
     php: Cell<bool>,
     php_lock: std::cell::OnceCell<tempfile::NamedTempFile>,
     locks: std::cell::OnceCell<tempfile::TempDir>,
+    /// The file system in memory for what Nginx refused. With `no_mount` it cannot start.
+    mounted: Cell<bool>,
+    no_mount: Cell<bool>,
+    links: RefCell<BTreeMap<String, String>>,
+    /// What the web server wrote.
+    refused: RefCell<Vec<u8>>,
+    /// The web server refuses the file of the first site when this is in it.
+    bad_site: Cell<Option<&'static str>>,
 }
 
 const POOL: &str = "/etc/systemd/system/app-1-web.conf";
@@ -251,7 +259,7 @@ impl Machine {
 impl Host for Machine {
     fn records(&self) -> Result<Vec<registry::Record>> {
         let files = self.files.borrow();
-        let records = [1, 2].into_iter().filter_map(|id| files.get(&registry::path(id)));
+        let records = [1, 2, 3].into_iter().filter_map(|id| files.get(&registry::path(id)));
         records
             .filter(|_| self.known.get())
             .map(|text| {
@@ -280,8 +288,42 @@ impl Host for Machine {
     fn check_directory(&self, _: &str) -> Result<()> {
         Ok(())
     }
-    fn config(&self, path: &str) -> Result<Option<String>> {
+    fn link(&self, folder: &str, links: &BTreeMap<String, String>) -> Result<()> {
+        if folder != "/var/lib/sokmo/refused" {
+            return crate::host::link(self, folder, links);
+        }
+        assert!(!self.mounted.get(), "the link belongs under the mount");
+        self.calls.borrow_mut().push(format!("link {folder}"));
+        self.links.replace(links.clone());
+        Ok(())
+    }
+    fn entries(&self) -> Result<Vec<(String, Result<registry::Record>)>> {
+        Ok(self
+            .records()?
+            .into_iter()
+            .map(|r| (r.site.id.to_string(), Ok(r)))
+            .collect())
+    }
+    fn refused(&self, _: WebServer) -> Result<crate::protection::Lines> {
+        let mut lines = crate::protection::Lines::default();
+        lines.text = self.refused.borrow().clone();
+        Ok(lines)
+    }
+    fn forget_refused(&self, _: &crate::protection::Lines) -> Result<()> {
+        self.refused.take();
+        Ok(())
+    }
+    fn config_lossy(&self, path: &str) -> Result<Option<String>> {
         Ok(self.files.borrow().get(path).cloned())
+    }
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        let text = self.files.borrow().get(path).cloned();
+        // Stands for a byte that is no UTF-8.
+        ensure!(
+            !text.as_ref().is_some_and(|text| text.contains('\u{FFFD}')),
+            "stream did not contain valid UTF-8"
+        );
+        Ok(text)
     }
     fn exists(&self, path: &str) -> Result<bool> {
         Ok(path.ends_with("pg_stat_statements.so")
@@ -333,6 +375,18 @@ impl Host for Machine {
         if !self.reject.get().is_empty() && call.contains(self.reject.get()) {
             bail!("rejected {call}")
         }
+        if let Some(bad) = self
+            .bad_site
+            .get()
+            .filter(|_| matches!(program, "/usr/bin/caddy" | "/usr/sbin/nginx"))
+        {
+            let files = self.files.borrow();
+            let site = |path: &str| path.starts_with("/etc/") && path.contains("/sites/app-1.");
+            ensure!(
+                !files.iter().any(|(path, text)| site(path) && text.contains(bad)),
+                "bad file of a site"
+            );
+        }
         // It only ends a program that takes too long.
         let (program, args) = match args {
             [_, _, asked, rest @ ..] if program == "/usr/bin/timeout" && *asked == "/usr/sbin/runuser" => {
@@ -373,6 +427,22 @@ impl Host for Machine {
             }
         }
         let output = match (program, args[0]) {
+            (SYSTEMCTL, action) if args.last() == Some(&"var-lib-sokmo-refused.mount") => match action {
+                "enable" => {
+                    ensure!(!self.no_mount.get(), "Unit entered failed state.");
+                    assert!(!self.links.borrow().is_empty(), "nothing is there when it fails");
+                    self.mounted.set(true);
+                    ""
+                }
+                "disable" => {
+                    self.mounted.set(false);
+                    ""
+                }
+                "is-enabled" if self.mounted.get() => "enabled",
+                "is-active" if self.mounted.get() => "active",
+                _ => "inactive",
+            },
+            ("/usr/sbin/runuser", _) if args[1] == "caddy" => "",
             ("/usr/sbin/nft", "-c") => {
                 assert_eq!(args, ["-c", "-f", guard::RULES]);
                 ""
@@ -434,9 +504,9 @@ impl Host for Machine {
                     ""
                 }
             }
-            ("/usr/bin/getent", "passwd") if args.get(1) == Some(&"shop_2") => "",
+            ("/usr/bin/getent", "passwd") if matches!(args.get(1), Some(&"shop_2" | &"shop_3")) => "",
             ("/usr/bin/getent", "group") if args[1] == self.group.get() => "occupied:x:1237:",
-            ("/usr/bin/getent", "group") if matches!(args[1], "shop" | "shop_2") => "",
+            ("/usr/bin/getent", "group") if matches!(args[1], "shop" | "shop_2" | "shop_3") => "",
             ("/usr/bin/getent", "group") if args[1] == "1236" => "shop:x:1236:",
             ("/usr/bin/id", _) if args[1] == "shop" => {
                 if self.joined.get() {
@@ -3859,4 +3929,612 @@ fn golden(name: &str, out: &str) -> Result<()> {
     }
     assert!(out == fs::read_to_string(path)?);
     Ok(())
+}
+
+mod protected {
+    use sokmo_engine::protection::{Check, Mode, Protection, SETTINGS_LOST, SignInLimit, SiteLimit};
+    use sokmo_engine::{CloudflareNetworks, Network};
+
+    use super::*;
+
+    const SETTINGS: &str = "/var/lib/sokmo/sites/1.protection";
+    const ROWS: &str = "/var/lib/sokmo/sites/1.refused";
+    const LINE: &str = r#"{"at":1.5,"site":"1","check":"wordpress","path":"/wp-login.php","address":"203.0.113.9"}
+"#;
+    const SHARED: &str = "/etc/nginx/sites/-protection.conf";
+    const MOUNT: &str = "/etc/systemd/system/var-lib-sokmo-refused.mount";
+
+    fn all_on() -> Protection {
+        Protection {
+            mode: Mode::On,
+            pages: Check::PAGES.into(),
+            health_path: None,
+            sign_in: Some(SignInLimit {
+                path: "/login".into(),
+                per_minute: 5,
+                only_watches: false,
+                allowed: Vec::new(),
+            }),
+            site: Some(SiteLimit {
+                per_minute: 300,
+                allowed: Vec::new(),
+                paths: Vec::new(),
+            }),
+        }
+    }
+
+    fn spec(web_server: WebServer, arrival: Arrival) -> sokmo_engine::agent::SiteSpec {
+        sokmo_engine::agent::SiteSpec {
+            web_server,
+            arrival: Some(arrival),
+            ..php_spec(1)
+        }
+    }
+
+    fn server(web_server: WebServer) -> Result<Machine> {
+        let host = match web_server {
+            WebServer::Nginx => nginx_server()?,
+            WebServer::Caddy => {
+                let host = Machine::default();
+                host.php.set(true);
+                host.install("/var/lib/sokmo/role.json", Some("\"app\""))?;
+                host.install(CADDY, Some(OLD_CADDY))?;
+                host
+            }
+        };
+        crate::apply(&host, spec(web_server, Arrival::Direct), &[])?;
+        host.known.set(true);
+        host.calls.take();
+        Ok(host)
+    }
+
+    fn set(host: &Machine, protection: &Protection) -> Result<()> {
+        crate::protection::apply(host, 1, protection, &host.records()?, None)
+    }
+
+    fn file(host: &Machine) -> Result<String> {
+        let web_server = web_server(host)?;
+        let site = host.records()?[0].site.target()?;
+        let path = registry::render(host, &site)?.site.path;
+        assert!(path.contains(if web_server == WebServer::Nginx {
+            "nginx"
+        } else {
+            "caddy"
+        }));
+        Ok(host.config(&path)?.unwrap())
+    }
+
+    fn hits(host: &Machine) -> Result<u64> {
+        let hours = &crate::protection::sums(host, 0)?.sites[0].hours;
+        Ok(hours
+            .values()
+            .filter_map(|hour| hour.refused.get(&Check::Wordpress))
+            .sum())
+    }
+
+    fn names(host: &Machine) -> BTreeSet<String> {
+        host.files.borrow().keys().cloned().collect()
+    }
+
+    #[test]
+    fn off_brings_every_file_back_byte_by_byte() -> Result<()> {
+        for web_server in [WebServer::Nginx, WebServer::Caddy] {
+            let host = server(web_server)?;
+            let before = host.files.borrow().clone();
+            set(&host, &all_on())?;
+            assert_ne!(
+                file(&host)?,
+                before[&registry::render(&host, &host.records()?[0].site.target()?)?.site.path]
+            );
+            assert_eq!(host.exists(SHARED)?, web_server == WebServer::Nginx);
+            assert_eq!(host.mounted.get(), web_server == WebServer::Nginx);
+            // The same again changes nothing.
+            host.calls.take();
+            set(&host, &all_on())?;
+            let calls = host.calls.take().join("\n");
+            assert!(!calls.contains(" reload"), "{calls}");
+
+            set(&host, &Protection::default())?;
+            let after = host.files.borrow().clone();
+            for (path, text) in &before {
+                if path != &registry::path(1) {
+                    assert_eq!(after.get(path), Some(text), "{path}");
+                }
+            }
+            assert_eq!(names(&host), before.keys().cloned().collect());
+            assert!(!host.mounted.get() && host.links.borrow().is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nginx_gets_the_memory_and_the_shared_file_before_the_site() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &all_on())?;
+        let calls = host.calls.take();
+        let at = |text: &str| {
+            calls
+                .iter()
+                .position(|call| call.contains(text))
+                .context(text.to_owned())
+        };
+        let site = calls
+            .iter()
+            .position(|call| call == "write /etc/nginx/sites/app-1.conf")
+            .context("site")?;
+        let order = [
+            at("link /var/lib/sokmo/refused")?,
+            at(&format!("write {MOUNT}"))?,
+            at("daemon-reload")?,
+            at("enable --now var-lib-sokmo-refused.mount")?,
+            at(&format!("write {SHARED}"))?,
+            site,
+        ];
+        assert!(order.is_sorted(), "{order:?}\n{}", calls.join("\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn without_the_memory_the_site_is_protected_all_the_same() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        host.no_mount.set(true);
+        set(&host, &all_on())?;
+        assert!(file(&host)?.contains("limit_req zone=sokmo_sign_in_5"));
+        assert_eq!(host.links.borrow()["requests.log"], "/dev/null");
+        // The next update of the agent says it, and tries again.
+        let configured = || configure_server(&host, ProvisionRole::App, Ok((host.records().unwrap(), None)));
+        configured();
+        assert!(tuning_errors(&host).iter().any(|error| error.contains("protection")));
+        host.no_mount.set(false);
+        host.calls.take();
+        configured();
+        assert!(host.mounted.get());
+        assert!(
+            host.calls.take().iter().any(|call| call.ends_with("reload nginx")),
+            "it has the link open"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_web_server_that_refuses_the_file_of_the_site_keeps_what_was_there() -> Result<()> {
+        for web_server in [WebServer::Nginx, WebServer::Caddy] {
+            for before in [
+                Protection::default(),
+                Protection {
+                    mode: Mode::Watch,
+                    ..all_on()
+                },
+            ] {
+                let host = server(web_server)?;
+                set(&host, &before)?;
+                let files = host.files.borrow().clone();
+                // Only the check that sees the new file of the site fails, not the one of the shared file.
+                host.bad_site.set(Some(if web_server == WebServer::Nginx {
+                    "doctype"
+                } else {
+                    "@sokmo_gone"
+                }));
+                host.calls.take();
+                let mut next = all_on();
+                next.pages = vec![Check::Wordpress];
+                assert!(set(&host, &next).is_err());
+                let calls = host.calls.take();
+                assert!(
+                    calls
+                        .iter()
+                        .any(|call| call.starts_with("write /etc") && call.contains("/sites/app-1."))
+                );
+                host.bad_site.set(None);
+                for (path, text) in &files {
+                    if path != &registry::path(1) {
+                        assert_eq!(host.config(path)?.as_ref(), Some(text), "{path}");
+                    }
+                }
+                assert_eq!(names(&host), files.keys().cloned().collect());
+            }
+        }
+        Ok(())
+    }
+
+    /// The panel chooses what a site behind Cloudflare gets. Here each step alone has to be right.
+    #[test]
+    fn a_protected_site_moves_behind_cloudflare_and_back() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        let networks = "173.245.48.0/20";
+        set(&host, &all_on())?;
+        let straight = file(&host)?;
+        assert!(!straight.contains("cloudflare"));
+        let shared = host.config(SHARED)?.unwrap();
+        // While visitors should come straight, Cloudflare's own addresses never use up a limit.
+        assert!(shared.contains(networks));
+
+        crate::apply(&host, spec(WebServer::Nginx, Arrival::Cloudflare), &host.records()?)?;
+        let behind = file(&host)?;
+        assert!(behind.contains(WebServer::Nginx.cloudflare_path()));
+        assert!(behind.contains("limit_req zone=sokmo_sign_in_5"), "the settings stay");
+        assert_eq!(host.config(SHARED)?.unwrap(), shared);
+
+        crate::apply(&host, spec(WebServer::Nginx, Arrival::Direct), &host.records()?)?;
+        assert_eq!(file(&host)?, straight);
+        Ok(())
+    }
+
+    fn network(text: &str) -> Network {
+        Network::parse(text).unwrap()
+    }
+
+    fn allowing(address: &str) -> Protection {
+        let mut protection = all_on();
+        for allowed in [
+            &mut protection.sign_in.as_mut().unwrap().allowed,
+            &mut protection.site.as_mut().unwrap().allowed,
+        ] {
+            allowed.push(network(address));
+        }
+        protection
+    }
+
+    /// Everything but the record, whose copies of the files tell the way to them, and the second it was made.
+    fn state(host: &Machine) -> BTreeMap<String, String> {
+        let files = host.files.borrow().clone();
+        files
+            .into_iter()
+            .filter(|(path, _)| *path != registry::path(1) && *path != registry::began_path(1))
+            .collect()
+    }
+
+    /// Two people save at the same time, or one saves both, one right after the other.
+    #[test]
+    fn both_settings_end_the_same_whichever_comes_first() -> Result<()> {
+        let own = Arrival::Proxies(vec![network("203.0.113.7"), network("10.0.0.0/24")]);
+        for web_server in [WebServer::Nginx, WebServer::Caddy] {
+            for arrival in [Arrival::Cloudflare, own.clone()] {
+                let protection = match web_server {
+                    WebServer::Nginx => allowing("198.51.100.80"),
+                    WebServer::Caddy => Protection {
+                        sign_in: None,
+                        site: None,
+                        ..all_on()
+                    },
+                };
+                let one = server(web_server)?;
+                crate::apply(&one, spec(web_server, arrival.clone()), &one.records()?)?;
+                set(&one, &protection)?;
+                let other = server(web_server)?;
+                set(&other, &protection)?;
+                crate::apply(&other, spec(web_server, arrival.clone()), &other.records()?)?;
+                assert_eq!(state(&one), state(&other));
+                assert_eq!(file(&one)?, file(&other)?);
+
+                let text = file(&one)?;
+                let place = |what: &str| text.find(what).with_context(|| format!("no {what} in\n{text}"));
+                if web_server == WebServer::Nginx {
+                    // Both limits, and who is allowed, look at the visitor and not at the proxy.
+                    assert!(place("real_ip_header")? < place("limit_req ")?);
+                    assert!(text.contains("198.51.100.80"));
+                }
+                assert!(one.exists(&registry::arrival_path(1))? && one.exists(SETTINGS)?);
+
+                // An update of the agent changes nothing, and each goes back alone.
+                configure_server(&one, ProvisionRole::App, Ok((one.records()?, None)));
+                assert!(tuning_errors(&one).is_empty(), "{:?}", tuning_errors(&one));
+                assert_eq!(file(&one)?, text);
+                crate::apply(&one, spec(web_server, Arrival::Direct), &one.records()?)?;
+                set(&other, &Protection::default())?;
+                assert!(file(&one)?.contains("# Protection") && !file(&other)?.contains("# Protection"));
+                assert!(!one.exists(&registry::arrival_path(1))? && one.exists(SETTINGS)?);
+                assert!(other.exists(&registry::arrival_path(1))? && !other.exists(SETTINGS)?);
+                assert_eq!(other.records()?[0].site.arrival, Some(arrival));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn limits_go_on_while_nobody_knows_the_list_of_cloudflare() -> Result<()> {
+        const STATE: &str = "/var/lib/sokmo/cloudflare.json";
+        const NEW: &str = "203.0.112.0/22";
+        for damaged in [None, Some("{\"ipv4\":["), Some(r#"{"ipv4":[],"ipv6":[]}"#)] {
+            let host = server(WebServer::Nginx)?;
+            crate::apply(&host, spec(WebServer::Nginx, Arrival::Cloudflare), &host.records()?)?;
+            set(&host, &all_on())?;
+            let mut newer = CloudflareNetworks::default();
+            newer.ipv4.push(network(NEW));
+            let give = || {
+                crate::cloudflare::apply(&host, &newer)?;
+                crate::protection::refresh(&host, &host.records()?)
+            };
+            give()?;
+            let list = || Ok::<_, anyhow::Error>(host.config(WebServer::Nginx.cloudflare_path())?.unwrap());
+            let shared = || Ok::<_, anyhow::Error>(host.config(SHARED)?.unwrap());
+            let good = (list()?, shared()?, file(&host)?);
+            assert!(good.0.contains(NEW) && good.1.contains(NEW));
+
+            host.install(STATE, damaged)?;
+            // Another limit, a change of the site and an update of the agent all work.
+            let mut next = all_on();
+            next.sign_in.as_mut().unwrap().per_minute = 10;
+            set(&host, &next)?;
+            crate::apply(&host, spec(WebServer::Nginx, Arrival::Cloudflare), &host.records()?)?;
+            configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+            assert!(file(&host)?.contains("limit_req zone=sokmo_sign_in_10"));
+            assert_eq!(list()?, good.0, "who may say who a visitor is stays");
+            // The agent's own list stands in: Cloudflare is never one visitor.
+            assert!(shared()?.contains("173.245.48.0/20"));
+            assert!(crate::cloudflare::current(&host, WebServer::Nginx).is_err());
+
+            give()?;
+            set(&host, &all_on())?;
+            assert_eq!((list()?, shared()?, file(&host)?), good);
+        }
+        Ok(())
+    }
+
+    /// With both files damaged the agent changes nothing, and visitors notice nothing.
+    #[test]
+    fn two_damaged_files_leave_the_site_as_it_works() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        crate::apply(&host, spec(WebServer::Nginx, Arrival::Cloudflare), &host.records()?)?;
+        set(&host, &all_on())?;
+        let right = state(&host);
+        let arrival = registry::arrival_path(1);
+        host.install(SETTINGS, Some("{\"mode\":\"o"))?;
+        host.install(&arrival, Some("\"cloudfl"))?;
+        let damaged = state(&host);
+        assert!(host.records().is_err());
+        configure_server(&host, ProvisionRole::App, host.records().map(|records| (records, None)));
+        assert!(
+            tuning_errors(&host)
+                .iter()
+                .any(|error| error.contains("how visitors arrive"))
+        );
+        for (path, text) in damaged.iter().filter(|(path, _)| path.starts_with("/etc/")) {
+            assert_eq!(host.config(path)?.as_ref(), Some(text), "{path}");
+        }
+
+        // The one is put in order by hand, and the panel sends the other.
+        host.install(&arrival, right.get(&arrival).map(String::as_str))?;
+        let refused = crate::apply(&host, spec(WebServer::Nginx, Arrival::Cloudflare), &host.records()?).unwrap_err();
+        assert!(refused.to_string().contains(SETTINGS_LOST), "{refused:#}");
+        set(&host, &all_on())?;
+        crate::apply(&host, spec(WebServer::Nginx, Arrival::Cloudflare), &host.records()?)?;
+        for (path, text) in right.iter().filter(|(path, _)| path.contains("/sites/")) {
+            assert_eq!(host.config(path)?.as_ref(), Some(text), "{path}");
+        }
+        Ok(())
+    }
+
+    /// Such a panel sends `site apply` without a word about protection.
+    #[test]
+    fn another_change_of_the_site_keeps_its_protection() -> Result<()> {
+        for web_server in [WebServer::Nginx, WebServer::Caddy] {
+            let host = server(web_server)?;
+            set(&host, &all_on())?;
+            let mut moved = spec(web_server, Arrival::Direct);
+            moved.aliases.push("shop.example.org".into());
+            crate::apply(&host, moved, &host.records()?)?;
+            let file = file(&host)?;
+            assert!(
+                file.contains("shop.example.org") && file.contains("Protection"),
+                "{file}"
+            );
+            let record = host.config(&registry::path(1))?.unwrap();
+            assert!(!record.contains("\"protection\""), "an older agent refuses it");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_or_damaged_settings_keep_what_works_and_are_reported() -> Result<()> {
+        let wrong = serde_json::to_string(&all_on())?.replace("300", "301");
+        for web_server in [WebServer::Nginx, WebServer::Caddy] {
+            let broken = "{\"mode\":\"\u{FFFD}";
+            for damaged in [
+                None,
+                Some("{\"mode\":\"on\",\"pages\":[\"si"),
+                Some(""),
+                Some(&*wrong),
+                Some(broken),
+            ] {
+                let host = server(web_server)?;
+                set(&host, &all_on())?;
+                let right = host.files.borrow().clone();
+                host.install(SETTINGS, damaged)?;
+                configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+                assert_eq!(file(&host)?, right[&web_server.site_path("app-1")]);
+                if web_server == WebServer::Nginx {
+                    // Nobody knows which limits the file that stays uses.
+                    let shared = host.config(SHARED)?.unwrap();
+                    assert!(shared.contains("zone=sokmo_sign_in_60:") && shared.contains("zone=sokmo_site_6000:"));
+                }
+                let errors = tuning_errors(&host);
+                assert!(
+                    errors.iter().any(|error| error.contains("settings of site 1")),
+                    "{errors:?}"
+                );
+                // The panel sees that it is not there, and other work on the site goes on.
+                assert!(crate::protection::sums(&host, 0)?.sites.is_empty());
+                crate::registered(&host, &host.records()?, 1)?;
+                // A change of the site would need them.
+                let mut moved = spec(web_server, Arrival::Direct);
+                moved.aliases.push("shop.example.org".into());
+                let refused = crate::apply(&host, moved, &host.records()?).unwrap_err();
+                // As `main` prints it, and as the panel reads it.
+                let said = format!("{refused:?}");
+                assert!(said.lines().last().unwrap().contains(SETTINGS_LOST), "{said}");
+                assert_eq!(file(&host)?, right[&web_server.site_path("app-1")]);
+
+                set(&host, &all_on())?;
+                for (path, text) in &right {
+                    if path.contains("/sites/") && path != &registry::path(1) {
+                        assert_eq!(host.config(path)?.as_ref(), Some(text), "{path}");
+                    }
+                }
+                assert_eq!(crate::protection::sums(&host, 0)?.sites.len(), 1);
+            }
+        }
+        Ok(())
+    }
+
+    /// The rows of two weeks are lost then, and the counting goes on.
+    #[test]
+    fn damaged_rows_do_not_stop_the_count() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &all_on())?;
+        host.install(ROWS, Some("{\"rows\":[\"\u{FFFD}"))?;
+        host.refused.replace(LINE.into());
+        assert_eq!(hits(&host)?, 1);
+        Ok(())
+    }
+
+    /// The disk is full, or the agent stops, before the rows are saved.
+    #[test]
+    fn a_count_that_failed_is_made_again() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &all_on())?;
+        host.refused.replace(LINE.into());
+        host.reject.set(ROWS);
+        assert!(crate::protection::sums(&host, 0).is_err());
+        host.reject.set("");
+        assert_eq!(hits(&host)?, 1);
+        assert_eq!(hits(&host)?, 1, "and only once");
+        Ok(())
+    }
+
+    /// The newest goes back first: it may have taken the last room, and the older ones need it.
+    #[test]
+    fn a_count_that_failed_goes_back_in_the_reverse_order() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &all_on())?;
+        for id in [2, 3] {
+            let mut spec = sokmo_engine::agent::SiteSpec {
+                web_server: WebServer::Nginx,
+                ..php_spec(id)
+            };
+            spec.share_with = Some("owner-1".into());
+            crate::apply(&host, spec, &host.records()?)?;
+            crate::protection::apply(&host, id, &all_on(), &host.records()?, None)?;
+        }
+        let lines = |at: &str| -> String {
+            let one = LINE.replace("1.5", at);
+            (1..=3)
+                .map(|id| one.replace(r#""site":"1""#, &format!(r#""site":"{id}""#)))
+                .collect()
+        };
+        host.refused.replace(lines("1.5").into());
+        crate::protection::sums(&host, 0)?;
+        host.refused.replace(lines("2.5").into());
+        host.reject.set("/var/lib/sokmo/sites/3.refused");
+        host.calls.take();
+        assert!(crate::protection::sums(&host, 0).is_err());
+        let calls = host.calls.take();
+        let rows = calls
+            .iter()
+            .filter_map(|call| call.strip_prefix("write /var/lib/sokmo/sites/"));
+        let rows: Vec<_> = rows.filter(|name| name.ends_with(".refused")).collect();
+        assert_eq!(rows, ["1.refused", "2.refused", "2.refused", "1.refused"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_removal_that_was_cut_off_leaves_no_address_behind() -> Result<()> {
+        for web_server in [WebServer::Nginx, WebServer::Caddy] {
+            for steps in 0.. {
+                let host = server(web_server)?;
+                set(&host, &all_on())?;
+                host.save(ROWS, b"{}")?;
+                host.power.set(Some(steps));
+                let done = crate::unregister(&host, &host.records()?, 1, false).is_ok();
+                host.power.set(None);
+                crate::unregister(&host, &host.records()?, 1, false)?;
+                let left: Vec<_> = names(&host).into_iter().filter(|path| path.contains("/1.")).collect();
+                assert!(left.is_empty(), "after {steps} steps: {left:?}");
+                if done {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_removed_site_leaves_nothing_of_its_protection() -> Result<()> {
+        for web_server in [WebServer::Nginx, WebServer::Caddy] {
+            let host = server(web_server)?;
+            set(&host, &all_on())?;
+            host.save("/var/lib/sokmo/sites/1.refused", b"{}")?;
+            crate::unregister(&host, &host.records()?, 1, false)?;
+            let left: Vec<_> = names(&host)
+                .into_iter()
+                .filter(|path| ["protection", "refused"].iter().any(|word| path.contains(word)))
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+            assert!(!host.mounted.get());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_sums_have_no_address_and_the_rows_have() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(
+            &host,
+            &Protection {
+                mode: Mode::Watch,
+                ..all_on()
+            },
+        )?;
+        host.refused.replace(
+            br#"{"at":1.5,"site":"1","check":"wordpress","path":"/wp-login.php","address":"203.0.113.9"}
+{"at":1.5,"site":"99","check":"wordpress","path":"/wp-login.php","address":"203.0.113.9"}
+"#
+            .to_vec(),
+        );
+        let sums = crate::protection::sums(&host, 0)?;
+        assert_eq!(sums.sites.len(), 1);
+        let hour = sums.sites[0].hours.values().next().unwrap();
+        assert_eq!((hour.through, hour.refused[&Check::Wordpress]), (Some(0), 1));
+        assert!(!serde_json::to_string(&sums)?.contains("203.0.113"));
+        assert!(
+            crate::protection::sums(&host, sums.read_at + 7200)?.sites[0]
+                .hours
+                .is_empty()
+        );
+        let seen = crate::protection::seen(&host, 1)?;
+        assert_eq!((seen.rows.len(), seen.rows[0].count, seen.cut), (1, 1, false));
+        assert!(crate::protection::seen(&host, 99).is_err());
+        // The rows stay when somebody turns it off, and the sums ask no more about the site.
+        set(&host, &Protection::default())?;
+        assert_eq!(crate::protection::seen(&host, 1)?.rows.len(), 1);
+        assert!(crate::protection::sums(&host, 0)?.sites.is_empty());
+        Ok(())
+    }
+
+    /// Caddy's check opens the log as root.
+    #[test]
+    fn caddy_owns_its_log_before_every_check() -> Result<()> {
+        let host = server(WebServer::Caddy)?;
+        set(&host, &all_on())?;
+        let calls = host.calls.take();
+        let checks = calls.iter().filter(|call| call.contains("caddy validate")).count();
+        let touched = calls
+            .iter()
+            .filter(|call| call.contains("-u caddy -- /usr/bin/touch"))
+            .count();
+        assert!(checks > 0);
+        assert_eq!(checks, touched, "{}", calls.join("\n"));
+        // What it wrote goes with the last site. The file stays, because Caddy keeps it open.
+        host.refused.replace(LINE.into());
+        set(&host, &Protection::default())?;
+        assert!(host.refused.borrow().is_empty());
+        assert!(
+            !host
+                .calls
+                .take()
+                .iter()
+                .any(|call| call.contains("delete") || call.contains("/rm "))
+        );
+        Ok(())
+    }
 }

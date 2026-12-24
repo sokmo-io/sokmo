@@ -13,7 +13,9 @@ use serde_json::json;
 use sokmo_engine::agent;
 use sokmo_engine::arrival::ARRIVAL_AGENT;
 use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::protection::PROTECTION_AGENT;
 
+use crate::actions::site_protection::needs_agent;
 use crate::models::{ActorType, AuditLog, Runtime, Server, ServerDatabase, Site};
 use crate::services::commands::capture;
 use crate::services::remote::Connection;
@@ -115,6 +117,8 @@ pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site
         ("Sites behind a proxy".into(), ARRIVAL_AGENT)
     } else if site.arrival_reset {
         ("Sites that were behind a proxy".into(), ARRIVAL_AGENT)
+    } else if needs_agent(site) {
+        ("Protected sites".into(), PROTECTION_AGENT)
     } else if !web_server.is_default() {
         (format!("Servers with {}", web_server.name()), agent::WEB_SERVER_AGENT)
     } else if !site.redirects.is_empty() && connection.agent() {

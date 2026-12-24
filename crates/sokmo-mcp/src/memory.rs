@@ -247,6 +247,14 @@ impl PanelApi for InMemoryPanel {
         Err(PanelError::Conflict("No web server in memory".into()))
     }
 
+    async fn get_protection(&self, _: &Caller, _: i64) -> Result<crate::Protection, PanelError> {
+        Err(PanelError::Conflict("No web server in memory".into()))
+    }
+
+    async fn set_protection(&self, _: &Caller, _: crate::SetProtection) -> Result<crate::Protection, PanelError> {
+        Err(PanelError::Conflict("No web server in memory".into()))
+    }
+
     async fn list_repositories(&self, _: &Caller, _: &str) -> Result<crate::RepositoryList, PanelError> {
         Ok(crate::RepositoryList { repositories: vec![] })
     }

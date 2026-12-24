@@ -783,6 +783,7 @@ mod tests {
             www_redirect: false,
             redirects: Vec::new(),
             arrival: Default::default(),
+            protection: Default::default(),
             workers: Workers::default(),
         }
     }

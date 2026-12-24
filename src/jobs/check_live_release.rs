@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use laravel::queue::{Queueable, job};
 use laravel::time::ToSpan;
 
-use crate::actions::{deployments, releases, sites};
+use crate::actions::{deployments, releases, site_protection, sites};
 use crate::models::{Deployment, DeploymentStatus, Site, SiteStatus};
 use crate::services::remote::Remote;
 
@@ -166,6 +166,7 @@ impl CheckLiveRelease {
                     running_release: running
                 })
                 .await?;
+                site_protection::read_code(&locked).await?;
             }
             Ok(())
         })

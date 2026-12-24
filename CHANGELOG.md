@@ -7,6 +7,17 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Every site has a new tab, **Protection**. It refuses pages that only scanners ask for, such as `/.env`, or `/wp-login.php`
+on a site without WordPress, and visitors who sign in or ask far too often. It is off at first, and then no file of the
+site changes. **Watch** counts for 7 days what it would refuse and stops nobody, then you turn it on. The tab shows how many
+requests came through, what was refused and why. Choose how many sign-in tries and requests one visitor may make in a
+minute. Allow an address, a page or a kind of page, and take that back. When a limit refuses far more than usual, your team
+hears it once, and the limit stays on until you decide. **Protection** on the Sites page shows the state of all sites. The
+limits need Nginx, on Caddy only the scanner check works. Behind Cloudflare or a proxy they wait until the site says how its
+visitors arrive. The panel keeps sums for each hour and no addresses. Protection does not repair a weakness in your app.
+Agents use `get_protection` and `set_protection`. It needs sokmo-agent 0.16.0. See
+[Protection of a site](docs/protection.md).
+
 A page that was open before a deploy still finds its scripts and styles. Until now they were gone with the old release, so
 the next click in a React or Vue app could fail. A release that goes live now also gets the built files of the releases that
 Sokmo keeps, when their name has a hash. They are links and take no space. This works with the agent that your servers have.
@@ -1490,6 +1501,13 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.16.0 — not published
 
+- `protection apply` lets the web server of a site refuse pages of scanners and, with Nginx, visitors who come too often.
+  `protection sums` answers with numbers for each hour, and `protection seen` with the addresses for one site. The
+  settings are in `<id>.protection` beside the record of the site, so an older agent still works with the other sites.
+  When that file is damaged or missing, the site keeps its working web server file and the agent names it.
+- Nginx writes what it refused to a file system of 16 MB in memory, `var-lib-sokmo-refused.mount`. It is there only while
+  a site is protected. Nginx also starts without it. `php count` reads the lines every 5 minutes, and keeps 14 days and at
+  most 1,000 rows for a site.
 - A site can stand behind Cloudflare or behind own proxies. The web server takes the visitor's address from the header only
   when the connection comes from there. `cloudflare apply` puts a newer list of Cloudflare's networks into one file for all
   sites, and refuses an empty, much shorter or too wide one. Sites without the setting keep their files byte by byte.

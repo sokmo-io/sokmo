@@ -219,6 +219,8 @@ impl SiteSpec {
             www_redirect: self.www_redirect,
             redirects: self.redirects.clone(),
             arrival: self.arrival.clone().unwrap_or_default(),
+            // It goes to the agent on its own, and the agent keeps it.
+            protection: Default::default(),
             binary_name: self.binary_name.clone(),
             port: self.port,
             workers: Workers {
@@ -587,6 +589,7 @@ mod version_tests {
             www_redirect: false,
             redirects: Vec::new(),
             arrival: Default::default(),
+            protection: Default::default(),
             workers: Workers::default(),
         };
         let request = |site: &SiteTarget| {

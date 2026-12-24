@@ -201,6 +201,7 @@ jobs:
                       text=${text//"{{web_server}}"/Caddy}
                       text=${text//"{{arrival}}"/}
                       text=${text//"{{arrival_headers}}"/}
+                      text=${text//"{{protection}}"/}
                       # The engine ends every file with a newline.
                       [[ $text == *$'\n' ]] || text+=$'\n'
                       printf '%s' "$text"

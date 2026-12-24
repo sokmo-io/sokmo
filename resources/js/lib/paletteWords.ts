@@ -63,6 +63,13 @@ export const siteParts: Part[] = [
         runtime: 'php',
     },
     {
+        key: 'protection',
+        label: 'Protection of',
+        icon: 'security',
+        keywords: 'waf firewall rate limit scanner bot attack',
+        at: '/protection',
+    },
+    {
         key: 'settings',
         label: 'Settings of',
         icon: 'settings',

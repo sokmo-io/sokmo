@@ -19,6 +19,7 @@ import { ShortcutSheet, setShortcutSheet, useShortcutsChoice } from '@/component
 import { useHotkey, useHotkeysOn } from '@/hooks/useHotkeys';
 import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
+import { plural } from '@/lib/format';
 import { isFirstVisit, markVisited, trackInputModality } from '@/lib/motion';
 import { MobileNavigation } from '@/components/MobileNavigation';
 import { ariaKeys, dispatchHotkey, setHotkeysOn } from '@/lib/hotkeys';
@@ -254,6 +255,7 @@ const pageTitles: Record<string, string> = {
     'Servers/CreateDroplet': 'Add a server',
     'Sites/Index': 'Sites',
     'Sites/Create': 'Create a site',
+    'Sites/Protection': 'Protection',
     'Deployments/Index': 'Deploys',
     'Backups/Index': 'Backups',
     'Connections/Index': 'Connections',
@@ -370,7 +372,11 @@ const scopeLook: Record<Tone, { dot: string; ring: string; word: (n: ReturnType<
         dot: 'bg-danger-fg',
         ring: 'shadow-[0_0_0_3px_var(--color-danger-muted)]',
         word: (f) =>
-            f.down > 0 ? `${f.down} down` : f.serversFailed > 0 ? `${f.serversFailed} server failed` : 'failing',
+            f.down > 0
+                ? `${f.down} down`
+                : f.serversFailed > 0
+                  ? `${plural(f.serversFailed, 'server')} failed`
+                  : 'failing',
     },
     done: { dot: 'bg-done-emphasis', ring: '', word: () => 'all up' },
     neutral: { dot: 'bg-fg-subtle', ring: '', word: () => 'waiting' },

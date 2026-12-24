@@ -57,7 +57,10 @@ import type {
     NamedExtension,
     PhpExtensions,
     PhpValues,
+    ProtectionAlert,
+    ProtectionListed,
     SitePhp,
+    SiteProtection,
     SiteDomains,
     SiteRow,
     SiteStatus,
@@ -764,6 +767,42 @@ export interface SitesIndexPageProps {
     projects_hint?: boolean;
 }
 
+export interface ProtectionSite {
+    id: PublicId;
+    name: string;
+    domain: string;
+}
+
+/** Up to three of the sites that need the same, and how many there are. */
+interface SomeOf<T> {
+    total: number;
+    sites: T[];
+}
+
+export interface SitesProtectionPageProps {
+    counts: Record<ProtectionListed, number>;
+    needs: {
+        alerts: SomeOf<
+            Pick<ProtectionAlert, 'check' | 'refused' | 'before' | 'before_days'> & { site: ProtectionSite }
+        >;
+        /** Watch is over and found something that a person has to look at. */
+        to_look_at: SomeOf<ProtectionSite>;
+        /** Watch is over and found only scanners. */
+        ready: SomeOf<ProtectionSite>;
+    };
+    sites: {
+        /** The mode is null when the site has no Protection tab: it is off, and the server's agent is too old. */
+        rows: Array<ProtectionSite & { mode: ProtectionListed | null; server: { name: string; provider: string } }>;
+        page: number;
+        pages: number;
+    };
+    /** For whoever has one site: that one, instead of a list. */
+    only: {
+        site: { id: PublicId; name: string; runtime: Runtime; favicon_url?: string | null };
+        protection: SiteProtection | null;
+    } | null;
+}
+
 export interface SiteCreatePageProps {
     has_database_servers?: boolean;
     database_servers?: {
@@ -794,6 +833,7 @@ export type SiteTab =
     | 'backups'
     | 'queue'
     | 'php'
+    | 'protection'
     | 'settings';
 
 /** What the app asks for and the site does not give it, read after a deploy. */
@@ -913,6 +953,8 @@ export interface SiteShowPageProps {
     domains?: SiteDomains;
     /** How visitors reach the site, and what stands in front of its domains. */
     arrival?: SiteArrival;
+    /** The Protection tab, loaded when it opens. Null when it is off and the server's agent is too old. */
+    protection?: SiteProtection | null;
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
     env_plain?: PlainSettings;

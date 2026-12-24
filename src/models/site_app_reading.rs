@@ -2,6 +2,7 @@ use laravel::db::Json;
 use laravel::model::{BelongsTo, model};
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use sokmo_engine::protection::Check;
 
 use crate::models::{Release, Site};
 
@@ -29,6 +30,13 @@ pub struct AppFacts {
     pub jobs: bool,
     /// The release before had none.
     pub jobs_began: bool,
+    /// Pages that it has itself, although mostly scanners ask for them. `None` in a reading from before
+    /// Sokmo looked at them.
+    #[serde(default)]
+    pub pages: Option<Vec<Check>>,
+    /// Its forms are made with Livewire.
+    #[serde(default)]
+    pub livewire: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -41,6 +41,7 @@ use crate::support::writes::once;
 
 mod arrival;
 mod new_sites;
+mod protection;
 mod visitors;
 
 type Result<T> = std::result::Result<T, PanelError>;
@@ -864,6 +865,27 @@ impl PanelApi for Panel {
             .scope(async move {
                 let (user, site) = managed_site(&self.call, caller, input.site_id).await?;
                 Box::pin(arrival::set(&user, &site, input)).await
+            })
+            .await
+    }
+
+    async fn get_protection(&self, caller: &Caller, site_id: i64) -> Result<sokmo_mcp::Protection> {
+        self.context
+            .clone()
+            .scope(async move {
+                let mut site = authorized_site(&self.call, caller, site_id, false).await?;
+                site.load(Site::server).await.map_err(internal)?;
+                Box::pin(protection::of(&site)).await
+            })
+            .await
+    }
+
+    async fn set_protection(&self, caller: &Caller, input: sokmo_mcp::SetProtection) -> Result<sokmo_mcp::Protection> {
+        self.context
+            .clone()
+            .scope(async move {
+                let (user, site) = managed_site(&self.call, caller, input.site_id).await?;
+                Box::pin(protection::set(&user, &site, input)).await
             })
             .await
     }

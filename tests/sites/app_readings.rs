@@ -181,3 +181,31 @@ async fn an_extension_that_the_site_lacks_is_told_with_who_needs_it(app: Applica
     assert!(news(&app, &user, &site).await.is_null());
     Ok(())
 }
+
+/// Protection asks for it: a reading from before Sokmo looked at the pages of an app says nothing about them.
+#[laravel::test]
+async fn an_old_reading_is_made_again_for_the_pages_and_its_news_stays(app: Application) -> laravel::Result<()> {
+    let (user, site, releases, http) = php_site(&app).await?;
+    answers(&http, &composer("^8.4"), false);
+    read(&app, &site, &releases[0]).await;
+    answers(&http, &composer("^8.4"), true);
+    read(&app, &site, &releases[1]).await;
+    let queue = news(&app, &user, &site).await["queue"].clone();
+    assert!(!queue.is_null());
+
+    let mut reading = SiteAppReading::query().first_or_fail().await?;
+    let mut old = reading.facts.0.clone();
+    assert_eq!(old.pages.as_deref(), Some(&[][..]));
+    old.pages = None;
+    update!(reading {
+        facts: laravel::db::Json(old)
+    })
+    .await?;
+    answers(&http, &composer("^8.4"), true);
+    read(&app, &site, &releases[1]).await;
+    assert_eq!(http.requests().len(), 6);
+    let reading = SiteAppReading::query().first_or_fail().await?;
+    assert_eq!(reading.facts.pages.as_deref(), Some(&[][..]));
+    assert_eq!(news(&app, &user, &site).await["queue"], queue);
+    Ok(())
+}

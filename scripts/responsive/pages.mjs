@@ -16,6 +16,7 @@ import { phpExtensions } from './phpExtensions.mjs';
 import { projectStates } from './projectStates.mjs';
 import { ownPairPages } from './ownPairStates.mjs';
 import { allSecurityPages, securityPages } from './securityPages.mjs';
+import { protectionPages } from './protectionStates.mjs';
 import { pairPages } from './serverPairs.mjs';
 import { visitorPages } from './visitors.mjs';
 
@@ -1907,6 +1908,7 @@ export function pages({
             open: ['Delete site'],
         })),
         ...arrivalPages(longSite),
+        ...protectionPages(longSite),
         ...databasePages.map(({ name, ...page }) => ({ name, path: `/sites/${longSite}/database`, ...page })),
         { name: 'shop-overview', path: `/sites/${shop}` },
         {
