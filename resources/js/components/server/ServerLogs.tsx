@@ -182,6 +182,7 @@ export function ServerLogs({ page, logs }: { page: ServerShowPageProps; logs: Lo
                     source={chosen.process}
                     streams={logs.sites_live}
                     lead={picker}
+                    server={`/servers/${server.id}`}
                     onSourceChange={(next) => open(site.id, next)}
                 />
             ) : (

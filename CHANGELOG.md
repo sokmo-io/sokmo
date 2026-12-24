@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The page **Logs** of a site or a server shows when the lines came, with errors, warnings and the rest in their own colours, and
+marks when a deploy went live. Press a bar or drag over some to see only that part; the arrow keys and Enter do the same. Below it,
+**The same message, counted once** lists each kind of error and warning as one row: how often it came, when it was first and
+last there, and which parts differ. A press on a row shows its lines, with the stack traces. When one error is new and came
+often, the page says since when. All of it counts the lines that are on the page, and says how many. A short log
+shows only its lines. When a log cannot be read, the page says why and offers one step.
+
 The page of a site that is down shows **Where it stops**: visitors, the web server, the app and its database in a row, with a
 cross on the part or on the line between two parts that does not work. The frame of the server is around what lives on it. For
 this the panel asks the server when somebody opens the page: whether the web server and the app run, what the app answers there,

@@ -122,12 +122,54 @@ const logLines = Array.from({ length: 60 }, (_, n) => ({
 }));
 
 /** What a live log sends before nobody touched the page for long. */
-const liveLog = [
-    `retry: 600000\nevent: state\ndata: ${JSON.stringify({ state: 'live', waiting: 60, partial: false })}`,
-    `id: 1\nevent: lines\ndata: ${JSON.stringify({ lines: logLines, skipped: 0, start: null })}`,
-    `event: end\ndata: ${JSON.stringify({ reason: 'stopped' })}`,
-    '',
-].join('\n\n');
+const liveLogOf = (lines, reason = 'stopped') =>
+    [
+        `retry: 600000\nevent: state\ndata: ${JSON.stringify({ state: 'live', waiting: lines.length, partial: false })}`,
+        `id: 1\nevent: lines\ndata: ${JSON.stringify({ lines, skipped: 0, start: null })}`,
+        `event: end\ndata: ${JSON.stringify({ reason })}`,
+        '',
+    ].join('\n\n');
+const liveLog = liveLogOf(logLines);
+
+/** Two hours of a shop: a new error after a deploy, more kinds than fit in five rows, and a stack trace. */
+const logStart = Date.now() - 118 * 60_000;
+const logAt = (minutes) => new Date(logStart + minutes * 60_000).toISOString();
+const busyLog = Array.from({ length: 1200 }, (_, n) => {
+    const minutes = n / 10.2;
+    const id = `${(n * 7919).toString(16).padStart(8, '0')}-8a52-4a0e-9d3b-5d0c0a4b7a11`;
+    const say = (msg) => [{ t: logAt(minutes), msg }];
+    if (n > 560 && n % 16 === 3)
+        return [
+            ...say(
+                `production.ERROR: Undefined array key "${['total', 'vat', 'discount', 'weight', 'zone'][n % 5]}" {"exception":"[object] (ErrorException(code: 0)`,
+            ),
+            ...say('[stacktrace]'),
+            ...say(`#0 /srv/app/Http/Controllers/CheckoutController.php(${n}): total()`),
+        ];
+    if (n % 97 === 5) return say(`production.WARNING: Slow query: ${800 + n} ms on orders`);
+    if (n % 240 === 9)
+        return say(
+            `ERROR shop::customer_support_and_warehouse_synchronisation: ${longText}/${'0123456789'.repeat(8)} ${n}`,
+        );
+    if (n % 310 === 40) return say(`ERROR sqlx::pool: could not connect to 203.0.113.${n % 7}:5432`);
+    if (n % 400 === 41) return say(`production.WARNING: Payment ${id} took ${n} ms`);
+    if (n % 500 === 70) return say('production.ERROR: Mail to ana@example.com was refused');
+    if (n % 600 === 80) return say('production.ERROR: Disk is full');
+    return say(`GET /${logSteps[n % 7]}s/${n} 200 in ${(n * 13) % 90} ms`);
+}).flat();
+const liveDeploy = {
+    id: 'a1',
+    sha: 'b7e21d0',
+    message: 'Show the price with tax',
+    trigger: 'push',
+    actor: 'Ana',
+    status: 'succeeded',
+    cause: null,
+    findings: null,
+    restored_healthy: null,
+    duration_ms: 40_000,
+    created_at: logAt(54),
+};
 
 /** Sites on the backups pages, one in each state. */
 const coverage = ['problem', 'unplanned', 'pending', 'good', 'good', 'good', 'unplanned'].map((state, id) => ({
@@ -1512,6 +1554,35 @@ export function pages({ longSite, shop, longServer, longProject, server, provisi
                     { asked_at: null, silence: 'old_agent', room: null, log_read: false },
                 ),
             ),
+        },
+        ...Object.entries({
+            busy: { lines: busyLog },
+            kind: { lines: busyLog, press: ['Undefined array key'] },
+            more: { lines: busyLog, press: ['2 more'] },
+            // Lines as they are most of the time: long enough for the strip, with nothing wrong.
+            calm: { lines: busyLog.filter(({ msg }) => msg.startsWith('GET')) },
+            short: { lines: logLines.slice(0, 3) },
+            timeless: { lines: busyLog.slice(0, 700).map((line) => ({ ...line, t: '' })) },
+            silent: { lines: [], reason: 'silent' },
+            stopped: { lines: [], reason: 'limit-person' },
+        }).map(([name, { lines, reason, press }]) => ({
+            name: `site-logs-${name}`,
+            path: `/sites/${longSite}/logs`,
+            press,
+            props: { live_logs: true, deployments: [liveDeploy] },
+            answers: { '/logs/stream': liveLogOf(lines, reason) },
+        })),
+        {
+            name: 'site-logs-empty',
+            path: `/sites/${longSite}/logs`,
+            props: { live_logs: false },
+            answers: { '/logs/lines': { lines: [], cursor: null, missing: false } },
+        },
+        {
+            name: 'site-logs-older-agent',
+            path: `/sites/${longSite}/logs`,
+            props: { live_logs: false, deployments: [liveDeploy] },
+            answers: { '/logs/lines': { lines: busyLog.slice(-600), cursor: 's=1', missing: false } },
         },
         {
             name: 'site-app-news',
