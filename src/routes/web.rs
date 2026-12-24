@@ -7,10 +7,10 @@ use laravel::rate_limit::Limit;
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs, backups,
     confirmations, connected_services, connections, deployments, digitalocean_accounts, droplets, first_runs,
-    github_settings, invitations, oauth, overview, owner_setup, panel_releases, panel_updates, passkey_sessions,
-    passkeys, project_hints, projects, remembered_devices, search, server_agents, server_databases, server_host_keys,
-    server_log_streams, server_logs, server_maintenance, server_metric_limits, server_pairs, server_projects,
-    server_provisions, server_root_keys, server_visitors, servers, sessions, settings, site_backups,
+    found_programs, github_settings, invitations, oauth, overview, owner_setup, panel_releases, panel_updates,
+    passkey_sessions, passkeys, project_hints, projects, remembered_devices, search, server_agents, server_databases,
+    server_host_keys, server_log_streams, server_logs, server_maintenance, server_metric_limits, server_pairs,
+    server_projects, server_provisions, server_root_keys, server_visitors, servers, sessions, settings, site_backups,
     site_database_logins, site_database_passwords, site_database_people, site_deployments, site_environments,
     site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts, site_rollbacks, site_setups,
     site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections,
@@ -166,6 +166,8 @@ pub fn routes(route: &mut Router) {
         route.post("/servers/connect", connections::store);
         route.post("/servers/{server}/connect", connections::update);
         route.post("/servers/{server}/connect/confirm", connections::confirmations::store);
+        route.post("/servers/{server}/found", found_programs::store);
+        route.delete("/servers/{server}/found", found_programs::destroy);
         route.post("/servers", servers::store);
         route.get("/servers/{server}/{tab?}", servers::show);
         route

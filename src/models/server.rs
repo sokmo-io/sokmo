@@ -10,6 +10,7 @@ use laravel::time::Timestamp;
 use laravel::validation::{Field, RuleError, ValidationRule};
 use serde::{Deserialize, Serialize};
 
+use crate::actions::found_programs::Found;
 use crate::actions::php_versions::today;
 use crate::models::{
     ConnectToken, MetricAlerts, Project, Runtime, ServerDatabase, ServerMetric, Site, SiteSshKey, StepStatus, Team,
@@ -165,6 +166,9 @@ pub struct Server {
     #[default]
     #[serde(skip)]
     pub verified_root_keys: laravel::db::Json<Vec<String>>,
+    /// What ran there before Sokmo, and what a person has agreed to. `None` when nothing did.
+    #[serde(skip)]
+    pub found: Option<laravel::db::Json<Found>>,
     #[default]
     pub reboot_window: bool,
     #[default]

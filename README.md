@@ -146,6 +146,7 @@ Every planned feature is an issue on the public [roadmap board](https://github.c
 |---|---|
 | [Architecture](docs/architecture.md) | The panel, the agent, the servers and a deploy |
 | [Rust, Go and PHP versions](docs/build-versions.md) | Pinning and raising the version that builds an app |
+| [Connect servers](docs/connect-servers.md) | What a server needs, and what happens to programs that run there already |
 | [Backups](docs/backups.md) | Backing up databases on a schedule, what gets deleted, the key that opens a backup, and restoring by hand |
 | [What your panel sends out](docs/connections.md) | Every connection to the outside, why it is made and how to turn it off |
 | [What your panel keeps](docs/data.md) | How long each kind of data stays, and what is left after a site or a person is removed |

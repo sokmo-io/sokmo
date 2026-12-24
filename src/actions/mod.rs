@@ -19,6 +19,7 @@ pub mod environment_imports;
 pub mod environments;
 pub mod failed_builds;
 pub mod favicons;
+pub mod found_programs;
 pub mod health;
 pub mod incidents;
 pub mod log_sources;

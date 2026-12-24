@@ -75,6 +75,10 @@ if [[ -n $ask && ! $ask =~ $ask_re ]]; then
     fail 2 "SOKMO_TLS_ASK is not a URL on this machine: $ask"
 fi
 
+if other=$(ss -Htlnp '( sport = :80 or sport = :443 )' | grep -v '"caddy"') && [[ -n $other ]]; then
+    fail 3 "Another program already listens on port 80 or 443: $(grep -oE '"[^"]+"' <<<"$other" | sort -u | xargs)"
+fi
+
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l UCF_FORCE_CONFFOLD=1
 apt_get() {
     apt-get -q -o DPkg::Lock::Timeout=600 \

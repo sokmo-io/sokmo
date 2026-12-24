@@ -96,7 +96,7 @@ pub async fn show(Params(secret): Params<String>, request: Request) -> laravel::
     if !request.is_secure() || !valid_secret(&secret) {
         return Ok(missing());
     }
-    let Some((_, server, _)) = lookup(&secret, false).await? else {
+    let Some((token, server, _)) = lookup(&secret, false).await? else {
         return Ok(missing());
     };
     let script = render(
@@ -106,6 +106,7 @@ pub async fn show(Params(secret): Params<String>, request: Request) -> laravel::
         &server.public_id.to_string(),
         server.ssh_public_key.as_deref().or_abort(404)?,
         server.web_server,
+        ((!token.use_hostname).then_some(server.name.as_str()), server.role),
     )?;
     Ok(script
         .with_header("content-type", "text/x-shellscript")
@@ -120,7 +121,16 @@ fn render(
     id: &str,
     key: &str,
     web_server: WebServer,
+    (name, role): (Option<&str>, ServerRole),
 ) -> laravel::Result<String> {
+    // The rule of every form that names a server.
+    let safe = |name: &&str| name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    let name = name.filter(safe).unwrap_or_default();
+    let role = match role {
+        ServerRole::AppDatabase => "an app and database server",
+        ServerRole::App => "an app server",
+        ServerRole::Database => "a database server",
+    };
     if !valid_secret(secret) || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return Err(laravel::abort(404));
     }
@@ -137,6 +147,8 @@ fn render(
         .replace("@TOKEN@", secret)
         .replace("@SOURCE@", &source.to_string())
         .replace("@SERVER@", id)
+        .replace("@NAME@", name)
+        .replace("@ROLE@", role)
         .replace("@WEB_SERVER@", web_server.engine().as_str())
         .replace("@KEY@", &format!("{key} sokmo@bootstrap")))
 }
@@ -226,13 +238,44 @@ mod tests {
         let source = IpAddr::from([203, 0, 113, 9]);
         let key = ssh_keys::generate("$(touch bad)").unwrap();
         let panel = connect::validated_origin("https://panel.test:8443/").unwrap();
-        let script = render(&panel, &secret, source, "abc-123", &key.public_key, WebServer::Nginx).unwrap();
+        let script = render(
+            &panel,
+            &secret,
+            source,
+            "abc-123",
+            &key.public_key,
+            WebServer::Nginx,
+            (Some("web-1"), ServerRole::Database),
+        )
+        .unwrap();
         assert!(script.contains("web_server='nginx'"));
         assert!(script.contains(&format!("endpoint=\"$panel_url/connect/{secret}\"")));
         assert!(script.contains("server_url='https://panel.test:8443/servers/abc-123'"));
         assert!(script.contains("source_ip='203.0.113.9'"));
         assert!(!script.contains("touch bad") && !script.contains("PRIVATE KEY"));
-        assert!(render(&panel, "';id;", source, "abc-123", &key.public_key, WebServer::Caddy).is_err());
+        assert!(script.contains("server_name='web-1'\nserver_role='a database server'"));
+        let odd = render(
+            &panel,
+            &secret,
+            source,
+            "abc-123",
+            &key.public_key,
+            WebServer::Caddy,
+            (Some("a'$(id)"), ServerRole::App),
+        );
+        assert!(odd.unwrap().contains("server_name=''\n"));
+        assert!(
+            render(
+                &panel,
+                "';id;",
+                source,
+                "abc-123",
+                &key.public_key,
+                WebServer::Caddy,
+                (None, ServerRole::App),
+            )
+            .is_err()
+        );
         for url in [
             "http://panel.test",
             "https://panel.test/$(id)",
@@ -305,12 +348,17 @@ mod tests {
             "abc-123",
             &panel,
             WebServer::Caddy,
+            (Some("web-1"), ServerRole::AppDatabase),
         )
         .unwrap()
         .replace("/root/.ssh", "./.ssh")
         .replace("/sys/class/dmi/id", ".")
         .replace("/etc/ssh/ssh_host_ed25519_key.pub", "host.pub")
         .replace("/etc/os-release", "./os")
+        // The machine that runs this test can have them.
+        .replace("/etc/postgresql/", "./postgresql/")
+        .replace("/etc/nginx/", "./nginx/")
+        .replace("/etc/caddy/", "./caddy/")
         .replace("/etc/apt/sources.list.d/ubuntu.sources", "ubuntu.sources")
         .replace("/etc/apt/sources.list", "sources.list")
         .replace("/proc/1/comm", "init")
@@ -326,7 +374,8 @@ chown() { :; }
 uname() { echo x86_64; }
 nproc() { echo 2; }
 df() { printf 'filesystem\n/ 10000 1000 9000 10%% /\n'; }
-systemctl() { return 1; }
+ss() { cat sockets; }
+ps() { cat processes; }
 hostname() { echo server; }
 ip() {
     case "$*" in
@@ -337,7 +386,7 @@ ip() {
 fake_sshd() { printf 'port 2222\nport 22\npermitrootlogin %s\npubkeyauthentication yes\n' "$LOGIN"; }
 curl() {
     case "$*" in
-        *--data-binary*) cat > report; cat <&3 > url; printf '{"connected":%s,"retryable":true}' "$installed" ;;
+        *--data-binary*) cat > report; cat <&3 > url; answer ;;
         *'-K -') cat >/dev/null ;;
         *https://apt.sokmo.io/*) packages ;;
         *)
@@ -346,6 +395,14 @@ curl() {
             case "$*" in *"--proto =http,https"*) ;; *) return 1 ;; esac
             [ "$last" != "$DOWN" ] ;;
     esac
+}
+answer() {
+    if [ "$asks" = true ]; then
+        cp report question
+        printf '%s' "$ANSWER"
+    else
+        printf '{"connected":%s,"retryable":true}' "$installed"
+    fi
 }
 packages() {
     [ -n "$AGENT" ] || return 1
@@ -370,7 +427,7 @@ if [ "$CLIENT" = wget ]; then
                 [ -f revalidated ] || return 1
                 cat "${last#--post-file=}" > report || return 1
                 echo "$target" > url
-                printf '{"connected":%s,"retryable":true}' "$installed" ;;
+                answer ;;
             *) return 1 ;;
         esac
     }
@@ -461,6 +518,8 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
             .unwrap();
             fs::write(root.join("mem"), format!("MemTotal: {} kB\n", ram * 1024)).unwrap();
             fs::write(root.join("requests"), "").unwrap();
+            fs::write(root.join("sockets"), SOCKETS).unwrap();
+            fs::write(root.join("processes"), "systemd\nsshd\nnginx\nnginx\nmysqld\n").unwrap();
             fs::write(root.join("report"), "").unwrap();
             let result = Command::new(shell)
                 .current_dir(root)
@@ -468,6 +527,7 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
                 .env("LOGIN", login)
                 .env("DOWN", down)
                 .env("AGENT", agent)
+                .env("ANSWER", r#"{"add_key":true,"retryable":true}"#)
                 .args([
                     "-c",
                     &format!(
@@ -479,6 +539,10 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
                 .unwrap();
             let output = String::from_utf8_lossy(&result.stdout);
             assert!(!output.contains(&secret) && !String::from_utf8_lossy(&result.stderr).contains(&secret));
+            assert!(output.starts_with(
+                "This command connects this server to Sokmo with the name web-1, as an app and database server.\n"
+            ));
+            assert!(output.contains("[found] nginx runs here already, on port 443,80.\n[found] mysql runs here already, on port 3306.\n[found] node runs here already, on port 3000."), "{output} {}", String::from_utf8_lossy(&result.stderr));
             let supported = matches!(version, "24.04" | "26.04");
             let agent_ok = web_server == "caddy" || matches!(agent, "0.15.0" | "1.0.0");
             let passed = supported && login != "no" && ram >= 900 && down.is_empty() && agent_ok;
@@ -511,7 +575,7 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
             }
             let report: Report = serde_json::from_slice(&fs::read(root.join("report")).unwrap()).unwrap();
             report.validate().unwrap();
-            assert_eq!(report.checks(false)[0].0, "Ubuntu 24.04 or 26.04");
+            assert_eq!(report.checks(&serde_json::json!({}))[0].0, "Ubuntu 24.04 or 26.04");
             if !supported {
                 let reason = format!("Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs Ubuntu {version}.");
                 assert!(String::from_utf8_lossy(&result.stderr).contains(&reason));
@@ -539,6 +603,15 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
             );
             assert_eq!(report.failures().is_empty(), passed);
             let report = serde_json::to_value(&report).unwrap();
+            assert_eq!(report["asks"], false);
+            assert_eq!(
+                report["programs"],
+                serde_json::json!([
+                    {"name":"nginx","kind":"web","running":true,"ports":[443,80]},
+                    {"name":"mysql","kind":"database","running":true,"ports":[3306]},
+                    {"name":"node","kind":"other","running":true,"ports":[3000]},
+                ])
+            );
             assert_eq!(report["provider"], "digitalocean");
             assert_eq!(report["mirrors"], down.is_empty());
             assert_eq!(report["ram_mb"], ram);
@@ -560,5 +633,40 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
             assert_eq!(contents.matches(&panel).count(), usize::from(passed));
             assert!(contents.starts_with(&owner));
         }
+
+        // The panel says no before the key is on the server.
+        let run = |answer: &str| {
+            fs::write(root.join("mem"), "MemTotal: 2000000 kB\n").unwrap();
+            fs::write(&keys, format!("{owner}\n")).unwrap();
+            Command::new("sh")
+                .current_dir(root)
+                .envs([("LOGIN", "yes"), ("DOWN", ""), ("CLIENT", "curl"), ("ANSWER", answer)])
+                .args(["-c", &format!("{commands}\n{script}")])
+                .output()
+                .unwrap()
+        };
+        let sentence = "This machine is in Sokmo already, as web-1. Run the command on another server.";
+        let refused = run(&format!(
+            r#"{{"connected":false,"message":"{sentence}","proceed":false,"retryable":true}}"#
+        ));
+        let output = String::from_utf8_lossy(&refused.stdout);
+        assert!(!refused.status.success());
+        assert!(output.contains(&format!("[fail] {sentence}\n")), "{output}");
+        assert_eq!(fs::read_to_string(&keys).unwrap(), format!("{owner}\n"));
+        let question: Report = serde_json::from_slice(&fs::read(root.join("question")).unwrap()).unwrap();
+        question.validate().unwrap();
+        assert!(question.failures().is_empty());
     }
+
+    #[cfg(unix)]
+    const SOCKETS: &str = r#"LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=1,fd=1))
+LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=2,fd=3))
+LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=3,fd=6),("nginx",pid=4,fd=6))
+LISTEN 0 511 [::]:80 [::]:* users:(("nginx",pid=3,fd=7))
+LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=3,fd=8))
+LISTEN 0 70 127.0.0.1:33060 0.0.0.0:* users:(("mysqld",pid=5,fd=21))
+LISTEN 0 151 *:3306 *:* users:(("mysqld",pid=5,fd=23))
+LISTEN 0 244 [::1]:5432 [::]:* users:(("postgres",pid=6,fd=5))
+LISTEN 0 511 *:3000 *:* users:(("node",pid=7,fd=18))
+"#;
 }

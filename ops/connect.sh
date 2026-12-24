@@ -9,6 +9,8 @@ endpoint="$panel_url/connect/@TOKEN@"
 source_ip='@SOURCE@'
 key='@KEY@'
 web_server='@WEB_SERVER@'
+server_name='@NAME@'
+server_role='@ROLE@'
 keys=/root/.ssh/authorized_keys
 
 check() {
@@ -134,6 +136,8 @@ main() {
         echo '[fail] Run this command as root or use sudo bash.' >&2
         exit 1
     fi
+    printf 'This command connects this server to Sokmo%s as %s.\n' "${server_name:+ with the name $server_name,}" "$server_role"
+    echo 'Is it another one? Press Ctrl+C. Nothing changes before the checks pass.'
     passed=true
     ubuntu=false
     if check_ubuntu; then ubuntu=true; fi
@@ -183,11 +187,17 @@ main() {
             hint='The one this web server needs is not released yet. Pick Caddy in the panel, or try again later.'; fi
         check "$agent_ok" 'Sokmo agent for this web server' "$hint"
     fi
-    for service in nginx apache2 mysql postgresql; do
-        if systemctl is-active --quiet "$service" 2>/dev/null; then
-            printf '[warn] %s already runs here. A fresh server is recommended.\n' "$service"
-        fi
-    done
+    found=$(find_programs)
+    printf '%s\n' "$found" | awk 'NF == 4 {
+        printf "[found] %s %s here already", $1, ($3 == "running" ? "runs" : "is")
+        if ($4 != "-") printf ", on port %s", $4
+        print "."
+    }'
+    programs=$(printf '%s\n' "$found" | awk 'NF == 4 {
+        printf "%s{\"name\":\"%s\",\"kind\":\"%s\",\"running\":%s,\"ports\":[%s]}", sep, $1, $2,
+            ($3 == "running" ? "true" : "false"), ($4 == "-" ? "" : $4)
+        sep = ","
+    }')
 
     host=$(hostname | tr -cd 'a-zA-Z0-9._-')
     provider=$(detect_provider)
@@ -226,28 +236,51 @@ main() {
         awk '$2~/^SHA256:/ {printf "%s\"%s\"",sep,$2;sep=","}')
     public_keys=$(root_public_keys)
     installed=false
+    asks=false
     if "$passed"; then
         # A saved copy of an expired script must not reinstall the retired key.
         if ! reachable "$endpoint"; then
             echo '[fail] Get a new command from the panel.'
             exit 1
         fi
+        # The panel says whether this is the right server before anything changes on it.
+        asks=true
+        report_to_panel
+        asks=false
+        case "$reply" in
+            *'"add_key":true'*) ;;
+            *) finish ;;
+        esac
         if install_key; then installed=true; fi
         check "$installed" 'Sokmo key added' 'Check permissions on /root/.ssh.'
     fi
+    report_to_panel
+    finish
+}
 
+report_to_panel() {
     if ! reply=$(send_report <<REPORT
 {"hostname":"$host","provider":"$provider","ipv4":$ipv4,"private_ipv4":$private_ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
 "root_public_keys":[$public_keys],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
-"container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"agent":$agent,"root_login":$root_login,"installed":$installed}
+"container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"agent":$agent,"root_login":$root_login,"installed":$installed,
+"programs":[$programs],"asks":$asks}
 REPORT
     ); then
         echo '[fail] Could not send the report. Check HTTPS and retry if the command is still valid.'
         exit 1
     fi
+}
+
+finish() {
+    # A plain sentence of the panel, without quotes or escapes.
+    message=$(printf '%s\n' "$reply" | sed -n 's/.*"message":"\([^"\\]*\)".*/\1/p')
+    if [ -n "$message" ]; then printf '[fail] %s\n' "$message"; fi
     case "$reply" in
-        *'"connected":true'*) printf 'Connected to Sokmo. Setup continues in your panel: %s\n' "$server_url" ;;
+        *'"answer":true'*)
+            printf 'Connected to Sokmo. Nothing is installed yet: Sokmo needs an answer from you in the panel: %s\n' "$server_url"
+            exit 0 ;;
+        *'"connected":true'*) printf 'Connected to Sokmo. Setup continues in your panel: %s\n' "$server_url"; exit 0 ;;
         *'"retryable":true'*) echo '[fail] Fix the checks above and rerun this command before it expires.'; exit 1 ;;
         *) echo '[fail] Check the server details in the panel before getting a new command.'; exit 1 ;;
     esac

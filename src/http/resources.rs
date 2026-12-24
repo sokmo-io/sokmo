@@ -1696,6 +1696,7 @@ fn describe(entry: &AuditLog) -> String {
         ("server.connect.expire", _) => format!("removed the unused draft {target}."),
         ("server.connect.create", _) => format!("created an install command for {target}."),
         ("server.connect.use", "pending") => format!("reported a different source address for {target}."),
+        ("server.found.agree", _) => format!("agreed to the setup of {target}, with what runs there."),
         ("server.connect.confirm", _) => format!("confirmed the address of {target}."),
         ("ssh_key.delete", "failed") => format!("couldn’t remove an SSH key from {target}."),
         ("ssh_key.delete", _) if entry.meta.as_ref().is_some_and(|v| v.get("key").is_some()) => {

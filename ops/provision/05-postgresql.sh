@@ -114,6 +114,15 @@ check_key() {
         fail 3 "The $name repository key has $primaries primary key(s), fingerprint '$fingerprint'; expected one, $expected. Not trusting it."
 }
 
+# Sokmo writes its package source first, so a cluster without that is somebody else's.
+# BEGIN FOREIGN CHECK
+if ! grep -qs '^# Managed by Sokmo\.' /etc/apt/sources.list.d/pgdg.sources &&
+    ! grep -Eqs '^[[:space:]]*sokmo[[:space:]]+postgres[[:space:]]+postgres' /etc/postgresql/*/*/pg_ident.conf &&
+    ls /etc/postgresql/*/*/postgresql.conf >/dev/null 2>&1; then
+    fail 3 "PostgreSQL is on this server already, and Sokmo did not install it. Sokmo does not take it over. Use another server."
+fi
+# END FOREIGN CHECK
+
 installed=$(dpkg-query -W -f='${Status}' "postgresql-$pg_version" 2>/dev/null || true)
 if [[ $installed != 'install ok installed' ]]; then
     recover_dpkg

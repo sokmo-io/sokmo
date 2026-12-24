@@ -130,8 +130,48 @@ recover_dpkg
 info "Updating package lists"
 apt_update
 
+# The programs of a database that is here already stay as they are, so it is not restarted either.
+held_list=/var/lib/sokmo-held-packages
+release_databases() {
+    local packages
+    [[ -s $held_list ]] || return 0
+    mapfile -t packages <"$held_list"
+    apt-mark unhold "${packages[@]}" >/dev/null || return 1
+    rm -f "$held_list"
+}
+# Where Ubuntu did not update this server every night, it does from now on, but not its old database.
+keep_from_nightly_updates() {
+    local families file=/etc/apt/apt.conf.d/51-sokmo-keep-database
+    # Only the kinds that run here: Sokmo's own PostgreSQL beside an old MySQL gets its fixes.
+    mapfile -t families < <(printf '%s\n' "$@" | sed -nE 's/^(mysql|mariadb|percona).*-server.*/\1/p; s/^(postgresql)-[0-9].*/\1/p' | sort -u)
+    ((${#families[@]} > 0)) || return 0
+    if apt-config dump 2>/dev/null | grep -Fx 'APT::Periodic::Unattended-Upgrade "1";' >/dev/null; then return 0; fi
+    {
+        echo '// Managed by Sokmo. The database that was here before Sokmo stays as it is.'
+        printf 'Unattended-Upgrade::Package-Blacklist:: "^%s";\n' "${families[@]}"
+    } >"$file"
+    info "Wrote $file"
+}
+hold_databases() {
+    local packages
+    # A run that was cut off can have left some on hold.
+    release_databases || true
+    mapfile -t packages < <(dpkg-query -W -f='${db:Status-Want} ${db:Status-Status} ${binary:Package}\n' \
+        'mysql-*' 'mariadb-*' 'percona-*' 'postgresql*' 2>/dev/null |
+        awk '$1 == "install" && $2 == "installed" { print $3 }' || true)
+    ((${#packages[@]} > 0)) || return 0
+    info "Leaving the database packages as they are: ${packages[*]}"
+    keep_from_nightly_updates "${packages[@]}"
+    printf '%s\n' "${packages[@]}" >"$held_list"
+    apt-mark hold "${packages[@]}" >/dev/null || fail 1 "apt could not hold the database packages."
+}
+
 info "Upgrading installed packages"
+hold_databases
+trap release_databases EXIT
 apt_get -y upgrade
+release_databases || warn "Some database packages are still on hold. See: apt-mark showhold"
+trap - EXIT
 
 info "Installing ${packages[*]}"
 apt_get -y install "${packages[@]}"

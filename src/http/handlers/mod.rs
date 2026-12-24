@@ -14,6 +14,7 @@ pub mod deployments;
 pub mod digitalocean_accounts;
 pub mod droplets;
 pub mod first_runs;
+pub mod found_programs;
 pub mod github_settings;
 pub mod github_webhooks;
 pub mod incident_notes;

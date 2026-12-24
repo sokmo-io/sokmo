@@ -7,7 +7,7 @@ use laravel::queue::{Queueable, job};
 use serde_json::json;
 use sokmo_engine::{ProvisionOutcome, ProvisionPlan, ProvisionScripts, ServerTarget, run_provision};
 
-use crate::actions::{server_agents, server_pairs, server_visitors};
+use crate::actions::{found_programs, server_agents, server_pairs, server_visitors};
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, PROVISION_STEPS, ProvisionStep, Server, ServerStatus, StepStatus};
 
@@ -143,12 +143,22 @@ impl ProvisionServer {
             ProvisionOutcome::Succeeded => ("succeeded", json!({})),
             ProvisionOutcome::Failed { position, step, reason } => {
                 sink.fail_unstarted(i16::from(*position), reason).await?;
+                if let Some(programs) = found_programs::met_by_setup(reason) {
+                    // Nothing was changed. A server whose address was typed in is looked at here first.
+                    let found = found_programs::merged(&server, programs);
+                    update!(server { found }).await?;
+                }
+                let asks = server.needs_an_answer();
                 update!(server {
-                    status: ServerStatus::Failed,
+                    status: if asks {
+                        ServerStatus::Waiting
+                    } else {
+                        ServerStatus::Failed
+                    },
                     provision_started_at: None::<laravel::time::Timestamp>,
                     maintenance_id: None::<laravel::str::Uuid>,
                     maintenance_claimed: false,
-                    provision_error: Some(reason.as_str()),
+                    provision_error: (!asks).then_some(reason.as_str()),
                 })
                 .await?;
                 ("failed", json!({ "step": step, "reason": reason }))
@@ -166,7 +176,10 @@ impl ProvisionServer {
         }))
         .await?;
 
-        notifications::provision_finished(&server, &outcome).await;
+        // A question on its page is not a failure to tell the team about.
+        if server.status != ServerStatus::Waiting {
+            notifications::provision_finished(&server, &outcome).await;
+        }
         if outcome == ProvisionOutcome::Succeeded {
             server_pairs::server_ready(server.id).await;
         }
@@ -187,6 +200,10 @@ fn plan(server: &Server, target: &ServerTarget, config: &Sokmo) -> Result<Provis
         && ip.is_private()
     {
         env.push(("SOKMO_PRIVATE_IPV4".to_owned(), ip.to_string()));
+    }
+    let agreed = server.agreed_programs();
+    if !agreed.is_empty() {
+        env.push(("SOKMO_AGREED_PROGRAMS".to_owned(), agreed.join(" ")));
     }
     if let Some(email) = &config.acme_email {
         env.push(("SOKMO_ACME_EMAIL".to_owned(), email.clone()));

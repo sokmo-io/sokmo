@@ -15,6 +15,13 @@ export interface CheckGroup {
     value: string;
 }
 
+/** Checks that show only when they fail, by the name of their row. */
+const others: Record<string, { icon: IconName; name: string; value: string }> = {
+    'Sokmo agent for this web server': { icon: 'agent', name: 'Agent', value: 'Not for this web server yet' },
+    'Not in Sokmo yet': { icon: 'server', name: 'Server', value: 'In Sokmo already' },
+    'Room for Sokmo': { icon: 'terminal', name: 'Programs', value: 'Another program is in the way' },
+};
+
 /** The checks of the server's report, under the five things a person knows. */
 const groups: Array<{ key: string; icon: IconName; name: string; needs: string; checks: string[] }> = [
     {
@@ -68,7 +75,7 @@ export function checkGroups(server: ServerDetail): CheckGroup[] {
         system: server.os_version ? `Ubuntu ${server.os_version}` : undefined,
         memory,
         storage: disk,
-        network: server.ip_address,
+        network: server.ip_address === '0.0.0.0' ? undefined : server.ip_address,
         ssh: server.ssh_port ? `Port ${server.ssh_port}` : undefined,
     };
     const known = new Set(groups.flatMap((group) => group.checks));
@@ -93,10 +100,8 @@ export function checkGroups(server: ServerDetail): CheckGroup[] {
             .filter(([label, state]) => !known.has(label) && state === 'failed')
             .map(([label]) => ({
                 key: label,
-                icon: 'agent' as const,
-                name: 'Agent',
                 state: 'failed' as const,
-                value: label === 'Sokmo agent for this web server' ? 'Not for this web server yet' : label,
+                ...(others[label] ?? { icon: 'agent' as const, name: 'Agent', value: label }),
             })),
     ];
 }

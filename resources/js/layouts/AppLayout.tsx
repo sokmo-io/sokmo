@@ -290,9 +290,10 @@ function usePageTitle(): string {
     if (server?.name && page.component === 'Servers/Show') {
         if (
             server.status === 'waiting' &&
-            server.connection &&
-            !server.droplet &&
-            (!server.connection.reported || server.connection.failures.length)
+            (server.found?.asks ||
+                (server.connection &&
+                    !server.droplet &&
+                    (!server.connection.reported || server.connection.failures.length)))
         )
             return 'Connect your server';
         return server.name;

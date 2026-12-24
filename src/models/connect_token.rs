@@ -29,6 +29,12 @@ impl ConnectToken {
         self.report.as_ref()?.get("confirmation")
     }
 
+    /// The server answered, and nothing it said stands in the way.
+    pub fn passed(&self) -> bool {
+        let failures = self.report.as_ref().and_then(|report| report["failures"].as_array());
+        self.confirmation().is_none() && failures.is_some_and(Vec::is_empty)
+    }
+
     /// Renewal replaces the unique token. Even after a failed report and renewal,
     /// the size and address recorded on the server must keep it out of this set.
     pub fn unused_drafts() -> Builder<Self> {

@@ -5,6 +5,8 @@
 # Input:  SOKMO_WEB_SERVER     optional; caddy (default) or nginx
 #         SOKMO_POSTGRES_VERSION  optional; 15 and 16 need a newer agent than the others
 #         SOKMO_WITHOUT_AGENT  optional; 1 on the panel's own server, which gets no agent
+#         SOKMO_AGREED_PROGRAMS  optional; names of programs that run here already and that a person has
+#                              seen in the panel. With any other one the setup does not begin
 # Run as root: ssh root@<ip> 'bash -s' < 01-connect.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 server not supported (rerunning will not help)
 #             3 check failed · 75 temporary failure, such as no network (rerun later)
@@ -141,6 +143,82 @@ check_agent_offer() {
         END { print ok ? "ok" : seen ? "too_old" : "unreachable" }')
     [ "$agent_offer" = ok ]
 }
+
+# Who serves the network here, one on a line: the program and a port that others can reach.
+public_ports() {
+    ss -Hltnp 2>/dev/null | awk '
+        $4 ~ /^(127\.|\[::1\]|\[::ffff:127\.)/ { next }
+        {
+            port = $4
+            sub(/.*:/, "", port)
+            if (port !~ /^[0-9]+$/) next
+            name = "unknown"
+            if (match($0, /users:\(\("[^"]+"/)) {
+                name = substr($0, RSTART + 9, RLENGTH - 10)
+                gsub(/[^A-Za-z0-9._-]/, "", name)
+            }
+            if (name != "") print name, port
+        }' | sort -u
+}
+
+# Programs that were here before Sokmo and that a setup could disturb, one on a line: the name, "web",
+# "database" or "other", "running" or "stopped", and the ports that others can reach, or "-".
+# What Sokmo set up itself in an earlier run is left out.
+find_programs() {
+    open_ports=$(public_ports || :)
+    processes="
+$(ps -eo comm= 2>/dev/null || :)
+"
+    line_end='
+'
+    {
+        for program in nginx:web:nginx apache2:web:apache2 caddy:web:caddy \
+            mysql:database:mysqld mariadb:database:mariadbd postgresql:database:postgres; do
+            name=${program%%:*}
+            process=${program##*:}
+            kind=${program#*:}
+            kind=${kind%:*}
+            by_sokmo=''
+            state=''
+            case "$processes" in
+                *"$line_end$process$line_end"*) state=running ;;
+                *)
+                    if [ "$name" = postgresql ] && ls /etc/postgresql/*/*/postgresql.conf >/dev/null 2>&1; then
+                        state=stopped
+                    fi ;;
+            esac
+            case "$name" in
+                nginx) by_sokmo='/etc/nginx/nginx.conf /etc/apt/sources.list.d/nginx.list' ;;
+                caddy) by_sokmo='/etc/caddy/Caddyfile /etc/apt/sources.list.d/caddy-stable.list' ;;
+                mysql) by_sokmo=/etc/apt/sources.list.d/sokmo-mysql.sources ;;
+                postgresql) by_sokmo=/etc/apt/sources.list.d/pgdg.sources ;;
+            esac
+            # With -q one of two files is enough. Two are named here, so they are not quoted.
+            # shellcheck disable=SC2086
+            if [ -n "$by_sokmo" ] &&
+                grep -q '^# Managed by \(Sokmo\|the sokmo-agent package\)\.' $by_sokmo 2>/dev/null; then
+                printf 'skip %s\n' "$process"
+            elif [ -n "$state" ]; then
+                printf 'program %s %s %s %s\n' "$name" "$kind" "$state" "$process"
+            fi
+        done
+        printf '%s\n' "$open_ports" | sed -n 's/^\([^ ][^ ]* [0-9][0-9]*\)$/port \1/p'
+    } | awk '
+        # Every Ubuntu server can have these, and a setup does not disturb them.
+        BEGIN {
+            n = split("sshd sshd-session systemd systemd-resolve systemd-network init rpcbind chronyd ntpd " \
+                "snmpd tailscaled sokmo-agent", known, " ")
+            for (i = 1; i <= n; i++) skip[known[i]] = 1
+        }
+        $1 == "skip" { skip[$2] = 1; next }
+        $1 == "program" { order[++count] = $5; line[$5] = $2 " " $3 " " $4; next }
+        skip[$2] { next }
+        {
+            if (!($2 in line)) { order[++count] = $2; line[$2] = $2 " other running" }
+            if (!seen[$2, $3]++ && ++many[$2] <= 20) ports[$2] = ports[$2] (ports[$2] == "" ? "" : ",") $3
+        }
+        END { for (i = 1; i <= count && i <= 20; i++) print line[order[i]], (ports[order[i]] == "" ? "-" : ports[order[i]]) }'
+}
 # END CONNECT CHECKS
 
 info "Checking the server"
@@ -165,6 +243,18 @@ disk_free_mb=$(df -Pm / | awk 'NR == 2 { print $4 }')
 info "Host $(hostname), $cpus CPU, ${mem_mb} MB memory, ${disk_free_mb} MB free on /"
 ((disk_free_mb >= 2048)) || fail 2 "Only ${disk_free_mb} MB is free on /. Provisioning needs at least 2048 MB."
 ((mem_mb >= 900)) || fail 2 "Needs at least 1 GB of RAM (found $mem_mb MiB)"
+
+# The panel's own server is checked by its installer.
+if [[ -z ${SOKMO_WITHOUT_AGENT:-} ]]; then
+    surprises=
+    while read -r name kind state ports; do
+        [[ -n $name && " ${SOKMO_AGREED_PROGRAMS:-} " != *" $name "* ]] || continue
+        # A database that is stopped is only in the way where Sokmo installs the same one.
+        [[ $state == running || ${SOKMO_SERVER_ROLE:-app_database} != app ]] || continue
+        surprises+="${surprises:+; }$name $kind $state $ports"
+    done <<<"$(find_programs)"
+    [[ -z $surprises ]] || fail 3 "Programs run here already: $surprises. Nothing was changed on this server."
+fi
 
 hosts=()
 urls=()

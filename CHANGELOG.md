@@ -7,6 +7,17 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A server that is in use is safe to connect.** The install command first says the name and the kind of the server in
+Sokmo. Then it looks for web servers, databases and other programs that answer on the network. When Sokmo did not install
+one of them, the setup waits until you answer. The page says what happens to each program: which one keeps running, which
+port the new firewall closes, and which sites would stop. **Use another server** leaves the machine as it is and takes
+Sokmo's key off it again.
+
+Sokmo never touches, takes over or upgrades a database that it did not install. A setup beside an old MySQL leaves its
+packages at their version. When PostgreSQL is on a server already, Sokmo says so before it changes anything.
+
+One machine can be in Sokmo only once. A second command on the same machine is refused, and says which name it has there.
+
 A site can no longer get the address of the panel itself. The form says that it is already taken.
 
 Sokmo sets up as many as four servers at the same time. Before, the second server waited until the first was ready, and its page
