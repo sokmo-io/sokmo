@@ -64,11 +64,13 @@ function useDatabases({ server, databases = [], database_sizes }: ServerShowPage
     );
     const words = !keeps
         ? programNames(server.programs).join(' and ')
-        : measured
-          ? `${formatBytes(known.reduce((sum, size) => sum + size, 0))} in all`
-          : sizes || !available
-            ? 'Sizes unavailable'
-            : 'Loading sizes…';
+        : databases.length === 0
+          ? ''
+          : measured
+            ? `${formatBytes(known.reduce((sum, size) => sum + size, 0))} in all`
+            : sizes || !available
+              ? 'Sizes unavailable'
+              : 'Loading sizes…';
     // Where there is one program, its mark on every row would say nothing.
     const marked = hasSecondProgram(server.programs);
     return { rows, columns, words, measured, largest: Math.max(...known, 1), keeps, marked };

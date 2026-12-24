@@ -128,6 +128,8 @@ export default function ServersShow(page: ServerShowPageProps) {
     const project = <ServerProject key={server.id} server={server} manage={canManage} />;
     const inProject = useServerProject(server);
     const { role } = usePermissions();
+    const hasOthers = useHasOthers();
+    const wide = useWide();
     const owner = role === 'owner';
     const pinned = Boolean(server.host_key_fingerprint);
 
@@ -405,8 +407,6 @@ export default function ServersShow(page: ServerShowPageProps) {
         /timed out|connection refused|no route to host|network is unreachable|connect to host|connection reset/i.test(
             server.provision_error ?? '',
         );
-    const hasOthers = useHasOthers();
-    const wide = useWide();
     const shared = hasOthers && (tab === 'sites' || tab === 'backups') ? tab : null;
     const menu: MenuItem[] = [
         ...(shared && !wide
