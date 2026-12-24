@@ -661,7 +661,8 @@ pub(crate) async fn check_hostnames(
     Ok(())
 }
 
-/// Which of these names another site on the same server or in the same team, or any status page, has.
+/// Which of these names the panel, any status page, or another site on the same server or in the same
+/// team has.
 pub(super) async fn taken_names(
     site_id: Option<u64>,
     server_id: u64,
@@ -679,6 +680,7 @@ pub(super) async fn taken_names(
         .get()
         .await?;
     used.extend(pages.into_iter().filter_map(|page| page.domain));
+    used.extend(super::status_domains::panel_host());
     used.retain(|name| names.contains(name));
     Ok(used)
 }
