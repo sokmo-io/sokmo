@@ -1,4 +1,5 @@
 use super::droplets::{self, Reporter};
+use super::found_programs::{self, FoundProgram};
 use super::server_addresses;
 use crate::models::{
     AccessToken, ActorType, AuditLog, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project, Provider, Server,
@@ -285,6 +286,10 @@ pub async fn owner_keys(server: &Server) -> laravel::Result<Vec<String>> {
 }
 
 pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<()> {
+    // The last gate: whoever starts it, nothing is changed under a program that runs there.
+    if server.needs_an_answer() {
+        return Err(laravel::abort(409));
+    }
     update!(server {
         status: ServerStatus::Provisioning,
         provision_started_at: laravel::now(),
@@ -297,6 +302,10 @@ pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<
     crate::jobs::ProvisionServer::new(server).dispatch().await?;
     Ok(())
 }
+
+/// Checks that the panel does itself.
+const TWICE: &str = "Not in Sokmo yet";
+const IN_THE_WAY: &str = "Room for Sokmo";
 
 /// Whether the package source has the agent that the chosen web server needs. Asked only for one
 /// that the first agents do not know.
@@ -340,6 +349,12 @@ pub(crate) struct Report {
     agent: Option<AgentOffer>,
     root_login: bool,
     installed: bool,
+    /// Left out by a script from before Sokmo looked for them. That says nothing, so nothing changes.
+    #[serde(default)]
+    programs: Option<Vec<FoundProgram>>,
+    /// The first of two reports: it asks whether the key may be added.
+    #[serde(default)]
+    asks: bool,
 }
 
 fn public_key_lines<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
@@ -484,8 +499,9 @@ impl Report {
         ]
     }
 
-    pub(crate) fn checks(&self, host_changed: bool) -> Vec<(&'static str, crate::models::StepStatus)> {
+    pub(crate) fn checks(&self, state: &Value) -> Vec<(&'static str, crate::models::StepStatus)> {
         use crate::models::StepStatus::{Failed, Ok, Skipped};
+        let found = |key: &str| state[key] == true;
         let state = |passed| if passed { Ok } else { Failed };
         let mut checks = vec![("Ubuntu 24.04 or 26.04", state(self.ubuntu))];
         checks.extend(
@@ -498,13 +514,18 @@ impl Report {
         if let Some(offer) = self.agent {
             checks.push(("Sokmo agent for this web server", state(offer == AgentOffer::Ok)));
         }
-        let installed = if !self.installed && checks.iter().any(|(_, status)| *status == Failed) {
+        for (key, label) in [("twice", TWICE), ("in_the_way", IN_THE_WAY)] {
+            if found(key) {
+                checks.push((label, Failed));
+            }
+        }
+        let installed = if !self.installed && (self.asks || checks.iter().any(|(_, status)| *status == Failed)) {
             Skipped
         } else {
             state(self.installed)
         };
         checks.push(("Panel SSH key", installed));
-        if host_changed {
+        if found("host_changed") {
             checks.push(("Host key matches", Failed));
         }
         checks
@@ -548,7 +569,7 @@ impl Report {
                 );
             }
         }
-        if failures.is_empty() && !self.installed {
+        if failures.is_empty() && !self.installed && !self.asks {
             failures.push("Check permissions on /root/.ssh.".to_owned());
         }
         failures
@@ -577,6 +598,10 @@ impl Report {
             || self.free_mb > self.disk_mb
             || self.ports.len() > 64
             || self.ports.contains(&0)
+            || self
+                .programs
+                .as_ref()
+                .is_some_and(|programs| programs.len() > 20 || !programs.iter().all(FoundProgram::is_valid))
             || self.private_ipv4.is_some_and(|ip| !ip.is_private())
             || self.ipv4.is_some_and(|ip| !is_public_ip(ip.into()))
             || self.ipv6.is_some_and(|ip| !is_public_ip(ip.into()))
@@ -650,6 +675,41 @@ pub(crate) async fn record(
     if host_changed {
         failures.push("The SSH host key changed. Verify the server before getting a new command.".to_owned());
     }
+    let twice = the_same_machine(&report, &server).await?;
+    let in_the_way = found_programs::in_the_way(
+        report.programs.as_deref().unwrap_or_default(),
+        server.role,
+        server.web_server,
+    );
+    let mut state = json!({"host_changed":host_changed,"twice":twice.is_some(),"in_the_way":!in_the_way.is_empty()});
+    // The command prints it, so it is one line without quotes.
+    let message = twice
+        .iter()
+        .chain(&in_the_way)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    failures.extend(twice.iter().cloned().chain(in_the_way));
+    if report.asks && failures.is_empty() {
+        return Ok(json!({"add_key":true,"proceed":false,"connected":false,"retryable":true}));
+    }
+    if twice.is_some() {
+        // It says nothing about the server that the command is for, so that one stays as it was.
+        state["facts"] = json!(report);
+        state["failures"] = json!(failures);
+        update!(token { report: Some(state) }).await?;
+        let meta = json!({"server":server.public_id,"source":source,"queued":false});
+        AuditLog::for_team(
+            user,
+            server.team_id,
+            "server.connect.use",
+            &server.name,
+            "failed",
+            Some(meta),
+        )
+        .await?;
+        return Ok(json!({"proceed":false,"connected":false,"retryable":true,"message":message}));
+    }
     let v4 = report.ipv4.map(IpAddr::V4);
     let v6 = report.ipv6.map(IpAddr::V6);
     let matched = v4 == Some(source) || v6 == Some(source);
@@ -716,11 +776,18 @@ pub(crate) async fn record(
         os_version: health_report::ubuntu_release(&report.os_name),
     })
     .await?;
+    if let Some(programs) = report.programs.clone() {
+        let found = found_programs::merged(&server, programs);
+        update!(server { found }).await?;
+    }
+    let answer = failures.is_empty() && server.needs_an_answer();
     let access = owner_keys(&server).await?.iter().any(|k| report.root_keys.contains(k));
-    let proceed = failures.is_empty() && access;
+    let proceed = failures.is_empty() && access && !answer;
     let retryable = !failures.is_empty() && !host_changed;
+    state["facts"] = json!(report);
+    state["failures"] = json!(failures);
     update!(token {
-        report: Some(json!({"facts":report,"failures":failures,"host_changed":host_changed})),
+        report: Some(state),
         used_at: (!retryable).then(|| laravel::now().timestamp())
     })
     .await?;
@@ -739,7 +806,54 @@ pub(crate) async fn record(
     if proceed {
         start(server, false).await?;
     }
-    Ok(json!({"proceed":proceed,"connected":failures.is_empty(),"retryable":retryable}))
+    let mut reply = json!({"proceed":proceed,"connected":failures.is_empty(),"retryable":retryable});
+    if answer {
+        reply["answer"] = json!(true);
+    }
+    if !message.is_empty() {
+        reply["message"] = json!(message);
+    }
+    Ok(reply)
+}
+
+/// Why this machine cannot be another server of the team: it is one already. Another team is not looked at,
+/// because anybody can read the host key of a server and report it.
+async fn the_same_machine(report: &Report, server: &Server) -> laravel::Result<Option<String>> {
+    let Some(fingerprint) = ssh_keys::fingerprint(&report.host_key) else {
+        return Ok(None);
+    };
+    let name = known_as(server, &fingerprint).await?;
+    Ok(name.map(|name| format!("This machine is in Sokmo already, as {name}. Run the command on another server.")))
+}
+
+/// The name of another server of the team with this host key.
+pub(crate) async fn known_as(server: &Server, fingerprint: &str) -> laravel::Result<Option<String>> {
+    // Two commands can run on one machine at the same time.
+    laravel::db::query!("SELECT pg_advisory_xact_lock(hashtextextended({fingerprint}, 472))")
+        .statement()
+        .await?;
+    Server::query()
+        .filter(Server::team_id.eq(server.team_id) & Server::id.ne(server.id))
+        .filter(Server::host_key_fingerprint.eq(fingerprint))
+        .order_by(Server::id)
+        .value(Server::name)
+        .await
+}
+
+/// Takes the panel's own key off a server that is not set up. Returns whether that worked.
+pub async fn take_key_off(server: &Server, remote: &dyn Remote) -> bool {
+    let Some(key) = server
+        .ssh_public_key
+        .as_deref()
+        .and_then(|line| parse_public_key(line).ok())
+    else {
+        return false;
+    };
+    let Ok(connection) = remote.connect(server).await else {
+        return false;
+    };
+    let command = crate::services::commands::remove_root_key(&key);
+    crate::services::commands::require(&connection, &command).await.is_ok()
 }
 
 #[cfg(test)]
@@ -831,7 +945,7 @@ mod tests {
         report.root_login = false;
         report.installed = false;
         assert_eq!(report.failures().len(), 3);
-        let checks = report.checks(false);
+        let checks = report.checks(&json!({}));
         assert!(checks.contains(&("Memory", crate::models::StepStatus::Failed)));
         assert!(checks.contains(&("Panel SSH key", crate::models::StepStatus::Skipped)));
         assert!(checks.contains(&("Ubuntu mirrors", crate::models::StepStatus::Ok)));

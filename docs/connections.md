@@ -50,7 +50,7 @@ never in an alert. You choose [which alerts](notifications.md) a channel gets.
 
 | To | What is sent, and why | When | Turn it off |
 |---|---|---|---|
-| Your panel | Once: the server's name, addresses, provider, size, system, SSH port, host key and the public SSH keys of root | When you run the connect command | Do not run it. After that the panel calls the server |
+| Your panel | Once: the server's name, addresses, provider, size, system, SSH port, host key, the public SSH keys of root, and the names and open ports of programs that were there before Sokmo | When you run the connect command | Do not run it. After that the panel calls the server |
 | The Ubuntu mirrors in the server's own settings, and `security.ubuntu.com` | Questions for packages | During setup, and every day for security updates | The daily updates cannot be turned off in Sokmo |
 | `apt.sokmo.io` | A question for the newest agent | During setup, with the daily updates, and when the panel updates the agent | It cannot be turned off: an old agent gets no fixes |
 | `apt.postgresql.org`, `www.postgresql.org` | Questions for PostgreSQL and its key | The same | Only on servers with PostgreSQL |

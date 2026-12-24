@@ -23,6 +23,7 @@ import { Access } from '@/components/server/Access';
 import { InlineCode, PublicKey, ReadOnlyNote, Summary } from '@/components/server/bits';
 import { ConnectPicture, ConnectSteps, Waiting, WaitingFor } from '@/components/server/Connect';
 import { EditServer, ServerProject, useServerProject } from '@/components/server/EditServer';
+import { FoundQuestion } from '@/components/server/Found';
 import { FixDialog, type FixKind } from '@/components/server/FixDialog';
 import { focusRetrust, HostKeyCard } from '@/components/server/HostKey';
 import { NoSites, Overview } from '@/components/server/Overview';
@@ -339,6 +340,38 @@ export default function ServersShow(page: ServerShowPageProps) {
                     <ReadOnlyNote>An owner needs to confirm the server address.</ReadOnlyNote>
                 )}
                 {canManage && <RemoveServerButton server={server} disabled={starting} />}
+            </>
+        );
+    }
+    if (waiting && server.found?.asks) {
+        return (
+            <>
+                <PageHeader
+                    icon="server"
+                    crumbs={[
+                        { label: 'Servers', href: '/servers' },
+                        { label: server.name, switcher },
+                    ]}
+                    title="Connect your server"
+                    actions={project}
+                />
+                <FormLayout level aside={<ConnectSteps server={server} reveal={awaitingReport} />}>
+                    <Card className="flex flex-col">
+                        <ConnectPicture server={server} line="connected" note="Connected. It needs your answer" />
+                        <div className="p-4 sm:p-5">
+                            {canManage ? (
+                                <FoundQuestion
+                                    key={server.found.programs.map(({ name }) => name).join()}
+                                    server={server}
+                                />
+                            ) : (
+                                <ReadOnlyNote>
+                                    Other programs run on this server. An owner or admin says what happens to them.
+                                </ReadOnlyNote>
+                            )}
+                        </div>
+                    </Card>
+                </FormLayout>
             </>
         );
     }

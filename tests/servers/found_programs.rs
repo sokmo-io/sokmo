@@ -1,0 +1,442 @@
+//! Programs that were on a server before Sokmo: setup waits for an answer, and one machine is one server.
+
+use crate::support;
+
+use crate::support::SignsIn as _;
+use app::jobs::ProvisionServer;
+use app::models::{ConnectToken, Server, ServerRole, ServerStatus, SshKey, User, WebServer};
+use app::services::ssh_keys;
+use laravel::model::{create, update};
+use laravel::queue;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+use sokmo_engine::FakeResponse;
+
+fn panel() -> Application {
+    app::testing::configure()
+        .with_env("APP_URL", "https://panel.test")
+        .create()
+}
+
+/// A draft with this role, and where its server reports to.
+async fn draft(app: &Application, user: &User, role: &str, web_server: &str) -> laravel::Result<(Server, String)> {
+    let response = app
+        .post("/servers/connect")
+        .acting_as(user)
+        .json(json!({"name":"web-1","role":role,"web_server":web_server}))
+        .await;
+    response.assert_ok();
+    let body = response.json();
+    let command = body["command"].as_str().unwrap();
+    let path = command.split_whitespace().nth(2).unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+    let server = Server::query()
+        .get()
+        .await?
+        .into_iter()
+        .find(|s| s.public_id.to_string() == id);
+    Ok((
+        server.unwrap(),
+        format!("{}/report", path.trim_start_matches("https://panel.test")),
+    ))
+}
+
+/// A server that passes every check. A key of its owner is on it.
+async fn report(user: &User, programs: Value) -> laravel::Result<Value> {
+    let key = ssh_keys::generate("owner")?.public_key;
+    let fingerprint = ssh_keys::fingerprint(&key).unwrap();
+    create!(SshKey {
+        user_id: user.id,
+        name: "Owner",
+        public_key: key,
+        fingerprint: &fingerprint
+    })
+    .await?;
+    let host_key = ssh_keys::generate("")?.public_key;
+    Ok(json!({"hostname":"node1","ipv4":"203.0.113.4","ipv6":null,"ports":[22],
+        "host_key":host_key.trim(),"root_keys":[fingerprint],"ram_mb":2048,"cpus":2,"disk_mb":20480,"free_mb":4096,
+        "ubuntu":true,"x86_64":true,"systemd":true,"container":false,"panel":true,"mirrors":true,
+        "root_login":true,"installed":true,"programs":programs}))
+}
+
+async fn send(app: &Application, url: &str, body: &Value) -> Value {
+    let response = app
+        .post(url)
+        .header("x-forwarded-for", "203.0.113.4")
+        .header("x-forwarded-proto", "https")
+        .json(body.clone())
+        .await;
+    response.assert_ok();
+    response.json()
+}
+
+fn mysql() -> Value {
+    json!({"name":"mysql","kind":"database","running":true,"ports":[3306]})
+}
+
+fn nginx() -> Value {
+    json!({"name":"nginx","kind":"web","running":true,"ports":[80,443]})
+}
+
+#[laravel::test(app=panel)]
+async fn setup_waits_until_a_person_answers_for_what_runs_there(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let (server, url) = draft(&app, &user, "database", "caddy").await?;
+    let body = report(&user, json!([nginx(), mysql()])).await?;
+
+    let reply = send(&app, &url, &body).await;
+    assert_eq!(reply["answer"], true);
+    assert_eq!((&reply["proceed"], &reply["connected"]), (&json!(false), &json!(true)));
+    queue.assert_nothing_pushed();
+    let path = format!("/servers/{}", server.public_id);
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.status", "waiting")
+        .equals("server.found.asks", true)
+        .equals("server.found.programs.0.name", "nginx")
+        .equals("server.found.programs.0.effect", "closed")
+        .equals("server.found.programs.1.effect", "closed");
+
+    // Time does not answer, and neither does the button of the next step.
+    app.travel(26.hours());
+    app::actions::connect::expire_drafts().await?;
+    app.post(format!("{path}/provision"))
+        .acting_as(&user)
+        .json(json!({"console_access":true,"address":"203.0.113.4:22"}))
+        .await
+        .assert_invalid(&["server"]);
+    app.post(format!("{path}/found"))
+        .acting_as(&user)
+        .json(json!({"seen":["nginx"]}))
+        .await
+        .assert_invalid(&["server"]);
+    queue.assert_nothing_pushed();
+
+    app.post(format!("{path}/found"))
+        .acting_as(&user)
+        .json(json!({"seen":["nginx","mysql"]}))
+        .await
+        .assert_redirect_to(&path);
+    queue.assert_pushed_times::<ProvisionServer>(1);
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.status, ServerStatus::Provisioning);
+    assert_eq!(saved.agreed_programs(), ["nginx", "mysql"]);
+    app.assert_database_has("audit_logs", json!({"action":"server.found.agree","target":"web-1"}))
+        .await;
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_clean_server_and_an_older_script_start_as_before(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    for (count, programs) in [(1, json!([])), (2, Value::Null)] {
+        let (server, url) = draft(&app, &user, "app_database", "caddy").await?;
+        let mut body = report(&user, programs.clone()).await?;
+        if programs.is_null() {
+            body.as_object_mut().unwrap().remove("programs");
+        }
+        let reply = send(&app, &url, &body).await;
+        assert_eq!(reply["proceed"], true);
+        assert!(reply.get("answer").is_none() && reply.get("message").is_none());
+        queue.assert_pushed_times::<ProvisionServer>(count);
+        assert!(Server::find_or_fail(server.id).await?.found.is_none());
+    }
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn another_role_after_the_answer_asks_again(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let (server, url) = draft(&app, &user, "database", "nginx").await?;
+    let mut body = report(&user, json!([nginx()])).await?;
+    // Nobody of the team can log in yet, so the answer does not start the setup.
+    body["root_keys"] = json!([]);
+    send(&app, &url, &body).await;
+    let path = format!("/servers/{}", server.public_id);
+    app.post(format!("{path}/found"))
+        .acting_as(&user)
+        .json(json!({"seen":["nginx"]}))
+        .await
+        .assert_redirect_to(&path);
+    queue.assert_nothing_pushed();
+    let mut saved = Server::find_or_fail(server.id).await?;
+    assert!(!saved.needs_an_answer());
+
+    update!(saved {
+        role: ServerRole::App,
+        web_server: WebServer::Nginx
+    })
+    .await?;
+    assert!(saved.needs_an_answer());
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.found.programs.0.effect", "replaced");
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn what_stands_in_the_way_is_said_before_the_key_is_added(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, _) = support::owner().await?;
+    let (server, url) = draft(&app, &user, "app", "caddy").await?;
+    let mut body = report(&user, json!([nginx()])).await?;
+    body["installed"] = json!(false);
+    body["asks"] = json!(true);
+
+    let reply = send(&app, &url, &body).await;
+    assert!(reply.get("add_key").is_none());
+    assert_eq!(reply["retryable"], true);
+    let sentence = "Nginx has the ports 80 and 443, which Caddy needs. Use another server, or stop Nginx there first.";
+    assert_eq!(reply["message"], sentence);
+    let path = format!("/servers/{}", server.public_id);
+    app.get(&path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.connection.failures.0", sentence);
+    app.post(format!("{path}/found"))
+        .acting_as(&user)
+        .json(json!({"seen":["nginx"]}))
+        .await
+        .assert_invalid(&["server"]);
+
+    // It is stopped, and the same command goes on. The question changes nothing by itself.
+    body["programs"] = json!([]);
+    let token = ConnectToken::for_server(server.id).await?.unwrap();
+    assert_eq!(send(&app, &url, &body).await["add_key"], true);
+    assert_eq!(ConnectToken::for_server(server.id).await?.unwrap().report, token.report);
+    body["asks"] = json!(false);
+    body["installed"] = json!(true);
+    assert_eq!(send(&app, &url, &body).await["proceed"], true);
+    queue.assert_pushed_times::<ProvisionServer>(1);
+    assert!(runner.history().is_empty());
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn one_machine_is_one_server_of_a_team(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let (first, url) = draft(&app, &user, "app", "caddy").await?;
+    let mut body = report(&user, json!([])).await?;
+    assert_eq!(send(&app, &url, &body).await["proceed"], true);
+
+    let (second, url) = draft(&app, &user, "database", "caddy").await?;
+    assert_ne!(first.id, second.id);
+    body["asks"] = json!(true);
+    body["installed"] = json!(false);
+    let reply = send(&app, &url, &body).await;
+    let sentence = "This machine is in Sokmo already, as web-1. Run the command on another server.";
+    assert_eq!(reply["message"], sentence);
+    assert_eq!(
+        (&reply["connected"], &reply["retryable"]),
+        (&json!(false), &json!(true))
+    );
+    // Nothing of that machine is kept, and the same command works on the right one.
+    let saved = Server::find_or_fail(second.id).await?;
+    assert!(saved.host_key.is_none() && saved.ip_address.is_unspecified());
+    app.get(format!("/servers/{}", second.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.connection.failures.0", sentence);
+    let other = report(&user, json!([])).await?;
+    assert_eq!(send(&app, &url, &other).await["proceed"], true);
+    queue.assert_pushed_times::<ProvisionServer>(2);
+
+    // Another team is not told anything.
+    let (stranger, _) = support::owner().await?;
+    let (_, url) = draft(&app, &stranger, "app", "caddy").await?;
+    assert_eq!(send(&app, &url, &body).await["add_key"], true);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn another_server_takes_the_key_off_and_leaves_the_machine(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    for works in [true, false] {
+        let runner = support::FakeRemote::new().install(&app);
+        if !works {
+            runner.on_key("server.root_key.remove", FakeResponse::exit(1));
+        }
+        let (user, _) = support::owner().await?;
+        let (viewer, _) = support::member(app::models::TeamRole::Viewer).await?;
+        let (server, url) = draft(&app, &user, "database", "caddy").await?;
+        send(&app, &url, &report(&user, json!([mysql()])).await?).await;
+        let path = format!("/servers/{}/found", server.public_id);
+        app.delete(&path).signed_in_as(&viewer).await.assert_not_found();
+        let gone = app.delete(&path).signed_in_as(&user).await;
+        assert!(gone.header("location").unwrap().contains("/servers/create?project="));
+        app.assert_model_missing(&server).await;
+        assert_eq!(runner.keys(), ["server.root_key.remove"]);
+        let key = server.ssh_public_key.as_deref().unwrap();
+        let sent = runner.history().pop().unwrap().stdin.unwrap();
+        let body = key.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        assert_eq!(sent, format!("{body}\n").as_bytes());
+    }
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_that_was_typed_in_is_looked_at_by_the_first_step(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "provision.connect",
+        FakeResponse::exit(3).stderr(
+            "[err] Programs run here already: nginx web running 443,80; mysql database running 3306. \
+             Nothing was changed on this server.",
+        ),
+    );
+    let (user, _) = support::owner().await?;
+    let mut server = Server::factory().provisioning(0).create().await?;
+    update!(server {
+        console_access: true,
+        role: ServerRole::Database,
+        ssh_public_key: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests sokmo@test"),
+    })
+    .await?;
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
+
+    assert_eq!(runner.keys(), ["provision.connect"]);
+    let mut server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.status, ServerStatus::Waiting);
+    assert!(server.needs_an_answer() && server.provision_error.is_none());
+
+    app::actions::found_programs::agree(&user, &mut server, &["nginx".into(), "mysql".into()]).await?;
+    update!(server {
+        status: ServerStatus::Provisioning
+    })
+    .await?;
+    app.job(ProvisionServer::new(server.clone())).await.assert_succeeded();
+    let first = runner.history().pop().unwrap();
+    assert!(
+        first.script.contains("SOKMO_AGREED_PROGRAMS='nginx mysql'"),
+        "{}",
+        first.script.lines().next().unwrap()
+    );
+    Ok(())
+}
+
+/// The first step itself, up to where it would go on.
+#[test]
+fn the_first_step_stops_only_at_what_nobody_agreed_to() {
+    let script = include_str!("../../ops/provision/01-connect.sh");
+    let find = script.split("# Who serves the network").nth(1).unwrap();
+    let find = find.split("# END CONNECT CHECKS").next().unwrap();
+    let guard = script
+        .split("# The panel's own server is checked by its installer.")
+        .nth(1)
+        .unwrap();
+    let guard = guard.split("hosts=()").next().unwrap();
+    let run = |agreed: &str, role: &str, own: &str| {
+        let program = format!(
+            r#"set -Eeuo pipefail
+ss() {{ printf 'LISTEN 0 1 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1,fd=1))\nLISTEN 0 1 *:3306 *:* users:(("mysqld",pid=2,fd=1))\n'; }}
+ps() {{ printf 'nginx\nmysqld\n'; }}
+fail() {{ echo "$2"; exit "$1"; }}
+SOKMO_AGREED_PROGRAMS='{agreed}' SOKMO_SERVER_ROLE='{role}' SOKMO_WITHOUT_AGENT='{own}'
+#{find}
+{guard}
+echo on"#
+        );
+        let output = std::process::Command::new("bash")
+            .args(["-c", &program])
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        )
+    };
+    let both = "Programs run here already: nginx web running 80; mysql database running 3306. Nothing was changed on this server.";
+    assert_eq!(run("", "app", ""), (Some(3), both.to_owned()));
+    let (code, output) = run("nginx", "database", "");
+    assert_eq!(code, Some(3));
+    assert!(
+        output.starts_with("Programs run here already: mysql database running 3306."),
+        "{output}"
+    );
+    assert_eq!(run("nginx mysql", "database", ""), (Some(0), "on".to_owned()));
+    assert_eq!(run("", "app", "1"), (Some(0), "on".to_owned()));
+}
+
+fn bash(dir: &std::path::Path, program: &str) -> (Option<i32>, String) {
+    let output = std::process::Command::new("bash")
+        .current_dir(dir)
+        .args(["-c", program])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (output.status.code(), text)
+}
+
+/// The upgrade leaves an old database at its version, and a hold that a person made stays.
+#[test]
+fn the_upgrade_leaves_an_old_database_alone() {
+    let script = include_str!("../../ops/provision/02-packages.sh");
+    let (_, part) = script.split_once("held_list=/var/lib/").unwrap();
+    let (part, _) = part.split_once("info \"Installing ").unwrap();
+    for (nightly, kept) in [("0", true), ("1", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = format!(
+            r#"set -Eeuo pipefail
+# The bash of macOS has no mapfile.
+type mapfile >/dev/null 2>&1 || mapfile() {{ eval "$2=()"; while IFS= read -r line; do eval "$2+=(\"\$line\")"; done; }}
+info() {{ :; }}; warn() {{ echo "warn $1"; }}; fail() {{ echo "$2"; exit "$1"; }}
+dpkg-query() {{ printf 'install installed mysql-server-8.0\nhold installed postgresql-14\ninstall installed mysql-common\ndeinstall config-files mariadb-server\n'; }}
+apt-config() {{ echo 'APT::Periodic::Unattended-Upgrade "{nightly}";'; }}
+apt-mark() {{ echo "mark $*" >>said; }}
+apt_get() {{ echo "apt $*" >>said; }}
+held_list=./{}
+cat said"#,
+            part.replace("/etc/apt/apt.conf.d/", "./")
+                .replace("install -d -m 755", "true")
+        );
+        assert_eq!(
+            bash(dir.path(), &program),
+            (
+                Some(0),
+                "mark hold mysql-server-8.0 mysql-common\napt -y upgrade\nmark unhold mysql-server-8.0 mysql-common"
+                    .into()
+            )
+        );
+        assert!(!dir.path().join("sokmo-held-packages").exists());
+        let list = std::fs::read_to_string(dir.path().join("51-sokmo-keep-database")).unwrap_or_default();
+        assert_eq!(
+            list.contains("Unattended-Upgrade::Package-Blacklist:: \"^mysql\";"),
+            kept,
+            "{list}"
+        );
+        assert!(!list.contains("postgresql"));
+    }
+}
+
+#[test]
+fn step_five_does_not_take_over_a_postgresql_of_somebody_else() {
+    let script = include_str!("../../ops/provision/05-postgresql.sh");
+    let part = script.split("# BEGIN FOREIGN CHECK").nth(1).unwrap();
+    let part = part.split("# END FOREIGN CHECK").next().unwrap().replace("/etc/", "./");
+    let program = format!("set -Eeuo pipefail\nfail() {{ echo \"$2\"; exit \"$1\"; }}\n{part}\necho on");
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(bash(dir.path(), &program), (Some(0), "on".into()));
+
+    let cluster = dir.path().join("postgresql/16/main");
+    std::fs::create_dir_all(&cluster).unwrap();
+    std::fs::write(cluster.join("postgresql.conf"), "").unwrap();
+    std::fs::write(cluster.join("pg_ident.conf"), "# MAPNAME\n").unwrap();
+    let (code, said) = bash(dir.path(), &program);
+    assert_eq!(code, Some(3));
+    assert!(said.contains("Sokmo did not install it"), "{said}");
+
+    std::fs::write(cluster.join("pg_ident.conf"), "sokmo postgres postgres\n").unwrap();
+    assert_eq!(bash(dir.path(), &program), (Some(0), "on".into()));
+}

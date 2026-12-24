@@ -7,6 +7,7 @@ mod agent_updates;
 mod connect;
 mod database_sizes;
 mod droplets;
+mod found_programs;
 mod install_command;
 mod provision_server_job;
 mod server_agents;

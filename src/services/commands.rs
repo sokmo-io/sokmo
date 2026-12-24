@@ -109,6 +109,30 @@ awk -v kind="$kind" -v blob="$blob" '$1==kind && $2==blob {print $1, $2}' "$file
     }
 }
 
+/// Takes one key off root, and leaves every other line as it is.
+pub fn remove_root_key(key: &crate::models::ParsedKey) -> RemoteCommand {
+    let body = key.line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    RemoteCommand {
+        key: "server.root_key.remove".into(),
+        display: "take Sokmo's SSH key off root".into(),
+        stdin: Some(format!("{body}\n").into_bytes()),
+        timeout: Duration::from_secs(30),
+        script: r#"set -eu
+umask 077
+file=/root/.ssh/authorized_keys
+[ -f "$file" ] && [ ! -L "$file" ] && [ ! -L /root/.ssh ] || exit 1
+read -r kind blob
+new=$(mktemp /root/.ssh/authorized_keys.XXXXXXXX)
+trap 'rm -f "$new"' EXIT
+awk -v kind="$kind" -v blob="$blob" '!($1==kind && $2==blob)' "$file" > "$new"
+chown --reference="$file" "$new"
+chmod --reference="$file" "$new"
+mv -f "$new" "$file"
+"#
+        .into(),
+    }
+}
+
 fn database_request(kind: DatabaseKind, password: &str) -> laravel::Result<Vec<u8>> {
     let password = password.to_owned();
     Ok(serde_json::to_vec(&SiteDatabaseRequest { password, kind })?)

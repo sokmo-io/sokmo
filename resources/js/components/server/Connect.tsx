@@ -23,6 +23,7 @@ import type { ServerDetail } from '@/types/models';
 
 import { ReadOnlyNote, Summary } from './bits';
 import { EditServer } from './EditServer';
+import { AnotherServer } from './Found';
 import { HostKeyCard } from './HostKey';
 import { RemoveServerButton } from './RemoveServer';
 
@@ -30,7 +31,7 @@ import { RemoveServerButton } from './RemoveServer';
 type Line = 'waiting' | 'idle' | 'failed' | 'connected';
 
 /** The server, Sokmo, and the line between them. */
-export function ConnectPicture({ server, line }: { server: ServerDetail; line: Line }) {
+export function ConnectPicture({ server, line, note }: { server: ServerDetail; line: Line; note?: string }) {
     const failed = server.connection?.checks?.filter(([, state]) => state === 'failed').length ?? 0;
     const words: Record<Line, string> = {
         waiting: 'Waiting for your server',
@@ -88,7 +89,7 @@ export function ConnectPicture({ server, line }: { server: ServerDetail; line: L
                         line === 'failed' ? 'text-danger-fg' : 'text-fg',
                     )}
                 >
-                    {words[line]}
+                    {note ?? words[line]}
                 </p>
             </div>
         </div>
@@ -206,7 +207,11 @@ export function Waiting({ server, reveal }: { server: ServerDetail; reveal: bool
                 <ConnectPicture server={server} line={failed ? 'failed' : active ? 'waiting' : 'idle'} />
                 <div className="grid min-w-0 grow grid-cols-1 content-start gap-3.5 p-4 sm:p-5">
                     {hints.length > 0 && (
-                        <Banner tone="warning" title="Fix this first">
+                        <Banner
+                            tone="warning"
+                            title="Fix this first"
+                            actions={server.found?.asks && <AnotherServer server={server} />}
+                        >
                             <ul className={cn('prose-width grid gap-1', hints.length > 1 && 'list-disc pl-4')}>
                                 {hints.map((hint) => (
                                     <li key={hint}>{hint}</li>
@@ -325,7 +330,8 @@ const spoken: Record<Progress, string> = { done: 'done', now: 'now', failed: 'fa
 /** From the command to the first site, in order, with what is known of each step. */
 export function ConnectSteps({ server, reveal = false }: { server: ServerDetail; reveal?: boolean }) {
     const state = server.connection;
-    const answered = Boolean(state?.reported);
+    // One whose address was typed in answered without a command.
+    const answered = Boolean(state ? state.reported : server.found);
     const failed = Boolean(state?.failures.length);
     const passed = answered && !failed;
     const setup: Progress = server.status === 'failed' ? 'failed' : passed ? 'now' : 'later';

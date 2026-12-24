@@ -259,7 +259,25 @@ export interface DropletDetail {
     scopes?: string[];
 }
 
+/** A program that ran on a server before Sokmo. */
+export interface FoundProgram {
+    /** As Linux names it: nginx, mysql, node. */
+    name: string;
+    kind: 'web' | 'database' | 'other';
+    running: boolean;
+    /** Those that others can reach. */
+    ports: number[];
+    /** What a setup does to it. */
+    effect: 'stays' | 'closed' | 'replaced' | 'in_the_way';
+}
+
 export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
+    /** Only while the server is not ready. */
+    found?: {
+        programs: FoundProgram[];
+        /** Setup waits until somebody says what happens to them. */
+        asks: boolean;
+    };
     /** The droplet Sokmo made for this server. */
     droplet?: DropletDetail;
     /** Only present for owners who can install a key before setup. */

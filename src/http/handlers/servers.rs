@@ -13,6 +13,7 @@ use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::droplets::STALLED_MINUTES;
+use crate::actions::found_programs::FoundRow;
 use crate::actions::server_changes::ServerInstalls;
 use crate::actions::updates::ServerUpdates;
 use crate::actions::{connect, server_removal};
@@ -140,8 +141,18 @@ impl From<Droplet> for DropletDetail {
     }
 }
 
+/// What ran on the server before Sokmo.
+#[derive(Serialize)]
+struct FoundDetail {
+    programs: Vec<FoundRow>,
+    /// Setup waits until somebody says what happens to them.
+    asks: bool,
+}
+
 #[derive(Serialize)]
 struct ServerDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    found: Option<FoundDetail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     droplet: Option<DropletDetail>,
     project_id: Uuid,
@@ -429,6 +440,7 @@ pub async fn update(
                 .second_ip_checked_at
                 .filter(|_| current.ip_address == input.ip_address),
             provider: input.provider.unwrap_or(current.provider),
+            found: current.found.clone().filter(|_| current.ip_address == input.ip_address),
             ip_address: input.ip_address,
             ssh_port: input.ssh_port
         })
@@ -630,7 +642,7 @@ pub async fn show(
             .as_ref()
             .and_then(|report| {
                 let facts: crate::actions::connect::Report = serde_json::from_value(report["facts"].clone()).ok()?;
-                Some(facts.checks(report["host_changed"] == true))
+                Some(facts.checks(report))
             })
             .unwrap_or_default(),
         failures: token
@@ -850,7 +862,16 @@ impl ServerDetail {
         programs: Vec<ServerProgram>,
     ) -> Self {
         let setup_waits = server.setup_waits();
+        let programs_there = if server.status == ServerStatus::Ready {
+            Vec::new()
+        } else {
+            server.found_rows()
+        };
         Self {
+            found: (!programs_there.is_empty()).then(|| FoundDetail {
+                asks: server.needs_an_answer(),
+                programs: programs_there,
+            }),
             droplet,
             project_id: server.project.public_id,
             open_alerts: server.metric_alerts.open(),

@@ -37,6 +37,9 @@ pub async fn store(
         if current.status == ServerStatus::Provisioning && current.provision_started_at.is_some() {
             invalid!(server => "Server setup is already in progress.");
         }
+        if current.needs_an_answer() {
+            invalid!(server => "Say first what happens to the programs that run on this server.");
+        }
         if current.ip_address.is_unspecified() {
             invalid!(server => "Connect the server first.");
         }

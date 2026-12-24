@@ -58,6 +58,17 @@ const small = {
         'Cannot reach apt mirror http://mirrors.eu-central.provider.example.com/ubuntu-ports/dists/noble-security.',
     ],
 };
+const found = (name, kind, effect, ports) => ({ name, kind, effect, ports, running: true });
+const oldMysql = { asks: true, programs: [found('mysql', 'database', 'closed', [3306])] };
+const inUse = {
+    asks: true,
+    programs: [
+        found('nginx', 'web', 'replaced', [80, 443]),
+        found('mariadb', 'database', 'stays', []),
+        found('acme-logistics-tracking-events-1', 'other', 'closed', [3000, 3001, 8080, 8443, 9000]),
+    ],
+};
+const blocked = { asks: true, programs: [found('nginx', 'web', 'in_the_way', [80, 443])] };
 const measured = { ip_address: '203.0.113.24', size_label: '3915 MB · 2 vCPU · 79 GB', os_version: '26.04' };
 
 const droplet = {
@@ -175,6 +186,43 @@ export function connectStates(path) {
             connection: {
                 ...answered,
                 confirmation: { source: '198.51.100.7', address: '203.0.113.24', nonce: 'x' },
+            },
+        }),
+        state('found', {
+            ...pinned,
+            name: 'db-1',
+            role: 'database',
+            web_server: null,
+            connection: answered,
+            found: oldMysql,
+        }),
+        state('found-in-use', {
+            ...pinned,
+            name: longName,
+            web_server: 'nginx',
+            connection: answered,
+            found: inUse,
+        }),
+        state('found-by-hand', { ...pinned, connection: null, found: blocked }),
+        state('found-viewer', { ...pinned, connection: answered, found: inUse }, { props: { can_manage: false } }),
+        state('found-in-the-way', {
+            ...pinned,
+            found: blocked,
+            connection: {
+                ...waits,
+                reported: true,
+                checks: checks([], [['Room for Sokmo', 'failed']]),
+                failures: [
+                    'Nginx has the ports 80 and 443, which Caddy needs. Use another server, or stop Nginx there first.',
+                ],
+            },
+        }),
+        state('twice', {
+            connection: {
+                ...waits,
+                reported: true,
+                checks: checks([], [['Not in Sokmo yet', 'failed']]),
+                failures: ['This machine is in Sokmo already, as web-1. Run the command on another server.'],
             },
         }),
         state('access', { ...pinned, connection: answered }),

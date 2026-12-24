@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
+use crate::actions::connect;
 use crate::http::handlers::servers;
 use crate::models::{AuditLog, Server, ServerPolicy, User};
 use crate::services::{remote::Remote, ssh_keys};
@@ -40,6 +41,9 @@ pub async fn store(
         if current.host_key.is_some() || current.ip_address != server.ip_address || current.ssh_port != server.ssh_port
         {
             invalid!(fingerprint => "The server changed. Reload before verifying its key.");
+        }
+        if let Some(name) = connect::known_as(&current, &input.fingerprint).await? {
+            invalid!(fingerprint => format!("This machine is in Sokmo already, as {name}. Enter the address of another server."));
         }
         update!(current {
             host_key: Some(key.as_str()),

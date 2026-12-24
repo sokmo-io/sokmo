@@ -249,6 +249,7 @@ const verbs: Record<string, Verb> = {
     'environment.show': verb('made settings readable on', 'make settings readable on'),
     'server.connect.create': verb('made an install command for', 'make an install command for'),
     create_connect_command: verb('made an install command for', 'make an install command for'),
+    'server.found.agree': verb('agreed to the setup of', 'agree to the setup of'),
     'server.connect.confirm': verb('confirmed the address of', 'confirm the address of'),
     'server.connect.use': verb('connected the server', 'connect the server'),
     'server.agent': verb('installed the agent on', 'install the agent on'),
