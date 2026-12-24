@@ -254,6 +254,40 @@ async fn only_this_site_and_its_server_count(app: Application) -> laravel::Resul
 }
 
 #[laravel::test]
+async fn a_change_of_the_environment_says_how_the_app_took_it(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    let person = (ActorType::User, "Jo");
+    for (minutes, restarted, health) in [(1, true, json!(500)), (2, true, json!(0)), (3, false, json!(null))] {
+        let meta = json!({ "keys": ["DB_PASSWORD"], "restarted": restarted, "health": health });
+        let at = shop.before(minutes);
+        shop.wrote(person, ("env.update", "failed"), &shop.site.domain, at, meta)
+            .await?;
+    }
+    let meta = json!({ "changed": ["memory for one request from 128 MB to 256 MB", "time from 30 s to 60 s"] });
+    let at = shop.before(4);
+    shop.wrote(person, ("site.php_settings", "succeeded"), &shop.site.domain, at, meta)
+        .await?;
+
+    let changed = shop.changed().await?;
+    let notes: Vec<_> = changed
+        .changes
+        .iter()
+        .map(|change| change.note.as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "The app was restarted at once, and its health check answered 500.",
+            "The app was restarted at once, and its health check got no answer.",
+            "It did not reach the app.",
+            "Memory for one request from 128 MB to 256 MB, time from 30 s to 60 s.",
+        ]
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_server_that_started_again_is_a_change(app: Application) -> laravel::Result<()> {
     app.freeze_second();
     let shop = Shop::down().await?;
