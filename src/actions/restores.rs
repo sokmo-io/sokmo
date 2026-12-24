@@ -15,10 +15,11 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep};
 use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name};
 
-use super::databases::not_yet;
+use super::databases::{no_backups, not_yet};
 use super::{
     agent_updates, backup_plans, backups, database_programs, deployments, php_versions, restore_tests, site_data,
     storage,
@@ -134,9 +135,13 @@ pub async fn shown(site: &Site) -> laravel::Result<Option<BackupRestore>> {
 }
 
 /// About how much free disk the server asks for before it restores: its own rule, with the usual
-/// room for PostgreSQL's log.
-pub fn room_needed(backup_bytes: i64, live_bytes: Option<i64>) -> i64 {
+/// room for PostgreSQL's log. A dump of MySQL is text, which gets smaller, and leaves no such log.
+pub fn room_needed(program: DatabaseKind, backup_bytes: i64, live_bytes: Option<i64>) -> i64 {
     const GIB: i64 = 1024 * 1024 * 1024;
+    if program == DatabaseKind::Mysql {
+        let data = backup_bytes.saturating_mul(8).max(live_bytes.unwrap_or_default());
+        return data.saturating_add(GIB / 2);
+    }
     let data = backup_bytes.saturating_mul(4).max(live_bytes.unwrap_or_default());
     data.saturating_add(data.min(GIB)).saturating_add(GIB / 2)
 }
@@ -665,7 +670,13 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
         tracing::error!(restore_id = id, %error, "could not prepare the restore");
         "The panel could not start the restore. Try again.".to_owned()
     };
-    if let Some(reason) = not_yet(site, "restores") {
+    let program = site.database_program();
+    let refused = if restore.purpose.is_test() {
+        no_backups(site, "restore tests")
+    } else {
+        not_yet(site, "restores")
+    };
+    if let Some(reason) = refused {
         return Err(reason.into());
     }
     let backup = Backup::query()
@@ -679,6 +690,9 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
     let (Some(backup), Some(connection)) = (backup, connection) else {
         return Err("The backup or its storage connection was removed.".to_owned().into());
     };
+    if backup.program() != program {
+        return Err(format!("The backup is not of a database in {}.", program.name()).into());
+    }
     let (Some(object), Some(bytes)) = (
         &backup.object_key,
         backup.bytes.and_then(|bytes| u64::try_from(bytes).ok()),
@@ -690,20 +704,19 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
         .map_err(unexpected)?
         .ok_or_else(|| Why::of_backup("The team has no backup key any more, so nobody can open this backup here."))?;
 
-    // For the comparison before a switch. A restore goes on without it. A test does not: PostgreSQL
+    // For the comparison before a switch. A restore goes on without it. A test does not: a program
     // that is down would look like a bad backup.
     let live = Box::pin(site_data::database(site, true)).await;
     if restore.purpose.is_test()
         && let Err(error) = &live
     {
         tracing::warn!(restore_id = id, %error, "could not read the database before a test");
-        return Err("PostgreSQL on the server did not answer.".to_owned().into());
+        return Err(format!("{} on the server did not answer.", program.name()).into());
     }
     if let Ok(live) = live {
-        if let Some(made) = backup.postgres_version.and_then(|version| u32::try_from(version).ok())
-            && made > live.version()
-        {
-            return Err(Why::of_backup(JobProblem::OlderPostgres.message()));
+        let made = backup.postgres_version.and_then(|version| u32::try_from(version).ok());
+        if made.is_some_and(|made| made > live.version()) || backup.newer_than(live.release()) {
+            return Err(Why::of_backup(JobProblem::OlderPostgres.message_for(program)));
         }
         update!(BackupRestore::query().filter(BackupRestore::id.eq(id)) {
             live_tables: i32::try_from(live.tables()).ok(),
@@ -798,7 +811,7 @@ async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> laravel::Res
         (JobState::Running, _) => None,
         // A word from a newer agent. Only the end time tells whether it still works.
         (JobState::Unknown, _) if status.finished_at.is_none() => None,
-        (JobState::Succeeded, _) => Some(End::Done(status.clone())),
+        (JobState::Succeeded, _) => Some(End::Done(Box::new(status.clone()))),
         (JobState::Stopped, _) => Some(End::Stopped(
             "It was stopped on the server. Nothing was changed.".to_owned(),
         )),
@@ -839,7 +852,7 @@ fn explain(problem: Option<JobProblem>, status: &JobStatus) -> Why {
     let Some(problem) = problem else {
         return "It failed on the server.".to_owned().into();
     };
-    let mut text = problem.message().to_owned();
+    let mut text = problem.message_for(status.database).to_owned();
     if !status.missing.is_empty() {
         text = format!("{text} Missing: {}.", status.missing.join(", "));
     }
@@ -865,7 +878,7 @@ fn fault(problem: JobProblem, step: JobStep) -> Fault {
         | JobProblem::ExtensionsNotAllowed
         | JobProblem::RestoreIncomplete => Fault::Backup,
         JobProblem::DiskSpace => Fault::Space,
-        // Nothing of the backup was given to PostgreSQL yet, so it is the server's own trouble.
+        // Nothing of the backup was given to the program yet, so it is the server's own trouble.
         JobProblem::RestoreFailed if step == JobStep::ReadingBackup => Fault::Other,
         JobProblem::RestoreFailed => Fault::Unsure,
         _ => Fault::Other,
@@ -891,7 +904,7 @@ fn grouped(counted: &str) -> String {
 }
 
 pub(super) enum End {
-    Done(JobStatus),
+    Done(Box<JobStatus>),
     Failed(Why),
     Stopped(String),
 }

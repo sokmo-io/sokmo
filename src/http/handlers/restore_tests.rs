@@ -10,7 +10,8 @@ use serde::Serialize;
 
 use crate::actions::restore_tests;
 use crate::models::{
-    BackupEvery, BackupPlan, BackupRestore, RestorePurpose, RestoreStatus, RestoreStep, Site, SitePolicy, User,
+    Backup, BackupEvery, BackupPlan, BackupRestore, RestorePurpose, RestoreStatus, RestoreStep, Server, Site,
+    SitePolicy, User,
 };
 
 const WEEKS: i64 = 8;
@@ -83,10 +84,17 @@ pub struct RestoreTests {
     weeks: Vec<Week>,
     /// No backup was tested for three weeks, although tests were due.
     overdue: bool,
+    /// Why the server cannot test the newest backup.
+    refused: Option<String>,
 }
 
 impl RestoreTests {
-    pub async fn load(site: &Site, plan: Option<&BackupPlan>) -> laravel::Result<Self> {
+    pub async fn load(
+        site: &Site,
+        server: &Server,
+        newest: Option<&Backup>,
+        plan: Option<&BackupPlan>,
+    ) -> laravel::Result<Self> {
         let zone = plan
             .and_then(|plan| TimeZoneDatabase::bundled().get(&plan.time_zone).ok())
             .unwrap_or(TimeZone::UTC);
@@ -143,6 +151,10 @@ impl RestoreTests {
                 note: test.error.clone(),
             }),
             next_at: plan.and_then(|plan| plan.next_test_at),
+            refused: match newest {
+                Some(backup) => restore_tests::refused(server, backup).await?,
+                None => None,
+            },
             weeks: weeks(&recent, monday, &zone),
             overdue: planned
                 && (passed.is_some() || first_try.is_some())

@@ -399,7 +399,7 @@ async fn an_app_made_for_mysql_asks_which_database_it_gets(app: Application) -> 
     let made = agent.answer("create_site", site).await;
     let notes = made["to_do"].to_string();
     assert!(notes.contains("installs MySQL on alpha first"), "{made}");
-    assert!(notes.contains("does not back up MySQL yet"), "{made}");
+    assert!(!notes.contains("does not back up"), "{made}");
     queue.assert_pushed_times::<InstallDatabase>(1);
     queue.assert_not_pushed::<SetUpSite>();
     let status = agent.answer("site_status", json!({ "site_id": made["site_id"] })).await;

@@ -1,0 +1,329 @@
+//! With recorded answers and small scripts in the place of MySQL's programs. A real server is what
+//! `scripts/test-agent-mysql.sh backups` is for.
+
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+
+use flate2::{Compression, write::GzEncoder};
+use sokmo_engine::job::JobStep;
+
+use super::super::restore::tests::{Storage, download, seal, status};
+use super::super::script::DUMP;
+use super::*;
+
+const ID: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ab";
+const ACCOUNT: &str = "019b4d3c7a007c3e9b1a0123456789ab";
+const COPY: &str = "sokmo_restore_019b4d3c7a007c3e9b1a0123456789ab";
+
+struct Server {
+    /// Every statement, with the account that asked it.
+    asked: RefCell<Vec<(String, String)>>,
+    version: &'static str,
+    free: Cell<u64>,
+    live: u64,
+    /// What a job before left.
+    left: RefCell<String>,
+    /// The connections that are still open, one answer each time.
+    open: RefCell<Vec<&'static str>>,
+    counts: &'static str,
+}
+
+impl Host for Server {
+    fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+        if program == "/usr/bin/df" {
+            assert_eq!(args.last(), Some(&"/var/lib/mysql"));
+            return Ok(format!("Avail\n{}\n", self.free.get()));
+        }
+        assert_eq!((program, args[2]), ("/usr/bin/timeout", "/usr/bin/mysql"));
+        assert!(args.contains(&"--no-defaults") && args.contains(&"--protocol=socket"));
+        let user = args.iter().find_map(|arg| arg.strip_prefix("--user=")).unwrap();
+        let sql = String::from_utf8(input.to_vec()).unwrap();
+        self.asked.borrow_mut().push((user.to_owned(), sql.clone()));
+        Ok(if sql.starts_with("SELECT 'account'") {
+            self.left.borrow().clone()
+        } else if sql.starts_with("CREATE") || sql.starts_with("DROP") || sql.starts_with("ALTER") {
+            if sql.starts_with("DROP") {
+                self.left.borrow_mut().clear();
+            }
+            String::new()
+        } else if sql.starts_with("KILL") {
+            String::new()
+        } else if sql.contains("processlist") {
+            self.open.borrow_mut().pop().unwrap_or_default().to_owned()
+        } else if sql.contains("VERSION()") {
+            format!("{}\n", self.version)
+        } else if sql.contains("engine <> 'InnoDB'") {
+            "searches\nold\u{202e}log\n".into()
+        } else if sql.contains("schemata s") {
+            format!("shop\t{}\n", self.live)
+        } else if sql.contains("CONCAT('SELECT COUNT(*)") {
+            format!("SELECT COUNT(*) FROM `{COPY}`.`orders`;\n")
+        } else if sql.contains("innodb_parallel_read_threads") {
+            self.counts.into()
+        } else if sql.contains("innodb_tablespaces") {
+            "114688\n".into()
+        } else {
+            panic!("unexpected {sql}")
+        })
+    }
+
+    fn session_poll_interval(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
+fn server() -> Server {
+    Server {
+        asked: RefCell::default(),
+        version: "9.7.4",
+        free: Cell::new(1 << 40),
+        live: 1 << 30,
+        left: RefCell::default(),
+        open: RefCell::default(),
+        counts: "3\n",
+    }
+}
+
+fn site() -> DatabaseIdentity {
+    DatabaseIdentity {
+        name: "shop".into(),
+        owner: "owner-1".into(),
+        kind: DatabaseKind::Mysql,
+    }
+}
+
+fn packed(text: &str) -> Vec<u8> {
+    let mut packed = GzEncoder::new(Vec::new(), Compression::new(3));
+    packed.write_all(text.as_bytes()).unwrap();
+    packed.finish().unwrap()
+}
+
+/// Reads an object as the job does. `mysql` is a shell script, whose folder is its `$0`.
+fn read(server: &Server, object: Vec<u8>, key: &str, mysql: &str) -> (Option<JobProblem>, JobStatus, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("mysql");
+    fs::write(
+        &program,
+        format!("#!/bin/sh\nPATH=/bin:/usr/bin\ncd {}\n{mysql}\n", dir.path().display()),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let bytes = object.len();
+    let storage = Storage::new(object, []);
+    let download = download(&storage.url, bytes, key);
+    let mut status = status(ID);
+    let site = site();
+    let mysql = Mysql {
+        host: server,
+        bin: dir.path().to_str().unwrap(),
+        id: ID,
+        database: &site,
+    };
+    let mut steps = Vec::new();
+    let problem = mysql
+        .test(&mut status, &download, &mut |status| {
+            steps.push(status.step);
+            Ok(())
+        })
+        .unwrap();
+    if problem.is_none() {
+        assert_eq!(
+            steps,
+            [JobStep::RestoringData, JobStep::BuildingIndexes, JobStep::CountingRows]
+        );
+    }
+    let read = fs::read_to_string(dir.path().join("read")).unwrap_or_default();
+    (problem, status, read)
+}
+
+fn try_text(server: &Server, text: &str, mysql: &str) -> (Option<JobProblem>, JobStatus, String) {
+    let (object, key) = seal(&packed(text));
+    read(server, object, &key, mysql)
+}
+
+const READ: &str = "printf '%s\\n' \"$@\" >args; cat >read";
+
+fn all(server: &Server, user: &str) -> String {
+    let asked = server.asked.borrow();
+    asked
+        .iter()
+        .filter(|(who, _)| who == user)
+        .map(|(_, sql)| sql.as_str())
+        .collect()
+}
+
+#[test]
+fn a_test_reads_the_backup_with_an_account_that_has_only_the_copy() {
+    let server = server();
+    let (problem, status, read) = try_text(&server, DUMP, READ);
+    assert_eq!(problem, None);
+    assert_eq!(status.release.as_deref(), Some("9.7.4"));
+    let restored = status.restored.unwrap();
+    assert_eq!((restored.tables, restored.rows, restored.bytes), (1, 3, 114_688));
+    assert!(read.contains("INSERT INTO `orders`") && read.ends_with("-- Dump completed on 2026-12-24  5:00:01\n"));
+    assert!(!read.contains("EVENT"));
+
+    let root = all(&server, "root");
+    assert!(root.contains(&format!("CREATE DATABASE `{COPY}`")));
+    assert!(root.contains(&format!(
+        "CREATE USER '{ACCOUNT}'@'localhost' IDENTIFIED WITH auth_socket AS 'root' COMMENT 'sokmo:job'"
+    )));
+    let grants: Vec<_> = root.split(';').filter(|sql| sql.contains("GRANT")).collect();
+    assert_eq!(grants.len(), 1);
+    assert!(grants[0].contains(&format!(
+        r"ON `{}`.* TO '{ACCOUNT}'@'localhost'",
+        COPY.replace('_', "\\_")
+    )));
+    for right in ["ALL", "EVENT", "*.*", "GRANT OPTION", "shop"] {
+        assert!(!grants[0].contains(right), "{right}");
+    }
+    // Root never reads what came with the backup, and nothing touches the site's database.
+    assert!(!root.contains("COUNT(*)") && all(&server, ACCOUNT).contains("COUNT(*)"));
+    assert!(!root.contains("`shop`"));
+}
+
+#[test]
+fn what_a_test_made_is_removed_after_its_connections() {
+    let server = server();
+    server.left.replace(format!("account\t{ACCOUNT}\ncopy\t{COPY}\n"));
+    server.open.replace(vec!["", "17\n"]);
+    clean(&server).unwrap();
+    let asked = all(&server, "root");
+    let at = |text: &str| asked.find(text).unwrap_or_else(|| panic!("no {text}"));
+    assert!(at("ACCOUNT LOCK") < at("KILL 17;"));
+    assert!(at("KILL 17;") < at(&format!("DROP DATABASE IF EXISTS `{COPY}`")));
+    assert!(at("DROP DATABASE") < at(&format!("DROP USER IF EXISTS '{ACCOUNT}'@'localhost'")));
+
+    // Nothing to do, and names that are not from a job.
+    for left in [
+        "",
+        "copy\tsokmo_restore_mine\naccount\tshop\ncopy\tshop\n",
+        "copy\tsokmo_restore_019b4d3c7a007c3e9b1a0123456789a`\n",
+    ] {
+        server.asked.borrow_mut().clear();
+        server.left.replace(left.into());
+        clean(&server).unwrap();
+        assert_eq!(server.asked.borrow().len(), 1, "{left}");
+    }
+}
+
+#[test]
+fn a_test_says_why_a_backup_does_not_come_back() {
+    let server = server();
+    let said = |script: &str| try_text(&server, DUMP, script).0;
+    let refused =
+        "cat >/dev/null; echo \"ERROR 1044 (42000) at line 9: Access denied to database 'other'\" >&2; exit 1";
+    assert_eq!(said(refused), Some(JobProblem::RestoreFailed));
+    // It can end long before the last byte.
+    assert_eq!(said("exit 1"), Some(JobProblem::RestoreFailed));
+    let full = "cat >/dev/null; echo \"ERROR 1114 (HY000) at line 9: The table 'orders' is full\" >&2; exit 1";
+    assert_eq!(said(full), Some(JobProblem::RestoreFailed));
+    server.free.set((1 << 30) + RESERVE);
+    let small = Server {
+        live: 1,
+        ..self::server()
+    };
+    small.free.set(2 * RESERVE - 1);
+    let (problem, status, _) = try_text(&small, DUMP, full);
+    assert_eq!(problem, Some(JobProblem::DiskSpace));
+    assert_eq!(status.space.unwrap().free, 2 * RESERVE - 1);
+
+    // A table that did not come back.
+    let less = Server {
+        counts: "",
+        ..self::server()
+    };
+    assert_eq!(try_text(&less, DUMP, READ).0, Some(JobProblem::RestoreIncomplete));
+}
+
+#[test]
+fn a_file_that_is_no_whole_dump_of_mysql_is_damaged() {
+    let server = server();
+    let damaged = Some(JobProblem::BackupDamaged);
+    assert_eq!(try_text(&server, "PGDMP", READ).0, damaged);
+    // Whole for gzip and age, but mysqldump did not end.
+    let cut = &DUMP[..DUMP.find("-- Dump completed on").unwrap()];
+    assert_eq!(try_text(&server, cut, READ).0, damaged);
+    let packed = packed(DUMP);
+    for part in [&packed[..packed.len() - 1], &packed[..40], b"not gzip"] {
+        let (object, key) = seal(part);
+        assert_eq!(read(&server, object, &key, READ).0, damaged);
+    }
+    let (object, key) = seal(&packed);
+    let short = object[..object.len() - 1].to_vec();
+    assert_eq!(read(&server, short, &key, READ).0, damaged);
+    assert_eq!(
+        read(&server, object, &"0a".repeat(16), READ).0,
+        Some(JobProblem::BackupKey)
+    );
+}
+
+#[test]
+fn nothing_is_made_for_a_newer_backup_or_without_room() {
+    let old = Server {
+        version: "8.4.13",
+        ..server()
+    };
+    let (problem, status, _) = try_text(&old, DUMP, READ);
+    assert_eq!(problem, Some(JobProblem::OlderPostgres));
+    assert_eq!(status.release.as_deref(), Some("9.7.4"));
+    assert!(!all(&old, "root").contains("CREATE"));
+
+    let full = server();
+    full.free.set(1 << 30);
+    let (problem, status, _) = try_text(&full, DUMP, READ);
+    assert_eq!(problem, Some(JobProblem::DiskSpace));
+    assert_eq!(status.space.unwrap().needed, (1 << 30) + RESERVE);
+    assert!(!all(&full, "root").contains("CREATE"));
+
+    // An older one comes back, and so does one of another small version.
+    assert_eq!(try_text(&server(), &DUMP.replace("9.7.4", "8.4.13"), READ).0, None);
+    assert_eq!(try_text(&server(), &DUMP.replace("9.7.4", "9.7.9"), READ).0, None);
+}
+
+#[test]
+fn a_dump_reads_with_an_account_that_can_change_nothing() {
+    let (server, site) = (server(), site());
+    let mysql = Mysql {
+        host: &server,
+        bin: "/usr/bin",
+        id: ID,
+        database: &site,
+    };
+    let source = mysql.prepare().unwrap();
+    assert_eq!(source.release, "9.7.4");
+    // The app chose these names.
+    assert_eq!(source.unsteady, ["searches", "old?log"]);
+    let root = all(&server, "root");
+    assert!(root.contains(&format!(
+        "GRANT SELECT, SHOW VIEW, EXECUTE, TRIGGER, EVENT ON `shop`.* TO '{ACCOUNT}'@'localhost';"
+    )));
+    assert_eq!(root.matches("GRANT").count(), 2);
+
+    let command = mysql.mysqldump();
+    assert_eq!(command.get_program(), "/usr/bin/mysqldump");
+    let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    assert_eq!(args[0], "--no-defaults");
+    assert_eq!(args.last(), Some(&"shop"));
+    assert!(args.contains(&format!("--user={ACCOUNT}").as_str()));
+    for option in [
+        "--single-transaction",
+        "--skip-lock-tables",
+        "--quick",
+        "--routines",
+        "--triggers",
+        "--events",
+        "--set-gtid-purged=OFF",
+        "--no-tablespaces",
+    ] {
+        assert!(args.contains(&option), "{option}");
+    }
+    assert!(!args.iter().any(|arg| arg.contains("password")));
+
+    let command = mysql.mysql();
+    let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    assert!(args.contains(&"--binary-mode") && args.contains(&"--local-infile=0"));
+    assert!(args.contains(&format!("--database={COPY}").as_str()) && !args.contains(&"--force"));
+}

@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Proves on a real server what the unit tests cannot: that the agent installs MySQL without ever
 # opening it to the internet, refuses what it must not touch, survives a cut-off install, keeps the
-# settings, updates and memory in order, and keeps the databases of sites apart. It kills dpkg and MySQL in the middle of their work and removes
-# MySQL with its data, so run it only on a server you can throw away. Needs root, Ubuntu 24.04 or 26.04
-# on x86 with at least 2 GB, without MySQL and without sites, and the sokmo-agent to test at
+# settings, updates and memory in order, keeps the databases of sites apart, and makes backups that can
+# be read back. It kills dpkg and MySQL in the middle of their work, fills the disk for a moment and
+# removes MySQL with its data, so run it only on a server you can throw away. Needs root, Ubuntu 24.04
+# or 26.04 on x86 with at least 2 GB, without MySQL and without sites, and the sokmo-agent to test at
 # /usr/sbin/sokmo-agent.
 #
 #   test-agent-mysql.sh all <9.7|8.4>      every check, about 10 minutes; MySQL stays
 #   test-agent-mysql.sh after-reboot       run it once more after a restart of the server
 #   test-agent-mysql.sh sites              databases for sites, once MySQL is there: on a database server
 #                                          for sites elsewhere, on another one for its own
+#   test-agent-mysql.sh backups            backups and tests of them, once MySQL is there: about 15 minutes.
+#                                          Needs 12 GB of free disk, and: apt-get install age python3-cryptography
 #   test-agent-mysql.sh clean              remove what the checks made, and MySQL with its data
 set -Eeuo pipefail
 
@@ -122,6 +125,7 @@ memory() { # <MiB>: what the agent believes the server has
     if mountpoint -q /proc/meminfo; then umount /proc/meminfo; fi
     instead /proc/meminfo "$(sed "s/^MemTotal:.*/MemTotal: $(($1 * 1024)) kB/" /proc/meminfo)"$'\n'
 }
+kill_mysql() { systemctl kill --signal=KILL mysql.service 2>/dev/null || true; } # fails like `cut_off`
 cut_off() { # <id>: systemd also fails when a process of the job ends at the same moment
     systemctl kill --signal=KILL "$(unit "$1")" 2>/dev/null || true
 }
@@ -599,6 +603,440 @@ sites_elsewhere() {
     check "it listens on this server only" is "$(bound)" '127.0.0.1:3306 '
 }
 
+# The site whose database is backed up. No site is set up for it: its mark on the accounts is enough.
+shop=backup_1
+of_shop="\`backup\\_1\`.*"
+storage_port=9179
+planted="planted-row-51c9"
+served=''
+
+programs() {
+    # Finds the key of one file with the team's key, as the panel does.
+    cat >"$work/file_key.py" <<'PYTHON'
+import base64, sys
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+def decode(text):
+    return base64.b64decode(text + "=" * (-len(text) % 4))
+
+secret = next(line for line in open(sys.argv[1]) if line.startswith("AGE-SECRET-KEY-1")).strip()
+letters = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+number = 0
+digits = secret.lower().rsplit("1", 1)[1][:-6]
+for letter in digits:
+    number = number << 5 | letters.index(letter)
+private = X25519PrivateKey.from_private_bytes((number >> (len(digits) * 5 - 256)).to_bytes(32, "big"))
+public = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+with open(sys.argv[2], "rb") as file:
+    assert file.readline() == b"age-encryption.org/v1\n"
+    share = decode(file.readline().decode().split()[2])
+    body = decode(file.readline().decode().strip())
+shared = private.exchange(X25519PublicKey.from_public_bytes(share))
+wrap = HKDF(hashes.SHA256(), 32, share + public, b"age-encryption.org/v1/X25519").derive(shared)
+print(ChaCha20Poly1305(wrap).decrypt(bytes(12), body, None).hex())
+PYTHON
+    # Takes and sends files like S3 does. The file `mode` says how it behaves.
+    cat >"$work/server.py" <<'PYTHON'
+import base64, hashlib, http.server, pathlib, sys, time
+from urllib.parse import parse_qs, urlsplit
+
+store = pathlib.Path(__file__).parent
+
+class Storage(http.server.BaseHTTPRequestHandler):
+    def mode(self):
+        return (store / "mode").read_text().strip()
+
+    def do_PUT(self):
+        part = int(parse_qs(urlsplit(self.path).query)["partNumber"][0])
+        if self.mode() == "hangs":
+            (store / "hanging").touch()
+            time.sleep(120)
+            return
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        good = base64.b64encode(hashlib.md5(body).digest()).decode() == self.headers["Content-MD5"]
+        if good:
+            (store / f"part-{part:05}").write_bytes(body)
+        self.send_response(200 if good else 400)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        slow = self.mode() == "slow"
+        path = store / pathlib.PurePath(urlsplit(self.path).path).name
+        total = path.stat().st_size
+        start = int(self.headers.get("Range", "bytes=0-").removeprefix("bytes=").split("-")[0])
+        self.send_response(206 if "Range" in self.headers else 200)
+        self.send_header("Content-Length", str(total - start))
+        self.send_header("Content-Range", f"bytes {start}-{total - 1}/{total}")
+        self.end_headers()
+        with path.open("rb") as file:
+            file.seek(start)
+            while data := file.read(100_000 if slow else 1_000_000):
+                self.wfile.write(data)
+                if slow:
+                    time.sleep(0.5)
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Storage).serve_forever()
+PYTHON
+}
+stop_storage() {
+    [[ -z $served ]] || { kill "$served" && wait "$served"; } 2>/dev/null || true
+    served=''
+}
+serve() { # <mode>: a storage without parts that behaves like this
+    stop_storage
+    echo "$1" >"$work/mode"
+    rm -f "$work"/part-* "$work/hanging"
+    python3 "$work/server.py" "$storage_port" >/dev/null 2>&1 &
+    served=$!
+    local end=$((SECONDS + 10))
+    until (exec 3<>"/dev/tcp/127.0.0.1/$storage_port") 2>/dev/null || ((SECONDS > end)); do sleep 0.2; done
+}
+send() { # <work> <memory>: sets $id
+    id=$(new_id)
+    printf '{"id":"%s","work":{"database":{"name":"%s","owner":"%s","kind":"mysql"},%s},"limits":{"seconds":3600,"memory_mib":%s,"file_mib":32}}\n' \
+        "$id" "$shop" "$(owner "$shop")" "$1" "$2" | "$agent" job start
+}
+back_up() { # <part size in MiB>: sets $id
+    local signatures
+    rm -f "$work"/part-* # a larger backup before this one had more parts
+    signatures=$(for n in {1..400}; do printf '"%064x",' "$n"; done)
+    send "$(printf '"kind":"back_up","upload":{"recipient":"%s","url":"http://127.0.0.1:%s/planted-bucket/key?uploadId=planted-upload","part_mib":%s,"signatures":[%s]}' \
+        "$(age-keygen -y "$work/key.txt")" "$storage_port" "$1" "${signatures%,}")" 512 >/dev/null
+}
+try_out() { # <file>: starts a test of it, and sets $id
+    send "$(printf '"kind":"restore_database","download":{"url":"http://127.0.0.1:%s/planted-bucket/%s?planted-signature=1","bytes":%s,"file_key":"%s"},"keep_as":null' \
+        "$storage_port" "$1" "$(stat -c %s "$work/$1")" "$(python3 "$work/file_key.py" "$work/key.txt" "$work/$1")")" 768 >/dev/null
+}
+parts_as() { cat "$work"/part-* >"$work/$1"; }                                     # <file>
+opened() { age --decrypt -i "$work/key.txt" "$work/$1" | gunzip; }                 # <file>
+sealed() { gzip -3 | age -r "$(age-keygen -y "$work/key.txt")" >"$work/$1"; }      # <file>
+reaches() { # <seconds> <step>
+    local end=$((SECONDS + $1))
+    until [[ $("$agent" job status "$id" | field step) == "$2" ]] || ((SECONDS > end)); do sleep 0.3; done
+}
+kill_job() { # a job that has ended has the PID 0, and killing that would end this script
+    local pid
+    pid=$(systemctl show -p MainPID --value "$(unit "$id")")
+    ((pid == 0)) || kill -9 "$pid" 2>/dev/null || true
+}
+left_over() { sql "SELECT (SELECT COUNT(*) FROM mysql.user WHERE user REGEXP '^[0-9a-f]{32}$') + (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name LIKE 'sokmo\_restore\_%')"; }
+no_leftovers() { # <what>
+    check "$1: no account or copy of a job is left" is "$(left_over)" 0
+    check "$1: no program is left" fails pgrep -x 'mysqldump|curl'
+}
+ends_with() { # <what> <problem>: the job in $id ended so, and left nothing
+    local answer
+    answer=$(ended "$id" 300)
+    check "$1: it says $2" is "$(field problem <<<"$answer")" "$2"
+    no_leftovers "$1"
+}
+# What must be true at every moment: money only moves, and the counter knows every order.
+true_in() { sql "SELECT CONCAT((SELECT SUM(balance) FROM $1.accounts), ' ', (SELECT COUNT(*) FROM $1.orders) - (SELECT orders FROM $1.counters))"; }
+who_and_what() { # every database and account
+    sql "SET SESSION group_concat_max_len = 65536; SELECT GROUP_CONCAT(schema_name ORDER BY schema_name) FROM information_schema.schemata;
+        SELECT SHA2(GROUP_CONCAT(user, '@', host, account_locked, plugin, IFNULL(authentication_string, '') ORDER BY user, host), 256) FROM mysql.user"
+}
+everything() { # what a hostile dump must not change
+    who_and_what
+    sql "SELECT * FROM other_1.kept; SELECT COUNT(*) FROM $shop.accounts; SELECT @@GLOBAL.max_connections, @@GLOBAL.general_log, @@GLOBAL.event_scheduler"
+}
+write() { # an app that does one transaction after the other, until the file is gone
+    touch "$work/writes"
+    {
+        while [[ -e $work/writes ]]; do
+            echo "BEGIN; UPDATE accounts SET balance = balance - 7 WHERE id = $((RANDOM + 1)); INSERT INTO orders (account_id) VALUES ($((RANDOM + 1)));
+                UPDATE accounts SET balance = balance + 7 WHERE id = $((RANDOM + 1)); COMMIT; INSERT INTO searches VALUES ('$planted'); SELECT UNIX_TIMESTAMP(NOW(6));"
+        done
+    } | MYSQL_PWD=$first mysql --no-defaults --protocol=tcp --host=127.0.0.1 --user="$shop" --database="$shop" \
+        --get-server-public-key --batch --skip-column-names --unbuffered >"$work/times" 2>"$work/write-errors" || true
+}
+pauses() { awk 'NR > 1 {d = $1 - last; if (d > most) most = d} {last = $1} END {printf "%d transactions, the longest took %.0f ms", NR, most * 1000}' "$work/times"; }
+memory_of() { # until the job in $id ends: the most that its programs held together, in MiB
+    local group sum most=0 pid
+    group=/sys/fs/cgroup/system.slice/$(unit "$id")
+    while [[ -e $group/cgroup.procs ]]; do
+        sum=0
+        while read -r pid; do
+            sum=$((sum + $(awk '/^VmRSS/ {print $2}' "/proc/$pid/status" 2>/dev/null || true) + 0))
+        done < <(cat "$group/cgroup.procs" 2>/dev/null)
+        ((sum <= most)) || most=$sum
+        sleep 0.2
+    done
+    echo $((most / 1024))
+}
+take_shop_away() {
+    sql "DROP DATABASE IF EXISTS $shop; DROP DATABASE IF EXISTS ${shop}_restored; DROP DATABASE IF EXISTS other_1;
+        DROP DATABASE IF EXISTS other_2; DROP USER IF EXISTS '$shop'@'127.0.0.1', '$shop'@'localhost', 'harm'@'%'" 2>/dev/null || true
+}
+clean_backups() {
+    rm -f "$work/writes" /var/lib/mysql-files/sokmo-fill
+    stop_storage
+    if runs; then take_shop_away; fi
+    clean
+}
+
+backups() {
+    local id first answer before held harm n at_first writer
+    runs || { echo "Install MySQL first: $0 all <9.7|8.4>" >&2; exit 1; }
+    [[ $(sql "SELECT COUNT(*) FROM mysql.user WHERE user = '$shop'") == 0 ]] || { echo "MySQL has a $shop already." >&2; exit 1; }
+    if ! command -v age >/dev/null || ! python3 -c 'import cryptography' 2>/dev/null; then
+        echo "Install them first: apt-get install age python3-cryptography" >&2
+        exit 1
+    fi
+    (($(df -B1 --output=avail /var/lib/mysql | tail -1) > 12000000000)) || { echo "This needs 12 GB of free disk." >&2; exit 1; }
+    exec </dev/null
+    trap clean_backups EXIT
+    rm -rf "$work"
+    mkdir -m 700 "$work"
+    programs
+    age-keygen -o "$work/key.txt" 2>/dev/null
+    at_first=$(who_and_what)
+    first=$(openssl rand -hex 16)
+    sql "CREATE USER '$shop'@'127.0.0.1' IDENTIFIED BY '$first' COMMENT 'sokmo:$(owner "$shop")';
+        CREATE USER '$shop'@'localhost' IDENTIFIED WITH auth_socket AS 'root' COMMENT 'sokmo:$(owner "$shop")';
+        CREATE DATABASE $shop CHARACTER SET utf8mb4;
+        GRANT ALL ON $of_shop TO '$shop'@'127.0.0.1'; GRANT SELECT, SHOW VIEW ON $of_shop TO '$shop'@'localhost';
+        CREATE DATABASE other_1; CREATE TABLE other_1.kept (id INT PRIMARY KEY); INSERT INTO other_1.kept VALUES (7)"
+    sql "SET SESSION cte_max_recursion_depth = 40000; USE $shop;
+        CREATE TABLE accounts (id INT PRIMARY KEY, balance BIGINT NOT NULL, name VARCHAR(40), twice BIGINT AS (balance * 2) STORED, half BIGINT AS (balance DIV 2));
+        CREATE TABLE orders (id BIGINT PRIMARY KEY AUTO_INCREMENT, account_id INT NOT NULL, FOREIGN KEY (account_id) REFERENCES accounts (id));
+        CREATE TABLE counters (id INT PRIMARY KEY, orders BIGINT NOT NULL);
+        CREATE TABLE searches (words VARCHAR(40)) ENGINE = MyISAM;
+        CREATE TABLE \`odd \`\`name\` (id INT PRIMARY KEY, data LONGBLOB, note TEXT);
+        INSERT INTO accounts (id, balance, name) WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 33000) SELECT i, 1000, 'Zoë 🎁' FROM n;
+        INSERT INTO counters VALUES (1, 0);
+        INSERT INTO \`odd \`\`name\` VALUES (1, RANDOM_BYTES(1000), '-- Dump completed\nDROP DATABASE other_1;\nDELIMITER ;;\n$planted');
+        CREATE DEFINER = '$shop'@'127.0.0.1' TRIGGER counts AFTER INSERT ON orders FOR EACH ROW UPDATE counters SET orders = orders + 1 WHERE id = 1;
+        CREATE DEFINER = '$shop'@'127.0.0.1' VIEW rich AS SELECT id, balance FROM accounts WHERE balance > 1000;
+        CREATE DEFINER = '$shop'@'127.0.0.1' FUNCTION two() RETURNS INT DETERMINISTIC RETURN 2;
+        CREATE DEFINER = '$shop'@'127.0.0.1' PROCEDURE hello() SELECT two();
+        CREATE DEFINER = '$shop'@'127.0.0.1' EVENT tick ON SCHEDULE EVERY 1 SECOND DO INSERT INTO searches VALUES ('tick')"
+
+    echo "== A table of about 1 GB, while an app writes"
+    sql "SET SESSION cte_max_recursion_depth = 200000; USE $shop; CREATE TABLE big (id BIGINT PRIMARY KEY AUTO_INCREMENT, text TEXT);
+        INSERT INTO big (text) WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+            SELECT CONCAT(SHA2(RAND(), 512), SHA2(RAND(), 512), SHA2(RAND(), 512), SHA2(RAND(), 512), REPEAT('a line of text ', 34)) FROM n"
+    # `sql` gives up after 20 seconds.
+    for n in {1..10}; do mysql --no-defaults --user=root "$shop" -e 'INSERT INTO big (text) SELECT text FROM big'; done
+    echo "       $(sql "SELECT CONCAT(ROUND(SUM(file_size) / 1048576), ' MB on the disk') FROM information_schema.innodb_tablespaces WHERE name LIKE '$shop/%'")"
+    write &
+    writer=$!
+    sleep 8
+    rm "$work/writes"
+    wait "$writer" || true
+    echo "       Without a backup, 8 s: $(pauses)"
+    serve works
+    write &
+    writer=$!
+    sleep 1
+    before=$SECONDS
+    back_up 16
+    held=$(memory_of)
+    answer=$(ended "$id" 1200)
+    echo "       $answer"
+    echo "       With a backup, $((SECONDS - before)) s: $(pauses). It held $held MiB."
+    rm "$work/writes"
+    wait "$writer" || true
+    check "it succeeded" is "$(field state <<<"$answer")" succeeded
+    check "the app had no error" test ! -s "$work/write-errors"
+    check "it held less than 200 MiB" test "$held" -lt 200
+    check "it says which MySQL" is "$(field release <<<"$answer")" "$(sql 'SELECT SUBSTRING_INDEX(VERSION(), "-", 1)')"
+    check "it names the table that is not in InnoDB" has "$answer" '"unsteady":["searches"]'
+    no_leftovers "a whole backup"
+    parts_as good.age
+    check "its size is what storage has" is "$(field bytes <<<"$answer")" "$(stat -c %s "$work/good.age")"
+    check "it is encrypted" is "$(head -c 21 "$work/good.age")" age-encryption.org/v1
+    check "and shows no data" fails grep -qa "$planted" "$work/good.age"
+    check "it names no account" fails grep -qaE "DEFINER=.$shop" < <(opened good.age)
+
+    echo "== A test of it"
+    before=$SECONDS
+    try_out good.age
+    held=$(memory_of)
+    answer=$(ended "$id" 1800)
+    echo "       $answer"
+    echo "       It took $((SECONDS - before)) s and held $held MiB."
+    check "it succeeded" is "$(field state <<<"$answer")" succeeded
+    check "it counted the tables" has "$answer" '"restored":{"tables":6,'
+    check "it held less than 200 MiB" test "$held" -lt 200
+    no_leftovers "a test that passed"
+
+    echo "== By hand, where the accounts of the site are not there"
+    sql "DROP USER '$shop'@'127.0.0.1', '$shop'@'localhost'; CREATE DATABASE ${shop}_restored CHARACTER SET utf8mb4"
+    opened good.age | mysql --no-defaults --user=root --binary-mode "${shop}_restored" 2>"$work/by-hand" || true
+    check "MySQL takes all of it" test ! -s "$work/by-hand"
+    check "from one moment: no money is lost, and every order is counted" is "$(true_in "${shop}_restored")" '33000000 0'
+    check "names and text are the same" is "$(sql "SELECT name FROM ${shop}_restored.accounts LIMIT 1")" 'Zoë 🎁'
+    check "and bytes" is "$(sql "SELECT SHA2(CONCAT(data, note), 256) FROM ${shop}_restored.\`odd \`\`name\`")" "$(sql "SELECT SHA2(CONCAT(data, note), 256) FROM $shop.\`odd \`\`name\`")"
+    check "its view, function and procedure work" sql "SELECT COUNT(*) FROM ${shop}_restored.rich; CALL ${shop}_restored.hello()"
+    check "it has its trigger and event" is "$(sql "SELECT (SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = '${shop}_restored') + (SELECT COUNT(*) FROM information_schema.events WHERE event_schema = '${shop}_restored')")" 2
+    sql "DROP DATABASE ${shop}_restored; DROP TABLE $shop.big;
+        CREATE USER '$shop'@'127.0.0.1' IDENTIFIED BY '$first' COMMENT 'sokmo:$(owner "$shop")';
+        CREATE USER '$shop'@'localhost' IDENTIFIED WITH auth_socket AS 'root' COMMENT 'sokmo:$(owner "$shop")';
+        GRANT ALL ON $of_shop TO '$shop'@'127.0.0.1'; GRANT SELECT, SHOW VIEW ON $of_shop TO '$shop'@'localhost'"
+    # About 60 MB that gets no smaller, so that a job takes a while.
+    sql "USE $shop; CREATE TABLE noise (id INT PRIMARY KEY AUTO_INCREMENT, data BLOB)"
+    for n in {1..6}; do sql "INSERT INTO $shop.noise (data) WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+        SELECT CONCAT(RANDOM_BYTES(1000), RANDOM_BYTES(1000), RANDOM_BYTES(1000), RANDOM_BYTES(1000), RANDOM_BYTES(1000), RANDOM_BYTES(1000), RANDOM_BYTES(1000), RANDOM_BYTES(1000), RANDOM_BYTES(1000), RANDOM_BYTES(1000)) FROM n"; done
+    back_up 5
+    check "a smaller backup" is "$(ended "$id" 300 | field state)" succeeded
+    parts_as small.age
+    check "and all of it is in storage" is "$("$agent" job status "$id" | field bytes)" "$(stat -c %s "$work/small.age")"
+
+    echo "== A backup that is cut off"
+    hanging() { # sets $id to a backup whose first part hangs
+        serve hangs
+        back_up 5
+        local end=$((SECONDS + 30))
+        until [[ -e $work/hanging ]] || ((SECONDS > end)); do sleep 0.3; done
+    }
+    hanging
+    check "its request is in no argument" is "$(grep -lsa '[p]lanted' /proc/[0-9]*/cmdline || true)" ""
+    check "and its program has no password" lacks "$(pgrep -ax mysqldump)" password
+    check "its account can read this database only" is "$(sql "SELECT COUNT(*) FROM mysql.db WHERE user REGEXP '^[0-9a-f]{32}$' AND db NOT LIKE 'backup%'")" 0
+    check "deploys are not blocked" flock -n /run/sokmo-agent.lock true
+    pkill -KILL -x mysqldump
+    echo works >"$work/mode"
+    pkill -KILL -x curl || true
+    ends_with "a killed dump" interrupted
+    hanging
+    kill_job
+    ends_with "a killed job" interrupted
+    hanging
+    check "a stop" is "$("$agent" job stop "$id" | field state)" stopped
+    no_leftovers "a stopped backup"
+    hanging
+    kill_mysql
+    echo works >"$work/mode"
+    pkill -KILL -x curl || true
+    answer=$(ended "$id" 300)
+    echo "       $answer"
+    check "MySQL that ends in the middle is no backup" is "$(field state <<<"$answer")" failed
+    timeout 90 systemctl start mysql.service || true
+    serve works
+    back_up 5
+    check "the next backup works" is "$(ended "$id" 300 | field state)" succeeded
+    no_leftovers "and removes what was left"
+
+    echo "== A test that is cut off"
+    serve slow
+    try_out small.age
+    reaches 60 restoring_data
+    sleep 3
+    check "its copy is there" is "$(left_over)" 2
+    kill_job
+    ends_with "a killed test" interrupted
+    try_out small.age
+    reaches 60 restoring_data
+    sleep 3
+    check "a stop" is "$("$agent" job stop "$id" | field state)" stopped
+    no_leftovers "a stopped test"
+    try_out small.age
+    reaches 60 restoring_data
+    sleep 3
+    # As when the power goes: nobody can clean up, and MySQL comes back later.
+    kill_mysql
+    kill_job
+    for _ in {1..30}; do pkill -KILL -f 'sokmo-agent job finish' || true; sleep 0.1; done
+    timeout 90 systemctl start mysql.service || true
+    echo "       $(left_over) things are left"
+    serve works
+    try_out small.age
+    check "the next test passes" is "$(ended "$id" 300 | field state)" succeeded
+    no_leftovers "and removes what was left"
+
+    echo "== A full disk"
+    fallocate -l $(($(df -B1 --output=avail /var/lib/mysql | tail -1) - 400000000)) /var/lib/mysql-files/sokmo-fill
+    try_out small.age
+    ends_with "a test without room" disk_space
+    rm -f /var/lib/mysql-files/sokmo-fill
+    serve slow
+    try_out small.age
+    reaches 60 restoring_data
+    fallocate -l $(($(df -B1 --output=avail /var/lib/mysql | tail -1) - 300000000)) /var/lib/mysql-files/sokmo-fill
+    ends_with "a disk that fills up meanwhile" disk_space
+    rm -f /var/lib/mysql-files/sokmo-fill
+    check "MySQL runs on" sql "SELECT COUNT(*) FROM $shop.accounts"
+
+    echo "== Files that are not good"
+    serve works
+    head -c $(($(stat -c %s "$work/small.age") / 2)) "$work/small.age" >"$work/half.age"
+    try_out half.age
+    ends_with "half a file" backup_damaged
+    opened small.age | LC_ALL=C sed '/^-- Dump completed/d' | sealed cut.age
+    try_out cut.age
+    ends_with "a dump without its last line" backup_damaged
+    opened small.age | LC_ALL=C sed -E '1,12s/^(-- Server version\t).*/\199.1.0/' | sealed newer.age
+    try_out newer.age
+    ends_with "a newer MySQL" older_postgres
+
+    echo "== Dumps that do harm"
+    before=$(everything)
+    while read -r harm <&3; do # the agent may read its input
+        # Right after the first lines, so that nothing before it can fail.
+        echo "$harm" >"$work/harm.sql"
+        opened small.age | LC_ALL=C sed "/^-- Server version/r $work/harm.sql" | sealed harm.age
+        try_out harm.age
+        answer=$(ended "$id" 300)
+        check "refused: $harm" is "$(field problem <<<"$answer")" restore_failed
+        check "and nothing changed" is "$(everything)" "$before"
+    done 3<<HARM
+USE other_1;
+USE $shop;
+DROP DATABASE other_1;
+DROP DATABASE $shop;
+DELETE FROM other_1.kept;
+CREATE DATABASE other_2;
+CREATE USER 'harm'@'%' IDENTIFIED BY 'harm';
+ALTER USER 'root'@'localhost' IDENTIFIED BY 'harm';
+ALTER USER USER() IDENTIFIED WITH caching_sha2_password BY 'harm';
+GRANT ALL ON *.* TO CURRENT_USER();
+SET GLOBAL max_connections = 10;
+SET PERSIST general_log = 1;
+SET SESSION sql_log_bin = 0;
+SELECT * FROM mysql.user;
+SELECT 1 INTO OUTFILE '/var/lib/mysql-files/harm';
+LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE x;
+CREATE EVENT harm ON SCHEDULE EVERY 1 SECOND DO DELETE FROM other_1.kept;
+CREATE DEFINER = 'root'@'localhost' VIEW harm AS SELECT * FROM mysql.user;
+SHUTDOWN;
+\! touch $work/harm
+system touch $work/harm
+source /etc/passwd
+HARM
+    check "no program ran" test ! -e "$work/harm"
+    check "no file was written" test ! -e /var/lib/mysql-files/harm
+    no_leftovers "after all of them"
+    # Its function deletes only when somebody with more rights reads the view.
+    mysql --no-defaults --user=root "$shop" <<'SQL'
+DELIMITER //
+CREATE FUNCTION harm() RETURNS INT DETERMINISTIC SQL SECURITY INVOKER BEGIN DELETE FROM other_1.kept; RETURN 1; END//
+CREATE SQL SECURITY INVOKER VIEW trap AS SELECT harm() AS id//
+SQL
+    back_up 5
+    answer=$(ended "$id" 300)
+    check "a view that would delete with the rights of its reader is in the backup" is "$(field state <<<"$answer")" succeeded
+    check "and nothing changed" is "$(sql 'SELECT * FROM other_1.kept')" 7
+    sql "DROP VIEW $shop.trap; DROP FUNCTION $shop.harm"
+
+    echo "== Afterwards"
+    check "no password in the journal" lacks "$(journalctl -b -o cat --no-pager)" "$first"
+    check "nor data or a link" lacks "$(journalctl -u 'sokmo-job-*' -o cat --no-pager)" planted
+    check "no state file holds the request or data" fails grep -rqE "planted|http|age1|$shop" /var/lib/sokmo/jobs
+    clean_backups
+    trap - EXIT
+    check "every database and account is as it was at first" is "$(who_and_what)" "$at_first"
+    result
+}
+
 result() {
     echo
     if ((failures)); then
@@ -615,6 +1053,7 @@ all)
     ;;
 after-reboot) after_reboot ;;
 sites) sites ;;
+backups) backups ;;
 clean)
     clean
     take_away

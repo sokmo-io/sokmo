@@ -6,7 +6,7 @@
 //! The request goes to the unit through a named pipe: arguments, unit files and the journal can be
 //! read by others.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -16,8 +16,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
+use flate2::{Compression, write::GzEncoder};
+use mysql::Mysql;
 use restore::{Programs, Restore};
+use script::Script;
 use sokmo_engine::agent::DatabaseIdentity;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{
     JOB_ID_VALID, JobAnswer, JobKind, JobOutput, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork, Upload,
     job_id_time,
@@ -33,7 +37,9 @@ use crate::remote_db::query;
 use crate::system::postgres_config::version;
 
 mod download;
+mod mysql;
 mod restore;
+mod script;
 mod upload;
 
 const DIR: &str = "/var/lib/sokmo/jobs";
@@ -118,6 +124,13 @@ impl<H: Host> Jobs<'_, H> {
             finished_at: None,
             bytes: 0,
             postgres: None,
+            database: request
+                .work
+                .database()
+                .map(|database| database.kind)
+                .unwrap_or_default(),
+            release: None,
+            unsteady: Vec::new(),
             problem: None,
             missing: Vec::new(),
             health: None,
@@ -271,6 +284,9 @@ impl<H: Host> Jobs<'_, H> {
         database: &DatabaseIdentity,
         upload: Option<&Upload>,
     ) -> Result<Option<JobProblem>> {
+        if database.kind == DatabaseKind::Mysql {
+            return self.dump_mysql(status, database, upload);
+        }
         let Ok(version) = version(self.host) else {
             return Ok(Some(JobProblem::DumpFailed));
         };
@@ -285,6 +301,40 @@ impl<H: Host> Jobs<'_, H> {
         }
     }
 
+    fn dump_mysql(
+        &self,
+        status: &mut JobStatus,
+        database: &DatabaseIdentity,
+        upload: Option<&Upload>,
+    ) -> Result<Option<JobProblem>> {
+        let id = status.id.clone();
+        let mysql = Mysql {
+            host: self.host,
+            bin: "/usr/bin",
+            id: &id,
+            database,
+        };
+        let Ok(source) = mysql.prepare() else {
+            return Ok(Some(JobProblem::DumpFailed));
+        };
+        (status.release, status.unsteady) = (Some(source.release), source.unsteady);
+        let result = match upload {
+            Some(upload) => self.back_up(status, mysql.mysqldump(), upload),
+            None => {
+                let size = Cell::new(0);
+                let problem = dump_script(mysql.mysqldump(), &mut Counted(&size), |_| {
+                    status.bytes = size.get();
+                    self.write(status)
+                });
+                status.bytes = size.get();
+                problem
+            }
+        };
+        // The account that is left when this fails can only read, and the next job removes it.
+        let _ = mysql::clean(self.host);
+        result
+    }
+
     /// Data leaves this process encrypted or not at all.
     fn back_up(&self, status: &mut JobStatus, command: Command, upload: &Upload) -> Result<Option<JobProblem>> {
         let sent = Sent::default();
@@ -292,17 +342,23 @@ impl<H: Host> Jobs<'_, H> {
         let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as _))?;
         let result = (|| {
             let mut sealed = encryptor.wrap_output(Parts::new(upload, &sent))?;
-            let problem = dump(command, &mut sealed, |_| {
+            let mysql = status.database == DatabaseKind::Mysql;
+            let tell = |_| {
                 status.bytes = sent.bytes.get();
                 self.write(status)
-            })?;
+            };
+            let problem = if mysql {
+                dump_script(command, &mut sealed, tell)?
+            } else {
+                dump(command, &mut sealed, tell)?
+            };
             if problem.is_none() {
                 sealed.finish()?.finish()?;
             }
             Ok(problem)
         })();
         status.bytes = sent.bytes.get();
-        // When storage fails, pg_dump fails too. Storage is the reason to report.
+        // When storage fails, the dump fails too. Storage is the reason to report.
         sent.problem.get().map_or(result, |problem| Ok(Some(problem)))
     }
 
@@ -314,22 +370,36 @@ impl<H: Host> Jobs<'_, H> {
             _ => return Some(JobProblem::Unknown),
         };
         let id = status.id.clone();
-        let result = version(self.host).and_then(|version| {
-            let restore = Restore {
-                host: self.host,
-                programs: Programs::of(&version),
-                version: version.parse()?,
-                id: &id,
-                database,
-            };
-            match work {
-                JobWork::RestoreDatabase { download, keep_as, .. } => {
-                    restore.run(status, download, keep_as.as_deref(), &mut |status| self.write(status))
-                }
-                JobWork::SwitchDatabase { copy, keep_as, .. } => restore.switch(copy, keep_as),
-                JobWork::RemoveCopy { copy, .. } => restore.remove(copy),
-                _ => Ok(None),
+        let tested = match work {
+            JobWork::RestoreDatabase { database, download, .. } if database.kind == DatabaseKind::Mysql => {
+                let mysql = Mysql {
+                    host: self.host,
+                    bin: "/usr/bin",
+                    id: &id,
+                    database,
+                };
+                Some(mysql.test(status, download, &mut |status| self.write(status)))
             }
+            _ => None,
+        };
+        let result = tested.unwrap_or_else(|| {
+            version(self.host).and_then(|version| {
+                let restore = Restore {
+                    host: self.host,
+                    programs: Programs::of(&version),
+                    version: version.parse()?,
+                    id: &id,
+                    database,
+                };
+                match work {
+                    JobWork::RestoreDatabase { download, keep_as, .. } => {
+                        restore.run(status, download, keep_as.as_deref(), &mut |status| self.write(status))
+                    }
+                    JobWork::SwitchDatabase { copy, keep_as, .. } => restore.switch(copy, keep_as),
+                    JobWork::RemoveCopy { copy, .. } => restore.remove(copy),
+                    _ => Ok(None),
+                }
+            })
         });
         let problem = result.unwrap_or(Some(otherwise));
         if problem.is_some() {
@@ -368,7 +438,7 @@ impl<H: Host> Jobs<'_, H> {
         )
     }
 
-    /// The kernel may end only pg_dump or apt, which then looks like an error of their own.
+    /// The kernel may end only the dump or apt, which then looks like an error of their own.
     fn cause(&self, status: &JobStatus, problem: Option<JobProblem>) -> Result<Option<JobProblem>> {
         // In a change, only apt runs in this unit. PHP has units of its own.
         let own = status.kind != JobKind::ChangePhp || status.step == JobStep::Installing;
@@ -376,7 +446,9 @@ impl<H: Host> Jobs<'_, H> {
             self.repair(status);
             return Ok(Some(JobProblem::MemoryLimit));
         }
-        if problem.is_some() && status.kind == JobKind::ChangePhp && change::server_stops(self.host) {
+        // At a shutdown, systemd ends such a job before PostgreSQL, but not before MySQL.
+        let hurt = status.kind == JobKind::ChangePhp || status.database == DatabaseKind::Mysql;
+        if problem.is_some() && hurt && change::server_stops(self.host) {
             return Ok(Some(JobProblem::Interrupted));
         }
         Ok(problem)
@@ -466,6 +538,9 @@ impl<H: Host> Jobs<'_, H> {
             }
         };
         // The same mark that guards a site's database everywhere else.
+        if database.kind == DatabaseKind::Mysql {
+            return database::sites::known(self.host, database).context("This server has no such site database");
+        }
         let DatabaseIdentity { name, owner, .. } = database;
         let sql = format!(
             "SELECT count(*) FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba \
@@ -541,8 +616,14 @@ impl<H: Host> Jobs<'_, H> {
 
     fn end(&self, status: &mut JobStatus, state: JobState, problem: Option<JobProblem>) -> Result<()> {
         // Before the result: without one, this is tried again.
-        if status.kind == JobKind::RestoreDatabase && state != JobState::Succeeded {
-            restore::clean(self.host, &status.id)?;
+        if state != JobState::Succeeded {
+            match (status.kind, status.database) {
+                (JobKind::RestoreDatabase, DatabaseKind::Mysql) => mysql::clean(self.host)?,
+                (JobKind::RestoreDatabase, _) => restore::clean(self.host, &status.id)?,
+                // An account that can only read is no reason to keep the result back.
+                (_, DatabaseKind::Mysql) => drop(mysql::clean(self.host)),
+                _ => {}
+            }
         }
         status.state = state;
         status.problem = problem;
@@ -776,10 +857,79 @@ fn dump(
     );
     Ok(match code {
         Some(0) if bytes > 0 => None,
+        // mysqldump: "Table definition has changed, please retry transaction", or it counts the columns.
+        _ if ["Table definition has changed", "Error in field count"]
+            .iter()
+            .any(|words| errors.contains(words)) =>
+        {
+            Some(JobProblem::TableChanged)
+        }
         // pg_dump's own words. The server's part of the message depends on its language.
         _ if errors.contains("Query was: LOCK TABLE") => Some(JobProblem::TableLocked),
         _ => Some(JobProblem::DumpFailed),
     })
+}
+
+/// [`dump`] for `mysqldump`, which writes text. Its last line must be there, whatever its exit code is:
+/// without that, a part of the database would look like all of it.
+fn dump_script(
+    command: Command,
+    out: &mut impl Write,
+    progress: impl FnMut(u64) -> Result<()>,
+) -> Result<Option<JobProblem>> {
+    let closed = Cell::new(false);
+    // Low, because the sites need the processor more than storage needs the room.
+    let mut packed = GzEncoder::new(Tap { out, closed: &closed }, Compression::new(3));
+    let mut script = Script::keep(&mut packed);
+    let problem = dump(command, &mut script, progress);
+    let whole = script.whole();
+    match problem {
+        Ok(None) if whole => {
+            script.finish()?;
+            packed.finish()?;
+            Ok(None)
+        }
+        other => {
+            closed.set(true);
+            Ok(other?.or(Some(JobProblem::DumpFailed)))
+        }
+    }
+}
+
+/// gzip writes an end also when it is thrown away. A dump that failed must get none, and what cannot be
+/// sent is not sent again.
+struct Tap<'a, W> {
+    out: W,
+    closed: &'a Cell<bool>,
+}
+
+impl<W: Write> Write for Tap<'_, W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.closed.get() {
+            return Err(ErrorKind::BrokenPipe.into());
+        }
+        let result = self.out.write(data);
+        self.closed.set(result.is_err());
+        result
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Counts bytes and drops them.
+struct Counted<'a>(&'a Cell<u64>);
+
+impl Write for Counted<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.set(self.0.get() + data.len() as u64);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

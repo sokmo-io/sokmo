@@ -10,6 +10,7 @@ use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_mcp::ToolName;
 
 use crate::actions::backups::BackupPart;
@@ -26,6 +27,8 @@ use crate::models::{
 };
 use crate::support::counted;
 
+const RESTORE_BY_HAND: &str = "Sokmo cannot restore a backup of MySQL yet. Download it and restore it by hand.";
+
 /// A backup in a list. It says where the file is, because a person may need it without the panel.
 #[derive(Serialize)]
 pub struct BackupRow {
@@ -40,6 +43,13 @@ pub struct BackupRow {
     pub actor: String,
     pub bytes: Option<i64>,
     pub postgres_version: Option<i16>,
+    pub program: DatabaseKind,
+    /// The version of MySQL that made it, such as `9.7.4`.
+    pub release: Option<String>,
+    /// Tables that may be a mix of before and after, because MySQL cannot hold them still.
+    pub unsteady: Vec<String>,
+    /// Why Sokmo cannot restore it.
+    pub restore_off: Option<&'static str>,
     pub storage: Option<String>,
     pub bucket: Option<String>,
     pub object_key: Option<String>,
@@ -108,6 +118,10 @@ impl BackupRow {
             actor: backup.actor.clone(),
             bytes: backup.bytes,
             postgres_version: backup.postgres_version,
+            program: backup.program(),
+            release: backup.database_release.clone(),
+            unsteady: backup.unsteady_tables.0.clone(),
+            restore_off: (backup.program() == DatabaseKind::Mysql).then_some(RESTORE_BY_HAND),
             storage: storage.map(|storage| storage.name.clone()),
             bucket: storage.map(|storage| storage.bucket.clone()),
             object_key: backup.object_key.clone(),

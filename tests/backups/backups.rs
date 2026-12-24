@@ -10,13 +10,14 @@ use crate::support::s3::{ACCESS_KEY, Mode, SECRET_KEY, local_storage, send};
 use app::actions::backups;
 use app::jobs::{FollowBackup, StartBackup};
 use app::models::{
-    AuditLog, Backup, BackupKey, BackupStatus, Deployment, DeploymentStatus, Release, Server, Site, Team, TeamRole,
-    Trigger, User,
+    AuditLog, Backup, BackupKey, BackupStatus, BackupTrigger, Deployment, DeploymentStatus, Release, Server, Site,
+    Team, TeamRole, Trigger, User,
 };
 use app::services::public_http::Resolver;
 use app::services::remote::Remote;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::JobWork;
 use sokmo_engine::{FakeResponse, FakeRunner};
 
@@ -735,7 +736,7 @@ async fn each_role_can_do_its_part_and_other_teams_see_nothing(app: Application)
 }
 
 #[laravel::test(app = local_storage)]
-async fn a_site_in_mysql_gets_none_of_it_and_postgresql_is_never_asked(app: Application) -> laravel::Result<()> {
+async fn a_site_in_mariadb_gets_none_of_it_and_postgresql_is_never_asked(app: Application) -> laravel::Result<()> {
     use app::actions::{backup_plans, database_people, restore_tests, restores};
     use app::models::{BackupEvery, BackupPlan, BackupRestore, LoginAccess};
     let world = World::ready(app).await?;
@@ -750,7 +751,10 @@ async fn a_site_in_mysql_gets_none_of_it_and_postgresql_is_never_asked(app: Appl
     Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", true)).await?;
     let (old, _) = world.finished().await?;
     let mut site = Site::find_or_fail(world.site.id).await?;
-    update!(site { database_kind: "mysql" }).await?;
+    update!(site {
+        database_kind: "mariadb"
+    })
+    .await?;
 
     let runner = support::FakeRemote::new().runner;
     let remote = remote(&runner);
@@ -788,7 +792,7 @@ async fn a_site_in_mysql_gets_none_of_it_and_postgresql_is_never_asked(app: Appl
     for (what, error) in refused {
         let error = format!("{:?}", error.expect("a refusal"));
         assert!(
-            error.contains(&format!("Sokmo cannot make {what} for MySQL yet.")),
+            error.contains(&format!("Sokmo cannot make {what} for MariaDB yet.")),
             "{error}"
         );
     }
@@ -816,6 +820,148 @@ async fn a_site_in_mysql_gets_none_of_it_and_postgresql_is_never_asked(app: Appl
         Box::pin(backup_plans::configure(&world.owner, sites(), &off, "UTC", true))
             .await
             .is_ok()
+    );
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_site_in_mysql_gets_the_same_backups(app: Application) -> laravel::Result<()> {
+    use app::actions::{backup_plans, database_people, restores};
+    use app::models::{BackupEvery, BackupPlan};
+    let world = Box::pin(World::ready(app)).await?;
+    in_mysql(&world, "9.7").await?;
+
+    // An agent from before MySQL would ask PostgreSQL. Nothing is sent to it.
+    let backup = world.request().await?;
+    assert_eq!(backup.database_kind, "mysql");
+    let (old, started) = world.start(&backup).await?;
+    assert!(!started && !old.keys().iter().any(|key| key == "job.start"));
+    let error = world.latest().await?.error.unwrap();
+    assert!(error.contains("need sokmo-agent 0.15.0"), "{error}");
+
+    let backup = world.request().await?;
+    let runner = server("0.15.0");
+    runner.on_key("job.start", job(&backup, "running", 0, "null"));
+    assert!(world.start_on(&runner, &backup).await?);
+    let request = sent_request(&runner);
+    assert!(matches!(
+        &request.work,
+        JobWork::BackUp { database, .. } if database.kind == DatabaseKind::Mysql
+    ));
+    let file = work(&upload(&runner), &dump());
+    let backup = Backup::find_or_fail(backup.id).await?;
+    let (done, _) = world
+        .follow(&backup, mysql_job(&backup, file.len(), "9.7.4", r#"["searches"]"#))
+        .await?;
+    assert_eq!(done.status, BackupStatus::Succeeded, "{:?}", done.error);
+    assert_eq!(done.database_release.as_deref(), Some("9.7.4"));
+    assert_eq!(done.postgres_version, None);
+    assert!(done.object_key.as_deref().unwrap().ends_with(".sql.gz.age"));
+    assert!(done.file_name().ends_with(".sql.gz.age"));
+
+    let page = world
+        .app
+        .get(format!("/sites/{}/backups", world.site.public_id))
+        .acting_as(&world.owner)
+        .await;
+    page.assert_ok();
+    let shown = page.assert_inertia().prop("backups").cloned().expect("the backups");
+    let row = &shown["rows"][0];
+    assert_eq!((&row["program"], &row["release"]), (&json!("mysql"), &json!("9.7.4")));
+    assert_eq!(row["unsteady"], json!(["searches"]));
+    assert!(row["restore_off"].as_str().unwrap().contains("restore it by hand"));
+    assert!(shown["tests"]["refused"].is_null());
+    let team = world.app.get("/backups").acting_as(&world.owner).await;
+    assert!(
+        json!(team.assert_inertia().page().props)
+            .to_string()
+            .contains(&world.site.public_id.to_string())
+    );
+
+    // The file is there to take. Restoring it here comes later, and so do logins for people.
+    world
+        .app
+        .post(format!("/backups/{}/download", done.public_id))
+        .acting_as(&world.owner)
+        .json(json!({}))
+        .await
+        .assert_ok();
+    let refused = format!("{:?}", restores::request(&world.owner, &done).await.err().unwrap());
+    assert!(
+        refused.contains("Sokmo cannot make restores for MySQL yet."),
+        "{refused}"
+    );
+    assert!(!database_people::possible(&Site::find_or_fail(world.site.id).await?));
+
+    // The schedule and the plan of new sites take it along.
+    let choice = backup_plans::Choice {
+        every: BackupEvery::Daily,
+        keep_days: 14,
+        storage: Some(world.connection.public_id),
+        new_sites: Some(true),
+    };
+    Box::pin(backup_plans::configure(
+        &world.owner,
+        vec![world.site.public_id],
+        &choice,
+        "UTC",
+        true,
+    ))
+    .await?;
+    world.app.travel(2.days());
+    backup_plans::start_due().await?;
+    let next = world.latest().await?;
+    assert_eq!(
+        (next.trigger, next.database_kind.as_str()),
+        (BackupTrigger::Schedule, "mysql")
+    );
+    let mut new = support::backups::site(&world.team).await?;
+    update!(new { database_kind: "mysql" }).await?;
+    backup_plans::start_due().await?;
+    assert!(
+        BackupPlan::query()
+            .filter(BackupPlan::site_id.eq(new.id))
+            .exists()
+            .await?
+    );
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn what_a_server_says_about_mysql_is_read_with_care(app: Application) -> laravel::Result<()> {
+    let world = Box::pin(World::ready(app)).await?;
+    in_mysql(&world, "9.7").await?;
+    let backup = world.request().await?;
+    let runner = server("0.15.0");
+    runner.on_key("job.start", job(&backup, "running", 0, "null"));
+    world.start_on(&runner, &backup).await?;
+    let backup = Backup::find_or_fail(backup.id).await?;
+    let names: Vec<_> = (0..90).map(|n| format!("t{n}\u{1b}[31m")).collect();
+    let answer = |state: &str, release: &str, problem: &str| {
+        let id = backup.job_id.unwrap();
+        FakeResponse::ok().stdout(
+            json!({
+                "answer": "job", "id": id, "kind": "back_up", "state": state, "step": "dumping", "started_at": 1,
+                "updated_at": 9, "finished_at": null, "bytes": 5, "database": "mysql", "release": release,
+                "unsteady": names, "problem": (!problem.is_empty()).then_some(problem),
+            })
+            .to_string(),
+        )
+    };
+    let (running, _) = world.follow(&backup, answer("running", "9.7.4; <script>", "")).await?;
+    assert_eq!(running.database_release, None);
+    assert_eq!(running.unsteady_tables.0.len(), 20);
+    assert!(!running.unsteady_tables.0.concat().contains('\u{1b}'));
+
+    let (failed, _) = world.follow(&backup, answer("failed", "9.7.4", "dump_failed")).await?;
+    assert_eq!(failed.status, BackupStatus::Failed);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("mysqldump stopped with an error. Check that MySQL is running.")
+    );
+    assert_eq!(
+        backups::BackupPart::reached(&failed),
+        Some(backups::BackupPart::Database)
     );
     Ok(())
 }

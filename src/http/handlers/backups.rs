@@ -368,8 +368,8 @@ impl SiteCoverage {
             Of::Site(id) => site = Some(i64::try_from(id)?),
         }
         let agent = sokmo_engine::agent::USER;
-        // Sokmo does not back up the others yet, so there is nothing to plan for them.
-        let backed_up = DatabaseKind::Postgresql.key();
+        // Sokmo does not back up MariaDB, so there is nothing to plan for it.
+        let not_backed_up = DatabaseKind::Mariadb.key();
         let rows: Vec<CoverageRow> = db::query!(
             "SELECT sites.public_id AS id, sites.name, sites.domain, servers.public_id AS server_id,
                 servers.name AS server,
@@ -398,7 +398,7 @@ impl SiteCoverage {
              WHERE sites.removing_at IS NULL AND (sites.team_id = {team} OR sites.project_id = {project} OR sites.id = {site}
                     OR sites.server_id = {server} OR (sites.database_server_id = {keeper} AND sites.database_network IS NOT NULL))
                 AND EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id)
-                AND sites.database_kind = {backed_up}
+                AND sites.database_kind <> {not_backed_up}
              ORDER BY sites.name, sites.id"
         )
         .select_as()

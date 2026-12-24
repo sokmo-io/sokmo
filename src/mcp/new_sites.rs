@@ -575,7 +575,7 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
         .as_ref()
         .map(|app| app.notes(php_version.as_deref(), (!without).then_some(kind)))
         .unwrap_or_default();
-    if kind != DatabaseKindChoice::Postgresql && !without {
+    if kind == DatabaseKindChoice::Sqlite && !without {
         to_do.push(format!(
             "Sokmo does not back up {} yet. Make copies of the data in another way.",
             kind_name(kind)

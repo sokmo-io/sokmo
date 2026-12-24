@@ -166,7 +166,7 @@ it('chooses MySQL for an app that uses it, with a version when the server lacks 
     expect(box.textContent).toContain('DB_CONNECTION=mysql');
     expect(box.textContent).toContain('0.2 to 0.7');
     expect(box.textContent).toContain('One for all sites on this server');
-    expect(box.textContent).toContain('Sokmo does not back up MySQL yet.');
+    expect(box.textContent).not.toContain('does not back up');
     press(input('database_version', '8.4'));
     expect(create()).toEqual({
         database: 'local',
@@ -182,7 +182,6 @@ it('asks for no version of a program that is there, and warns an app that is not
     expect(input('database_version', '9.7')).toBeNull();
     expect(box.textContent).toContain('Runs here for api and blog.');
     expect(box.textContent).toContain('Your app is made for MySQL. Run its tests on PostgreSQL first.');
-    expect(box.textContent).not.toContain('Sokmo does not back up MySQL yet.');
     expect(create()).toMatchObject({ database_kind: 'postgresql', database_version: undefined });
 });
 

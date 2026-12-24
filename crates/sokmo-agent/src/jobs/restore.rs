@@ -24,8 +24,8 @@ use crate::remote_db::query;
 
 /// Far more than the list of a very large database.
 const LIST_LIMIT: usize = 64 * 1024 * 1024;
-/// Room that PostgreSQL and the rest of the server keep.
-const RESERVE: u64 = 512 * 1024 * 1024;
+/// Room that the database program and the rest of the server keep.
+pub const RESERVE: u64 = 512 * 1024 * 1024;
 /// A compressed dump grows about this much, with its indexes.
 const GROWTH: u64 = 4;
 const SWITCH_TRIES: usize = 3;
@@ -82,7 +82,7 @@ struct Contents {
     extensions: Vec<String>,
 }
 
-type Tell<'t> = &'t mut dyn FnMut(&mut JobStatus) -> Result<()>;
+pub type Tell<'t> = &'t mut dyn FnMut(&mut JobStatus) -> Result<()>;
 
 /// Ends the restore with a reason.
 macro_rules! check {
@@ -93,6 +93,7 @@ macro_rules! check {
         }
     };
 }
+pub(super) use check;
 
 impl<H: Host> Restore<'_, H> {
     pub fn run(
@@ -140,9 +141,11 @@ impl<H: Host> Restore<'_, H> {
         tell(status)?;
         let password = self.create(&special)?;
         let mut child = self.pg_restore(&password, &list, &special)?;
-        let fed = self.feed(&mut child, &head, &mut plain, status, got, folder, tell);
+        let mut stdin = child.stdin.take().context("no input")?;
+        let fed = feed(self.host, &mut stdin, &head, &mut plain, status, got, folder, tell);
+        drop(stdin);
         let problem = match fed {
-            Ok(None) => self.wait(child, status, folder, tell)?,
+            Ok(None) => wait(self.host, child, status, folder, tell)?,
             other => {
                 terminate(&mut child)?;
                 other?
@@ -264,13 +267,8 @@ impl<H: Host> Restore<'_, H> {
         let log = sizes.next().context("no log size")??;
         let data = live.max(compressed.saturating_mul(GROWTH));
         let needed = data.saturating_add(log.min(data)).saturating_add(RESERVE);
-        let free = self.free(folder)?;
+        let free = free(self.host, folder)?;
         Ok((free < needed).then_some(Space { needed, free }))
-    }
-
-    fn free(&self, folder: &str) -> Result<u64> {
-        let free = self.host.exec("/usr/bin/df", &["-B1", "--output=avail", folder])?;
-        Ok(free.lines().last().context("no size")?.trim().parse()?)
     }
 
     /// Makes the empty database, and a login that has the rights of the site's role and no more.
@@ -330,105 +328,6 @@ GRANT ALL ON DATABASE "{name}" TO "{site}";
         let child = command.spawn()?;
         drop(file);
         Ok(child)
-    }
-
-    /// Passes the dump on to its end, which only age can confirm.
-    #[expect(clippy::too_many_arguments)]
-    fn feed(
-        &self,
-        child: &mut Child,
-        head: &[u8],
-        plain: &mut Plain<'_>,
-        status: &mut JobStatus,
-        got: &Got,
-        folder: &str,
-        tell: Tell<'_>,
-    ) -> Result<Option<JobProblem>> {
-        let mut stdin = child.stdin.take().context("no input")?;
-        let mut listening = stdin.write_all(head).is_ok();
-        let mut buffer = vec![0; 64 * 1024];
-        let mut reported = Instant::now();
-        while listening {
-            let read = match plain.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => read,
-                Err(_) => return Ok(Some(got.problem.get().unwrap_or(JobProblem::BackupDamaged))),
-            };
-            // It ended early. Its own words say why.
-            listening = stdin.write_all(&buffer[..read]).is_ok();
-            if reported.elapsed() >= PROGRESS {
-                status.bytes = got.bytes.get();
-                if let Some(problem) = self.report(status, folder, tell)? {
-                    return Ok(Some(problem));
-                }
-                reported = Instant::now();
-            }
-        }
-        status.bytes = got.bytes.get();
-        if listening {
-            status.step = JobStep::BuildingIndexes;
-        }
-        tell(status)?;
-        Ok(None)
-    }
-
-    /// Waits for `pg_restore` after its last byte, which can take long: it builds the indexes.
-    fn wait(
-        &self,
-        mut child: Child,
-        status: &mut JobStatus,
-        folder: &str,
-        tell: Tell<'_>,
-    ) -> Result<Option<JobProblem>> {
-        let errors = collect(child.stderr.take().context("no errors")?, 64 * 1024);
-        let mut reported = Instant::now();
-        let ended = loop {
-            if let Some(ended) = child.try_wait()? {
-                break ended;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            if reported.elapsed() >= PROGRESS {
-                if let Some(problem) = self.report(status, folder, tell)? {
-                    terminate(&mut child)?;
-                    return Ok(Some(problem));
-                }
-                reported = Instant::now();
-            }
-        };
-        let errors = errors.join().unwrap_or_default();
-        self.outcome(ended, &errors, status, folder)
-    }
-
-    fn outcome(
-        &self,
-        ended: ExitStatus,
-        errors: &str,
-        status: &mut JobStatus,
-        folder: &str,
-    ) -> Result<Option<JobProblem>> {
-        if ended.success() {
-            return Ok(None);
-        }
-        if errors.contains("No space left on device") {
-            status.space = None;
-            if let Ok(free) = self.free(folder) {
-                let needed = free.saturating_add(RESERVE);
-                status.space = Some(Space { needed, free });
-            }
-            return Ok(Some(JobProblem::DiskSpace));
-        }
-        Ok(Some(JobProblem::RestoreFailed))
-    }
-
-    /// Writes the status. The site's own database must never run out of disk because of a copy.
-    fn report(&self, status: &mut JobStatus, folder: &str, tell: Tell<'_>) -> Result<Option<JobProblem>> {
-        tell(status)?;
-        let free = self.free(folder)?;
-        if free < RESERVE {
-            status.space = Some(Space { needed: RESERVE, free });
-            return Ok(Some(JobProblem::DiskSpace));
-        }
-        Ok(None)
     }
 
     /// Reads every table once. `pg_restore` ended well before this, so a difference means that Sokmo
@@ -575,6 +474,111 @@ $sokmo$;
     }
 }
 
+pub fn free(host: &impl Host, folder: &str) -> Result<u64> {
+    let free = host.exec("/usr/bin/df", &["-B1", "--output=avail", folder])?;
+    Ok(free.lines().last().context("no size")?.trim().parse()?)
+}
+
+/// Passes the dump on to its end, which only age can confirm.
+#[expect(clippy::too_many_arguments)]
+pub fn feed(
+    host: &impl Host,
+    program: &mut impl Write,
+    head: &[u8],
+    plain: &mut impl Read,
+    status: &mut JobStatus,
+    got: &Got,
+    folder: &str,
+    tell: Tell<'_>,
+) -> Result<Option<JobProblem>> {
+    let mut listening = program.write_all(head).is_ok();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut reported = Instant::now();
+    while listening {
+        let read = match plain.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(_) => return Ok(Some(got.problem.get().unwrap_or(JobProblem::BackupDamaged))),
+        };
+        // It ended early. Its own words say why.
+        listening = program.write_all(&buffer[..read]).is_ok();
+        if reported.elapsed() >= PROGRESS {
+            status.bytes = got.bytes.get();
+            if let Some(problem) = report(host, status, folder, tell)? {
+                return Ok(Some(problem));
+            }
+            reported = Instant::now();
+        }
+    }
+    status.bytes = got.bytes.get();
+    if listening {
+        status.step = JobStep::BuildingIndexes;
+    }
+    tell(status)?;
+    Ok(None)
+}
+
+/// Waits for the program after its last byte, which can take long: `pg_restore` builds the indexes.
+pub fn wait(
+    host: &impl Host,
+    mut child: Child,
+    status: &mut JobStatus,
+    folder: &str,
+    tell: Tell<'_>,
+) -> Result<Option<JobProblem>> {
+    let errors = collect(child.stderr.take().context("no errors")?, 64 * 1024);
+    let mut reported = Instant::now();
+    let ended = loop {
+        if let Some(ended) = child.try_wait()? {
+            break ended;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        if reported.elapsed() >= PROGRESS {
+            if let Some(problem) = report(host, status, folder, tell)? {
+                terminate(&mut child)?;
+                return Ok(Some(problem));
+            }
+            reported = Instant::now();
+        }
+    };
+    let errors = errors.join().unwrap_or_default();
+    outcome(host, ended, &errors, status, folder)
+}
+
+fn outcome(
+    host: &impl Host,
+    ended: ExitStatus,
+    errors: &str,
+    status: &mut JobStatus,
+    folder: &str,
+) -> Result<Option<JobProblem>> {
+    if ended.success() {
+        return Ok(None);
+    }
+    let free = free(host, folder).ok();
+    // MySQL says 1114 for a full disk, and also for a table in memory that reached its own limit.
+    let full = errors.contains("ERROR 1114 ") && free.is_some_and(|free| free < 2 * RESERVE);
+    if full || errors.contains("No space left on device") {
+        status.space = free.map(|free| Space {
+            needed: free.saturating_add(RESERVE),
+            free,
+        });
+        return Ok(Some(JobProblem::DiskSpace));
+    }
+    Ok(Some(JobProblem::RestoreFailed))
+}
+
+/// Writes the status. The site's own database must never run out of disk because of a copy.
+fn report(host: &impl Host, status: &mut JobStatus, folder: &str, tell: Tell<'_>) -> Result<Option<JobProblem>> {
+    tell(status)?;
+    let free = free(host, folder)?;
+    if free < RESERVE {
+        status.space = Some(Space { needed: RESERVE, free });
+        return Ok(Some(JobProblem::DiskSpace));
+    }
+    Ok(None)
+}
+
 /// Settings that belong to a database, such as its time zone, are not in a dump.
 fn settings_sql(live: &str, copy: &str) -> String {
     format!(
@@ -606,7 +610,7 @@ SET LOCAL search_path = pg_catalog;"
 }
 
 /// The database and the login of a restore that is not complete.
-fn temporary(id: &str) -> String {
+pub fn temporary(id: &str) -> String {
     format!("sokmo_restore_{}", id.replace('-', ""))
 }
 
@@ -730,7 +734,7 @@ fn collect(mut pipe: impl Read + Send + 'static, limit: usize) -> std::thread::J
 }
 
 /// runuser passes this on, which it cannot do with a kill.
-fn terminate(child: &mut Child) -> Result<()> {
+pub fn terminate(child: &mut Child) -> Result<()> {
     drop(child.stdin.take());
     unsafe { libc::kill(child.id().try_into()?, libc::SIGTERM) };
     child.wait()?;
@@ -738,4 +742,4 @@ fn terminate(child: &mut Child) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

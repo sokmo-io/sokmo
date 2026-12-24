@@ -22,9 +22,9 @@ import { StepIcon } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useRoomy } from '@/hooks/useWide';
-import { carriesTime, covered, nightWords, olderCopy, sizesUpTo } from '@/lib/backups';
+import { byHand, carriesTime, covered, nightWords, olderCopy, readBy, sizesUpTo } from '@/lib/backups';
 import { cn } from '@/lib/cn';
-import { exactBytes, formatBytes, formatNumber, plural } from '@/lib/format';
+import { exactBytes, formatBytes, formatList, formatNumber, plural } from '@/lib/format';
 import { panelJson } from '@/lib/panelHttp';
 import { backupStatus, lookFor, toneText } from '@/lib/status';
 import type {
@@ -612,11 +612,23 @@ function DetailsDialog({
                                             : 'every table'}
                                         .
                                     </>
+                                ) : shown.restore_off ? (
+                                    'Not tested yet. A restore test reads it into a database of its own.'
                                 ) : (
                                     'Not tested yet. A restore tests it, and the site keeps its own database meanwhile.'
                                 )}
                             </span>
                         </p>
+                    )}
+                    {saved && shown.unsteady.length > 0 && (
+                        <p className="text-[12.5px] leading-relaxed [overflow-wrap:anywhere] text-fg-2">
+                            {plural(shown.unsteady.length, 'table')} without InnoDB: {formatList(shown.unsteady)}. MySQL
+                            cannot hold {shown.unsteady.length === 1 ? 'it' : 'them'} still, so what the app wrote
+                            during the backup may be there in part.
+                        </p>
+                    )}
+                    {canRestore(shown, canManage) && shown.restore_off && (
+                        <p className="text-[12.5px] leading-relaxed text-fg-muted">{shown.restore_off}</p>
                     )}
                     <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 border-t border-line pt-3 text-[12px]">
                         <dt className="text-fg-muted">Started by</dt>
@@ -685,8 +697,8 @@ function DetailsDialog({
                         {canRestore(shown, canManage) && (
                             <Button
                                 variant="primary"
-                                disabled={restoreBlocked !== undefined}
-                                title={restoreBlocked}
+                                disabled={Boolean(restoreBlocked ?? shown.restore_off)}
+                                title={restoreBlocked ?? shown.restore_off ?? undefined}
                                 onClick={() => go('restore')}
                             >
                                 Restore
@@ -706,8 +718,8 @@ const word = (value: string) => (plain.test(value) ? value : `'${value.replaceAl
 
 function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: () => void }) {
     const shown = useShown(backup);
-    const file = word(shown?.file_name ?? '');
     const database = word(`${shown?.database ?? ''}_restored`);
+    const steps = byHand(shown?.program ?? 'postgresql', word(shown?.file_name ?? ''), database);
     return (
         <Dialog
             open={backup !== null}
@@ -720,8 +732,8 @@ function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: ()
             <ol className="flex list-decimal flex-col gap-4 pl-5 text-[12.5px] leading-relaxed text-fg-2 marker:text-fg-subtle [&>li>*+*]:mt-2">
                 <li>
                     <p>
-                        Download the backup, and get your backup key. Put both in one folder on a machine with
-                        PostgreSQL {shown?.postgres_version ?? ''} or newer and{' '}
+                        Download the backup, and get your backup key. Put both in one folder on a machine with{' '}
+                        {shown && readBy(shown)} or newer and{' '}
                         <a
                             href="https://age-encryption.org"
                             target="_blank"
@@ -735,29 +747,20 @@ function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: ()
                 </li>
                 <li>
                     <p>Open the backup with your key.</p>
-                    <CommandBox
-                        label="Copy the command that opens the backup"
-                        value={`age --decrypt -i sokmo-backup-key.txt -o restore.dump ${file}`}
-                    />
+                    <CommandBox label="Copy the open command" value={steps.open} />
                 </li>
                 <li>
                     <p>Make an empty database.</p>
-                    <CommandBox
-                        label="Copy the command that makes a database"
-                        value={`createdb -T template0 ${database}`}
-                    />
+                    <CommandBox label="Copy the create command" value={steps.create} />
                 </li>
                 <li>
                     <p>Restore into it.</p>
-                    <CommandBox
-                        label="Copy the restore command"
-                        value={`pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`}
-                    />
+                    <CommandBox label="Copy the restore command" value={steps.read} />
                 </li>
                 <li>
                     <p>
                         Look at your newest records to check it. Then delete{' '}
-                        <code className="font-mono text-[11px] text-fg">restore.dump</code>: it is not encrypted.
+                        <code className="font-mono text-[11px] text-fg">{steps.file}</code>: it is not encrypted.
                     </p>
                 </li>
             </ol>

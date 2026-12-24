@@ -77,13 +77,7 @@ export function databaseCard(kind: NewDatabase, host: DatabaseHost | undefined):
 }
 
 /** Sokmo says this before a person decides, and on the pages of the site. */
-export const NO_BACKUPS = {
-    mysql: 'Sokmo does not back up MySQL yet.',
-    sqlite: 'Sokmo does not back up SQLite yet.',
-} as const;
-
-export const withoutBackups = (kind: string | undefined): kind is keyof typeof NO_BACKUPS =>
-    kind !== undefined && kind in NO_BACKUPS;
+export const NO_BACKUPS = 'Sokmo does not back up SQLite yet.';
 
 /** What the new program takes of the memory that is free when the others are busy. */
 export function extraMemory(memory: ServerMemory | null | undefined) {

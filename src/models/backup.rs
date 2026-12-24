@@ -1,10 +1,13 @@
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
+use laravel::db::Json;
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::mysql::main_version;
 
 use crate::models::{BackupRestore, RestoreStatus, Server, Site, StorageConnection, Team, TeamRole, User, team_access};
 
@@ -70,6 +73,14 @@ pub struct Backup {
     pub clean_up_at: Option<Timestamp>,
     /// The PostgreSQL major version that made it. It restores into this one or a newer one.
     pub postgres_version: Option<i16>,
+    /// The key of the [`DatabaseKind`] it is of. Read it with [`Backup::program`].
+    #[default]
+    pub database_kind: String,
+    /// The version of MySQL that made it, such as `9.7.4`.
+    pub database_release: Option<String>,
+    /// Tables that a backup of MySQL cannot hold still while the app writes.
+    #[default]
+    pub unsteady_tables: Json<Vec<String>>,
     /// The size of the encrypted file, or of the part that storage has while it runs.
     pub bytes: Option<i64>,
     /// Why it failed or stopped, in words safe to show.
@@ -169,6 +180,17 @@ impl Backup {
             .await
     }
 
+    pub fn program(&self) -> DatabaseKind {
+        DatabaseKind::from_key(&self.database_kind).unwrap_or_default()
+    }
+
+    /// Whether this release of MySQL, such as `8.4`, is older than the one that made the backup.
+    pub fn newer_than(&self, release: Option<&str>) -> bool {
+        let made = self.database_release.as_deref().and_then(main_version);
+        let here = release.and_then(main_version);
+        made.zip(here).is_some_and(|(made, here)| made > here)
+    }
+
     /// A name for the downloaded file that says what is in it.
     pub fn file_name(&self) -> String {
         self.object_key
@@ -178,7 +200,15 @@ impl Backup {
                 let (file, folder) = (parts.next()?, parts.next()?);
                 Some(format!("{folder}-{file}"))
             })
-            .unwrap_or_else(|| "backup.dump.age".to_owned())
+            .unwrap_or_else(|| format!("backup.{}", ending(self.program())))
+    }
+}
+
+/// What the file is: a dump of its program, encrypted with age.
+pub fn ending(program: DatabaseKind) -> &'static str {
+    match program {
+        DatabaseKind::Postgresql => "dump.age",
+        DatabaseKind::Mysql | DatabaseKind::Mariadb => "sql.gz.age",
     }
 }
 

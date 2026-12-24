@@ -25,6 +25,12 @@ const SOCKET: &str = "localhost";
 /// The first sokmo-agent that makes databases for sites in MySQL.
 pub const MYSQL_SITES_AGENT: (u64, u64, u64) = (0, 15, 0);
 
+/// `9.7` as numbers. A dump of one main version reads into the same and into newer ones.
+pub fn main_version(version: &str) -> Option<(u16, u16)> {
+    let mut numbers = version.split('.').map(str::parse);
+    Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
+}
+
 fn valid(name: &str, owner: &str) -> Result<(), &'static str> {
     if !is_identifier(name) {
         return Err("Invalid database name.");
@@ -35,8 +41,8 @@ fn valid(name: &str, owner: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// In a grant, `_` stands for any character: `shop_2` would open `shopx2` too.
-fn all_tables(name: &str) -> String {
+/// One database in a grant, where `_` stands for any character: `shop_2` would open `shopx2` too.
+pub fn all_tables(name: &str) -> String {
     format!("`{}`.*", name.replace('_', "\\_"))
 }
 

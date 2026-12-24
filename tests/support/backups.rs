@@ -4,7 +4,8 @@ use std::io::{Read, Write};
 
 use app::actions::backups;
 use app::models::{
-    AuditLog, Backup, BackupStatus, Server, SetupStatus, Site, SiteDatabase, StorageConnection, Team, User,
+    AuditLog, Backup, BackupStatus, ProgramState, Server, ServerDatabase, SetupStatus, Site, SiteDatabase,
+    StorageConnection, Team, User,
 };
 use app::services::public_http::Resolver;
 use laravel::model::{create, update};
@@ -145,6 +146,29 @@ pub async fn site(team: &Team) -> laravel::Result<Site> {
     })
     .await?;
     Ok(site)
+}
+
+/// Moves the site's database into MySQL of this version, before it has backups.
+pub async fn in_mysql(world: &World, version: &str) -> laravel::Result<()> {
+    let mut site = Site::find_or_fail(world.site.id).await?;
+    update!(site { database_kind: "mysql" }).await?;
+    create!(ServerDatabase {
+        server_id: site.server_id,
+        kind: "mysql",
+        version,
+        state: ProgramState::Ready,
+        actor: "Acme",
+    })
+    .await?;
+    Ok(())
+}
+
+/// The end of a backup of MySQL, as the agent tells it.
+pub fn mysql_job(backup: &Backup, bytes: usize, release: &str, unsteady: &str) -> FakeResponse {
+    let id = backup.job_id.unwrap();
+    FakeResponse::ok().stdout(format!(
+        r#"{{"answer":"job","id":"{id}","kind":"back_up","state":"succeeded","step":"uploading","started_at":1,"updated_at":9,"finished_at":9,"bytes":{bytes},"problem":null,"database":"mysql","release":"{release}","unsteady":{unsteady}}}"#
+    ))
 }
 
 /// Remote's test double needs a key it can read; the fake never uses it.

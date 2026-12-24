@@ -34,7 +34,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 The clean-up runs once a day, in small steps, so it never blocks the panel for long. Backups are cleaned up every hour.
 The files on your servers are not touched by it.
 
-Sokmo does not back up databases in MySQL and SQLite yet. Make your own copies of them.
+Sokmo does not back up databases in SQLite yet. Make your own copies of them.
 
 Log lines of your apps are not in the panel. It reads them from the server when you look. A server keeps at most 500 MB
 of them and deletes the oldest first.

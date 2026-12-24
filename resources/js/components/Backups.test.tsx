@@ -32,6 +32,10 @@ const saved: Backup = {
     actor: 'Ada',
     bytes: 5_000_000,
     postgres_version: 18,
+    program: 'postgresql',
+    release: null,
+    unsteady: [],
+    restore_off: null,
     storage: 'Offsite',
     bucket: 'acme-files',
     object_key: 'sokmo/backups/shop.example.com/2026.dump.age',
@@ -77,7 +81,7 @@ const tab: SiteBackups = {
     rows: [],
     total: 0,
     nights: [],
-    tests: { passed: null, last: null, running: null, next_at: null, weeks: [], overdue: false },
+    tests: { passed: null, last: null, running: null, next_at: null, weeks: [], overdue: false, refused: null },
     disk: null,
     restore: null,
     last_good: null,
@@ -153,6 +157,33 @@ it('keeps the list calm, and opens the way, the facts and the actions of a copy'
     expect(text()).toContain('age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-2026.dump.age');
     expect(text()).toContain('createdb -T template0 shop_example_com_restored');
     expect(text()).toContain('pg_restore --no-owner --no-privileges --exit-on-error -d shop_example_com_restored');
+});
+
+it('says what a copy of MySQL is, what it could not hold still, and how to restore it by hand', () => {
+    const mysql: Backup = {
+        ...saved,
+        postgres_version: null,
+        program: 'mysql',
+        release: '9.7.4',
+        unsteady: ['searches', 'logs'],
+        restore_off: 'Sokmo cannot restore a backup of MySQL yet.',
+        file_name: 'shop.example.com-2026.sql.gz.age',
+    };
+    act(() => root.render(<BackupsIndex {...props} backups={[mysql]} />));
+    openCopy();
+    expect(dialog()!.textContent).toContain('shop_example_comMySQL 9.7.4');
+    expect(dialog()!.textContent).toContain('2 tables without InnoDB: searches and logs.');
+    expect(dialog()!.textContent).toContain('Sokmo cannot restore a backup of MySQL yet.');
+    const restore = Array.from(dialog()!.querySelectorAll('button')).find((one) => one.textContent === 'Restore')!;
+    expect(restore.disabled).toBe(true);
+    inDialog('By hand');
+    expect(text()).toContain('a machine with MySQL 9.7 or newer');
+    expect(text()).toContain(
+        'age --decrypt -i sokmo-backup-key.txt -o restore.sql.gz shop.example.com-2026.sql.gz.age',
+    );
+    expect(text()).toContain("mysql -e 'CREATE DATABASE shop_example_com_restored CHARACTER SET utf8mb4'");
+    expect(text()).toContain('gunzip -c restore.sql.gz | mysql --binary-mode shop_example_com_restored');
+    expect(text()).not.toContain('pg_restore');
 });
 
 it('shows where a copy stopped, and how a tested one did', () => {
@@ -414,7 +445,15 @@ const passed = {
     tables: 12,
     rows: 3400,
 };
-const noTests: RestoreTests = { passed: null, last: null, running: null, next_at: null, weeks: [], overdue: false };
+const noTests: RestoreTests = {
+    passed: null,
+    last: null,
+    running: null,
+    next_at: null,
+    weeks: [],
+    overdue: false,
+    refused: null,
+};
 const showTests = (tests: Partial<RestoreTests>, more: Partial<SiteBackups> = {}) => {
     const backups = { ...tab, rows: [saved], total: 1, last_good: saved, tests: { ...noTests, ...tests }, ...more };
     act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={backups} />));
@@ -455,6 +494,12 @@ it('marks the weeks, and says each of them to a screen reader', () => {
         'Week of 14 Dec: skipped',
         'Week of 21 Dec: passed',
     ]);
+});
+
+it('offers no test that the server cannot make', () => {
+    const refused = showTests({ refused: 'The backup comes from a newer MySQL.' })!;
+    expect(refused.textContent).toContain('cannot be tested here. The backup comes from a newer MySQL.');
+    expect(button('Test now')).toBeUndefined();
 });
 
 it('tests now, and stops a test that runs', () => {

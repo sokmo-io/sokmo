@@ -13,7 +13,6 @@ import {
     extraMemory,
     newDatabaseNames,
     usedBy,
-    withoutBackups,
     type AppDatabaseWish,
     type DatabaseCard,
     type NewDatabase,
@@ -136,9 +135,7 @@ export function DatabaseChoice({
                             error={versionError}
                         />
                         {warning && <Note tone="warning">{warning}</Note>}
-                        {withoutBackups(chosen.kind) && (
-                            <Note>{NO_BACKUPS[chosen.kind]} Make your own copies of the data.</Note>
-                        )}
+                        {chosen.kind === 'sqlite' && <Note>{NO_BACKUPS} Make your own copies of the data.</Note>}
                     </>
                 )
             )}
@@ -241,7 +238,7 @@ function Choice({
                     <>
                         <span className="text-[12px] leading-4 text-fg-muted">
                             {words(state, remote)}
-                            {withoutBackups(kind) && ', no backups yet'}
+                            {kind === 'sqlite' && ', no backups yet'}
                         </span>
                         {state === 'new' ? (
                             <Extra extra={extra} />
