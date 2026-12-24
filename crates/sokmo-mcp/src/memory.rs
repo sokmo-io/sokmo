@@ -243,6 +243,10 @@ impl PanelApi for InMemoryPanel {
         Err(PanelError::Conflict("No web server in memory".into()))
     }
 
+    async fn set_arrival(&self, _: &Caller, _: crate::SetArrival) -> Result<crate::Arrival, PanelError> {
+        Err(PanelError::Conflict("No web server in memory".into()))
+    }
+
     async fn list_repositories(&self, _: &Caller, _: &str) -> Result<crate::RepositoryList, PanelError> {
         Ok(crate::RepositoryList { repositories: vec![] })
     }

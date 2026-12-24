@@ -23,6 +23,26 @@ is. A Laravel PHP app answers every name.
 - **Later**, when it is older. Nobody can see which browsers still remember it. Wait a year after the change if you can.
   It costs nothing to wait: the site works at both names.
 
+## A site behind Cloudflare or another proxy
+
+Behind a proxy, every visitor comes from the proxy's address. An app that limits logins then locks everybody out at
+once. Open the site's **Settings** and say how visitors arrive: **through Cloudflare**, or through **your own proxies**
+with their addresses. Sokmo suggests the right one when it sees where your domains lead. From then on your app gets each
+visitor's own address, and a header that somebody makes up and sends straight to your server changes nothing.
+
+**Your app needs no change.** Laravel PHP reads the visitor from `$request->ip()` without any setting. When your app
+already has `trustProxies` in `bootstrap/app.php`, it may stay, also with `at: '*'`: on a server with Sokmo the web server
+writes these headers itself, so nobody else can. You do not need Cloudflare's networks there. An app in Rust or Go
+trusts `127.0.0.1` as its proxy, as it does without Cloudflare.
+
+Add only addresses that are yours. Whoever is in the list may say who a visitor is. With a private network, such as
+`10.0.0.0/16`, that is every machine in it.
+
+**To make a domain behind Cloudflare the main one**, set its record at Cloudflare to **DNS only** first. Cloudflare hides
+which server a domain leads to, and an old server can answer as well as the new one. When the record leads straight to your
+server, **Make main** works. Turn the proxy on again when the change is done. The same goes for a domain that redirects:
+Cloudflare can do that by itself. **Undo** needs the step too when the old main domain is behind Cloudflare.
+
 ## Visitors see "too many redirects"
 
 Open the site's **Settings**. Under **Domains**, open the menu of the old domain and choose **Show the same site**. The

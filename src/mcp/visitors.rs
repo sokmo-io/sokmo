@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use laravel::prelude::*;
-use laravel::validation::{InvalidInput, Validate};
+use laravel::validation::Validate;
 use sokmo_mcp::{Caller, PanelError};
 
-use super::{Result, admin_required, find_site, internal, signed};
+use super::{Result, admin_required, find_site, internal, refused, signed};
 use crate::actions::server_visitors::{self, Wish};
 use crate::models::{Server, ServerPolicy, ServerStatus, User, VisitorAnswer, VisitorChoice, VisitorQuestion};
 use crate::services::dns::Resolver;
@@ -114,15 +114,4 @@ pub(super) async fn set(
         .await?
         .remove(&server.id)
         .ok_or_else(|| PanelError::NotFound("Server not found in this team.".into()))
-}
-
-/// The page shows each reason beside its field. An agent gets them as one text.
-fn refused(error: laravel::Error) -> PanelError {
-    match error.downcast_ref::<InvalidInput>() {
-        Some(errors) => {
-            let reasons: Vec<_> = errors.errors().values().flatten().cloned().collect();
-            PanelError::InvalidInput(reasons.join(" "))
-        }
-        None => internal(error),
-    }
 }

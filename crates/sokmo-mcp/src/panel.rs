@@ -441,6 +441,12 @@ pub trait PanelApi: Send + Sync + 'static {
         caller: &Caller,
         input: SetVisitors,
     ) -> impl Future<Output = Result<Visitors, PanelError>> + Send;
+    /// Change how visitors arrive at a site.
+    fn set_arrival(
+        &self,
+        caller: &Caller,
+        input: SetArrival,
+    ) -> impl Future<Output = Result<Arrival, PanelError>> + Send;
     /// Queue a site's setup.
     fn create_site(
         &self,
@@ -851,6 +857,45 @@ pub struct SetVisitors {
     pub text: Option<String>,
 }
 
+/// The way of visitors to a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArrivalWay {
+    /// Straight to the server.
+    Direct,
+    /// Through Cloudflare. Sokmo knows its networks.
+    Cloudflare,
+    /// Through proxies of the team's own.
+    Proxies,
+}
+
+/// Change how visitors arrive at a site.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetArrival {
+    /// Site from list_sites.
+    pub site_id: i64,
+    /// The way.
+    pub how: ArrivalWay,
+    /// Required for `proxies`: every address or network that visitors come from, such as 203.0.113.7 or
+    /// 203.0.113.0/24. At most 50. They take the place of those that are there.
+    pub proxies: Option<Vec<String>>,
+}
+
+/// How visitors arrive at a site.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Arrival {
+    /// The setting as it is saved. The server has it when `site_status` has no `setup`.
+    pub how: ArrivalWay,
+    /// The team's own proxies.
+    pub proxies: Vec<String>,
+    /// What stands in front of its domains, as Sokmo saw it: null when nothing does or nobody looked yet.
+    pub suggested: Option<ArrivalWay>,
+    /// What to tell the person about these proxies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// A database program on a server.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct ServerDatabase {
@@ -1052,7 +1097,10 @@ pub struct SiteStatus {
     pub database_stopped: Option<StoppedDatabase>,
     /// The site.
     pub site: Site,
-    /// Its setup on the server, while that is not done. The first deploy waits for it.
+    /// How its visitors arrive.
+    pub arrival: Arrival,
+    /// Its setup on the server, while that is not done, also after a change of its settings. The first deploy
+    /// waits for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<SiteSetup>,
     /// The live release, or `null` before the first deploy.

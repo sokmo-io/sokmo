@@ -9,6 +9,7 @@
  */
 import { readFileSync } from 'node:fs';
 
+import { arrivalPages } from './arrivalStates.mjs';
 import { connectStates } from './connectStates.mjs';
 import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
@@ -1821,6 +1822,7 @@ export function pages({
             path: `/sites/${longSite}${tab === 'overview' ? '' : `/${tab}`}`,
             open: ['Delete site'],
         })),
+        ...arrivalPages(longSite),
         ...databasePages.map(({ name, ...page }) => ({ name, path: `/sites/${longSite}/database`, ...page })),
         { name: 'shop-overview', path: `/sites/${shop}` },
         {

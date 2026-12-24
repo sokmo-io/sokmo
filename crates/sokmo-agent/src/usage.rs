@@ -964,9 +964,7 @@ mod tests {
             self.dir.path().join("run")
         }
         fn entries(&self) -> Result<Vec<(String, Result<Record>)>> {
-            crate::registry::entries(&self.dir.path().join("sites"), |path| {
-                Ok(Some(fs::read_to_string(path)?))
-            })
+            crate::registry::entries(&self.dir.path().join("sites"), |path| Ok(fs::read_to_string(path).ok()))
         }
         fn config(&self, path: &str) -> Result<Option<String>> {
             if path == STATE {

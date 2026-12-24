@@ -23,6 +23,7 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
         php_extensions_until: None,
         php_extensions_held: Default::default(),
         redirects: vec![],
+        arrival: Default::default(),
         web_server: WebServer::Caddy,
         database_kind: Default::default(),
     }
@@ -314,7 +315,7 @@ fn downsizing_batches_all_stops_and_budgets_for_the_restart() {
     let stops: Vec<_> = calls.iter().filter(|c| c.contains("disable --now")).collect();
     assert_eq!(stops.len(), 1);
     assert!(stops[0].ends_with("app-1-worker@3.service app-1-worker@4.service app-1-worker@5.service app-1-worker@6.service app-1-worker@7.service app-1-worker@8.service"));
-    let apply = sokmo_engine::agent::apply(None, spec(1).owner, &site, WebServer::Caddy).unwrap();
+    let apply = sokmo_engine::agent::apply(None, spec(1).owner, &site, WebServer::Caddy, None).unwrap();
     assert!(apply.timeout >= sokmo_engine::UNIT_RESTART_TIMEOUT * 2);
 }
 

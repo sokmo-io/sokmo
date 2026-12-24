@@ -782,6 +782,7 @@ mod tests {
             aliases: Vec::new(),
             www_redirect: false,
             redirects: Vec::new(),
+            arrival: Default::default(),
             workers: Workers::default(),
         }
     }

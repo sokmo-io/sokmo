@@ -7,7 +7,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::room::PhpRoom;
-use sokmo_engine::{SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer, agent::SiteSpec};
+use sokmo_engine::{
+    Arrival, SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer, agent::SiteSpec,
+};
 
 use crate::host::{Host, read};
 use crate::system::{Tuning, web_server};
@@ -58,8 +60,23 @@ impl Record {
             .any(|known| known == text || crate::usage::uncounted(known) == text)
     }
 
+    /// What [`Self::save`] put beside the record.
+    pub fn with_arrival(mut self, text: Option<&str>) -> Result<Self> {
+        if let Some(text) = text {
+            self.site.arrival = Some(serde_json::from_str(text).context("Cannot read how visitors arrive")?);
+        }
+        Ok(self)
+    }
+
     pub fn save(&self, host: &impl Host) -> Result<()> {
-        host.save(&path(self.site.id), &serde_json::to_vec(self)?)
+        let beside = arrival_path(self.site.id);
+        let mut record = self.clone();
+        match record.site.arrival.take() {
+            Some(arrival) if arrival != Arrival::Direct => host.save(&beside, &serde_json::to_vec(&arrival)?)?,
+            _ if host.config(&beside)?.is_some() => host.install(&beside, None)?,
+            _ => {}
+        }
+        host.save(&path(self.site.id), &serde_json::to_vec(&record)?)
     }
 }
 
@@ -104,6 +121,12 @@ pub fn began_path(id: u64) -> String {
     format!("{DIR}/{id}.began")
 }
 
+/// How the visitors of the site arrive, when not straight. A file of its own for the same reason: one
+/// record that an older agent refuses would stop its work on every site of the server.
+pub fn arrival_path(id: u64) -> String {
+    format!("{DIR}/{id}.arrival")
+}
+
 pub fn began(host: &impl Host, id: u64) -> Result<Option<u64>> {
     Ok(host.config(&began_path(id))?.and_then(|text| text.trim().parse().ok()))
 }
@@ -143,7 +166,9 @@ pub fn entries(dir: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Res
         }
         let record = (|| {
             let name = file.to_str().context("bad registry path")?;
-            let record = Record::decode(&read(name)?.context("missing registry entry")?)?;
+            let arrival = read(file.with_extension("arrival").to_str().context("bad registry path")?)?;
+            let record =
+                Record::decode(&read(name)?.context("missing registry entry")?)?.with_arrival(arrival.as_deref())?;
             ensure!(
                 file == dir.join(format!("{}.json", record.site.id))
                     && fs::symlink_metadata(name)?.mode() & 0o7777 == 0o600,

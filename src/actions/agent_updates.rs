@@ -11,6 +11,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde_json::json;
 use sokmo_engine::agent;
+use sokmo_engine::arrival::ARRIVAL_AGENT;
 use sokmo_engine::database::DatabaseKind;
 
 use crate::models::{ActorType, AuditLog, Runtime, Server, ServerDatabase, Site};
@@ -43,6 +44,8 @@ struct Reported {
     postgres_restart_pending: Option<bool>,
     /// Of the program beside PostgreSQL.
     database_restart_pending: Option<bool>,
+    /// The server does not know any more which list of Cloudflare's networks it has.
+    cloudflare_list_lost: bool,
     /// Where a program does not listen although sites need it. An older agent says nothing of it.
     database_unreachable: Vec<(DatabaseKind, IpAddr)>,
 }
@@ -65,6 +68,7 @@ async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
         reboot_window: flag("reboot_window="),
         postgres_restart_pending: flag("postgres_restart_pending="),
         database_restart_pending: flag("database_restart_pending="),
+        cloudflare_list_lost: flag("cloudflare_list_lost=") == Some(true),
         database_unreachable: text
             .lines()
             .filter_map(|line| {
@@ -107,7 +111,11 @@ pub async fn keep_current_now(
 pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site) -> Result<(), String> {
     // A server still on root renders the files with the panel's own templates.
     let web_server = connection.target.web_server;
-    let (what, minimum) = if !web_server.is_default() {
+    let (what, minimum) = if !site.arrival.is_direct() {
+        ("Sites behind a proxy".into(), ARRIVAL_AGENT)
+    } else if site.arrival_reset {
+        ("Sites that were behind a proxy".into(), ARRIVAL_AGENT)
+    } else if !web_server.is_default() {
         (format!("Servers with {}", web_server.name()), agent::WEB_SERVER_AGENT)
     } else if !site.redirects.is_empty() && connection.agent() {
         ("Domains that redirect".into(), agent::REDIRECTS_AGENT)
@@ -312,6 +320,12 @@ async fn reconcile(
             reboot_window,
             postgres_restart_pending,
             database_unreachable: helper.database_unreachable,
+        })
+        .await?;
+    }
+    if helper.cloudflare_list_lost && server.cloudflare_list.is_some() {
+        update!(server {
+            cloudflare_list: None::<String>
         })
         .await?;
     }

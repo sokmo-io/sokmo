@@ -12,8 +12,9 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions::PhpExtensions;
 use sokmo_engine::php::settings::PhpSettings;
-use sokmo_engine::{SiteTarget, ValidationError, Workers};
+use sokmo_engine::{Arrival, SiteTarget, ValidationError, Workers};
 
+use crate::actions::site_arrival::BehindOf;
 use crate::models::{
     Daemon, Deployment, FaviconVersion, HealthCheck, Project, Release, Server, SiteDatabase, SiteFavicon, Team,
     TeamRole, User, team_access,
@@ -138,6 +139,19 @@ pub struct Site {
     /// Whether `www.<domain>` (or the apex, when `domain` starts with `www.`) redirects to `domain`...
     #[default]
     pub www_redirect: bool,
+    /// Who the web server believes when it says who the visitor is.
+    #[default]
+    #[serde(skip)]
+    pub arrival: Json<Arrival>,
+    /// Visitors arrive straight again, and the server did not say yet that it knows. An older agent cannot
+    /// be told, and the next one would go on as before.
+    #[default]
+    #[serde(skip)]
+    pub arrival_reset: bool,
+    /// What the last look at each domain found in front of the server.
+    #[default]
+    #[serde(skip)]
+    pub behind: Json<BehindOf>,
     /// How many `queue:work` processes run, 1 to 8...
     #[default]
     pub workers: i16,
@@ -367,6 +381,7 @@ impl Site {
             aliases: self.aliases.0.clone(),
             www_redirect: self.www_redirect,
             redirects: self.redirects.0.clone(),
+            arrival: self.arrival.0.clone(),
             workers: Workers {
                 count: u8::try_from(self.workers).map_err(|_| ValidationError::Workers(0))?,
                 queues: self.queues.0.clone(),

@@ -65,6 +65,11 @@ pub fn refusal(server: &Server) -> Option<String> {
     if !server.role.can_create_site() {
         return Some("This server has no sites, and so no visitors.".into());
     }
+    agent_refusal(server, VISITORS_AGENT)
+}
+
+/// Why this server cannot do what the agent `needed` can, for the person who tries.
+pub(super) fn agent_refusal(server: &Server, needed: (u64, u64, u64)) -> Option<String> {
     if server.status != ServerStatus::Ready
         || server.ssh_user != agent::USER
         || server.switching_agent
@@ -75,10 +80,10 @@ pub fn refusal(server: &Server) -> Option<String> {
     if server.agent_version.is_none() {
         return Some("Sokmo is still getting to know this server. Try again in a few minutes.".into());
     }
-    (!has_agent(server, VISITORS_AGENT)).then(|| {
+    (!has_agent(server, needed)).then(|| {
+        let (major, minor, patch) = needed;
         format!(
-            "This needs sokmo-agent {} or newer. The server installs it by itself within a day.",
-            needed()
+            "This needs sokmo-agent {major}.{minor}.{patch} or newer. The server installs it by itself within a day."
         )
     })
 }

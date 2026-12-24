@@ -147,10 +147,11 @@ pub fn has_server_logs(server: &Server) -> bool {
 }
 
 pub(crate) fn has_agent(server: &Server, needed: (u64, u64, u64)) -> bool {
-    server.ssh_user == USER
-        && server
-            .agent_version
-            .as_deref()
-            .and_then(|version| parse_version(&format!("sokmo-agent {version}")))
-            .is_some_and(|version| version >= needed)
+    agent_version(server).is_some_and(|version| version >= needed)
+}
+
+/// The version of the server's agent when Sokmo last looked.
+pub(crate) fn agent_version(server: &Server) -> Option<(u64, u64, u64)> {
+    let version = server.agent_version.as_deref().filter(|_| server.ssh_user == USER)?;
+    parse_version(&format!("sokmo-agent {version}"))
 }

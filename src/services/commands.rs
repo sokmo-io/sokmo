@@ -687,6 +687,7 @@ mod agent_tests {
             aliases: vec![],
             www_redirect: false,
             redirects: Vec::new(),
+            arrival: Default::default(),
             workers: Default::default(),
         }
     }

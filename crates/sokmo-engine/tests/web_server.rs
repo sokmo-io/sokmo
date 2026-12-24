@@ -13,8 +13,8 @@ use sokmo_engine::php::room::PhpPool;
 use sokmo_engine::provision::ProvisionRole;
 use sokmo_engine::visitors::{self, Answer, OwnPage, SiteAnswer, Visitors};
 use sokmo_engine::{
-    DeployOptions, DeployPlan, Release, RemoteCommand, Runtime, ServerTarget, SitePlan, SiteTarget, SiteTemplates,
-    WORKER_STOP_SECS, WebServer, Workers,
+    Arrival, CloudflareNetworks, DeployOptions, DeployPlan, Network, Release, RemoteCommand, Runtime, ServerTarget,
+    SitePlan, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer, Workers,
 };
 
 fn server(user: &str, web_server: WebServer) -> ServerTarget {
@@ -44,6 +44,7 @@ fn site(id: u64, runtime: Runtime, domain: &str) -> SiteTarget {
         aliases: Vec::new(),
         www_redirect: false,
         redirects: Vec::new(),
+        arrival: Default::default(),
         workers: Workers::default(),
     }
 }
@@ -147,6 +148,68 @@ fn files_of(web_server: WebServer) -> String {
         }
     }
     out
+}
+
+/// Sites behind a proxy, each with a list of its own. What the other sites get is in the files above, and
+/// nothing in those is about proxies.
+#[test]
+fn what_sites_behind_a_proxy_get_stays_the_same() {
+    for (web_server, name) in [
+        (WebServer::Caddy, "caddy-arrival.txt"),
+        (WebServer::Nginx, "nginx-arrival.txt"),
+    ] {
+        let own = |networks: &[&str]| {
+            let networks = networks.iter().map(|network| Network::parse(network).unwrap());
+            Arrival::Proxies(networks.collect())
+        };
+        let behind = |site: SiteTarget, arrival| SiteTarget { arrival, ..site };
+        let sites = [
+            behind(site(41, Runtime::Go, "cloudflare.example.com"), Arrival::Cloudflare),
+            behind(site(42, Runtime::Php, "cloudflare.example.org"), Arrival::Cloudflare),
+            behind(
+                site(43, Runtime::Rust, "proxies.example.net"),
+                own(&["203.0.113.7", "198.51.100.0/24", "2001:db8::/32"]),
+            ),
+            behind(site(44, Runtime::Php, "proxies.example.org"), own(&["203.0.113.9"])),
+        ];
+        let mut out = format!(
+            "=== {}\n{}\n",
+            web_server.cloudflare_path(),
+            web_server.cloudflare(&CloudflareNetworks::default())
+        );
+        let mut files = Vec::new();
+        for site in &sites {
+            let pool = site.php.map(|_| PhpPool {
+                processes: 8,
+                ready: true,
+            });
+            let file = templates(web_server).render(site, WORKER_STOP_SECS, pool).unwrap().site;
+            writeln!(out, "=== {}\n{}", file.path, file.contents).unwrap();
+            files.push((site, file.contents));
+        }
+        // Visitors without a site who get one of these.
+        for (address, domain) in [(41, 42), (44, 43)] {
+            let visitors = Visitors {
+                address: Some(Answer::Site { id: address }),
+                domain: Some(Answer::Site { id: domain }),
+            };
+            let site = |id| {
+                let (site, file) = files.iter().find(|(site, _)| site.id == id)?;
+                Some(SiteAnswer { site, file })
+            };
+            for (path, content) in visitors::files(web_server, &visitors, site, None).unwrap() {
+                if let Some(content) = content {
+                    writeln!(out, "=== {path}\n{content}").unwrap();
+                }
+            }
+        }
+        golden(name, &out);
+        for other in [WebServer::Caddy, WebServer::Nginx] {
+            let files = files_of(other);
+            assert!(!files.contains(other.cloudflare_path()) && !files.contains("client_ip"));
+            assert!(!files.contains("real_ip"));
+        }
+    }
 }
 
 /// Before the first deploy there is no app. A restart of the server would start them again and again.

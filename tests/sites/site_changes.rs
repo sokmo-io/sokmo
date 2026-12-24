@@ -23,19 +23,19 @@ use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use sokmo_engine::{FakeHealth, FakeHealthChecker, FakeResponse, FakeRunner};
 
-const OLD: &str = "shop.example.com";
-const NEW: &str = "shop.example.org";
-const ELSEWHERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 7));
+pub const OLD: &str = "shop.example.com";
+pub const NEW: &str = "shop.example.org";
+pub const ELSEWHERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 7));
 
 /// Names lead to the server unless a test says otherwise. `None` is a DNS server that does not answer.
 #[derive(Clone, Default)]
-struct FakeDns {
+pub struct FakeDns {
     server: Arc<Mutex<Vec<IpAddr>>>,
     others: Arc<Mutex<HashMap<String, Option<Vec<IpAddr>>>>>,
 }
 
 impl FakeDns {
-    fn says(&self, name: &str, answer: Option<Vec<IpAddr>>) {
+    pub fn says(&self, name: &str, answer: Option<Vec<IpAddr>>) {
         self.others.lock().unwrap().insert(name.to_owned(), answer);
     }
 }
@@ -52,14 +52,14 @@ impl Resolver for FakeDns {
     }
 }
 
-struct Shop {
-    owner: User,
-    team: Team,
-    site: Site,
-    server: Server,
-    dns: FakeDns,
-    runner: FakeRunner,
-    health: FakeHealthChecker,
+pub struct Shop {
+    pub owner: User,
+    pub team: Team,
+    pub site: Site,
+    pub server: Server,
+    pub dns: FakeDns,
+    pub runner: FakeRunner,
+    pub health: FakeHealthChecker,
 }
 
 /// A live site on a server with the agent. `answers` are what its addresses say, in order.
@@ -67,7 +67,7 @@ async fn shop(app: &Application, answers: Vec<FakeHealth>) -> laravel::Result<Sh
     Box::pin(shop_with_agent(app, answers, "0.13.0")).await
 }
 
-async fn shop_with_agent(app: &Application, answers: Vec<FakeHealth>, agent: &str) -> laravel::Result<Shop> {
+pub async fn shop_with_agent(app: &Application, answers: Vec<FakeHealth>, agent: &str) -> laravel::Result<Shop> {
     let (owner, team) = support::owner().await?;
     let (mut site, _) = support::site_with_releases(&team, 1).await?;
     update!(site {
@@ -111,7 +111,7 @@ fn up() -> Vec<FakeHealth> {
 }
 
 impl Shop {
-    fn path(&self, rest: &str) -> String {
+    pub fn path(&self, rest: &str) -> String {
         format!("/sites/{}{rest}", self.site.public_id)
     }
 
@@ -122,14 +122,14 @@ impl Shop {
             .await
     }
 
-    async fn make_main(&self, app: &Application, domain: &str, old_role: &str, app_url: bool) -> TestResponse {
+    pub async fn make_main(&self, app: &Application, domain: &str, old_role: &str, app_url: bool) -> TestResponse {
         app.put(self.path("/main-domain"))
             .acting_as(&self.owner)
             .json(json!({ "domain": domain, "old_role": old_role, "app_url": app_url }))
             .await
     }
 
-    async fn with_names(&mut self, aliases: &[&str], redirects: &[&str]) -> laravel::Result<()> {
+    pub async fn with_names(&mut self, aliases: &[&str], redirects: &[&str]) -> laravel::Result<()> {
         let owned = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
         let (aliases, redirects) = (owned(aliases), owned(redirects));
         let site = &mut self.site;
@@ -137,7 +137,7 @@ impl Shop {
         Ok(())
     }
 
-    async fn fresh(&self) -> laravel::Result<Site> {
+    pub async fn fresh(&self) -> laravel::Result<Site> {
         Site::find_or_fail(self.site.id).await
     }
 
@@ -146,7 +146,7 @@ impl Shop {
     }
 
     /// Runs the queued change.
-    async fn run(&self, app: &Application) -> laravel::Result<SiteDomainChange> {
+    pub async fn run(&self, app: &Application) -> laravel::Result<SiteDomainChange> {
         let change = self.change().await?;
         app.job(ChangeMainDomain { change_id: change.id })
             .await
@@ -155,7 +155,7 @@ impl Shop {
     }
 
     /// What `site apply` and the `.env` got, in order.
-    fn sent(&self, key: &str) -> Vec<String> {
+    pub fn sent(&self, key: &str) -> Vec<String> {
         self.runner
             .history()
             .iter()
@@ -355,6 +355,7 @@ async fn only_managers_of_the_team_change_a_site(app: Application) -> laravel::R
             app.get(shop.path("/branch")),
             app.put(shop.path("/branch")).json(json!({ "branch": "next" })),
             app.put(shop.path("/health-path")).json(json!({ "health_path": "/ok" })),
+            app.put(shop.path("/arrival")).json(json!({ "how": "cloudflare" })),
         ]
     };
     // Somebody outside the team does not even learn that the site exists.

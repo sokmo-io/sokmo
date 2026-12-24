@@ -23,6 +23,7 @@ use crate::actions::php_settings::PhpValues;
 use crate::actions::php_usage::PhpLimit;
 use crate::actions::server_removal::{self, LoginElsewhere};
 use crate::actions::server_visitors::{self, Wish};
+use crate::actions::site_arrival::SiteArrival;
 use crate::actions::site_data::Seen;
 use crate::actions::site_domains::refuse_busy;
 use crate::actions::site_look::WhereItStops;
@@ -950,6 +951,9 @@ pub async fn show(
                 SiteBackups::load(&page.site, role).await.map(Some)
             })),
             domains => inertia::lazy(page.callback(async |page| SiteDomains::load(page.with_server().await?).await)),
+            arrival => inertia::lazy(page.callback(async |page| {
+                Ok::<_, laravel::Error>(SiteArrival::of(page.with_server().await?))
+            })),
             env_plain => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(if page.can_manage().await? {
                     crate::actions::environments::plain_settings(&page.site)

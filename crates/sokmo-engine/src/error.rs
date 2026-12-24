@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::arrival::NetworkError;
 use crate::target::Runtime;
 use crate::web_server::WebServer;
 
@@ -111,6 +112,9 @@ pub enum ValidationError {
     /// The workers list more queues than allowed.
     #[error("the workers may list at most 10 queues")]
     TooManyQueues,
+    /// A proxy that nobody should believe.
+    #[error(transparent)]
+    Proxy(#[from] NetworkError),
     /// The number of releases to keep is too small to roll back.
     #[error("keep at least 2 releases, so a rollback always has a release to go back to")]
     KeepReleases,

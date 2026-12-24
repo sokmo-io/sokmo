@@ -7,6 +7,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
 
 use crate::actions::database_programs::{self, Standing};
+use crate::actions::log_sources::agent_version;
 use crate::actions::{environments, kept_databases, php_versions, restore_tests};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
@@ -92,6 +93,7 @@ impl SetUpSite {
                 } else {
                     SetupStatus::Ok
                 },
+                arrival_reset: site.arrival_reset && reason.is_some(),
                 setup_started_at: None::<laravel::time::Timestamp>,
                 setup_error: reason.clone(),
             })
@@ -254,6 +256,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     Box::pin(crate::actions::agent_updates::ready_for(&connection, &mut server, site))
         .await
         .map_err(laravel::Error::msg)?;
+    Box::pin(crate::actions::cloudflare::before_site(&connection, server.id, site)).await?;
     if let Some(version) = target.php {
         progress(site, "php").await;
         Box::pin(php_versions::install(&connection, &server.name, site, version)).await?;
@@ -281,6 +284,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
             site.public_id.to_string(),
             &target,
             connection.target.web_server,
+            agent_version(&server),
         )?;
         // The 0.7.5 helper on app-only hosts refuses site operations until upgraded.
         let result = commands::require(&connection, &apply).await;

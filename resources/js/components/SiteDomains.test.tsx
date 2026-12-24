@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vite-plus/test';
 
 import type { DnsFacts, DomainCheck, SiteDetail, SiteDomains } from '@/types/models';
 
-import { domainLook, MakeMain, SiteDomainsCard } from './SiteDomains';
+import { domainLook, MakeMain, notMain, SiteDomainsCard } from './SiteDomains';
 import { BuildOfBranch, SiteRunsCard } from './SiteRuns';
 
 vi.mock('@inertiajs/react', () => ({
@@ -138,6 +138,18 @@ it('has words for every state, and calls only a working domain live', () => {
     // With one right record beside it, no proxy is in the way.
     const mixed = domainLook({ ...dns, state: 'elsewhere', addresses: ['203.0.113.8', '198.51.100.7'] });
     expect(mixed).toMatchObject({ label: 'Also leads somewhere else', help: dns.advice });
+});
+
+it('keeps a domain from the lead while Cloudflare hides where it goes', () => {
+    const facts = { name: 'a.example.com', addresses: [], records: [], wrong: [], advice: null };
+    expect(notMain({ ...facts, state: 'proxied', behind: 'cloudflare', hidden: true })).toContain('DNS only');
+    expect(notMain({ ...facts, state: 'refused', behind: 'cloudflare', hidden: true })).toContain('DNS only');
+    const refused = domainLook({ ...facts, state: 'refused', behind: 'cloudflare', hidden: true });
+    expect(refused.help).toContain('DNS only');
+    expect(refused.help).not.toContain('It leads here');
+    expect(notMain({ ...facts, state: 'proxied', behind: 'other', hidden: false })).toBeUndefined();
+    expect(notMain({ ...facts, state: 'live' })).toBeUndefined();
+    expect(notMain(undefined)).toContain('as soon as');
 });
 
 it('says what the next push to another branch does', () => {

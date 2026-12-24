@@ -2,6 +2,7 @@
 //! site files and does that. See `docs/decisions/0029-nginx.md`.
 
 use super::Tuned;
+use crate::arrival::{Arrival, CloudflareNetworks};
 use crate::target::SiteTarget;
 use crate::visitors::{PAGES, Question, Reply, SECURITY_POLICY, SiteAnswer, VisitorsError};
 
@@ -12,6 +13,8 @@ pub(super) const CHECK: (&str, &[&str]) = ("/usr/sbin/nginx", &["-q", "-t"]);
 /// No site has such a slug. It sorts before every other file, so its names without a fixed text win over
 /// those of the panel's own file.
 pub(super) const VISITORS: &str = "/etc/nginx/sites/_visitors.conf";
+
+pub(super) const CLOUDFLARE: &str = "/etc/nginx/cloudflare.conf";
 
 /// The whole main file. `ops/provision/07-nginx.sh` writes the same.
 const MAIN: &str = include_str!("nginx.conf");
@@ -34,7 +37,50 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
     if !site.redirects.is_empty() {
         redirects.push_str(&redirect(&site.redirects.join(" "), &site.domain));
     }
-    vec![("names", names), ("redirects", redirects)]
+    let [arrival, headers] = arrival(site);
+    vec![
+        ("names", names),
+        ("redirects", redirects),
+        ("arrival", arrival),
+        ("arrival_headers", headers),
+    ]
+}
+
+pub(super) fn cloudflare(networks: &CloudflareNetworks) -> String {
+    let lines = networks.all().map(|network| format!("set_real_ip_from {network};\n"));
+    lines.collect()
+}
+
+/// What the site's server has, and what its app gets beside the usual headers. From here on `$remote_addr`
+/// is the visitor for everything in this file.
+fn arrival(site: &SiteTarget) -> [String; 2] {
+    match &site.arrival {
+        Arrival::Direct => Default::default(),
+        Arrival::Cloudflare => {
+            let headers = if site.php.is_some() {
+                "        fastcgi_param HTTP_CF_CONNECTING_IP $remote_addr;\n".into()
+            } else {
+                // One such line takes away all of the main file's.
+                forwarded("        ", "$host") + "        proxy_set_header CF-Connecting-IP $remote_addr;\n"
+            };
+            let top = format!(
+                "\n    # Visitors come through Cloudflare. Its header counts only from Cloudflare's own networks.\n    \
+                 include {CLOUDFLARE};\n    real_ip_header CF-Connecting-IP;\n"
+            );
+            [top, headers]
+        }
+        Arrival::Proxies(networks) => {
+            let mut top = String::from(
+                "\n    # Visitors come through these proxies. The header counts only from them, and the last\n    \
+                 # address in it that is none of them is the visitor.\n",
+            );
+            for network in networks {
+                top.push_str(&format!("    set_real_ip_from {network};\n"));
+            }
+            top.push_str("    real_ip_header X-Forwarded-For;\n    real_ip_recursive on;\n");
+            [top, String::new()]
+        }
+    }
 }
 
 /// Certificate authorities ask here, also for a name that has no certificate yet.

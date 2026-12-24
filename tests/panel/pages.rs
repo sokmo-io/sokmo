@@ -564,7 +564,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
             token.has("id").equals("name", "Claude Code").equals("scope", "deploy").equals("sites", json!(null)).has("last_used_at").has("expires_at").has("created_at").has_count("calls_per_day", 14)
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
-        .has_count("tools", 25)
+        .has_count("tools", 26)
         .equals("tools.11.name", "inspect_repository")
         .equals("tools.11.scope", "read")
         .equals("tools.17.name", "queue_status")

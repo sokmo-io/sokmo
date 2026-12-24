@@ -9,14 +9,15 @@ use laravel::time::Timestamp;
 use serde_json::json;
 use sokmo_engine::{DeployOptions, HealthChecker};
 
-use crate::actions::site_domains::Domains;
+use crate::actions::log_sources::agent_version;
+use crate::actions::site_domains::{self, Domains};
 use crate::actions::{agent_updates, environments, sites};
 use crate::config::sokmo::Sokmo;
 use crate::models::{
     ActorType, AuditLog, DomainChangeState, Runtime, Server, ServerStatus, SetupStatus, Site, SiteDomainChange,
 };
-use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
+use crate::services::{commands, dns, public_http};
 use crate::support::redact::Redactor;
 
 /// An app may still be starting. One that answers but refuses the name will not change its mind.
@@ -34,13 +35,22 @@ pub struct ChangeMainDomain {
 
 #[job(name = "sites.change_main_domain", queue = "high", tries = 1, timeout = 20.minutes())]
 impl ChangeMainDomain {
-    async fn handle(self, remote: Inject<dyn Remote>, config: Section<Sokmo>) -> laravel::Result<()> {
+    async fn handle(
+        self,
+        remote: Inject<dyn Remote>,
+        dns: Inject<dyn dns::Resolver>,
+        http: Inject<public_http::Resolver>,
+        config: Section<Sokmo>,
+    ) -> laravel::Result<()> {
         let (change, site) = match Box::pin(self.claim()).await? {
             Claim::Taken(taken) => *taken,
             Claim::Refused(reason) => return self.give_up(reason).await,
             Claim::Gone => return Ok(()),
         };
-        let outcome = Box::pin(change_over(&*remote, &config.deploy_options(), &change, &site)).await;
+        let outcome = match Box::pin(still_leads_here(&*remote, &*dns, &http, &change, &site)).await {
+            Ok(()) => Box::pin(change_over(&*remote, &config.deploy_options(), &change, &site)).await,
+            Err(reason) => Outcome::Kept(format!("{reason} {} is still the main domain.", site.domain)),
+        };
         Box::pin(self.finish(outcome)).await
     }
 
@@ -195,6 +205,25 @@ async fn record(change: &SiteDomainChange, site: &Site, result: &str) -> laravel
     Ok(())
 }
 
+/// The domain can have gone somewhere else while the change waited.
+async fn still_leads_here(
+    remote: &dyn Remote,
+    dns: &dyn dns::Resolver,
+    http: &public_http::Resolver,
+    change: &SiteDomainChange,
+    site: &Site,
+) -> Result<(), String> {
+    let look = async {
+        let server = Server::find_or_fail(site.server_id).await?.public_addresses();
+        let names = vec![change.to_domain.clone()];
+        site_domains::check_all(site, names, &server, dns, http, remote).await
+    };
+    let seen = look
+        .await
+        .map_err(|error| Redactor::for_site(site).redact(&error.to_string()))?;
+    seen.first().and_then(|check| check.not_ready()).map_or(Ok(()), Err)
+}
+
 async fn change_over(remote: &dyn Remote, options: &DeployOptions, change: &SiteDomainChange, site: &Site) -> Outcome {
     let clean = |error: laravel::Error| Redactor::for_site(site).redact(&error.to_string());
     let Ready {
@@ -224,6 +253,7 @@ async fn change_over(remote: &dyn Remote, options: &DeployOptions, change: &Site
 struct Version {
     site: Site,
     environment: String,
+    agent: Option<(u64, u64, u64)>,
 }
 
 struct Ready {
@@ -251,15 +281,18 @@ async fn prepare(remote: &dyn Remote, change: &SiteDomainChange, site: &Site) ->
     Box::pin(agent_updates::ready_for(&connection, &mut server, &after))
         .await
         .map_err(laravel::Error::msg)?;
+    let agent = agent_version(&server);
     Ok(Ready {
         connection,
         before: Version {
             site: before,
             environment,
+            agent,
         },
         after: Version {
             site: after,
             environment: changed,
+            agent,
         },
     })
 }
@@ -282,6 +315,7 @@ async fn put(connection: &Connection, version: &Version, app_url: bool) -> Resul
         site.public_id.to_string(),
         &target,
         connection.target.web_server,
+        version.agent,
     )
     .map_err(|error| error.to_string())?;
     commands::require(connection, &apply).await.map_err(clean)?;

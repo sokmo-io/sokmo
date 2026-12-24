@@ -38,6 +38,7 @@ fn site(runtime: Runtime) -> SiteTarget {
         aliases: Vec::new(),
         www_redirect: false,
         redirects: Vec::new(),
+        arrival: Default::default(),
         workers: crate::target::Workers::default(),
     }
 }

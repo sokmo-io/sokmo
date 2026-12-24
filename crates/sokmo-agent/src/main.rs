@@ -1,5 +1,6 @@
 mod change;
 mod changes;
+mod cloudflare;
 mod database;
 mod fastcgi;
 mod follow;
@@ -26,7 +27,7 @@ use std::cell::Cell;
 
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::{
-    SiteFile, SiteFiles, SiteTarget, WebServer,
+    Arrival, SiteFile, SiteFiles, SiteTarget, WebServer,
     agent::{DatabaseIdentity, PROTOCOL, SiteDatabaseRequest, SiteKeys, SiteSpec},
     database::{DatabaseKind, account_sql, database_sql, ownership_sql, unused_role_sql},
     diagnosis::DatabasePlace,
@@ -105,6 +106,9 @@ fn main() -> Result<()> {
             }
             if let Ok(enabled) = system::reboot_enabled(&System) {
                 println!("reboot_window={enabled}");
+            }
+            if system::web_server(&System).is_ok_and(|server| cloudflare::current(&System, server).is_err()) {
+                println!("cloudflare_list_lost=true");
             }
             let unfinished = system::package_unfinished(&System).map(|is| is.to_string());
             println!("package_unfinished={}", unfinished.as_deref().unwrap_or("unknown"));
@@ -249,6 +253,9 @@ fn main() -> Result<()> {
             &records,
             registry::panel_port()?,
         );
+    }
+    if args == ["cloudflare", "apply"] {
+        return cloudflare::apply(&System, &serde_json::from_slice(&data)?);
     }
     let id: u64 = match args.as_slice() {
         ["unit", id, _, _]
@@ -493,6 +500,8 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         spec.php_extensions_held = old.site.php_extensions_held;
         // `db create` writes it.
         spec.database_kind = old.site.database_kind;
+        // An older panel says nothing about it.
+        spec.arrival = spec.arrival.or_else(|| old.site.arrival.clone());
     } else {
         ensure!(
             spec.database_kind == DatabaseKind::default(),
@@ -505,6 +514,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
             "PHP extensions come with a job, after the site is there"
         );
     }
+    spec.arrival = spec.arrival.filter(|arrival| !arrival.is_direct());
     let _php = match spec.php {
         Some(version) => Some(Php::new(host, Duration::ZERO).reserve(version)?),
         None => None,
@@ -539,6 +549,9 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         registry::Access::Create
     };
     let legacy = check_files(host, before, &render(host, before)?, access)?;
+    if site.arrival == Arrival::Cloudflare {
+        cloudflare::ready(host, web_server)?;
+    }
     let mut record = register(host, spec, records, import)?;
     system::peer(host, records.iter().filter(|r| r.site.id != site.id).chain([&record]))?;
     if site.php.is_some() {
@@ -1250,6 +1263,9 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
     change::forget(host, &site)?;
     host.install(&registry::keys_version_path(id), None)?;
     host.install(&registry::began_path(id), None)?;
+    if host.config(&registry::arrival_path(id))?.is_some() {
+        host.install(&registry::arrival_path(id), None)?;
+    }
     // Last, because it cannot come back: when something before it fails, the next try can keep it.
     if drop_database {
         close_database(true)?;

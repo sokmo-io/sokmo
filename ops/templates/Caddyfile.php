@@ -4,7 +4,7 @@
 # here, and redirects HTTP to HTTPS. The first name is the site's domain; the
 # others are its aliases, which serve the same app.
 {{addresses}} {
-	encode zstd gzip
+{{arrival}}	encode zstd gzip
 	root {{base_dir}}/current/{{public}}
 
 	request_body {
@@ -39,8 +39,8 @@
 		# The app's one entry answers everything else.
 		rewrite * /{{entry}}
 		reverse_proxy unix//run/{{site}}-web.sock {
-			transport fastcgi {
-				split .php
+{{arrival_headers}}			transport fastcgi {
+{{arrival_variables}}				split .php
 				# PHP sees the release and not `current`, so a request never mixes two.
 				resolve_root_symlink
 			}

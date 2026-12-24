@@ -51,6 +51,7 @@ import type {
     DatabaseKind,
     OutputLine,
     ServerProgram,
+    SiteArrival,
     SiteDetail,
     MissingExtension,
     NamedExtension,
@@ -910,6 +911,8 @@ export interface SiteShowPageProps {
     worker_states?: string[] | null;
     /** The domains, for the Settings tab. */
     domains?: SiteDomains;
+    /** How visitors reach the site, and what stands in front of its domains. */
+    arrival?: SiteArrival;
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
     env_plain?: PlainSettings;

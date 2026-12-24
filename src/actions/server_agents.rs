@@ -54,6 +54,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
             site.public_id.to_string(),
             &site.target()?,
             server.web_server.engine(),
+            None,
         )?);
     }
 

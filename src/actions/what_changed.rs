@@ -30,7 +30,7 @@ const BACKUP_MINUTES: i64 = 5;
 const GOOD_MINUTES: i64 = 5;
 const NAMED_KEYS: usize = 3;
 
-const ON_THE_SITE: [&str; 21] = [
+const ON_THE_SITE: [&str; 22] = [
     "deploy",
     "rollback",
     "env.update",
@@ -44,6 +44,7 @@ const ON_THE_SITE: [&str; 21] = [
     "site.domain.remove",
     "site.domain.update",
     "site.health_path",
+    "site.arrival",
     "site.update",
     "site.setup",
     "daemon.restart",
@@ -421,6 +422,10 @@ fn other(entry: &AuditLog) -> Option<(ChangeKind, String, Option<String>)> {
         "site.domain.remove" => (ChangeKind::Domain, format!("{domain} was removed")),
         "site.domain.update" => (ChangeKind::Domain, format!("{domain} was changed")),
         "site.health_path" => (ChangeKind::Settings, moved("The address of the health check")),
+        "site.arrival" => (
+            ChangeKind::Settings,
+            format!("Visitors were set to arrive {}", to.unwrap_or("another way")),
+        ),
         "site.update" => (ChangeKind::Settings, "The settings of the site changed".to_owned()),
         "site.setup" => (ChangeKind::Settings, "The site was set up on its server".to_owned()),
         "backup.finish" => (ChangeKind::Backup, "The database was backed up".to_owned()),

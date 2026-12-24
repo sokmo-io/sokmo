@@ -761,6 +761,25 @@ export interface SiteDetail {
 /** What a domain of a site does besides being the main one. */
 export type DomainRole = 'serve' | 'redirect';
 
+/** What Sokmo saw in front of a domain: visitors reach it before they reach the server. */
+export type InFront = 'cloudflare' | 'other';
+
+/** How the visitors of a site arrive, as somebody has set it. */
+export type ArrivalWay = 'direct' | 'cloudflare' | 'proxies';
+
+export interface SiteArrival {
+    how: ArrivalWay;
+    /** One's own proxies. Empty unless `how` is `proxies`. */
+    proxies: Array<{ network: string; private: boolean }>;
+    /** What Sokmo saw at its last look, the main domain first. `null` is also "not seen yet". */
+    domains: Array<{ name: string; main: boolean; behind: InFront | null }>;
+    suggested: 'cloudflare' | 'proxies' | null;
+    /** Cloudflare is in front of some domains and another proxy in front of others. One setting serves one of them. */
+    mixed: boolean;
+    /** Why this server cannot do it, as a sentence to show. */
+    blocked: string | null;
+}
+
 /** The domains of a site, for its Settings tab. */
 export interface SiteDomains {
     others: Array<{ name: string; role: DomainRole }>;
@@ -804,6 +823,9 @@ export interface DnsFacts {
 /** What a visitor of one domain meets now, and the DNS records it needs. */
 export interface DomainCheck extends DnsFacts {
     state: 'waiting' | 'elsewhere' | 'proxied' | 'certificate' | 'refused' | 'live' | 'unknown';
+    behind?: InFront | null;
+    /** It answers through Cloudflare, and nothing says that this server gave the answer. */
+    hidden?: boolean;
 }
 
 export interface DeploymentRow {
