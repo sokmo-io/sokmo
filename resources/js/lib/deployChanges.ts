@@ -197,11 +197,11 @@ export function stepLengths(steps: DeploymentStep[]): StepLengths {
     return { ran, long, short, shortMs: short.reduce((sum, step) => sum + ms(step), 0), usual: usual || null };
 }
 
-/** A step that took clearly longer than it usually does. */
+/** A step that took clearly longer than it usually does. Under 3 seconds more, nobody waits for it. */
 export function slowerThanUsual(step: DeploymentStep): boolean {
     const usual = step.typical_duration_ms;
     return (
-        usual != null && step.duration_ms != null && step.duration_ms > usual * 1.5 && step.duration_ms > usual + 500
+        usual != null && step.duration_ms != null && step.duration_ms > usual * 1.5 && step.duration_ms > usual + 3000
     );
 }
 

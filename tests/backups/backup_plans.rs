@@ -244,7 +244,8 @@ async fn runs_missed_while_the_panel_was_down_become_one(app: Application) -> la
     backups::move_along(&Resolver::default()).await?;
     assert_eq!(count().await?, 1);
     let next = plan(&world.site).await?.next_run_at.unwrap();
-    assert!(next > at("2026-12-26T17:00:00Z") && next < at("2026-12-26T21:00:00Z"));
+    // Some sites have exactly 01:00 in Kuala Lumpur.
+    assert!(next >= at("2026-12-26T17:00:00Z") && next < at("2026-12-26T21:00:00Z"));
     Ok(())
 }
 

@@ -44,11 +44,14 @@ use crate::target::{
 };
 use crate::web_server::WebServer;
 
-/// How many byte ranges a large artifact downloads in at once.
-const DOWNLOAD_PARTS: u32 = 8;
+/// The most byte ranges an artifact downloads in at once.
+const DOWNLOAD_PARTS: u32 = 32;
 
-/// Artifacts at least this big (8 MiB) download in parallel ranges; smaller ones in one request.
-const PARALLEL_DOWNLOAD_FROM: u64 = 8 * 1024 * 1024;
+/// An artifact gets one range for each 256 KiB, up to [`DOWNLOAD_PARTS`].
+const DOWNLOAD_PART: u64 = 256 * 1024;
+
+/// Artifacts at least this big (1 MiB) download in parallel ranges; smaller ones in one request.
+const PARALLEL_DOWNLOAD_FROM: u64 = 1024 * 1024;
 
 /// Settings for a deploy. The defaults follow the PRD.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1141,10 +1144,11 @@ src="$tmp/.source"
 (umask 077; cat > "$src")
 get() {{ curl --disable --fail --silent --show-error --location --proto {scheme} --proto-redir {scheme} --retry 3 --connect-timeout 15 --config "$src" "$@"; }}
 # One connection to GitHub's artifact storage can be slow from far away (about 180 KB/s from
-# Singapore), so a large artifact downloads in parallel byte ranges when the storage serves them.
+# Singapore), so an artifact downloads in parallel byte ranges when the storage serves them.
 size=$(get --range 0-0 --output /dev/null --dump-header - | tr -d '\r' | awk 'tolower($1) == "content-range:" {{ n = split($3, a, "/"); print a[n] }}' | tail -n 1)
 case "$size" in ''|*[!0-9]*) size=0 ;; esac
-parts={parts}
+parts=$(( size / {part} ))
+[ "$parts" -le {parts} ] || parts={parts}
 if [ "$size" -ge {parallel_from} ]; then
   echo "Downloading $size bytes in $parts parts"
   chunk=$(( (size + parts - 1) / parts ))
@@ -1208,6 +1212,7 @@ built_with
 "#,
             header = self.header(&folder),
             scheme = quote(scheme),
+            part = DOWNLOAD_PART,
             parts = DOWNLOAD_PARTS,
             sha256 = quote(release.artifact_sha256.as_deref().unwrap_or_default()),
             parallel_from = PARALLEL_DOWNLOAD_FROM,

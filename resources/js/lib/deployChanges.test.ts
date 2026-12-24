@@ -121,8 +121,9 @@ describe('the steps by length', () => {
     });
 
     it('marks only a step that is clearly slower than usual', () => {
-        expect(slowerThanUsual(step(1, 1800, 1000))).toBe(true);
-        expect(slowerThanUsual(step(1, 90, 40))).toBe(false);
+        expect(slowerThanUsual(step(1, 9000, 4000))).toBe(true);
+        expect(slowerThanUsual(step(1, 40_000, 36_000))).toBe(false);
+        expect(slowerThanUsual(step(1, 1200, 600))).toBe(false);
         expect(slowerThanUsual(step(1, 1800))).toBe(false);
     });
 });
