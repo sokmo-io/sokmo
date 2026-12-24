@@ -13,6 +13,7 @@ import { NextStep } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
 import { partName, ProviderChip, providerName } from '@/components/icons/Chips';
+import { ServerAddress } from '@/components/ServerAddress';
 import { copyText, Ident, sshCommand } from '@/components/Ident';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
@@ -420,6 +421,12 @@ export default function ServersShow(page: ServerShowPageProps) {
             ? []
             : [
                   {
+                      label: 'Copy IP address',
+                      icon: 'server' as const,
+                      detail: server.ip_address,
+                      onSelect: () => copyText(server.ip_address, 'the IP address'),
+                  },
+                  {
                       label: 'Copy SSH command',
                       icon: 'terminal' as const,
                       detail: ssh,
@@ -515,22 +522,14 @@ export default function ServersShow(page: ServerShowPageProps) {
                                 tab && !facts && 'max-sm:[&_[data-more]]:hidden',
                             )}
                         >
-                            <Ident
-                                kind="ip"
-                                value={server.ip_address}
-                                ssh
-                                sshPort={server.ssh_port}
-                                showCopy
-                                className="text-[12px] text-fg-2"
+                            {/* On wide screens it stands in the menu of the server. */}
+                            <ServerAddress
+                                ip={server.ip_address}
+                                className={cn('text-[12px] text-fg-2', tab && 'lg:hidden')}
                             />
                             {server.second_ip_address && (
                                 <span data-more="" className="flex max-w-full min-w-0 flex-wrap items-center gap-x-1.5">
-                                    <Ident
-                                        kind="ip"
-                                        value={server.second_ip_address}
-                                        showCopy
-                                        className="text-[12px] text-fg-2"
-                                    />
+                                    <ServerAddress ip={server.second_ip_address} className="text-[12px] text-fg-2" />
                                     {/* A database server keeps the ports closed that the panel tries. */}
                                     {server.second_ip_answers === false && server.role !== 'database' && (
                                         <span title="Sokmo tried ports 443 and 80. It tries again once a day.">

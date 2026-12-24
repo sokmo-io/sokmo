@@ -15,6 +15,7 @@ import { DigitalOceanToken } from './DigitalOceanToken';
 import { Banner, FormAlert } from './FormAlert';
 import { SetupBar } from './ServerRack';
 import { StepChecklist, type ChecklistItem } from './Steps';
+import { ServerAddress } from './ServerAddress';
 
 const stepOf = { queued: 0, checking: 0, asking: 0, created: 1, active: 2 };
 
@@ -116,7 +117,9 @@ export function DropletProgress({
                         {droplet.ip_address && (
                             <>
                                 <dt>Address</dt>
-                                <dd className="font-mono text-[11.5px] text-fg-2">{droplet.ip_address}</dd>
+                                <dd className="text-[11.5px] text-fg-2">
+                                    <ServerAddress ip={droplet.ip_address} />
+                                </dd>
                             </>
                         )}
                         <dt>Tag</dt>

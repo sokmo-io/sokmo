@@ -26,6 +26,7 @@ import { MeterBar, meterTone } from './Meters';
 import { RackUnit, ServerFoot, StateWord, type RackServer } from './ServerRack';
 import { RoleChip } from './ServerRole';
 import { Time } from './Time';
+import { ServerAddress } from './ServerAddress';
 
 /** It names this many sites. With more, it counts their states and names the first ones. */
 const NAMED = 4;
@@ -170,7 +171,7 @@ export function ServerWide({ server }: { server: RackServer }) {
                     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-fg-muted">
                         <RoleChip role={server.role} />
                         {size && <span className="nums">{size}</span>}
-                        <span className="font-mono">{server.ip_address}</span>
+                        <ServerAddress ip={server.ip_address} />
                         {place?.country && (
                             <span className="inline-flex items-center gap-1.5">
                                 <Flag country={place.country} />

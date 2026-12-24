@@ -352,7 +352,7 @@ it('asks for a restart in every state but a silent one, and counts it', () => {
 it('shows the second address with a copy button, and says when nothing answers there', () => {
     const header = (more: Partial<ServerDetail>) =>
         page('overview', 1, { server: { ...server, ...more } }).querySelector('header')!;
-    const copies = (box: Element) => box.querySelectorAll('button[aria-label^="Copy IP address"]').length;
+    const copies = (box: Element) => box.querySelectorAll('button[aria-label^="Copy the IP address"]').length;
     expect(copies(header({}))).toBe(1);
     const quiet = { second_ip_address: '2001:db8::8', second_ip_answers: false };
     const both = header(quiet);

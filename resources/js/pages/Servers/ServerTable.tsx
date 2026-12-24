@@ -7,6 +7,7 @@ import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/Dat
 import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { GroupSection } from '@/components/GroupSection';
 import { ProviderMark, providerName } from '@/components/icons/Chips';
+import { knownAddress, ServerAddress } from '@/components/ServerAddress';
 import { StateDot } from '@/components/FilterTiles';
 import { ListToolbar } from '@/components/ListToolbar';
 import { MeterBar, meterTone } from '@/components/Meters';
@@ -329,7 +330,7 @@ const nameLine =
 function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps) {
     const state = listedLook(server);
     const place = placeOf(server.provider, server.region);
-    const facts = [server.ip_address, formatServerSize(server.size_label)].filter(Boolean).join(' · ');
+    const size = formatServerSize(server.size_label);
     return (
         <Row
             {...keys}
@@ -340,7 +341,8 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
                 "@max-[50rem]:before:order-1 @max-[50rem]:before:-mt-1.5 @max-[50rem]:before:w-full @max-[50rem]:before:content-['']",
                 columnsFrom['50rem'],
                 // Ticking takes the whole row, so its links rest.
-                picked !== undefined && 'has-checked:bg-accent-muted [&_a]:pointer-events-none',
+                picked !== undefined &&
+                    'has-checked:bg-accent-muted [&_.z-10]:pointer-events-none [&_a]:pointer-events-none',
             )}
         >
             <Cell head className="flex items-center gap-3 @max-[50rem]:-ml-11 @max-[50rem]:w-[calc(100%+2.75rem)]">
@@ -366,16 +368,13 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
                             {server.name}
                         </label>
                     )}
-                    <span
-                        title={facts}
-                        className="font-mono text-[11px] text-fg-muted [overflow-wrap:anywhere] @min-[50rem]:truncate"
-                    >
-                        {facts}
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-fg-muted">
+                        <ServerAddress ip={server.ip_address} />
+                        {size && <span>{knownAddress(server.ip_address) ? `· ${size}` : size}</span>}
                         {place && (
-                            <>
-                                {' · '}
-                                <PlaceName place={place} />
-                            </>
+                            <span>
+                                · <PlaceName place={place} />
+                            </span>
                         )}
                     </span>
                 </span>

@@ -464,7 +464,7 @@ it('counts down unused commands and renews the expired draft at its original URL
 
         member.role = 'admin';
         act(() => root.render(expired));
-        const button = document.querySelector('button')!;
+        const button = [...document.querySelectorAll('button')].at(-1)!;
         expect(button.textContent).toBe('Get a new command');
         const command = { id: draft.id, command: 'curl ...', wget_command: 'wget ...', expires_at };
         post.mockResolvedValueOnce(command);
